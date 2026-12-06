@@ -370,21 +370,6 @@
     font-size: 12px;
 }
 
-.explorer-filters-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.filter-pills {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 5px;
-}
-
 .filter-pill {
     padding: 4px 9px;
     border-radius: 999px;
@@ -408,6 +393,7 @@
 }
 
 .explorer-stats {
+    margin-left: auto;
     font-size: 11px;
     color: var(--text-muted, #9494ad);
 }
@@ -418,6 +404,192 @@
     border-bottom: 1px solid rgba(220, 76, 100, 0.4);
     color: #ff9aaa;
     font-size: 12px;
+}
+
+/* Sidebar rail + content (empty states or the sets / detail columns) */
+.explorer-main {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
+.explorer-content {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* Hover-reveal library / keymode filters */
+.lib-sidebar {
+    position: relative;
+    flex: 0 0 44px;
+    width: 44px;
+    min-height: 0;
+    background: var(--bg-surface, #181820);
+    border-right: 1px solid var(--border-subtle, #2b2b38);
+}
+
+.lib-sidebar-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    padding: 12px 0;
+    background: transparent;
+    border: none;
+    color: var(--text-muted, #9494ad);
+    cursor: pointer;
+}
+
+.lib-sidebar-handle {
+    font-size: 15px;
+    line-height: 1;
+}
+
+.lib-sidebar-chip {
+    max-width: 36px;
+    padding: 2px 4px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    background: rgba(90, 123, 216, 0.16);
+    border: 1px solid rgba(90, 123, 216, 0.35);
+    color: #b7cbff;
+}
+
+.lib-sidebar-chip.key {
+    background: rgba(255, 209, 102, 0.12);
+    border-color: rgba(255, 209, 102, 0.35);
+    color: #ffd166;
+}
+
+.lib-sidebar-panel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 20;
+    width: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 12px 10px;
+    overflow-y: auto;
+    background: var(--bg-surface, #181820);
+    border-right: 1px solid var(--border-subtle, #2b2b38);
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateX(-8px);
+    transition:
+        opacity 0.12s ease,
+        transform 0.12s ease,
+        visibility 0s linear 0.12s;
+}
+
+.lib-sidebar.expanded .lib-sidebar-panel {
+    opacity: 1;
+    visibility: visible;
+    transform: translateX(0);
+    transition:
+        opacity 0.12s ease,
+        transform 0.12s ease,
+        visibility 0s;
+}
+
+.lib-sidebar-section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.lib-sidebar-heading {
+    padding: 0 4px 2px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted, #9494ad);
+}
+
+.lib-sidebar-item {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    width: 100%;
+    text-align: left;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-primary, #e8e8f0);
+    cursor: pointer;
+}
+
+.lib-sidebar-item:hover {
+    border-color: #5a7bd8;
+    background: #1f1f2b;
+}
+
+.lib-sidebar-item.active {
+    background: #334373;
+    border-color: #5a7bd8;
+}
+
+.lib-sidebar-item-name {
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lib-sidebar-item-kind {
+    font-size: 10px;
+    color: var(--text-muted, #9494ad);
+}
+
+.lib-sidebar-item.active .lib-sidebar-item-kind {
+    color: #c8d4ff;
+}
+
+.lib-sidebar-keys {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+}
+
+.lib-sidebar-key {
+    padding: 4px 0;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle, #333344);
+    background: var(--bg-app, #111116);
+    color: var(--text-muted, #a8a8be);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.lib-sidebar-key.wide {
+    grid-column: span 4;
+}
+
+.lib-sidebar-key:hover {
+    border-color: #5a7bd8;
+    color: var(--text-primary, #e8e8f0);
+}
+
+.lib-sidebar-key.active {
+    background: #334373;
+    border-color: #5a7bd8;
+    color: #ffffff;
+    font-weight: 600;
 }
 
 .explorer-body {
