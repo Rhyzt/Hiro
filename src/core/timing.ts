@@ -1,5 +1,8 @@
 import type { TimingPoint } from "./model";
 
+const SNAP_TOLERANCE = 1; // ms: a position this close to a line counts as being on it
+const MIN_USABLE_SNAP_STEP_MS = 0.01; // below this (~6e6 BPM at 1/1), snap grid is sub-pixel
+
 // Returns the timing point in effect at time t (ms), or undefined
 // if there are none. Assumes `points` is sorted by time.
 export function timingPointAt(
@@ -26,7 +29,11 @@ export function timingPointAt(
 
 // Distance in ms between snap lines for a given BPM and divisor.
 export function snapStep(bpm: number, divisor: number): number {
-    return 60000 / bpm / divisor;
+    const absBpm = Math.abs(bpm);
+    if (!(absBpm > 0) || !Number.isFinite(absBpm) || !(divisor > 0)) {
+        return NaN;
+    }
+    return 60000 / absBpm / divisor;
 }
 
 // Returns the time of the snap line closest to t (ms).
@@ -39,15 +46,38 @@ export function snapTime(
     if (tp === undefined) return t;
 
     const step = snapStep(tp.bpm, divisor);
-    const n = Math.round((t - tp.time) / step);
-    return tp.time + n * step;
+    if (!(step >= MIN_USABLE_SNAP_STEP_MS) || !Number.isFinite(step)) {
+        return Math.round(t);
+    }
+
+    const ratio = (t - tp.time) / step;
+    if (!Number.isFinite(ratio)) return Math.round(t);
+    const n = Math.round(ratio);
+    let snapped = tp.time + n * step;
+    if (!Number.isFinite(snapped)) return Math.round(t);
+
+    // Never cross into the next timing point using the previous grid.
+    // Also check if the next timing point itself is closer than our snap line.
+    const index = points.indexOf(tp);
+    const next = points[index + 1];
+    if (next !== undefined) {
+        if (snapped > next.time) {
+            const lastBefore =
+                tp.time + Math.floor((next.time - tp.time) / step) * step;
+            const prevLine =
+                lastBefore >= next.time - 1e-6 ? lastBefore - step : lastBefore;
+            snapped = Math.max(tp.time, prevLine);
+        }
+        if (Math.abs(next.time - t) < Math.abs(snapped - t)) {
+            return next.time;
+        }
+    }
+
+    return snapped;
 }
 
-const SNAP_TOLERANCE = 1; // ms: a position this close to a line counts as being on it
-
 // The snap line strictly after (direction 1) or before (-1) time t.
-// Positions within SNAP_TOLERANCE of a line count as being on it, so a time
-// rounded by the audio does not leave the user "stuck" next to a line.
+// Safe against extreme BPMs (e.g. 1e100) and stacked consecutive red lines.
 export function stepSnap(
     points: TimingPoint[],
     t: number,
@@ -56,26 +86,125 @@ export function stepSnap(
 ): number {
     if (points.length === 0) return t + direction * 100; // no grid: fixed step
 
-    // Whose grid are we moving through?
-    const owner = timingPointAt(points, t + direction * SNAP_TOLERANCE);
-    if (owner === undefined) return t;
-    const index = points.indexOf(owner);
-    const next = points[index + 1];
-    const step = snapStep(owner.bpm, divisor);
+    let cursor = t;
+    const base = timingPointAt(points, cursor);
+    if (base === undefined) return t;
+    let index = points.indexOf(base);
 
+    // Treat positions within SNAP_TOLERANCE of a section boundary as already on it,
+    // while capping by 45% of the section gap so 1ms-spaced SV red lines are never skipped.
     if (direction === 1) {
-        const n = Math.floor((t - owner.time + SNAP_TOLERANCE) / step) + 1;
-        const candidate = owner.time + n * step;
-        // Past the next timing point? Then its first line comes first.
-        if (next !== undefined && candidate >= next.time - SNAP_TOLERANCE) return next.time;
-        return candidate;
+        const next = points[index + 1];
+        if (next !== undefined) {
+            const boundaryTol = Math.min(
+                SNAP_TOLERANCE,
+                Math.max(0, (next.time - base.time) * 0.45),
+            );
+            if (next.time - cursor <= boundaryTol) {
+                index++;
+            }
+        }
+    } else if (index > 0) {
+        const prev = points[index - 1];
+        const boundaryTol = Math.min(
+            SNAP_TOLERANCE,
+            Math.max(0, (base.time - prev.time) * 0.45),
+        );
+        if (cursor - base.time <= boundaryTol) {
+            cursor = base.time;
+            index--;
+        }
     }
 
-    const n = Math.ceil((t - owner.time - SNAP_TOLERANCE) / step) - 1;
-    const candidate = owner.time + n * step;
-    // Before the start of this timing point? Continue in the previous one.
-    if (index > 0 && candidate < owner.time - 1e-6) {
-        return stepSnap(points, owner.time, divisor, -1);
+    for (let guard = 0; guard <= points.length; guard++) {
+        const owner = points[index];
+        const next = points[index + 1];
+        const step = snapStep(owner.bpm, divisor);
+
+        // Extreme BPM (e.g. 1e100): jump directly across the red-line span instead of getting stuck
+        if (!(step >= MIN_USABLE_SNAP_STEP_MS) || !Number.isFinite(step)) {
+            if (direction === 1) {
+                if (next !== undefined && next.time > cursor + 1e-6) {
+                    return next.time;
+                }
+                return cursor + 100;
+            }
+            if (cursor > owner.time + 1e-6) return owner.time;
+            if (index > 0) {
+                cursor = owner.time;
+                index--;
+                continue;
+            }
+            return cursor - 100;
+        }
+
+        const tol = Math.min(SNAP_TOLERANCE, step * 0.25);
+
+        if (direction === 1) {
+            const n = Math.floor((cursor - owner.time + tol) / step) + 1;
+            const candidate = owner.time + n * step;
+            if (
+                next !== undefined &&
+                (!Number.isFinite(candidate) || candidate >= next.time - tol)
+            ) {
+                return next.time;
+            }
+            return Number.isFinite(candidate) ? candidate : cursor + 100;
+        }
+
+        const n = Math.ceil((cursor - owner.time - tol) / step) - 1;
+        const candidate = owner.time + n * step;
+        if (
+            index > 0 &&
+            (!Number.isFinite(candidate) || candidate < owner.time - 1e-6)
+        ) {
+            cursor = owner.time;
+            index--;
+            continue;
+        }
+        return Number.isFinite(candidate) ? candidate : cursor - 100;
     }
-    return candidate;
+
+    return t + direction * 100;
+}
+
+export const PLAYBACK_SCROLL_BACK_GRACE_MS = 180;
+export const PLAYBACK_SCROLL_FWD_GRACE_MS = 60;
+
+// Steps forward or backward by `beats` whole beats (multiples of 1/1) during
+// active playback. Bounded grace windows prevent getting trapped on a beat
+// line just passed while rewinding or wasting a notch right before a beat.
+export function stepPlaybackBeats(
+    points: TimingPoint[],
+    t: number,
+    beats: number,
+    direction: 1 | -1,
+    playbackRate: number = 1,
+): number {
+    const count = Number.isFinite(beats) ? Math.max(1, Math.round(beats)) : 1;
+    let cursor = t;
+
+    const tp = timingPointAt(points, cursor);
+    const beatMs = tp ? snapStep(tp.bpm, 1) : 500;
+    const safeBeatMs = Number.isFinite(beatMs) && beatMs > 0 ? beatMs : 500;
+    const rateScale = Math.max(0.5, playbackRate);
+
+    if (direction === -1) {
+        const grace = Math.min(
+            PLAYBACK_SCROLL_BACK_GRACE_MS * rateScale,
+            safeBeatMs * 0.45,
+        );
+        cursor -= grace;
+    } else {
+        const grace = Math.min(
+            PLAYBACK_SCROLL_FWD_GRACE_MS * rateScale,
+            safeBeatMs * 0.2,
+        );
+        cursor += grace;
+    }
+
+    for (let i = 0; i < count; i++) {
+        cursor = stepSnap(points, cursor, 1, direction);
+    }
+    return cursor;
 }

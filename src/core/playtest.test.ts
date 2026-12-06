@@ -1,0 +1,185 @@
+import { describe, expect, it } from "vitest";
+import { demoChart } from "../demo";
+import { Chart } from "./model";
+import {
+    advancePlaytest,
+    clampPlaytestSpeed,
+    computePlaytestAccuracy,
+    createPlaytestState,
+    DEFAULT_PLAYTEST_WINDOWS,
+    maniaWindows,
+    pressPlaytestLane,
+    releasePlaytestLane,
+    resolvePlaytestWindows,
+    sanitizeJudgmentWindows,
+    syncPlaytestChart,
+    AUTO_TAP_PULSE_MS,
+    stepPlaytestAuto,
+} from "./playtest";
+
+describe("playtest engine", () => {
+    it("computes OD-based osu!mania windows and clamps scroll speed", () => {
+        const od8 = maniaWindows(8);
+        expect(od8.max).toBe(16.5);
+        expect(od8.w300).toBe(40);
+        expect(od8.miss).toBe(164);
+
+        expect(clampPlaytestSpeed(0.05)).toBe(0.2);
+        expect(clampPlaytestSpeed(9)).toBe(3.5);
+        expect(clampPlaytestSpeed(1.234)).toBe(1.23);
+    });
+
+    it("plays rice, LN, roll, and lift perfectly in Auto mode while avoiding mines and fakes", () => {
+        const chart: Chart = {
+            ...demoChart,
+            notes: [
+                { id: 1, type: "rice", lane: 0, time: 500 },
+                { id: 2, type: "mine", lane: 0, time: 540 },
+                { id: 3, type: "ln", lane: 1, time: 600, release: 900 },
+                { id: 4, type: "roll", lane: 2, time: 600, release: 1200 },
+                { id: 5, type: "lift", lane: 3, time: 700 },
+                { id: 6, type: "rice", lane: 0, time: 800, fake: true },
+            ],
+        };
+        const state = createPlaytestState(chart, 0);
+        const pulses = new Map<number, number>();
+
+        // 500 ms: rice hit, lane 0 pulses
+        let res = stepPlaytestAuto(state, 500, pulses);
+        expect(res.hitNotes.map((n) => n.id)).toEqual([1]);
+        expect(res.activeLanes.has(0)).toBe(true);
+
+        // 600 ms: LN + roll start; rice pulse has expired (600 > 500 + 65); mine at 540 avoided
+        res = stepPlaytestAuto(state, 600, pulses);
+        expect(res.hitNotes.map((n) => n.id)).toEqual([3, 4]);
+        expect(res.activeLanes.has(0)).toBe(false);
+        expect(res.activeLanes.has(1)).toBe(true);
+        expect(res.activeLanes.has(2)).toBe(true);
+        expect(state.mineHits).toBe(0);
+
+        // 700 ms: lift hit, LN & roll still held
+        res = stepPlaytestAuto(state, 700, pulses);
+        expect(res.hitNotes.map((n) => n.id)).toEqual([5]);
+        expect(res.activeLanes.has(1)).toBe(true);
+        expect(res.activeLanes.has(2)).toBe(true);
+        expect(res.activeLanes.has(3)).toBe(true);
+
+        // 800 ms: fake note skipped (no hitsound, no judgment)
+        res = stepPlaytestAuto(state, 800, pulses);
+        expect(res.hitNotes).toEqual([]);
+
+        // 900 ms: LN releases cleanly (lane 1 unlit), roll stays held
+        res = stepPlaytestAuto(state, 900, pulses);
+        expect(res.activeLanes.has(1)).toBe(false);
+        expect(res.activeLanes.has(2)).toBe(true);
+
+        // 1200 ms: roll finishes cleanly, all playable judgments are MAX and 100% acc
+        res = stepPlaytestAuto(state, 1200, pulses);
+        expect(res.activeLanes.size).toBe(0);
+        expect(state.mineHits).toBe(0);
+        expect(state.counts.MISS).toBe(0);
+        // rice(1) + ln head(1) + ln release(1) + roll head(1) + roll end(1) + lift(1) = 6 MAX
+        expect(state.counts.MAX).toBe(6);
+        expect(computePlaytestAccuracy(state.counts)).toBe(100);
+        expect(state.finished).toBe(true);
+        expect(AUTO_TAP_PULSE_MS).toBeGreaterThan(0);
+    });
+
+    it("uses 15/37/70/100/124/161 as default preset and sanitizes custom windows", () => {
+        expect(DEFAULT_PLAYTEST_WINDOWS).toEqual({
+            max: 15,
+            w300: 37,
+            w200: 70,
+            w100: 100,
+            w50: 124,
+            miss: 161,
+        });
+        expect(
+            sanitizeJudgmentWindows({
+                max: 30,
+                w300: 20, // coerced up to >= max
+                w200: 60,
+                w100: 90,
+                w50: 120,
+                miss: 150,
+            }),
+        ).toEqual({
+            max: 30,
+            w300: 30,
+            w200: 60,
+            w100: 90,
+            w50: 120,
+            miss: 150,
+        });
+        expect(
+            resolvePlaytestWindows("default", DEFAULT_PLAYTEST_WINDOWS, 5),
+        ).toEqual(DEFAULT_PLAYTEST_WINDOWS);
+        expect(
+            resolvePlaytestWindows("mapOd", DEFAULT_PLAYTEST_WINDOWS, 8).w300,
+        ).toBe(40);
+
+        const state = createPlaytestState(demoChart, 0);
+        const withExtra = {
+            ...demoChart,
+            notes: [
+                ...demoChart.notes,
+                { id: 999, type: "rice" as const, lane: 1, time: 3000 },
+            ],
+        };
+        syncPlaytestChart(state, withExtra, 100);
+        expect(state.notes.some((n) => n.note.id === 999)).toBe(true);
+    });
+
+    it("judges rice hits, empty presses, misses, and accuracy", () => {
+        const state = createPlaytestState(demoChart, 0);
+        // Empty press far from any note does not break combo or score a miss
+        expect(pressPlaytestLane(state, 0, 100)).toBeNull();
+        expect(state.counts.MISS).toBe(0);
+
+        // Note 1: lane 0 at 500 ms -> exact hit = MAX
+        expect(pressPlaytestLane(state, 0, 505)).toBe("MAX");
+        expect(state.combo).toBe(1);
+        expect(state.hitErrors).toHaveLength(1);
+        expect(state.hitErrors[0].deltaMs).toBe(5);
+
+        // Note 2: lane 1 at 750 ms -> 55 ms late at OD 8 -> 200
+        expect(pressPlaytestLane(state, 1, 805)).toBe("200");
+        expect(state.combo).toBe(2);
+
+        // Advance past Note 3 (lane 2 at 1000 ms) without pressing -> MISS
+        advancePlaytest(state, 1200);
+        expect(state.counts.MISS).toBe(1);
+        expect(state.combo).toBe(0);
+        expect(state.maxCombo).toBe(2);
+
+        const acc = computePlaytestAccuracy(state.counts);
+        // (300 + 200 + 0) / (3 * 300) = 55.56%
+        expect(acc).toBeCloseTo(55.555, 2);
+    });
+
+    it("handles LN press, clean release, and early drop", () => {
+        // Start right before LN at lane 0 (1500..2000) and rice at lane 2 (1500)
+        const state = createPlaytestState(demoChart, 1500);
+        expect(state.notes[0].note.time).toBe(1500);
+
+        // Hit LN head accurately
+        expect(pressPlaytestLane(state, 0, 1500)).toBe("MAX");
+        expect(state.notes.find((n) => n.note.id === 5)?.status).toBe(
+            "holding",
+        );
+
+        // Release on time -> MAX
+        expect(releasePlaytestLane(state, 0, 2010)).toBe("MAX");
+        expect(state.notes.find((n) => n.note.id === 5)?.status).toBe("hit");
+        expect(state.combo).toBe(2);
+
+        // Early drop breaks combo
+        const dropState = createPlaytestState(demoChart, 1500);
+        expect(pressPlaytestLane(dropState, 0, 1500)).toBe("MAX");
+        expect(releasePlaytestLane(dropState, 0, 1650)).toBe("MISS");
+        expect(dropState.notes.find((n) => n.note.id === 5)?.status).toBe(
+            "dropped",
+        );
+        expect(dropState.combo).toBe(0);
+    });
+});

@@ -1,0 +1,632 @@
+import { isHoldNote, type Chart, type Note } from "./model";
+import { isChartNoteUnjudgeable } from "./smTiming";
+
+export const MIN_PLAYTEST_SPEED = 0.2;
+export const MAX_PLAYTEST_SPEED = 3.5;
+export const DEFAULT_PLAYTEST_SPEED = 0.9;
+export type PlaytestJudgmentMode = "default" | "mapOd" | "custom";
+
+// Default osu!mania OD8 preset (ms): MAX, 300, 200, 100, 50, MISS
+export const DEFAULT_PLAYTEST_WINDOWS: JudgmentWindows = {
+    max: 15,
+    w300: 37,
+    w200: 70,
+    w100: 100,
+    w50: 124,
+    miss: 161,
+};
+
+export type Judgment = "MAX" | "300" | "200" | "100" | "50" | "MISS";
+
+export interface JudgmentWindows {
+    max: number;
+    w300: number;
+    w200: number;
+    w100: number;
+    w50: number;
+    miss: number;
+}
+
+export interface JudgmentCounts {
+    MAX: number;
+    "300": number;
+    "200": number;
+    "100": number;
+    "50": number;
+    MISS: number;
+}
+
+export type PlaytestNoteStatus =
+    | "pending"
+    | "holding"
+    | "hit"
+    | "dropped"
+    | "avoided"
+    | "fake"
+    | "missed";
+
+export interface PlaytestNote {
+    note: Note;
+    status: PlaytestNoteStatus;
+    rollLifeUntilMs?: number;
+}
+
+export interface HitErrorSample {
+    timeMs: number;
+    deltaMs: number; // negative = early, positive = late
+    judgment: Judgment;
+}
+
+export interface PlaytestState {
+    od: number;
+    windows: JudgmentWindows;
+    startTimeMs: number;
+    notes: PlaytestNote[];
+    counts: JudgmentCounts;
+    mineHits: number;
+    lastJudgmentIsMine: boolean;
+    combo: number;
+    maxCombo: number;
+    lastJudgment: Judgment | null;
+    lastJudgmentAtMs: number;
+    hitErrors: HitErrorSample[];
+    laneMineSafeUntilMs: Record<number, number>;
+    finished: boolean;
+}
+
+const MAX_ERROR_SAMPLES = 32;
+const LN_RELEASE_SCALE = 1.5;
+const ROLL_TIMEOUT_MS = 500;
+const MAX_MINE_PRESS_WINDOW_MS = 45;
+const MINE_HOLD_TRIGGER_MS = 40;
+const MINE_TAP_COOLDOWN_MS = 90;
+export const AUTO_TAP_PULSE_MS = 65;
+
+export interface PlaytestAutoResult {
+    hitNotes: Note[];
+    activeLanes: Set<number>;
+}
+
+function minePressWindowMs(windows: JudgmentWindows): number {
+    return Math.min(windows.w100, MAX_MINE_PRESS_WINDOW_MS);
+}
+
+export function clampPlaytestSpeed(pxPerMs: number): number {
+    const clamped = Math.min(
+        MAX_PLAYTEST_SPEED,
+        Math.max(MIN_PLAYTEST_SPEED, pxPerMs),
+    );
+    return Math.round(clamped * 100) / 100;
+}
+
+// Standard osu!mania hit windows (ms) derived from Overall Difficulty (OD 0..10).
+export function maniaWindows(od: number): JudgmentWindows {
+    const clampedOd = Math.min(10, Math.max(0, od));
+    return {
+        max: 16.5,
+        w300: 64 - 3 * clampedOd,
+        w200: 97 - 3 * clampedOd,
+        w100: 127 - 3 * clampedOd,
+        w50: 151 - 3 * clampedOd,
+        miss: 188 - 3 * clampedOd,
+    };
+}
+
+function clampWindowMs(val: unknown, fallback: number): number {
+    if (typeof val !== "number" || !Number.isFinite(val)) return fallback;
+    return Math.round(Math.min(500, Math.max(1, val)) * 10) / 10;
+}
+
+// Ensures custom judgment windows are valid and non-decreasing (MAX <= 300 <= ... <= MISS).
+export function sanitizeJudgmentWindows(raw: unknown): JudgmentWindows {
+    const rec =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+            ? (raw as Record<string, unknown>)
+            : {};
+    const max = clampWindowMs(rec.max, DEFAULT_PLAYTEST_WINDOWS.max);
+    const w300 = Math.max(
+        max,
+        clampWindowMs(rec.w300, DEFAULT_PLAYTEST_WINDOWS.w300),
+    );
+    const w200 = Math.max(
+        w300,
+        clampWindowMs(rec.w200, DEFAULT_PLAYTEST_WINDOWS.w200),
+    );
+    const w100 = Math.max(
+        w200,
+        clampWindowMs(rec.w100, DEFAULT_PLAYTEST_WINDOWS.w100),
+    );
+    const w50 = Math.max(
+        w100,
+        clampWindowMs(rec.w50, DEFAULT_PLAYTEST_WINDOWS.w50),
+    );
+    const miss = Math.max(
+        w50,
+        clampWindowMs(rec.miss, DEFAULT_PLAYTEST_WINDOWS.miss),
+    );
+    return { max, w300, w200, w100, w50, miss };
+}
+
+export function resolvePlaytestWindows(
+    mode: PlaytestJudgmentMode,
+    customWindows: JudgmentWindows,
+    mapOd: number,
+): JudgmentWindows {
+    if (mode === "mapOd") return maniaWindows(mapOd);
+    if (mode === "custom") return sanitizeJudgmentWindows(customWindows);
+    return { ...DEFAULT_PLAYTEST_WINDOWS };
+}
+
+export function judgeDelta(
+    absDeltaMs: number,
+    windows: JudgmentWindows,
+    scale: number = 1,
+): Judgment | null {
+    if (absDeltaMs <= windows.max * scale) return "MAX";
+    if (absDeltaMs <= windows.w300 * scale) return "300";
+    if (absDeltaMs <= windows.w200 * scale) return "200";
+    if (absDeltaMs <= windows.w100 * scale) return "100";
+    if (absDeltaMs <= windows.w50 * scale) return "50";
+    if (absDeltaMs <= windows.miss * scale) return "MISS";
+    return null;
+}
+
+export function emptyJudgmentCounts(): JudgmentCounts {
+    return {
+        MAX: 0,
+        "300": 0,
+        "200": 0,
+        "100": 0,
+        "50": 0,
+        MISS: 0,
+    };
+}
+
+// osu!mania weighted accuracy (0..100). Returns 100 before any judgment is scored.
+export function computePlaytestAccuracy(counts: JudgmentCounts): number {
+    const total =
+        counts.MAX +
+        counts["300"] +
+        counts["200"] +
+        counts["100"] +
+        counts["50"] +
+        counts.MISS;
+    if (total === 0) return 100;
+
+    const weighted =
+        (counts.MAX + counts["300"]) * 300 +
+        counts["200"] * 200 +
+        counts["100"] * 100 +
+        counts["50"] * 50;
+    return (weighted / (total * 300)) * 100;
+}
+
+export function createPlaytestState(
+    chart: Chart,
+    startTimeMs: number = 0,
+    windows: JudgmentWindows = DEFAULT_PLAYTEST_WINDOWS,
+): PlaytestState {
+    const od = chart.difficulty?.od ?? 8;
+    const safeStart = Math.max(0, startTimeMs);
+    const notes: PlaytestNote[] = chart.notes
+        .filter((n) => n.time >= safeStart - 1)
+        .sort((a, b) => a.time - b.time || a.lane - b.lane)
+        .map((note) => ({
+            note,
+            status: isChartNoteUnjudgeable(chart, note)
+                ? ("fake" as const)
+                : ("pending" as const),
+        }));
+
+    return {
+        od,
+        windows: sanitizeJudgmentWindows(windows),
+        startTimeMs: safeStart,
+        notes,
+        counts: emptyJudgmentCounts(),
+        combo: 0,
+        maxCombo: 0,
+        lastJudgment: null,
+        lastJudgmentAtMs: -Infinity,
+        hitErrors: [],
+        laneMineSafeUntilMs: {},
+        finished: notes.length === 0,
+        mineHits: 0,
+        lastJudgmentIsMine: false,
+    };
+}
+
+function recordJudgment(
+    state: PlaytestState,
+    judgment: Judgment,
+    timeMs: number,
+    deltaMs: number | null,
+): void {
+    state.counts[judgment]++;
+    if (judgment === "MISS") {
+        state.combo = 0;
+    } else {
+        state.combo++;
+        if (state.combo > state.maxCombo) state.maxCombo = state.combo;
+    }
+    state.lastJudgment = judgment;
+    state.lastJudgmentAtMs = timeMs;
+    state.lastJudgmentIsMine = false;
+
+    if (deltaMs !== null && judgment !== "MISS") {
+        state.hitErrors.push({ timeMs, deltaMs, judgment });
+        if (state.hitErrors.length > MAX_ERROR_SAMPLES) {
+            state.hitErrors.splice(
+                0,
+                state.hitErrors.length - MAX_ERROR_SAMPLES,
+            );
+        }
+    }
+}
+
+function recordMineHit(state: PlaytestState, timeMs: number): void {
+    state.counts.MISS++;
+    state.mineHits++;
+    state.combo = 0;
+    state.lastJudgment = "MISS";
+    state.lastJudgmentAtMs = timeMs;
+    state.lastJudgmentIsMine = true;
+}
+
+function updateFinishedFlag(state: PlaytestState): void {
+    state.finished = state.notes.every(
+        (n) => n.status !== "pending" && n.status !== "holding",
+    );
+}
+
+// Processes a key press in `lane` at `timeMs`. Refreshes active rolls,
+// detonates mines, or judges rice/LN/roll heads (lifts are ignored on keydown).
+export function pressPlaytestLane(
+    state: PlaytestState,
+    lane: number,
+    timeMs: number,
+): Judgment | null {
+    advancePlaytest(state, timeMs);
+
+    // Refresh an active roll without scoring an extra judgment
+    const activeRoll = state.notes.find(
+        (item) =>
+            item.status === "holding" &&
+            item.note.lane === lane &&
+            item.note.type === "roll",
+    );
+    if (activeRoll) {
+        activeRoll.rollLifeUntilMs = timeMs + ROLL_TIMEOUT_MS;
+        return null;
+    }
+
+    const mineWin = minePressWindowMs(state.windows);
+    let playableCandidate: PlaytestNote | null = null;
+    let mineCandidate: PlaytestNote | null = null;
+
+    for (const item of state.notes) {
+        if (item.status !== "pending" || item.note.lane !== lane) continue;
+        if (item.note.type === "lift") continue;
+
+        const delta = timeMs - item.note.time;
+        if (delta < -state.windows.miss) break;
+
+        if (item.note.type === "mine") {
+            if (!mineCandidate && Math.abs(delta) <= mineWin) {
+                mineCandidate = item;
+            }
+        } else if (
+            !playableCandidate &&
+            Math.abs(delta) <= state.windows.miss
+        ) {
+            playableCandidate = item;
+        }
+        if (playableCandidate && mineCandidate) break;
+    }
+
+    const hitMineInstead =
+        mineCandidate !== null &&
+        (playableCandidate === null ||
+            (Math.abs(timeMs - playableCandidate.note.time) >
+                state.windows.w300 &&
+                Math.abs(timeMs - mineCandidate.note.time) <
+                    Math.abs(timeMs - playableCandidate.note.time)));
+
+    if (hitMineInstead && mineCandidate) {
+        mineCandidate.status = "missed";
+        recordMineHit(state, timeMs);
+        updateFinishedFlag(state);
+        return "MISS";
+    }
+
+    if (!playableCandidate) return null;
+
+    // Grant micro-hold cooldown so natural tap release does not trigger the next
+    // mine, and mark already-passed mines in this lane as avoided.
+    state.laneMineSafeUntilMs[lane] = timeMs + MINE_TAP_COOLDOWN_MS;
+    for (const item of state.notes) {
+        if (item.note.time > timeMs) break;
+        if (
+            item.status === "pending" &&
+            item.note.lane === lane &&
+            item.note.type === "mine"
+        ) {
+            item.status = "avoided";
+        }
+    }
+
+    const delta = timeMs - playableCandidate.note.time;
+    const judgment = judgeDelta(Math.abs(delta), state.windows, 1) ?? "MISS";
+
+    if (playableCandidate.note.type === "rice") {
+        playableCandidate.status = judgment === "MISS" ? "missed" : "hit";
+        recordJudgment(state, judgment, timeMs, delta);
+    } else if (isHoldNote(playableCandidate.note)) {
+        if (judgment === "MISS") {
+            playableCandidate.status = "missed";
+            recordJudgment(state, "MISS", timeMs, null);
+        } else {
+            playableCandidate.status = "holding";
+            if (playableCandidate.note.type === "roll") {
+                playableCandidate.rollLifeUntilMs = timeMs + ROLL_TIMEOUT_MS;
+            }
+            recordJudgment(state, judgment, timeMs, delta);
+        }
+    }
+
+    updateFinishedFlag(state);
+    return judgment;
+}
+
+// Processes a key release in `lane` at `timeMs`: judges active held LNs
+// (rolls ignore keyup) or pending lift notes within the hit window.
+export function releasePlaytestLane(
+    state: PlaytestState,
+    lane: number,
+    timeMs: number,
+): Judgment | null {
+    delete state.laneMineSafeUntilMs[lane];
+    const held = state.notes.find(
+        (item) =>
+            item.status === "holding" &&
+            item.note.lane === lane &&
+            item.note.type === "ln",
+    );
+    if (held && held.note.type === "ln") {
+        const delta = timeMs - held.note.release;
+        const judgment = judgeDelta(
+            Math.abs(delta),
+            state.windows,
+            LN_RELEASE_SCALE,
+        );
+
+        if (judgment === null || judgment === "MISS") {
+            held.status = "dropped";
+            recordJudgment(state, "MISS", timeMs, null);
+            updateFinishedFlag(state);
+            return "MISS";
+        }
+
+        held.status = "hit";
+        recordJudgment(state, judgment, timeMs, delta);
+        updateFinishedFlag(state);
+        return judgment;
+    }
+
+    advancePlaytest(state, timeMs);
+
+    let liftCandidate: PlaytestNote | null = null;
+    for (const item of state.notes) {
+        if (
+            item.status !== "pending" ||
+            item.note.lane !== lane ||
+            item.note.type !== "lift"
+        ) {
+            continue;
+        }
+        const delta = timeMs - item.note.time;
+        if (delta < -state.windows.miss) break;
+        if (Math.abs(delta) <= state.windows.miss) {
+            liftCandidate = item;
+            break;
+        }
+    }
+
+    if (!liftCandidate) return null;
+
+    const delta = timeMs - liftCandidate.note.time;
+    const judgment = judgeDelta(Math.abs(delta), state.windows, 1) ?? "MISS";
+    liftCandidate.status = judgment === "MISS" ? "missed" : "hit";
+    recordJudgment(state, judgment, timeMs, delta);
+    updateFinishedFlag(state);
+    return judgment;
+}
+
+// Advances playtest clock: expires missed notes, avoids/detonates mines,
+// completes or drops active rolls, and drops overdue held LNs.
+export function advancePlaytest(
+    state: PlaytestState,
+    timeMs: number,
+    heldLanes?: ReadonlySet<number>,
+): void {
+    const missWin = state.windows.miss;
+    const mineWin = minePressWindowMs(state.windows);
+    const mineHoldWin = Math.min(mineWin, MINE_HOLD_TRIGGER_MS);
+    const releaseMissWin = state.windows.miss * LN_RELEASE_SCALE;
+
+    for (const item of state.notes) {
+        if (item.status === "pending") {
+            if (item.note.type === "mine") {
+                const delta = timeMs - item.note.time;
+                const safeUntil =
+                    state.laneMineSafeUntilMs[item.note.lane] ?? -Infinity;
+                if (
+                    delta >= 0 &&
+                    delta <= mineHoldWin &&
+                    heldLanes?.has(item.note.lane) &&
+                    timeMs >= safeUntil
+                ) {
+                    item.status = "missed";
+                    recordMineHit(state, timeMs);
+                } else if (delta > mineWin) {
+                    item.status = "avoided";
+                } else if (item.note.time > timeMs + missWin) {
+                    break;
+                }
+            } else if (timeMs - item.note.time > missWin) {
+                item.status = "missed";
+                recordJudgment(state, "MISS", timeMs, null);
+            } else if (item.note.time > timeMs + missWin) {
+                break;
+            }
+        } else if (item.status === "holding") {
+            if (item.note.type === "ln") {
+                if (timeMs - item.note.release > releaseMissWin) {
+                    item.status = "dropped";
+                    recordJudgment(state, "MISS", timeMs, null);
+                }
+            } else if (item.note.type === "roll") {
+                if (timeMs >= item.note.release) {
+                    item.status = "hit";
+                    recordJudgment(state, "MAX", timeMs, null);
+                } else if (
+                    timeMs >
+                    (item.rollLifeUntilMs ?? item.note.time + ROLL_TIMEOUT_MS)
+                ) {
+                    item.status = "dropped";
+                    recordJudgment(state, "MISS", timeMs, null);
+                }
+            }
+        }
+    }
+
+    updateFinishedFlag(state);
+}
+
+// Syncs live chart edits into an active PlaytestState without resetting combo.
+export function syncPlaytestChart(
+    state: PlaytestState,
+    chart: Chart,
+    currentTimeMs: number,
+): void {
+    const byId = new Map<number, PlaytestNote>();
+    for (const item of state.notes) {
+        byId.set(item.note.id, item);
+    }
+
+    const nextNotes: PlaytestNote[] = [];
+    const sorted = [...chart.notes].sort(
+        (a, b) => a.time - b.time || a.lane - b.lane,
+    );
+
+    for (const note of sorted) {
+        const unjudgeable = isChartNoteUnjudgeable(chart, note);
+        const existing = byId.get(note.id);
+        if (existing) {
+            const sameSpot =
+                existing.note.lane === note.lane &&
+                Math.abs(existing.note.time - note.time) < 1 &&
+                existing.note.type === note.type &&
+                (!isHoldNote(note) ||
+                    !isHoldNote(existing.note) ||
+                    Math.abs(existing.note.release - note.release) < 1);
+            nextNotes.push({
+                note,
+                status: unjudgeable
+                    ? "fake"
+                    : sameSpot && existing.status !== "fake"
+                      ? existing.status
+                      : "pending",
+                ...(sameSpot && existing.rollLifeUntilMs !== undefined
+                    ? { rollLifeUntilMs: existing.rollLifeUntilMs }
+                    : {}),
+            });
+        } else if (note.time >= currentTimeMs - state.windows.miss) {
+            nextNotes.push({ note, status: unjudgeable ? "fake" : "pending" });
+        }
+    }
+
+    state.notes = nextNotes;
+    updateFinishedFlag(state);
+}
+
+// Advances Playtest in Auto mode: hits every playable note with 0 ms error,
+// holds LNs/rolls until release, avoids mines, skips fake/warped notes, and
+// returns hit notes (for hitsounds) plus visually lit lanes.
+export function stepPlaytestAuto(
+    state: PlaytestState,
+    timeMs: number,
+    pulseUntilByLane: Map<number, number>,
+): PlaytestAutoResult {
+    const hitNotes: Note[] = [];
+
+    // 1. Finish or maintain already-held LNs and rolls
+    for (const item of state.notes) {
+        if (item.status !== "holding") continue;
+        if (item.note.type === "ln") {
+            if (timeMs >= item.note.release) {
+                item.status = "hit";
+                recordJudgment(state, "MAX", timeMs, 0);
+                pulseUntilByLane.delete(item.note.lane);
+            }
+        } else if (item.note.type === "roll") {
+            if (timeMs >= item.note.release) {
+                item.status = "hit";
+                recordJudgment(state, "MAX", timeMs, 0);
+                pulseUntilByLane.delete(item.note.lane);
+            } else {
+                item.rollLifeUntilMs = timeMs + ROLL_TIMEOUT_MS;
+            }
+        }
+    }
+
+    // 2. Hit pending playable notes whose timestamp has arrived
+    for (const item of state.notes) {
+        if (item.note.time > timeMs) break;
+        if (item.status !== "pending") continue;
+        if (item.note.type === "mine") continue;
+
+        if (item.note.type === "rice" || item.note.type === "lift") {
+            item.status = "hit";
+            recordJudgment(state, "MAX", timeMs, 0);
+            hitNotes.push(item.note);
+            pulseUntilByLane.set(item.note.lane, timeMs + AUTO_TAP_PULSE_MS);
+        } else if (isHoldNote(item.note)) {
+            item.status = "holding";
+            if (item.note.type === "roll") {
+                item.rollLifeUntilMs = timeMs + ROLL_TIMEOUT_MS;
+            }
+            recordJudgment(state, "MAX", timeMs, 0);
+            hitNotes.push(item.note);
+
+            if (timeMs >= item.note.release) {
+                item.status = "hit";
+                recordJudgment(state, "MAX", timeMs, 0);
+                pulseUntilByLane.set(
+                    item.note.lane,
+                    timeMs + AUTO_TAP_PULSE_MS,
+                );
+            }
+        }
+    }
+
+    // 3. Avoid passed mines safely (no heldLanes passed -> never detonates)
+    advancePlaytest(state, timeMs);
+
+    // 4. Compute visually active lanes (held LNs/rolls + short tap pulses)
+    const activeLanes = new Set<number>();
+    for (const item of state.notes) {
+        if (item.status === "holding") {
+            activeLanes.add(item.note.lane);
+        }
+    }
+    for (const [lane, until] of pulseUntilByLane) {
+        if (until > timeMs) {
+            activeLanes.add(lane);
+        } else {
+            pulseUntilByLane.delete(lane);
+        }
+    }
+
+    return { hitNotes, activeLanes };
+}

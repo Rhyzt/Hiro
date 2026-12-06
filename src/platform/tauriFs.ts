@@ -1,4 +1,5 @@
 import { appDataDir, join } from "@tauri-apps/api/path";
+import { invoke } from "@tauri-apps/api/core";
 import {
     copyFile,
     exists,
@@ -9,6 +10,11 @@ import {
     rename,
     writeTextFile,
 } from "@tauri-apps/plugin-fs";
+import type {
+    ConvertedOsuFile,
+    ExtractedChartPackage,
+    ImportedChartSource,
+} from "../core/importPackage";
 import { backupFolderName } from "../core/backup";
 import type { FileOps } from "../core/saveMap";
 
@@ -28,10 +34,380 @@ export const tauriFs: FileOps = {
     remove: (path) => remove(path),
 };
 
+export async function backupsRootDir(): Promise<string> {
+    return join(await appDataDir(), "backups");
+}
+
 // Folder, inside Hiro's own data folder, where the backups of one map live.
 export async function backupDirFor(
     library: string,
     relativePath: string,
 ): Promise<string> {
-    return join(await appDataDir(), "backups", backupFolderName(library, relativePath));
+    return join(
+        await appDataDir(),
+        "backups",
+        backupFolderName(library, relativePath),
+    );
+}
+
+// Built-in folder inside Hiro's data directory for imported & newly created maps.
+export async function hiroMapsDir(): Promise<string> {
+    return join(await appDataDir(), "maps");
+}
+
+export interface ImportedOsuMap {
+    mapPath: string;
+    folderName: string;
+}
+
+// Copies a loose .osu file alongside its audio and optional background into
+// `targetLibraryRoot` via Rust (works for files dropped from Desktop/Downloads).
+export async function importLooseOsuMap(
+    sourceOsuPath: string,
+    targetLibraryRoot: string,
+): Promise<ImportedOsuMap> {
+    return invoke<ImportedOsuMap>("import_loose_osu_map", {
+        sourceOsuPath,
+        targetLibraryRoot,
+    });
+}
+export interface CreateNewOsuMapParams {
+    targetLibraryRoot: string;
+    folderBaseName: string;
+    osuFileName: string;
+    osuContent: string;
+    sourceAudioPath: string;
+    sourceBgPath?: string;
+}
+
+// Creates a new beatmapset folder with its audio, optional background, and .osu file.
+export async function createNewOsuMap(
+    params: CreateNewOsuMapParams,
+): Promise<ImportedOsuMap> {
+    return invoke<ImportedOsuMap>("create_new_osu_map", {
+        targetLibraryRoot: params.targetLibraryRoot,
+        folderBaseName: params.folderBaseName,
+        osuFileName: params.osuFileName,
+        osuContent: params.osuContent,
+        sourceAudioPath: params.sourceAudioPath,
+        sourceBgPath: params.sourceBgPath ?? null,
+    });
+}
+
+export interface AudioFileMetadata {
+    title?: string | null;
+    artist?: string | null;
+}
+
+// Reads embedded ID3 title/artist tags from an audio file (returns empty if absent).
+export async function readAudioMetadata(
+    audioPath: string,
+): Promise<AudioFileMetadata> {
+    try {
+        return await invoke<AudioFileMetadata>("read_audio_metadata", {
+            audioPath,
+        });
+    } catch {
+        return {};
+    }
+}
+
+export interface CreateSiblingDifficultyParams {
+    currentMapPath: string;
+    osuFileName: string;
+    osuContent: string;
+}
+
+// Writes a brand-new .osu difficulty into the active beatmapset folder
+// without ever overwriting an existing difficulty file.
+export async function createSiblingOsuDifficulty(
+    params: CreateSiblingDifficultyParams,
+): Promise<ImportedOsuMap> {
+    return invoke<ImportedOsuMap>("create_sibling_osu_difficulty", {
+        currentMapPath: params.currentMapPath,
+        osuFileName: params.osuFileName,
+        osuContent: params.osuContent,
+    });
+}
+
+export interface CopiedMapAudio {
+    fileName: string;
+    copied: boolean;
+}
+
+// Copies an external audio file into a beatmapset's folder (or reuses its
+// relative path directly if it already resides inside that folder).
+export async function copyAudioIntoMapDir(
+    mapPath: string,
+    sourceAudioPath: string,
+): Promise<CopiedMapAudio> {
+    return invoke<CopiedMapAudio>("copy_audio_into_map_dir", {
+        mapPath,
+        sourceAudioPath,
+    });
+}
+
+export interface CopiedMapBackground {
+    fileName: string;
+    copied: boolean;
+}
+
+// Copies an external background image into a beatmapset's folder (or reuses its
+// relative path directly if it already resides inside that folder).
+export async function copyBackgroundIntoMapDir(
+    mapPath: string,
+    sourceBgPath: string,
+): Promise<CopiedMapBackground> {
+    return invoke<CopiedMapBackground>("copy_background_into_map_dir", {
+        mapPath,
+        sourceBgPath,
+    });
+}
+
+export interface ImportedChartSet {
+    folderName: string;
+    folderPath: string;
+    mapPaths: string[];
+}
+
+export async function extractChartPackage(
+    sourceArchivePath: string,
+    targetLibraryRoot: string,
+): Promise<ExtractedChartPackage> {
+    return invoke<ExtractedChartPackage>("extract_chart_package", {
+        sourceArchivePath,
+        targetLibraryRoot,
+    });
+}
+
+export async function readExternalChartText(
+    sourcePath: string,
+): Promise<string> {
+    return invoke<string>("read_external_chart_text", { sourcePath });
+}
+
+export async function importConvertedChartSet(args: {
+    targetLibraryRoot: string;
+    folderBaseName: string;
+    sourceDir: string;
+    osuFiles: ConvertedOsuFile[];
+    assetFiles: string[];
+}): Promise<ImportedChartSet> {
+    return invoke<ImportedChartSet>("import_converted_chart_set", args);
+}
+
+export async function importChartSource(args: {
+    sourceChartPath: string;
+    targetLibraryRoot: string;
+    fallbackFolderName: string;
+    referencedAssets: string[];
+}): Promise<ImportedChartSource> {
+    return invoke<ImportedChartSource>("import_chart_source", args);
+}
+
+// Detects MP3 encoder/header priming trimmed by Chromium/FFmpeg (ms), or 0 for OGG/WAV/raw CBR MP3.
+export async function detectAudioPrimingMs(audioPath: string): Promise<number> {
+    try {
+        return await invoke<number>("detect_audio_priming_ms", { audioPath });
+    } catch {
+        return 0;
+    }
+}
+
+// Opens a folder (or selects a file inside its folder) in the OS file manager.
+export async function openInFileManager(path: string): Promise<void> {
+    await invoke<void>("open_in_file_manager", { path });
+}
+
+// Deletes an entire beatmapset folder inside `libraryRoot`.
+export async function deleteBeatmapsetFolder(
+    libraryRoot: string,
+    mapPath: string,
+): Promise<void> {
+    await invoke<void>("delete_beatmapset_folder", {
+        libraryRoot,
+        mapPath,
+    });
+}
+
+// Deletes a single .osu difficulty file inside `libraryRoot`.
+export async function deleteOsuFile(
+    libraryRoot: string,
+    mapPath: string,
+): Promise<void> {
+    await invoke<void>("delete_osu_file", {
+        libraryRoot,
+        mapPath,
+    });
+}
+
+export interface ExportPackageResult {
+    outputPath: string;
+    filesWritten: number;
+    missingAssets: string[];
+}
+
+export async function exportChartPackage(args: {
+    destPath: string;
+    sourceDir: string;
+    wrapperFolder?: string;
+    chartFiles: ConvertedOsuFile[];
+    assetFiles: string[];
+}): Promise<ExportPackageResult> {
+    return invoke<ExportPackageResult>("export_chart_package", {
+        destPath: args.destPath,
+        sourceDir: args.sourceDir,
+        wrapperFolder: args.wrapperFolder ?? null,
+        chartFiles: args.chartFiles,
+        assetFiles: args.assetFiles,
+    });
+}
+
+export async function writeExportFile(
+    destPath: string,
+    content: string,
+): Promise<string> {
+    return invoke<string>("write_export_file", { destPath, content });
+}
+
+export async function readTextTemplate(sourcePath: string): Promise<string> {
+    return invoke<string>("read_text_template", { sourcePath });
+}
+
+export interface LazerSiblingOsu {
+    mapPath: string;
+    fileName: string;
+}
+
+export interface LazerMapMedia {
+    audioPath?: string | null;
+    backgroundPath?: string | null;
+    videoPath?: string | null;
+    fileMap: Record<string, string>;
+    siblingOsuFiles: LazerSiblingOsu[];
+}
+
+export interface ClonedLazerBeatmapSet {
+    folderName: string;
+    folderPath: string;
+    openedMapPath: string;
+    osuPaths: string[];
+}
+
+export async function resolveLazerMapMedia(
+    mapPath: string,
+): Promise<LazerMapMedia> {
+    return invoke<LazerMapMedia>("resolve_lazer_map_media", { mapPath });
+}
+
+export async function cloneLazerBeatmapset(
+    lazerMapPath: string,
+    targetLibraryRoot: string,
+): Promise<ClonedLazerBeatmapSet> {
+    return invoke<ClonedLazerBeatmapSet>("clone_lazer_beatmapset", {
+        lazerMapPath,
+        targetLibraryRoot,
+    });
+}
+
+export interface ImportedHitsoundFile {
+    relPath: string;
+    fullPath: string;
+    copied: boolean;
+}
+
+export async function importMapHitsounds(
+    mapPath: string,
+    sourcePaths: string[],
+): Promise<ImportedHitsoundFile[]> {
+    return invoke<ImportedHitsoundFile[]>("import_map_hitsounds", {
+        mapPath,
+        sourcePaths,
+    });
+}
+
+export interface BackupCleanupScan {
+    totalMaps: number;
+    originalFiles: number;
+    originalBytes: number;
+    datedFiles: number;
+    datedBytes: number;
+    removableFiles: number;
+    removableBytes: number;
+    affectedMaps: number;
+}
+
+export interface BackupPurgeResult {
+    deletedFiles: number;
+    freedBytes: number;
+    affectedMaps: number;
+    failedFiles: number;
+}
+
+export async function scanBackupCleanup(
+    cutoffStamp: string | null,
+    cutoffEpochMs: number | null,
+): Promise<BackupCleanupScan> {
+    return invoke<BackupCleanupScan>("scan_backup_cleanup", {
+        cutoffStamp,
+        cutoffEpochMs,
+    });
+}
+
+export async function purgeOldBackups(
+    cutoffStamp: string | null,
+    cutoffEpochMs: number | null,
+): Promise<BackupPurgeResult> {
+    return invoke<BackupPurgeResult>("purge_old_backups", {
+        cutoffStamp,
+        cutoffEpochMs,
+    });
+}
+
+export interface CreatedRateAudio {
+    fileName: string;
+    outputPath: string;
+    reused: boolean;
+}
+
+export async function createRateAudioMp3(args: {
+    sourceAudioPath: string;
+    destDir: string;
+    outputFileName: string;
+    rate: number;
+    keepPitch: boolean;
+}): Promise<CreatedRateAudio> {
+    return invoke<CreatedRateAudio>("create_rate_audio_mp3", {
+        sourceAudioPath: args.sourceAudioPath,
+        destDir: args.destDir,
+        outputFileName: args.outputFileName,
+        rate: args.rate,
+        keepPitch: args.keepPitch,
+    });
+}
+
+export interface RateAudioJob {
+    outputFileName: string;
+    rate: number;
+    keepPitch: boolean;
+}
+
+export interface RateAudioBatchItem {
+    rate: number;
+    fileName: string;
+    outputPath: string;
+    reused: boolean;
+    error?: string | null;
+}
+
+export async function createRateAudiosMp3(args: {
+    sourceAudioPath: string;
+    destDir: string;
+    jobs: RateAudioJob[];
+}): Promise<RateAudioBatchItem[]> {
+    return invoke<RateAudioBatchItem[]>("create_rate_audios_mp3", {
+        sourceAudioPath: args.sourceAudioPath,
+        destDir: args.destDir,
+        jobs: args.jobs,
+    });
 }

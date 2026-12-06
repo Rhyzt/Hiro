@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { demoChart } from "../demo";
+import type { Note } from "./model";
+import {
+    buildDensityGraph,
+    findBookmarkNear,
+    nextBookmark,
+    overviewTimeToX,
+    overviewXToTime,
+    prevBookmark,
+    toggleBookmark,
+    PREV_BOOKMARK_GRACE_MS,
+} from "./timelineOverview";
+import { mergeEditorBookmarks, parseBookmarks } from "./formats/osu";
+
+describe("timelineOverview", () => {
+    it("computes sliding 1-second NPS split into rice and LN", () => {
+        const notes: Note[] = [
+            { id: 1, type: "rice", lane: 0, time: 1000 },
+            { id: 2, type: "rice", lane: 1, time: 1200 },
+            { id: 3, type: "ln", lane: 2, time: 1400, release: 2000 },
+            { id: 4, type: "rice", lane: 3, time: 1600 },
+        ];
+        // 10 buckets across 10,000 ms -> bucket 1 center is 1500 ms (window 1000..2000)
+        const graph = buildDensityGraph(notes, 10000, 10);
+        expect(graph.points).toHaveLength(10);
+        expect(graph.points[1]).toMatchObject({
+            riceNps: 3,
+            lnNps: 1,
+            totalNps: 4,
+        });
+        expect(graph.maxNps).toBe(4);
+        // Farther bucket (center 8500 ms) is empty
+        expect(graph.points[8].totalNps).toBe(0);
+    });
+
+    it("round-trips X <-> time coordinates and clamps out of bounds", () => {
+        const x = overviewTimeToX(2500, 10000, 412, 6);
+        expect(x).toBeCloseTo(106, 5);
+        expect(overviewXToTime(x, 10000, 412, 6)).toBeCloseTo(2500, 5);
+        expect(overviewXToTime(-50, 10000, 412, 6)).toBe(0);
+        expect(overviewXToTime(999, 10000, 412, 6)).toBe(10000);
+    });
+
+    it("toggles and navigates bookmarks in sorted order", () => {
+        const c1 = toggleBookmark(demoChart, 5000);
+        const c2 = toggleBookmark(c1, 1500);
+        const c3 = toggleBookmark(c2, 9000);
+        expect(c3.bookmarks).toEqual([1500, 5000, 9000]);
+
+        // Toggling within tolerance removes the existing bookmark
+        const c4 = toggleBookmark(c3, 5010);
+        expect(c4.bookmarks).toEqual([1500, 9000]);
+        expect(findBookmarkNear(c4.bookmarks, 1505)).toBe(0);
+
+        expect(nextBookmark(c3.bookmarks, 0)).toBe(1500);
+        expect(nextBookmark(c3.bookmarks, 1500)).toBe(5000);
+        expect(nextBookmark(c3.bookmarks, 9000)).toBeNull();
+
+        expect(
+            prevBookmark(c3.bookmarks, 9000 + PREV_BOOKMARK_GRACE_MS + 50),
+        ).toBe(9000);
+        expect(
+            prevBookmark(c3.bookmarks, 9000 + PREV_BOOKMARK_GRACE_MS - 50),
+        ).toBe(5000);
+        expect(prevBookmark(c3.bookmarks, 5000)).toBe(1500);
+        expect(prevBookmark(c3.bookmarks, 1500)).toBeNull();
+    });
+
+    it("parses and merges [Editor] Bookmarks lines cleanly", () => {
+        const parsed = parseBookmarks([
+            "DistanceSpacing: 1",
+            "Bookmarks: 4000, 1000, 4000, invalid, -5",
+            "BeatDivisor: 4",
+        ]);
+        expect(parsed).toEqual([1000, 4000]);
+
+        const merged = mergeEditorBookmarks(
+            ["Bookmarks: 500", "BeatDivisor: 4"],
+            [1200, 3400],
+        );
+        expect(merged).toEqual(["Bookmarks: 1200,3400", "BeatDivisor: 4"]);
+
+        const cleared = mergeEditorBookmarks(merged, []);
+        expect(cleared).toEqual(["BeatDivisor: 4"]);
+    });
+});

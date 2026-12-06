@@ -1,0 +1,544 @@
+import { writeOsu } from "./formats/osu";
+import { writeQua } from "./formats/qua";
+import { exportSmCharts, exportSscCharts } from "./formats/sm";
+import { parseHitSample } from "./hitsounds";
+import {
+    chartFormat,
+    isHoldNote,
+    type Chart,
+    type ChartFormat,
+    type Note,
+} from "./model";
+import { buildChartFileName, buildSetFolderName } from "./newChart";
+import { cloneSmTiming, isChartNoteUnjudgeable } from "./smTiming";
+
+export type ExportTarget =
+    | "osz"
+    | "qp"
+    | "sm-zip"
+    | "ssc-zip"
+    | "osu"
+    | "qua"
+    | "sm"
+    | "ssc";
+
+export interface ExportTargetOption {
+    id: ExportTarget;
+    label: string;
+    format: ChartFormat;
+    extension: string;
+    isPackage: boolean;
+    wrapperFolder: boolean;
+    description: string;
+}
+
+export const EXPORT_TARGETS: readonly ExportTargetOption[] = [
+    {
+        id: "osz",
+        label: "osu!mania Package (.osz)",
+        format: "osu",
+        extension: "osz",
+        isPackage: true,
+        wrapperFolder: false,
+        description: "Complete .osz archive with .osu charts and media files.",
+    },
+    {
+        id: "qp",
+        label: "Quaver Package (.qp)",
+        format: "qua",
+        extension: "qp",
+        isPackage: true,
+        wrapperFolder: false,
+        description: "Complete .qp archive with .qua charts and media files.",
+    },
+    {
+        id: "ssc-zip",
+        label: "StepMania 5 / Etterna Folder (.zip)",
+        format: "ssc",
+        extension: "zip",
+        isPackage: true,
+        wrapperFolder: true,
+        description:
+            "Song folder inside a .zip with .ssc (all gimmicks) and media files.",
+    },
+    {
+        id: "sm-zip",
+        label: "StepMania Classic Folder (.zip)",
+        format: "sm",
+        extension: "zip",
+        isPackage: true,
+        wrapperFolder: true,
+        description:
+            "Song folder inside a .zip with classic .sm and media files.",
+    },
+    {
+        id: "osu",
+        label: "Single .osu File",
+        format: "osu",
+        extension: "osu",
+        isPackage: false,
+        wrapperFolder: false,
+        description: "Export only the active chart text as a .osu file.",
+    },
+    {
+        id: "qua",
+        label: "Single .qua File",
+        format: "qua",
+        extension: "qua",
+        isPackage: false,
+        wrapperFolder: false,
+        description: "Export only the active chart text as a .qua file.",
+    },
+    {
+        id: "ssc",
+        label: "Single .ssc File",
+        format: "ssc",
+        extension: "ssc",
+        isPackage: false,
+        wrapperFolder: false,
+        description: "Export chart(s) as a standalone .ssc file.",
+    },
+    {
+        id: "sm",
+        label: "Single .sm File",
+        format: "sm",
+        extension: "sm",
+        isPackage: false,
+        wrapperFolder: false,
+        description: "Export chart(s) as a standalone classic .sm file.",
+    },
+];
+
+export function getExportTargetOption(
+    target: ExportTarget,
+): ExportTargetOption {
+    return EXPORT_TARGETS.find((t) => t.id === target) ?? EXPORT_TARGETS[0];
+}
+
+export function defaultPackageTargetForFormat(
+    format: ChartFormat,
+): ExportTarget {
+    switch (format) {
+        case "qua":
+            return "qp";
+        case "sm":
+            return "sm-zip";
+        case "ssc":
+            return "ssc-zip";
+        case "osu":
+        default:
+            return "osz";
+    }
+}
+
+export interface ExportCompatibilityReport {
+    droppedMines: number;
+    droppedLifts: number;
+    convertedRolls: number;
+    droppedFakes: number;
+    droppedSscGimmicks: string[];
+    nonStandardQuaKeymodes: number[];
+    warnings: string[];
+}
+
+export interface ExportAssetOptions {
+    includeAudio: boolean;
+    includeBackground: boolean;
+    includeHitsounds: boolean;
+}
+
+export interface ExportFileEntry {
+    fileName: string;
+    content: string;
+}
+
+export interface ExportPlan {
+    target: ExportTarget;
+    format: ChartFormat;
+    isPackage: boolean;
+    extension: string;
+    suggestedFileName: string;
+    wrapperFolder?: string;
+    chartFiles: ExportFileEntry[];
+    assetFiles: string[];
+    compatibility: ExportCompatibilityReport;
+}
+
+export interface BuildExportPlanOptions extends ExportAssetOptions {
+    target: ExportTarget;
+    offsetMs?: number;
+}
+
+export function analyzeExportCompatibility(
+    charts: readonly Chart[],
+    targetFormat: ChartFormat,
+): ExportCompatibilityReport {
+    let droppedMines = 0;
+    let droppedLifts = 0;
+    let convertedRolls = 0;
+    let droppedFakes = 0;
+    const gimmickTags = new Set<string>();
+    const badQuaKeys = new Set<number>();
+
+    for (const chart of charts) {
+        if (
+            targetFormat === "qua" &&
+            chart.keyCount !== 4 &&
+            chart.keyCount !== 7
+        ) {
+            badQuaKeys.add(chart.keyCount);
+        }
+
+        for (const note of chart.notes) {
+            const unjudgeable = isChartNoteUnjudgeable(chart, note);
+            if (
+                unjudgeable &&
+                (targetFormat === "osu" || targetFormat === "qua")
+            ) {
+                droppedFakes++;
+                continue;
+            }
+            if (note.type === "mine" && targetFormat === "osu") {
+                droppedMines++;
+            } else if (
+                note.type === "lift" &&
+                (targetFormat === "osu" || targetFormat === "qua")
+            ) {
+                droppedLifts++;
+            } else if (
+                note.type === "roll" &&
+                (targetFormat === "osu" || targetFormat === "qua")
+            ) {
+                convertedRolls++;
+            }
+        }
+
+        const sm = chart.smTiming;
+        if (sm && targetFormat !== "ssc") {
+            if (targetFormat === "osu" || targetFormat === "qua") {
+                if (sm.stops.length > 0) gimmickTags.add("#STOPS");
+                if (sm.delays.length > 0) gimmickTags.add("#DELAYS");
+                if (sm.warps.length > 0) gimmickTags.add("#WARPS");
+                if (sm.scrolls.length > 0) gimmickTags.add("#SCROLLS");
+                if (sm.speeds.length > 0) gimmickTags.add("#SPEEDS");
+                if (sm.fakes.length > 0) gimmickTags.add("#FAKES");
+                if (sm.tickcounts.length > 0) gimmickTags.add("#TICKCOUNTS");
+                if (sm.combos.length > 0) gimmickTags.add("#COMBOS");
+            } else if (targetFormat === "sm") {
+                if (sm.delays.length > 0) gimmickTags.add("#DELAYS");
+                if (sm.warps.length > 0) gimmickTags.add("#WARPS");
+                if (sm.scrolls.length > 0) gimmickTags.add("#SCROLLS");
+                if (sm.speeds.length > 0) gimmickTags.add("#SPEEDS");
+                if (sm.fakes.length > 0) gimmickTags.add("#FAKES");
+                if (sm.tickcounts.length > 0) gimmickTags.add("#TICKCOUNTS");
+                if (sm.combos.length > 0) gimmickTags.add("#COMBOS");
+            }
+        }
+    }
+
+    const droppedSscGimmicks = [...gimmickTags];
+    const nonStandardQuaKeymodes = [...badQuaKeys].sort((a, b) => a - b);
+    const warnings: string[] = [];
+
+    if (droppedMines > 0) {
+        warnings.push(
+            `${droppedMines} mine ${droppedMines === 1 ? "note" : "notes"} will be omitted (.${targetFormat} does not support mines).`,
+        );
+    }
+    if (droppedLifts > 0) {
+        warnings.push(
+            `${droppedLifts} lift ${droppedLifts === 1 ? "note" : "notes"} will be omitted (.${targetFormat} does not support lifts).`,
+        );
+    }
+    if (convertedRolls > 0) {
+        warnings.push(
+            `${convertedRolls} roll ${convertedRolls === 1 ? "note" : "notes"} will be converted to standard long notes.`,
+        );
+    }
+    if (droppedFakes > 0) {
+        warnings.push(
+            `${droppedFakes} unjudgeable fake/warped ${droppedFakes === 1 ? "note" : "notes"} will be omitted in .${targetFormat}.`,
+        );
+    }
+    if (droppedSscGimmicks.length > 0) {
+        const extraNote =
+            targetFormat === "osu" || targetFormat === "qua"
+                ? " (note timestamps stay synced, but visual gimmick tags are not exported)."
+                : " (use .ssc to preserve StepMania 5 gimmicks).";
+        warnings.push(
+            `Gimmick tags not supported in .${targetFormat}: ${droppedSscGimmicks.join(", ")}${extraNote}`,
+        );
+    }
+    if (nonStandardQuaKeymodes.length > 0) {
+        warnings.push(
+            `Quaver natively uses 4K and 7K; exporting ${nonStandardQuaKeymodes.map((k) => `${k}K`).join(", ")} may not load in Quaver.`,
+        );
+    }
+
+    return {
+        droppedMines,
+        droppedLifts,
+        convertedRolls,
+        droppedFakes,
+        droppedSscGimmicks,
+        nonStandardQuaKeymodes,
+        warnings,
+    };
+}
+
+// Shifts every timestamp in a chart by `offsetMs` (non-mutating).
+export function shiftChartTiming(chart: Chart, offsetMs: number): Chart {
+    if (!Number.isFinite(offsetMs) || Math.abs(offsetMs) < 1e-6) {
+        return chart;
+    }
+
+    const notes: Note[] = chart.notes.map((n) => {
+        const time = Math.max(0, Math.round(n.time + offsetMs));
+        if (isHoldNote(n)) {
+            const release = Math.max(
+                time + 1,
+                Math.round(n.release + offsetMs),
+            );
+            return { ...n, time, release };
+        }
+        return { ...n, time };
+    });
+
+    const timingPoints = chart.timingPoints.map((tp) => ({
+        ...tp,
+        time: Math.round((tp.time + offsetMs) * 1000) / 1000,
+    }));
+
+    const svPoints = chart.svPoints.map((sv) => ({
+        ...sv,
+        time: Math.round((sv.time + offsetMs) * 1000) / 1000,
+    }));
+
+    const breaks = chart.breaks
+        .map((br) => ({
+            start: Math.max(0, Math.round(br.start + offsetMs)),
+            end: Math.round(br.end + offsetMs),
+        }))
+        .filter((br) => br.end > br.start);
+
+    const bookmarks = chart.bookmarks
+        ? chart.bookmarks
+              .map((t) => Math.round(t + offsetMs))
+              .filter((t) => t >= 0)
+        : undefined;
+
+    const smTiming = chart.smTiming
+        ? {
+              ...cloneSmTiming(chart.smTiming),
+              offsetSec:
+                  Math.round(
+                      (chart.smTiming.offsetSec - offsetMs / 1000) * 1_000_000,
+                  ) / 1_000_000,
+          }
+        : undefined;
+
+    return {
+        ...chart,
+        notes,
+        timingPoints,
+        svPoints,
+        breaks,
+        ...(bookmarks ? { bookmarks } : {}),
+        ...(smTiming ? { smTiming } : {}),
+    };
+}
+
+export function adaptChartForFormat(
+    chart: Chart,
+    targetFormat: ChartFormat,
+    offsetMs: number = 0,
+): Chart {
+    const shifted = shiftChartTiming(chart, offsetMs);
+    const sourceFormat = chartFormat(shifted);
+
+    const adaptedNotes: Note[] = [];
+    for (const note of shifted.notes) {
+        const unjudgeable = isChartNoteUnjudgeable(shifted, note);
+        if (unjudgeable && (targetFormat === "osu" || targetFormat === "qua")) {
+            continue;
+        }
+        if (note.type === "mine" && targetFormat === "osu") continue;
+        if (
+            note.type === "lift" &&
+            (targetFormat === "osu" || targetFormat === "qua")
+        ) {
+            continue;
+        }
+        if (
+            note.type === "roll" &&
+            (targetFormat === "osu" || targetFormat === "qua")
+        ) {
+            adaptedNotes.push({ ...note, type: "ln" });
+            continue;
+        }
+        if (
+            (targetFormat === "osu" || targetFormat === "qua") &&
+            (note.fake || note.warped)
+        ) {
+            const { fake: _f, warped: _w, ...clean } = note;
+            adaptedNotes.push(clean as Note);
+            continue;
+        }
+        adaptedNotes.push(note);
+    }
+
+    const keepOriginal =
+        sourceFormat === targetFormat &&
+        (targetFormat === "osu" || targetFormat === "qua");
+
+    const { original: _droppedOrig, ...withoutOrig } = shifted;
+    return {
+        ...withoutOrig,
+        ...(keepOriginal && shifted.original
+            ? { original: shifted.original }
+            : {}),
+        notes: adaptedNotes,
+    };
+}
+
+export function collectExportAssets(
+    charts: readonly Chart[],
+    options: ExportAssetOptions,
+): string[] {
+    const seen = new Set<string>();
+    const assets: string[] = [];
+
+    const add = (raw: string | undefined) => {
+        if (!raw) return;
+        const clean = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+        if (!clean || clean.startsWith("/") || clean.includes("..")) return;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        assets.push(clean);
+    };
+
+    for (const chart of charts) {
+        if (options.includeAudio) add(chart.audioFile);
+        if (options.includeBackground) add(chart.backgroundFile);
+        if (options.includeHitsounds) {
+            for (const note of chart.notes) {
+                if (!note.sound) continue;
+                const parsed = parseHitSample(note.sound);
+                if (parsed.filename) add(parsed.filename);
+            }
+        }
+    }
+
+    return assets;
+}
+
+function allocateUniqueFileName(
+    rawName: string,
+    ext: string,
+    usedLower: Set<string>,
+): string {
+    const suffix = `.${ext}`;
+    const stem = rawName.toLowerCase().endsWith(suffix)
+        ? rawName.slice(0, -suffix.length)
+        : rawName;
+    let candidate = `${stem}${suffix}`;
+    let idx = 2;
+    while (usedLower.has(candidate.toLowerCase())) {
+        candidate = `${stem} (${idx})${suffix}`;
+        idx++;
+    }
+    usedLower.add(candidate.toLowerCase());
+    return candidate;
+}
+
+export function buildExportPlan(
+    charts: readonly Chart[],
+    options: BuildExportPlanOptions,
+): ExportPlan {
+    if (charts.length === 0) {
+        throw new Error("No charts selected for export.");
+    }
+
+    const targetOpt = getExportTargetOption(options.target);
+    const targetFormat = targetOpt.format;
+    const offsetMs =
+        options.offsetMs !== undefined && Number.isFinite(options.offsetMs)
+            ? options.offsetMs
+            : 0;
+
+    // Single-file .osu / .qua targets always emit only the primary chart
+    const effectiveCharts =
+        !targetOpt.isPackage &&
+        (targetFormat === "osu" || targetFormat === "qua")
+            ? [charts[0]]
+            : charts;
+
+    const compatibility = analyzeExportCompatibility(
+        effectiveCharts,
+        targetFormat,
+    );
+    const adapted = effectiveCharts.map((c) =>
+        adaptChartForFormat(c, targetFormat, offsetMs),
+    );
+
+    const first = adapted[0];
+    const folderBase = buildSetFolderName(
+        first.metadata.artist,
+        first.metadata.title,
+    );
+
+    const chartFiles: ExportFileEntry[] = [];
+    if (targetFormat === "sm" || targetFormat === "ssc") {
+        const fileName = buildChartFileName(
+            targetFormat,
+            first.metadata.artist,
+            first.metadata.title,
+            first.metadata.mapper,
+            first.metadata.diffName,
+        );
+        const content =
+            targetFormat === "ssc"
+                ? exportSscCharts(adapted)
+                : exportSmCharts(adapted);
+        chartFiles.push({ fileName, content });
+    } else {
+        const usedLower = new Set<string>();
+        for (const c of adapted) {
+            const rawName = buildChartFileName(
+                targetFormat,
+                c.metadata.artist,
+                c.metadata.title,
+                c.metadata.mapper,
+                c.metadata.diffName,
+            );
+            const fileName = allocateUniqueFileName(
+                rawName,
+                targetFormat,
+                usedLower,
+            );
+            const content = targetFormat === "qua" ? writeQua(c) : writeOsu(c);
+            chartFiles.push({ fileName, content });
+        }
+    }
+
+    const assetFiles = targetOpt.isPackage
+        ? collectExportAssets(adapted, options)
+        : [];
+
+    const suggestedFileName = targetOpt.isPackage
+        ? `${folderBase}.${targetOpt.extension}`
+        : chartFiles[0].fileName;
+
+    return {
+        target: options.target,
+        format: targetFormat,
+        isPackage: targetOpt.isPackage,
+        extension: targetOpt.extension,
+        suggestedFileName,
+        ...(targetOpt.wrapperFolder ? { wrapperFolder: folderBase } : {}),
+        chartFiles,
+        assetFiles,
+        compatibility,
+    };
+}

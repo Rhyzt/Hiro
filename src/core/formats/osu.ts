@@ -1,4 +1,11 @@
-import type { Chart, Note, TimingPoint, SVPoint, BreakPeriod } from "../model";
+import {
+    isHoldNote,
+    type BreakPeriod,
+    type Chart,
+    type Note,
+    type SVPoint,
+    type TimingPoint,
+} from "../model";
 
 export function splitSections(text: string): Map<string, string[]> {
     const sections = new Map<string, string[]>();
@@ -28,8 +35,18 @@ export function parseHitObjects(lines: string[], keyCount: number): Note[] {
         const x = Number(parts[0]);
         const time = Number(parts[2]);
         const type = Number(parts[3]);
+        if (
+            !Number.isFinite(x) ||
+            !Number.isFinite(time) ||
+            !Number.isFinite(type)
+        ) {
+            continue;
+        }
 
-        const lane = Math.min(keyCount - 1, Math.floor((x * keyCount) / 512));
+        const lane = Math.max(
+            0,
+            Math.min(keyCount - 1, Math.floor((x * keyCount) / 512)),
+        );
 
         const hitSound = Number(parts[4]) || 0;
         const extras = parts.slice(5).join(","); // in case a file name has a comma
@@ -39,6 +56,7 @@ export function parseHitObjects(lines: string[], keyCount: number): Note[] {
             const release = Number(
                 colon === -1 ? extras : extras.slice(0, colon),
             );
+            if (!Number.isFinite(release)) continue;
             const sound = colon === -1 ? "" : extras.slice(colon + 1);
             notes.push({
                 id: nextId++,
@@ -75,6 +93,36 @@ export function parseKeyValues(lines: string[]): Map<string, string> {
     return map;
 }
 
+export function parseBookmarks(editorLines: string[] | undefined): number[] {
+    if (!editorLines) return [];
+    const line = editorLines.find((l) => /^Bookmarks\s*:/i.test(l.trim()));
+    if (!line) return [];
+    const raw = line.slice(line.indexOf(":") + 1);
+    const unique = new Set<number>();
+    for (const part of raw.split(",")) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const n = Number(trimmed);
+        if (Number.isFinite(n) && n >= 0) {
+            unique.add(Math.round(n));
+        }
+    }
+    return [...unique].sort((a, b) => a - b);
+}
+
+export function mergeEditorBookmarks(
+    editorLines: string[] | undefined,
+    bookmarks: number[] | undefined,
+): string[] {
+    if (bookmarks === undefined) return editorLines ? [...editorLines] : [];
+    const filtered = (editorLines ?? []).filter(
+        (l) => !/^Bookmarks\s*:/i.test(l.trim()),
+    );
+    if (bookmarks.length === 0) return filtered;
+    const formatted = `Bookmarks: ${bookmarks.map((t) => Math.round(t)).join(",")}`;
+    return [formatted, ...filtered];
+}
+
 export function parseTimingPoints(lines: string[]): {
     timingPoints: TimingPoint[];
     svPoints: SVPoint[];
@@ -88,10 +136,12 @@ export function parseTimingPoints(lines: string[]): {
         const beatLength = Number(parts[1]);
         const meter = Number(parts[2]) || 4;
 
-        if (!Number.isFinite(beatLength) || beatLength === 0) continue;
+        if (!Number.isFinite(time) || !Number.isFinite(beatLength)) {
+            continue;
+        }
 
-        const uninherited =
-            parts[6] !== undefined ? parts[6] === "1" : beatLength > 0;
+        const hasFlag = parts[6] !== undefined && parts[6].trim() !== "";
+        const uninherited = hasFlag ? parts[6].trim() === "1" : beatLength > 0;
 
         const sound = {
             sampleSet: numberOr(parts[3], 1),
@@ -101,9 +151,19 @@ export function parseTimingPoints(lines: string[]): {
         };
 
         if (uninherited) {
-            timingPoints.push({ time, bpm: 60000 / beatLength, meter, sound });
+            if (beatLength === 0) continue;
+            const bpm = 60000 / beatLength;
+            if (!Number.isFinite(bpm) || bpm === 0) continue;
+            timingPoints.push({ time, bpm, meter, sound });
         } else {
-            svPoints.push({ time, multiplier: -100 / beatLength, sound });
+            if (!hasFlag && beatLength >= 0) continue;
+            if (beatLength === 0) {
+                svPoints.push({ time, multiplier: 0, sound });
+                continue;
+            }
+            const multiplier = -100 / beatLength;
+            if (!Number.isFinite(multiplier)) continue;
+            svPoints.push({ time, multiplier, sound });
         }
     }
 
@@ -136,6 +196,9 @@ export function parseOsu(text: string): Chart {
     // points are already in the model, so they are not duplicated here.
     const eventLines = sections.get("Events") ?? [];
     const breaks = parseBreaks(eventLines);
+    const video = parseVideo(eventLines);
+
+    const bookmarks = parseBookmarks(sections.get("Editor"));
 
     const kept = new Map(sections);
     kept.delete("HitObjects");
@@ -165,9 +228,13 @@ export function parseOsu(text: string): Chart {
         original: { format: "osu", sections: Object.fromEntries(kept) },
         audioFile: general.get("AudioFilename") ?? "",
         backgroundFile: parseBackground(eventLines),
+        ...(video
+            ? { videoFile: video.file, videoOffsetMs: video.offsetMs }
+            : {}),
         timingPoints,
         breaks,
         svPoints,
+        ...(bookmarks.length > 0 ? { bookmarks } : {}),
         notes: parseHitObjects(sections.get("HitObjects") ?? [], keyCount),
     };
 }
@@ -194,24 +261,32 @@ export function formatHitObject(note: Note, keyCount: number): string {
     const time = Math.round(note.time);
     const hitSound = note.hitSound ?? 0;
     const sound = note.sound || DEFAULT_SOUND;
-    if (note.type === "ln") {
+    if (isHoldNote(note)) {
         return `${x},192,${time},128,${hitSound},${Math.round(note.release)}:${sound}`;
     }
     return `${x},192,${time},1,${hitSound},${sound}`;
 }
 
+function formatTimingTime(time: number): string {
+    if (!Number.isFinite(time)) return "0";
+    const rounded = Math.round(time * 1e6) / 1e6;
+    return Object.is(rounded, -0) ? "0" : String(rounded);
+}
+
 // Red line: defines the BPM.
 export function formatTimingPoint(tp: TimingPoint): string {
     const s = tp.sound ?? DEFAULT_LINE_SOUND;
-    const beatLength = 60000 / tp.bpm;
-    return `${Math.round(tp.time)},${beatLength},${tp.meter},${s.sampleSet},${s.sampleIndex},${s.volume},1,${s.effects}`;
+    const safeBpm = Number.isFinite(tp.bpm) && tp.bpm !== 0 ? tp.bpm : 120;
+    const beatLength = 60000 / safeBpm;
+    return `${formatTimingTime(tp.time)},${beatLength},${tp.meter},${s.sampleSet},${s.sampleIndex},${s.volume},1,${s.effects}`;
 }
 
-// Green line: scroll speed. beatLength is negative.
+// Green line: scroll speed. Negative beatLength = positive SV; positive = negative SV; 0 = 0x.
 export function formatSvPoint(sv: SVPoint): string {
     const s = sv.sound ?? DEFAULT_LINE_SOUND;
-    const beatLength = -100 / sv.multiplier;
-    return `${Math.round(sv.time)},${beatLength},4,${s.sampleSet},${s.sampleIndex},${s.volume},0,${s.effects}`;
+    const safeMult = Number.isFinite(sv.multiplier) ? sv.multiplier : 1;
+    const beatLength = safeMult === 0 ? 0 : -100 / safeMult;
+    return `${formatTimingTime(sv.time)},${beatLength},4,${s.sampleSet},${s.sampleIndex},${s.volume},0,${s.effects}`;
 }
 
 // Parses a number from a file value, or returns the fallback.
@@ -249,6 +324,61 @@ export function parseBackground(lines: string[]): string | undefined {
         if (parts[0] !== "0" && parts[0] !== "Background") continue;
         const name = parts[2]?.trim().replace(/^"|"$/g, "");
         if (name) return name;
+    }
+    return undefined;
+}
+
+function isBackgroundLine(line: string): boolean {
+    const first = line.split(",")[0]?.trim();
+    return first === "0" || first === "Background";
+}
+
+function mergeEventBackground(
+    origEvents: readonly string[],
+    backgroundFile: string | undefined,
+): string[] {
+    const nextBg = backgroundFile?.trim() || undefined;
+    const prevBg = parseBackground([...origEvents]);
+    if (nextBg === prevBg) {
+        return [...origEvents];
+    }
+    if (!nextBg) {
+        return origEvents.filter((l) => !isBackgroundLine(l));
+    }
+    const newLine = `0,0,"${nextBg}",0,0`;
+    let replaced = false;
+    const out: string[] = [];
+    for (const line of origEvents) {
+        if (isBackgroundLine(line)) {
+            if (!replaced) {
+                out.push(newLine);
+                replaced = true;
+            }
+        } else {
+            out.push(line);
+        }
+    }
+    if (!replaced) {
+        out.unshift(newLine);
+    }
+    return out;
+}
+
+// In [Events], a video is a line like: Video,-1000,"mv.mp4" or 1,0,"mv.mp4"
+export function parseVideo(
+    lines: string[],
+): { file: string; offsetMs: number } | undefined {
+    for (const line of lines) {
+        const parts = line.split(",");
+        const kind = parts[0]?.trim();
+        if (kind !== "1" && kind !== "Video") continue;
+        const name = parts[2]?.trim().replace(/^"|"$/g, "");
+        if (!name) continue;
+        const offset = Number(parts[1]?.trim());
+        return {
+            file: name,
+            offsetMs: Number.isFinite(offset) ? offset : 0,
+        };
     }
     return undefined;
 }
@@ -304,20 +434,31 @@ function mergeKeyValues(
 }
 
 export function writeOsu(chart: Chart): string {
+    const osuOrig =
+        chart.original?.format === "osu" ? chart.original : undefined;
+    const isOsuOriginal = osuOrig !== undefined;
     const original: Record<string, string[] | undefined> =
-        chart.original?.sections ?? {};
+        osuOrig?.sections ?? {};
     const m = chart.metadata;
     const d = chart.difficulty;
 
     // Defaults only for maps that did not come from an .osu file
-    const newMapDefaults: [string, string][] =
-        chart.original === undefined
-            ? [
-                  ["ApproachRate", "5"],
-                  ["SliderMultiplier", "1.4"],
-                  ["SliderTickRate", "1"],
-              ]
-            : [];
+    const newMapDefaults: [string, string][] = !isOsuOriginal
+        ? [
+              ["ApproachRate", "5"],
+              ["SliderMultiplier", "1.4"],
+              ["SliderTickRate", "1"],
+          ]
+        : [];
+
+    const importedPreviewTime =
+        !isOsuOriginal &&
+        chart.original &&
+        "previewTimeMs" in chart.original &&
+        chart.original.previewTimeMs !== undefined &&
+        chart.original.previewTimeMs >= 0
+            ? chart.original.previewTimeMs
+            : undefined;
 
     const sections = new Map<string, string[]>();
 
@@ -327,12 +468,25 @@ export function writeOsu(chart: Chart): string {
             original["General"],
             [
                 ["AudioFilename", chart.audioFile],
+                ...(importedPreviewTime !== undefined
+                    ? ([
+                          [
+                              "PreviewTime",
+                              String(Math.round(importedPreviewTime)),
+                          ],
+                      ] as [string, string][])
+                    : []),
                 ["Mode", "3"],
             ],
             ": ",
         ),
     );
-    if (original["Editor"]) sections.set("Editor", original["Editor"]);
+    const editorLines = mergeEditorBookmarks(
+        original["Editor"],
+        chart.bookmarks,
+    );
+    if (editorLines.length > 0) sections.set("Editor", editorLines);
+
     sections.set(
         "Metadata",
         mergeKeyValues(
@@ -361,19 +515,26 @@ export function writeOsu(chart: Chart): string {
             ":",
         ),
     );
-    sections.set("Events", [
-        ...(original["Events"] ?? []),
-        ...chart.breaks.map(formatBreak),
-    ]);
+
+    const origEvents = original["Events"] ?? [];
+    const mergedEvents = mergeEventBackground(origEvents, chart.backgroundFile);
+    sections.set("Events", [...mergedEvents, ...chart.breaks.map(formatBreak)]);
+
     sections.set("TimingPoints", formatTimingSection(chart));
 
     // Any other original section (Colours, etc.) goes back untouched
     for (const [name, lines] of Object.entries(original)) {
-        if (!sections.has(name) && lines) sections.set(name, lines);
+        if (name !== "Editor" && !sections.has(name) && lines) {
+            sections.set(name, lines);
+        }
     }
+
+    const osuNotes = chart.notes.filter(
+        (n) => n.type === "rice" || isHoldNote(n),
+    );
     sections.set(
         "HitObjects",
-        chart.notes.map((n) => formatHitObject(n, chart.keyCount)),
+        osuNotes.map((n) => formatHitObject(n, chart.keyCount)),
     );
 
     const out = ["osu file format v14", ""];

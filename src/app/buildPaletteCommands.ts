@@ -1,0 +1,1240 @@
+import type { PaletteCommand } from "../core/commandPalette";
+import {
+    formatShortcut,
+    type ShortcutAction,
+    type ShortcutCombo,
+} from "../core/keybinds";
+import type { LibrarySource } from "../core/library";
+import type { Chart, ChartFormat, NoteType } from "../core/model";
+import type { PluginCatalogEntry } from "../core/plugins/types";
+import type { LoadedReferenceMap, ReferenceSyncState } from "../core/reference";
+import type { Settings } from "../core/settings";
+import type { ToolMode } from "../ui/Field";
+import type { AppView, EditorSideMode, Session } from "./storage";
+
+export interface PaletteCommandActions {
+    navigateTo: (view: AppView) => void;
+    resumeEditor: () => void;
+    requestNewChart: () => void;
+    openFromFileDialog: () => void;
+    addLibraryFolder: () => void;
+    rescanLibraries: () => void;
+    saveAndExitMap: (returnToHub: boolean) => void;
+    openOptions: () => void;
+    openSkins: () => void;
+    openKeybinds: () => void;
+    showVolumeHud: () => void;
+    setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
+    shuffleLibraryOrder: () => void;
+    toggleHideLazerStableLinks: () => void;
+
+    save: () => void;
+    requestNewDifficulty: () => void;
+    openRateCreator: () => void;
+    openExport: () => void;
+    openVersionHistory: () => void;
+    openMapFolder: () => void;
+    requestCloseMap: () => void;
+    togglePlay: () => void;
+    startPlaytestFromCursor: () => void;
+    startPlaytestFromStart: () => void;
+    toggleReferenceMode: () => void;
+    openReferencePicker: () => void;
+    toggleReferenceSync: () => void;
+    alignReferenceRedLine: () => void;
+    toggleBookmarkAtCursor: () => void;
+    jumpBookmark: (direction: -1 | 1) => void;
+    seekToStart: () => void;
+    setMode: (mode: ToolMode) => void;
+    toggleKeyboardMode: () => void;
+    undo: () => void;
+    redo: () => void;
+    selectAllNotes: () => void;
+    clearSelection: () => void;
+    copySelected: () => void;
+    cutSelected: () => void;
+    pasteAtCurrent: () => void;
+    deleteSelected: () => void;
+    nudgeSelected: (direction: 1 | -1) => void;
+    toggleSelectedHoldType: () => void;
+    toggleSelectedFake: () => void;
+    mirrorSelected: () => void;
+    rotateSelected: (delta: -1 | 1) => void;
+    shuffleSelected: () => void;
+    convertSelectedToFullLn: () => void;
+    shortenSelectedLns: () => void;
+    convertSelectedToRice: () => void;
+    toggleSvPreview: () => void;
+    addTimingPointAtCursor: () => void;
+    addSvPointAtCursor: () => void;
+    addBreakAtCursor: () => void;
+    autoDetectBreaks: () => void;
+    convertToSsc: () => void;
+    addSectionAtCursor: () => void;
+    setAllSectionsLocked: (locked: boolean) => void;
+    toggleNotesHidden: () => void;
+    togglePlayfieldHidden: () => void;
+    toggleInspector: () => void;
+    togglePluginsDrawer: () => void;
+    openPluginsModal: () => void;
+    pickBackground: () => void;
+    removeBackground: () => void;
+    toggleClicks: () => void;
+    toggleMetronome: () => void;
+    openPlugin: (pluginId: string) => void;
+    runPluginNow: (pluginId: string) => void;
+}
+
+export interface BuildPaletteCommandsContext {
+    view: AppView;
+    shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
+    scanning: boolean;
+    libraries: readonly LibrarySource[];
+    session: Session | null;
+    chart: Chart;
+    dirty: boolean;
+    settings: Settings;
+    playing: boolean;
+    sideMode: EditorSideMode;
+    refMap: LoadedReferenceMap | null;
+    refSync: ReferenceSyncState;
+    mode: ToolMode;
+    allowedNoteTypes: readonly NoteType[];
+    keyboardMode: boolean;
+    canUndo: boolean;
+    canRedo: boolean;
+    selectedCount: number;
+    notesHidden: boolean;
+    playfieldHidden: boolean;
+    hasClipboard: boolean;
+    selectedHasHold: boolean;
+    selectedHasRice: boolean;
+    activeFormat: ChartFormat;
+    svPreview: boolean;
+    sectionsCount: number;
+    inspectorOpen: boolean;
+    pluginsOpen: boolean;
+    pluginCatalog: readonly PluginCatalogEntry[];
+    actions: PaletteCommandActions;
+}
+
+type ShortcutLookup = (action: ShortcutAction) => string | undefined;
+
+function buildHomeCommands(
+    ctx: BuildPaletteCommandsContext,
+    sc: ShortcutLookup,
+): PaletteCommand[] {
+    const { actions, scanning, libraries, session, chart, dirty, settings } =
+        ctx;
+    const cmds: PaletteCommand[] = [
+        {
+            id: "home.explorer",
+            title: "Open Library Explorer",
+            category: "Navigation",
+            keywords: ["songs", "browse", "maps"],
+            run: () => actions.navigateTo("library"),
+        },
+        {
+            id: "file.new-chart",
+            title: "New Chart…",
+            category: "File",
+            keywords: ["create", "blank", "song"],
+            shortcut: sc("newChart"),
+            run: actions.requestNewChart,
+        },
+        {
+            id: "file.open-import",
+            title: "Open / Import Chart or Package…",
+            category: "File",
+            keywords: ["osz", "qp", "zip", "osu", "qua", "sm", "ssc"],
+            run: actions.openFromFileDialog,
+        },
+        {
+            id: "lib.add",
+            title: "Add External Library Folder…",
+            category: "File",
+            keywords: ["osu", "quaver", "stepmania", "etterna", "lazer"],
+            run: actions.addLibraryFolder,
+        },
+        {
+            id: "lib.rescan",
+            title: "Rescan All Libraries",
+            category: "File",
+            keywords: ["refresh", "scan", "update"],
+            disabled: scanning || libraries.length === 0,
+            run: actions.rescanLibraries,
+        },
+    ];
+
+    if (session) {
+        cmds.push(
+            {
+                id: "nav.resume-editor",
+                title: `Resume Editor: ${chart.metadata.title || "Untitled"}`,
+                category: "Navigation",
+                subtitle: `[${chart.metadata.diffName}]`,
+                run: actions.resumeEditor,
+            },
+            {
+                id: "file.save-exit-session",
+                title: dirty ? "Save & Close Active Map" : "Close Active Map",
+                category: "File",
+                run: () => actions.saveAndExitMap(false),
+            },
+        );
+    }
+
+    cmds.push(
+        {
+            id: "app.options",
+            title: "Open Options…",
+            category: "View",
+            keywords: ["settings", "preferences", "backups"],
+            shortcut: sc("openOptions"),
+            run: actions.openOptions,
+        },
+        {
+            id: "app.skins",
+            title: "Manage Note Skins…",
+            category: "View",
+            keywords: ["osk", "theme", "columns"],
+            run: actions.openSkins,
+        },
+        {
+            id: "app.keybinds",
+            title: "Keybinds & Shortcuts…",
+            category: "View",
+            keywords: ["keys", "hotkeys"],
+            run: actions.openKeybinds,
+        },
+        {
+            id: "audio.volume",
+            title: "Show Volume Mixer HUD",
+            category: "Audio",
+            keywords: ["master", "music", "mute"],
+            run: actions.showVolumeHud,
+        },
+        {
+            id: "view.fps",
+            title: "Toggle FPS Counter",
+            category: "View",
+            badge: settings.showFpsCounter ? "ON" : "OFF",
+            badgeTone: settings.showFpsCounter ? "ok" : "default",
+            run: () =>
+                actions.setSetting("showFpsCounter", !settings.showFpsCounter),
+        },
+    );
+
+    return cmds;
+}
+
+function buildLibraryCommands(
+    ctx: BuildPaletteCommandsContext,
+    sc: ShortcutLookup,
+): PaletteCommand[] {
+    const { actions, scanning, libraries, session, chart, dirty, settings } =
+        ctx;
+    const cmds: PaletteCommand[] = [
+        {
+            id: "nav.home",
+            title: "Go to Home",
+            category: "Navigation",
+            keywords: ["start", "recent"],
+            run: () => actions.navigateTo("home"),
+        },
+        {
+            id: "file.new-chart",
+            title: "New Chart…",
+            category: "File",
+            keywords: ["create", "blank"],
+            shortcut: sc("newChart"),
+            run: actions.requestNewChart,
+        },
+        {
+            id: "file.open-import",
+            title: "Open / Import Chart or Package…",
+            category: "File",
+            keywords: ["osz", "qp", "zip", "osu", "qua", "sm", "ssc"],
+            run: actions.openFromFileDialog,
+        },
+        {
+            id: "lib.add",
+            title: "Add External Library Folder…",
+            category: "File",
+            run: actions.addLibraryFolder,
+        },
+        {
+            id: "lib.rescan",
+            title: "Rescan All Libraries",
+            category: "File",
+            keywords: ["refresh", "scan", "update"],
+            disabled: scanning || libraries.length === 0,
+            run: actions.rescanLibraries,
+        },
+        {
+            id: "lib.sort.title",
+            title: "Sort Library by Title (A–Z)",
+            category: "View",
+            badge: settings.librarySortBy === "title" ? "Active" : undefined,
+            badgeTone: "accent",
+            run: () => actions.setSetting("librarySortBy", "title"),
+        },
+        {
+            id: "lib.sort.artist",
+            title: "Sort Library by Artist (A–Z)",
+            category: "View",
+            badge: settings.librarySortBy === "artist" ? "Active" : undefined,
+            badgeTone: "accent",
+            run: () => actions.setSetting("librarySortBy", "artist"),
+        },
+        {
+            id: "lib.sort.mapper",
+            title: "Sort Library by Mapper (A–Z)",
+            category: "View",
+            badge: settings.librarySortBy === "mapper" ? "Active" : undefined,
+            badgeTone: "accent",
+            run: () => actions.setSetting("librarySortBy", "mapper"),
+        },
+        {
+            id: "lib.sort.recent",
+            title: "Sort Library by Recently Modified",
+            category: "View",
+            badge: settings.librarySortBy === "recent" ? "Active" : undefined,
+            badgeTone: "accent",
+            run: () => actions.setSetting("librarySortBy", "recent"),
+        },
+        {
+            id: "lib.sort.bpm",
+            title: "Sort Library by BPM",
+            category: "View",
+            badge: settings.librarySortBy === "bpm" ? "Active" : undefined,
+            badgeTone: "accent",
+            run: () => actions.setSetting("librarySortBy", "bpm"),
+        },
+        {
+            id: "lib.sort.random",
+            title: "Shuffle Library Order (Random)",
+            category: "View",
+            keywords: ["random", "shuffle"],
+            run: actions.shuffleLibraryOrder,
+        },
+        {
+            id: "lib.preview.set",
+            title: "Toggle Auto-Preview on Set Selection",
+            category: "Audio",
+            badge: settings.libraryAutoPreviewSet ? "ON" : "OFF",
+            badgeTone: settings.libraryAutoPreviewSet ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "libraryAutoPreviewSet",
+                    !settings.libraryAutoPreviewSet,
+                ),
+        },
+        {
+            id: "lib.preview.diff",
+            title: "Toggle Auto-Preview on Difficulty Click",
+            category: "Audio",
+            badge: settings.libraryAutoPreviewDiff ? "ON" : "OFF",
+            badgeTone: settings.libraryAutoPreviewDiff ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "libraryAutoPreviewDiff",
+                    !settings.libraryAutoPreviewDiff,
+                ),
+        },
+    ];
+
+    if (libraries.some((l) => l.kind === "osu-lazer")) {
+        cmds.push({
+            id: "lib.lazer-links",
+            title: "Toggle Hide osu!lazer Stable Links",
+            category: "View",
+            badge: settings.hideLazerStableLinks ? "ON" : "OFF",
+            badgeTone: settings.hideLazerStableLinks ? "ok" : "default",
+            disabled: scanning,
+            run: actions.toggleHideLazerStableLinks,
+        });
+    }
+
+    if (session) {
+        cmds.push(
+            {
+                id: "nav.resume-editor",
+                title: `Resume Editor: ${chart.metadata.title || "Untitled"}`,
+                category: "Navigation",
+                subtitle: `[${chart.metadata.diffName}]`,
+                run: actions.resumeEditor,
+            },
+            {
+                id: "file.save-exit-session",
+                title: dirty ? "Save & Close Active Map" : "Close Active Map",
+                category: "File",
+                run: () => actions.saveAndExitMap(false),
+            },
+        );
+    }
+
+    cmds.push(
+        {
+            id: "app.options",
+            title: "Open Options…",
+            category: "View",
+            shortcut: sc("openOptions"),
+            run: actions.openOptions,
+        },
+        {
+            id: "app.skins",
+            title: "Manage Note Skins…",
+            category: "View",
+            run: actions.openSkins,
+        },
+        {
+            id: "app.keybinds",
+            title: "Keybinds & Shortcuts…",
+            category: "View",
+            run: actions.openKeybinds,
+        },
+        {
+            id: "audio.volume",
+            title: "Show Volume Mixer HUD",
+            category: "Audio",
+            run: actions.showVolumeHud,
+        },
+    );
+
+    return cmds;
+}
+
+function buildEditorCommands(
+    ctx: BuildPaletteCommandsContext,
+    sc: ShortcutLookup,
+): PaletteCommand[] {
+    const {
+        actions,
+        session,
+        chart,
+        dirty,
+        settings,
+        playing,
+        sideMode,
+        refMap,
+        refSync,
+        mode,
+        allowedNoteTypes,
+        keyboardMode,
+        canUndo,
+        canRedo,
+        selectedCount,
+        notesHidden,
+        playfieldHidden,
+        hasClipboard,
+        selectedHasHold,
+        selectedHasRice,
+        activeFormat,
+        svPreview,
+        sectionsCount,
+        inspectorOpen,
+        pluginsOpen,
+        pluginCatalog,
+    } = ctx;
+
+    const hasEditableSession = session !== null && !session.readOnly;
+    const hasSel = selectedCount > 0;
+    const canEditNotes = !notesHidden && !playfieldHidden;
+    const isOsu = activeFormat === "osu";
+    const isOsuOrQua = activeFormat === "osu" || activeFormat === "qua";
+    const isSm = activeFormat === "sm";
+    const isSmFamily = activeFormat === "sm" || activeFormat === "ssc";
+
+    const cmds: PaletteCommand[] = [
+        // File & Session
+        {
+            id: "file.save",
+            title: "Save Map",
+            category: "File",
+            shortcut: sc("save"),
+            disabled: !dirty,
+            disabledReason: session?.readOnly
+                ? "Read-only map"
+                : "No unsaved changes",
+            run: actions.save,
+        },
+        {
+            id: "file.save-exit",
+            title: "Save & Exit Map",
+            category: "File",
+            run: () => actions.saveAndExitMap(true),
+        },
+        {
+            id: "file.new-diff",
+            title: "New Difficulty in Beatmapset…",
+            category: "File",
+            keywords: ["diff", "clone", "copy", "create"],
+            disabled: !hasEditableSession,
+            disabledReason: "Requires an editable map",
+            run: actions.requestNewDifficulty,
+        },
+        ...(isOsu
+            ? [
+                  {
+                      id: "file.create-rates",
+                      title: "Create Rates (.osu + .mp3)…",
+                      category: "File" as const,
+                      keywords: ["rate", "speed", "dt", "ht", "trainer", "mp3"],
+                      disabled: !hasEditableSession,
+                      disabledReason: "Requires an editable .osu map",
+                      run: actions.openRateCreator,
+                  },
+              ]
+            : []),
+        {
+            id: "file.export",
+            title: "Export Beatmap / Template…",
+            category: "File",
+            keywords: ["osz", "qp", "zip", "txt", "json", "csv"],
+            disabled: !session,
+            run: actions.openExport,
+        },
+        {
+            id: "file.version-history",
+            title: "Version History & Backups…",
+            category: "File",
+            keywords: ["restore", "backup", "original"],
+            disabled: !session,
+            run: actions.openVersionHistory,
+        },
+        {
+            id: "file.open-folder",
+            title: "Open Map Folder in File Manager",
+            category: "File",
+            keywords: ["explorer", "directory", "disk"],
+            disabled: !session || session.libraryKind === "osu-lazer",
+            run: actions.openMapFolder,
+        },
+        {
+            id: "file.new-chart",
+            title: "New Chart…",
+            category: "File",
+            shortcut: sc("newChart"),
+            run: actions.requestNewChart,
+        },
+        {
+            id: "file.close",
+            title: "Close Active Map",
+            category: "File",
+            shortcut: sc("closeMap"),
+            run: actions.requestCloseMap,
+        },
+        {
+            id: "nav.library",
+            title: "Open Library Explorer",
+            category: "Navigation",
+            shortcut: "Esc",
+            run: () => actions.navigateTo("library"),
+        },
+        {
+            id: "nav.home",
+            title: "Go to Home",
+            category: "Navigation",
+            run: () => actions.navigateTo("home"),
+        },
+
+        // Playback & Reference
+        {
+            id: "play.toggle",
+            title: playing ? "Pause Playback" : "Play Audio",
+            category: "Navigation",
+            shortcut: sc("playPause"),
+            disabled: !session,
+            run: actions.togglePlay,
+        },
+        {
+            id: "play.playtest-cursor",
+            title: "Playtest from Cursor",
+            category: "Navigation",
+            keywords: ["test", "play"],
+            shortcut: sc("playtestFromCursor"),
+            run: actions.startPlaytestFromCursor,
+        },
+        {
+            id: "play.playtest-start",
+            title: "Playtest from Start",
+            category: "Navigation",
+            keywords: ["test", "play", "beginning"],
+            shortcut: sc("playtestFromStart"),
+            run: actions.startPlaytestFromStart,
+        },
+        {
+            id: "ref.toggle",
+            title:
+                sideMode === "reference"
+                    ? "Close Reference Map"
+                    : "Open Reference Map",
+            category: "Navigation",
+            keywords: ["ref", "compare", "split"],
+            badge: sideMode === "reference" ? "ON" : "OFF",
+            badgeTone: sideMode === "reference" ? "ok" : "default",
+            shortcut: sc("toggleReference"),
+            run: actions.toggleReferenceMode,
+        },
+        ...(sideMode === "reference"
+            ? [
+                  {
+                      id: "ref.picker",
+                      title: "Change Reference Chart…",
+                      category: "Navigation" as const,
+                      keywords: ["ref", "pick"],
+                      run: actions.openReferencePicker,
+                  },
+                  {
+                      id: "ref.sync",
+                      title: "Toggle Reference Sync",
+                      category: "Navigation" as const,
+                      keywords: ["ref", "unsync"],
+                      badge: refSync.synced ? "Synced" : "Unsynced",
+                      badgeTone: refSync.synced
+                          ? ("ok" as const)
+                          : ("warn" as const),
+                      shortcut: sc("toggleReferenceSync"),
+                      disabled: !refMap,
+                      run: actions.toggleReferenceSync,
+                  },
+                  {
+                      id: "ref.align",
+                      title: "Align Reference First Red Line",
+                      category: "Navigation" as const,
+                      keywords: ["ref", "offset", "bpm"],
+                      disabled: !refMap,
+                      run: actions.alignReferenceRedLine,
+                  },
+              ]
+            : []),
+        {
+            id: "nav.bookmark-toggle",
+            title: "Toggle Bookmark at Cursor",
+            category: "Navigation",
+            shortcut: sc("toggleBookmark"),
+            run: actions.toggleBookmarkAtCursor,
+        },
+        {
+            id: "nav.bookmark-prev",
+            title: "Jump to Previous Bookmark",
+            category: "Navigation",
+            shortcut: sc("prevBookmark"),
+            run: () => actions.jumpBookmark(-1),
+        },
+        {
+            id: "nav.bookmark-next",
+            title: "Jump to Next Bookmark",
+            category: "Navigation",
+            shortcut: sc("nextBookmark"),
+            run: () => actions.jumpBookmark(1),
+        },
+        {
+            id: "nav.start",
+            title: "Jump to Start (00:00)",
+            category: "Navigation",
+            keywords: ["seek", "beginning", "top"],
+            run: actions.seekToStart,
+        },
+
+        // Tools
+        {
+            id: "tool.edit",
+            title: "Tool: Edit / Select",
+            category: "Tools",
+            badge: mode === "edit" ? "Active" : undefined,
+            badgeTone: "accent",
+            shortcut: sc("modeEdit"),
+            run: () => actions.setMode("edit"),
+        },
+        {
+            id: "tool.rice",
+            title: "Tool: Rice Note",
+            category: "Tools",
+            badge: mode === "rice" ? "Active" : undefined,
+            badgeTone: "accent",
+            shortcut: sc("modeRice"),
+            run: () => actions.setMode("rice"),
+        },
+        {
+            id: "tool.ln",
+            title: "Tool: Long Note (LN)",
+            category: "Tools",
+            badge: mode === "ln" ? "Active" : undefined,
+            badgeTone: "accent",
+            shortcut: sc("modeLn"),
+            run: () => actions.setMode("ln"),
+        },
+        ...(allowedNoteTypes.includes("roll")
+            ? [
+                  {
+                      id: "tool.roll",
+                      title: "Tool: Roll (.sm / .ssc)",
+                      category: "Tools" as const,
+                      badge: mode === "roll" ? "Active" : undefined,
+                      badgeTone: "accent" as const,
+                      shortcut: sc("modeRoll"),
+                      run: () => actions.setMode("roll"),
+                  },
+              ]
+            : []),
+        ...(allowedNoteTypes.includes("mine")
+            ? [
+                  {
+                      id: "tool.mine",
+                      title: "Tool: Mine",
+                      category: "Tools" as const,
+                      badge: mode === "mine" ? "Active" : undefined,
+                      badgeTone: "accent" as const,
+                      shortcut: sc("modeMine"),
+                      run: () => actions.setMode("mine"),
+                  },
+              ]
+            : []),
+        ...(allowedNoteTypes.includes("lift")
+            ? [
+                  {
+                      id: "tool.lift",
+                      title: "Tool: Lift (.sm / .ssc)",
+                      category: "Tools" as const,
+                      badge: mode === "lift" ? "Active" : undefined,
+                      badgeTone: "accent" as const,
+                      shortcut: sc("modeLift"),
+                      run: () => actions.setMode("lift"),
+                  },
+              ]
+            : []),
+        {
+            id: "tool.keyboard",
+            title: "Toggle Keyboard Placement Mode",
+            category: "Tools",
+            keywords: ["livemap", "keys", "kb"],
+            badge: keyboardMode ? "ON" : "OFF",
+            badgeTone: keyboardMode ? "ok" : "default",
+            shortcut: sc("toggleKeyboardMode"),
+            run: actions.toggleKeyboardMode,
+        },
+
+        // Editing & Selection
+        {
+            id: "edit.undo",
+            title: "Undo",
+            category: "Edit",
+            shortcut: sc("undo"),
+            disabled: !canUndo,
+            run: actions.undo,
+        },
+        {
+            id: "edit.redo",
+            title: "Redo",
+            category: "Edit",
+            shortcut: sc("redo"),
+            disabled: !canRedo,
+            run: actions.redo,
+        },
+        {
+            id: "edit.select-all",
+            title: "Select All Notes",
+            category: "Edit",
+            shortcut: sc("selectAll"),
+            disabled: !canEditNotes || chart.notes.length === 0,
+            run: actions.selectAllNotes,
+        },
+        {
+            id: "edit.deselect",
+            title: "Clear Selection",
+            category: "Edit",
+            shortcut: sc("deselect"),
+            disabled: !hasSel,
+            run: actions.clearSelection,
+        },
+        {
+            id: "edit.copy",
+            title: "Copy Selected Notes",
+            category: "Edit",
+            shortcut: sc("copy"),
+            disabled: !hasSel,
+            run: actions.copySelected,
+        },
+        {
+            id: "edit.cut",
+            title: "Cut Selected Notes",
+            category: "Edit",
+            shortcut: sc("cut"),
+            disabled: !canEditNotes || !hasSel,
+            run: actions.cutSelected,
+        },
+        {
+            id: "edit.paste",
+            title: "Paste at Cursor",
+            category: "Edit",
+            shortcut: sc("paste"),
+            disabled: !canEditNotes || !hasClipboard,
+            run: actions.pasteAtCurrent,
+        },
+        {
+            id: "edit.delete",
+            title: "Delete Selected Notes",
+            category: "Edit",
+            shortcut: sc("deleteSelected"),
+            disabled: !canEditNotes || !hasSel,
+            run: actions.deleteSelected,
+        },
+        {
+            id: "edit.nudge-up",
+            title: "Move Selection Up 1 Snap",
+            category: "Edit",
+            keywords: ["nudge", "shift"],
+            shortcut: sc("nudgeNotesUp"),
+            disabled: !canEditNotes || !hasSel,
+            run: () => actions.nudgeSelected(settings.upscroll ? -1 : 1),
+        },
+        {
+            id: "edit.nudge-down",
+            title: "Move Selection Down 1 Snap",
+            category: "Edit",
+            keywords: ["nudge", "shift"],
+            shortcut: sc("nudgeNotesDown"),
+            disabled: !canEditNotes || !hasSel,
+            run: () => actions.nudgeSelected(settings.upscroll ? 1 : -1),
+        },
+        ...(isSmFamily
+            ? [
+                  {
+                      id: "edit.toggle-hold-type",
+                      title: "Toggle LN / Roll on Selection",
+                      category: "Edit" as const,
+                      shortcut: sc("toggleHoldType"),
+                      disabled: !canEditNotes || !selectedHasHold,
+                      run: actions.toggleSelectedHoldType,
+                  },
+                  {
+                      id: "edit.toggle-fake",
+                      title: "Toggle Fake on Selection",
+                      category: "Edit" as const,
+                      shortcut: sc("toggleFake"),
+                      disabled: !canEditNotes || !selectedHasRice,
+                      run: actions.toggleSelectedFake,
+                  },
+              ]
+            : []),
+
+        // Pattern Transformations
+        {
+            id: "patterns.mirror",
+            title: "Mirror Selection",
+            category: "Patterns",
+            keywords: ["flip", "horizontal"],
+            shortcut: sc("mirror"),
+            disabled: !canEditNotes || !hasSel,
+            disabledReason: "Select notes first",
+            run: actions.mirrorSelected,
+        },
+        {
+            id: "patterns.rotate-left",
+            title: "Rotate Selection Left (-1 Lane)",
+            category: "Patterns",
+            keywords: ["shift", "columns"],
+            disabled: !canEditNotes || !hasSel,
+            disabledReason: "Select notes first",
+            run: () => actions.rotateSelected(-1),
+        },
+        {
+            id: "patterns.rotate-right",
+            title: "Rotate Selection Right (+1 Lane)",
+            category: "Patterns",
+            keywords: ["shift", "columns"],
+            disabled: !canEditNotes || !hasSel,
+            disabledReason: "Select notes first",
+            run: () => actions.rotateSelected(1),
+        },
+        {
+            id: "patterns.shuffle",
+            title: "Shuffle Selection (Anti-Minijacks)",
+            category: "Patterns",
+            keywords: ["random", "randomize"],
+            disabled: !canEditNotes || !hasSel,
+            disabledReason: "Select notes first",
+            run: actions.shuffleSelected,
+        },
+        {
+            id: "patterns.fln",
+            title: "Convert Selection to Full LN (1/4 gap)",
+            category: "Patterns",
+            keywords: ["fln", "long note", "hold"],
+            disabled: !canEditNotes || !hasSel,
+            disabledReason: "Select notes first",
+            run: actions.convertSelectedToFullLn,
+        },
+        {
+            id: "patterns.shorten-ln",
+            title: "Shorten Selected LNs by 1/4",
+            category: "Patterns",
+            keywords: ["ln", "trim", "hold"],
+            disabled: !canEditNotes || !selectedHasHold,
+            disabledReason: "Select hold notes first",
+            run: actions.shortenSelectedLns,
+        },
+        {
+            id: "patterns.nln",
+            title: "Convert Selection to Rice (NLN)",
+            category: "Patterns",
+            keywords: ["nln", "tap", "remove ln"],
+            disabled: !canEditNotes || !selectedHasHold,
+            disabledReason: "Select hold notes first",
+            run: actions.convertSelectedToRice,
+        },
+
+        // Timing, Breaks & Sections
+        {
+            id: "timing.sv-preview",
+            title: "Toggle SV Preview",
+            category: "Timing",
+            keywords: ["sv", "scroll", "gimmicks"],
+            badge: svPreview ? "ON" : "OFF",
+            badgeTone: svPreview ? "ok" : "default",
+            run: actions.toggleSvPreview,
+        },
+        ...(isOsuOrQua
+            ? [
+                  {
+                      id: "timing.add-red",
+                      title: "Add BPM Red Line at Cursor",
+                      category: "Timing" as const,
+                      keywords: ["bpm", "timing point"],
+                      run: actions.addTimingPointAtCursor,
+                  },
+                  {
+                      id: "timing.add-sv",
+                      title: "Add SV Green Line at Cursor",
+                      category: "Timing" as const,
+                      keywords: ["sv", "scroll velocity"],
+                      run: actions.addSvPointAtCursor,
+                  },
+              ]
+            : []),
+        ...(isOsu
+            ? [
+                  {
+                      id: "map.add-break",
+                      title: "Add Break at Cursor",
+                      category: "Timing" as const,
+                      run: actions.addBreakAtCursor,
+                  },
+                  {
+                      id: "map.auto-breaks",
+                      title: "Auto-Detect Breaks",
+                      category: "Timing" as const,
+                      run: actions.autoDetectBreaks,
+                  },
+              ]
+            : []),
+        ...(isSm
+            ? [
+                  {
+                      id: "timing.convert-ssc",
+                      title: "Convert .sm Chart to .ssc (In Memory)",
+                      category: "Timing" as const,
+                      keywords: ["ssc", "gimmicks", "split"],
+                      run: actions.convertToSsc,
+                  },
+              ]
+            : []),
+        {
+            id: "sections.add",
+            title: "Add Section at Cursor / Selection",
+            category: "Timing",
+            keywords: ["lock", "region", "marker"],
+            run: actions.addSectionAtCursor,
+        },
+        ...(sectionsCount > 0
+            ? [
+                  {
+                      id: "sections.lock-all",
+                      title: "Lock All Sections",
+                      category: "Timing" as const,
+                      run: () => actions.setAllSectionsLocked(true),
+                  },
+                  {
+                      id: "sections.unlock-all",
+                      title: "Unlock All Sections",
+                      category: "Timing" as const,
+                      run: () => actions.setAllSectionsLocked(false),
+                  },
+              ]
+            : []),
+
+        // View & Audio
+        {
+            id: "view.audio-off",
+            title: "Audio Visual: Off",
+            category: "View",
+            keywords: ["waveform", "spectrogram", "hide"],
+            badge: settings.audioVisualMode === "off" ? "Active" : undefined,
+            badgeTone: "accent",
+            run: () => {
+                actions.setSetting("audioVisualMode", "off");
+                actions.setSetting("waveformOn", false);
+            },
+        },
+        {
+            id: "view.audio-waveform",
+            title: "Audio Visual: Waveform",
+            category: "View",
+            keywords: ["wf", "rgb"],
+            badge:
+                settings.audioVisualMode === "waveform" ? "Active" : undefined,
+            badgeTone: "accent",
+            run: () => {
+                actions.setSetting("audioVisualMode", "waveform");
+                actions.setSetting("waveformOn", true);
+            },
+        },
+        {
+            id: "view.audio-spectrogram",
+            title: "Audio Visual: Spectrogram",
+            category: "View",
+            keywords: ["spec", "fft", "frequency"],
+            badge:
+                settings.audioVisualMode === "spectrogram"
+                    ? "Active"
+                    : undefined,
+            badgeTone: "accent",
+            run: () => {
+                actions.setSetting("audioVisualMode", "spectrogram");
+                actions.setSetting("waveformOn", false);
+            },
+        },
+        {
+            id: "view.upscroll",
+            title: "Toggle Upscroll / Downscroll",
+            category: "View",
+            keywords: ["scroll", "direction"],
+            badge: settings.upscroll ? "Upscroll" : "Downscroll",
+            badgeTone: settings.upscroll ? "accent" : "default",
+            run: () => actions.setSetting("upscroll", !settings.upscroll),
+        },
+        {
+            id: "view.timing-lines",
+            title: "Toggle Timing Lines (Red / Green / Gimmicks)",
+            category: "View",
+            keywords: ["bpm", "sv", "lines"],
+            badge: settings.showTimingLines ? "ON" : "OFF",
+            badgeTone: settings.showTimingLines ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "showTimingLines",
+                    !settings.showTimingLines,
+                ),
+        },
+        {
+            id: "view.hide-notes",
+            title: "Toggle Hide Notes (Inspect Audio)",
+            category: "View",
+            badge: notesHidden ? "Hidden" : "Shown",
+            badgeTone: notesHidden ? "warn" : "default",
+            shortcut: sc("toggleHideNotes"),
+            run: actions.toggleNotesHidden,
+        },
+        {
+            id: "view.hide-playfield",
+            title: "Toggle Hide Playfield (Clean BG / Video)",
+            category: "View",
+            keywords: ["bg", "clean", "video"],
+            badge: playfieldHidden ? "Hidden" : "Shown",
+            badgeTone: playfieldHidden ? "warn" : "default",
+            shortcut: sc("toggleHidePlayfield"),
+            run: actions.togglePlayfieldHidden,
+        },
+        {
+            id: "view.video",
+            title: "Toggle Background Video",
+            category: "View",
+            keywords: ["mv", "mp4", "webm"],
+            badge: settings.videoEnabled ? "ON" : "OFF",
+            badgeTone: settings.videoEnabled ? "ok" : "default",
+            run: () =>
+                actions.setSetting("videoEnabled", !settings.videoEnabled),
+        },
+        {
+            id: "view.inspector",
+            title: "Toggle Right Inspector Panel",
+            category: "View",
+            badge: inspectorOpen ? "Open" : "Closed",
+            run: actions.toggleInspector,
+        },
+        {
+            id: "view.plugins-drawer",
+            title: "Toggle Plugins Panel",
+            category: "Plugins",
+            badge: pluginsOpen ? "Open" : "Closed",
+            run: actions.togglePluginsDrawer,
+        },
+        {
+            id: "plugins.manage",
+            title: "Manage Plugins (Import / Enable / Create)…",
+            category: "Plugins",
+            keywords: ["js", "custom", "user"],
+            run: actions.openPluginsModal,
+        },
+        {
+            id: "map.bg-change",
+            title: "Change Background Image…",
+            category: "View",
+            keywords: ["bg", "image", "cover"],
+            disabled: !hasEditableSession,
+            run: actions.pickBackground,
+        },
+        ...(chart.backgroundFile
+            ? [
+                  {
+                      id: "map.bg-remove",
+                      title: "Remove Background Image",
+                      category: "View" as const,
+                      keywords: ["bg", "unlink"],
+                      disabled: !hasEditableSession,
+                      run: actions.removeBackground,
+                  },
+              ]
+            : []),
+        {
+            id: "audio.clicks",
+            title: "Toggle Hitsound Clicks",
+            category: "Audio",
+            keywords: ["hs", "hitsound"],
+            badge: settings.clicksOn ? "ON" : "OFF",
+            badgeTone: settings.clicksOn ? "ok" : "default",
+            run: actions.toggleClicks,
+        },
+        {
+            id: "audio.map-hitsounds",
+            title: "Toggle Map Custom Hitsounds",
+            category: "Audio",
+            keywords: ["hs", "keysound"],
+            badge: settings.mapHitsoundsOn ? "ON" : "OFF",
+            badgeTone: settings.mapHitsoundsOn ? "ok" : "default",
+            run: () =>
+                actions.setSetting("mapHitsoundsOn", !settings.mapHitsoundsOn),
+        },
+        {
+            id: "audio.metronome",
+            title: "Toggle Metronome (Beats)",
+            category: "Audio",
+            keywords: ["beats", "tick"],
+            badge: settings.metronomeOn ? "ON" : "OFF",
+            badgeTone: settings.metronomeOn ? "ok" : "default",
+            run: actions.toggleMetronome,
+        },
+        {
+            id: "audio.pitch",
+            title: "Toggle Keep Pitch (WSOLA)",
+            category: "Audio",
+            keywords: ["rate", "speed"],
+            badge: settings.preservePitch ? "ON" : "OFF",
+            badgeTone: settings.preservePitch ? "ok" : "default",
+            run: () =>
+                actions.setSetting("preservePitch", !settings.preservePitch),
+        },
+        ...(Math.abs(settings.playbackRate - 1) > 1e-3
+            ? [
+                  {
+                      id: "audio.rate-reset",
+                      title: "Reset Playback Rate to 1.00x",
+                      category: "Audio" as const,
+                      keywords: ["speed"],
+                      run: () => actions.setSetting("playbackRate", 1),
+                  },
+              ]
+            : []),
+        {
+            id: "audio.volume",
+            title: "Show Volume Mixer HUD",
+            category: "Audio",
+            run: actions.showVolumeHud,
+        },
+        {
+            id: "app.options",
+            title: "Open Options…",
+            category: "View",
+            keywords: ["settings", "preferences", "backups"],
+            shortcut: sc("openOptions"),
+            run: actions.openOptions,
+        },
+        {
+            id: "app.skins",
+            title: "Manage Note Skins…",
+            category: "View",
+            keywords: ["osk", "theme", "columns"],
+            run: actions.openSkins,
+        },
+        {
+            id: "app.keybinds",
+            title: "Keybinds & Shortcuts…",
+            category: "View",
+            keywords: ["keys", "hotkeys"],
+            run: actions.openKeybinds,
+        },
+        {
+            id: "view.fps",
+            title: "Toggle FPS Counter",
+            category: "View",
+            badge: settings.showFpsCounter ? "ON" : "OFF",
+            badgeTone: settings.showFpsCounter ? "ok" : "default",
+            run: () =>
+                actions.setSetting("showFpsCounter", !settings.showFpsCounter),
+        },
+    ];
+
+    // Inject all enabled built-in and user plugins automatically
+    for (const entry of pluginCatalog) {
+        if (!entry.enabled) continue;
+        const needsSel = Boolean(entry.meta.requiresSelection && !hasSel);
+        const needsSess = Boolean(
+            entry.meta.kind === "new-difficulty" && !session,
+        );
+        cmds.push({
+            id: `plugin:${entry.meta.id}`,
+            title: entry.meta.name,
+            category: "Plugins",
+            subtitle: entry.meta.description,
+            keywords: [
+                entry.meta.category,
+                entry.meta.author,
+                entry.meta.kind,
+                entry.meta.source,
+            ],
+            badge:
+                entry.meta.kind === "analysis"
+                    ? "Analysis"
+                    : entry.meta.kind === "new-difficulty"
+                      ? "New Diff"
+                      : "Transform",
+            badgeTone:
+                entry.meta.kind === "analysis"
+                    ? "warn"
+                    : entry.meta.kind === "new-difficulty"
+                      ? "ok"
+                      : "accent",
+            isPlugin: true,
+            run: () => actions.openPlugin(entry.meta.id),
+            quickRun:
+                needsSel || needsSess
+                    ? undefined
+                    : () => actions.runPluginNow(entry.meta.id),
+        });
+    }
+
+    return cmds;
+}
+
+export function buildPaletteCommands(
+    ctx: BuildPaletteCommandsContext,
+): PaletteCommand[] {
+    const sc: ShortcutLookup = (action) =>
+        formatShortcut(ctx.shortcuts[action]) || undefined;
+
+    if (ctx.view === "home") return buildHomeCommands(ctx, sc);
+    if (ctx.view === "library") return buildLibraryCommands(ctx, sc);
+    return buildEditorCommands(ctx, sc);
+}

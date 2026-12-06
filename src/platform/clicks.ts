@@ -1,64 +1,439 @@
-import { noteTimesInWindow } from "../core/schedule";
-import type { Note } from "../core/model";
+import {
+    chordClickGain,
+    generalSampleSet,
+    HITSOUND_CLAP,
+    HITSOUND_FINISH,
+    HITSOUND_WHISTLE,
+    resolveNoteHitsound,
+    type SampleSetName,
+} from "../core/hitsounds";
+import type { Chart, Note } from "../core/model";
+import { noteChordsInWindow } from "../core/schedule";
+import { HitsoundBank } from "./hitsoundBank";
 import type { Player } from "./player";
+import { isChartNoteUnjudgeable } from "../core/smTiming";
 
 const LOOKAHEAD_MS = 200; // how much of the song is scheduled in advance
+
+export type AdditionKind = "whistle" | "finish" | "clap";
 
 export class ClickScheduler {
     private ctx: AudioContext;
     private player: Player;
-    private master: GainNode; // overall volume of the clicks
-    private scheduledUntil = 0; // song time (ms) up to which clicks are scheduled
-    private pending = new Set<OscillatorNode>();
+    private bus: DynamicsCompressorNode; // soft limiter for multi-note chords & keysounds
+    private master: GainNode; // overall volume of hitsounds/clicks
+    private bank: HitsoundBank;
+    private noiseBuffer: AudioBuffer | null = null;
+    private scheduledUntil = 0; // song time (ms) up to which hitsounds are scheduled
+    private pending = new Set<AudioScheduledSourceNode>();
 
     constructor(player: Player) {
         this.player = player;
         this.ctx = player.ctx; // the same clock as the music
+
+        this.bus = this.ctx.createDynamicsCompressor();
+        this.bus.threshold.value = -6;
+        this.bus.knee.value = 12;
+        this.bus.ratio.value = 4;
+        this.bus.attack.value = 0.002;
+        this.bus.release.value = 0.06;
+
         this.master = this.ctx.createGain();
+        this.bus.connect(this.master);
         this.master.connect(this.ctx.destination);
+
+        this.bank = new HitsoundBank(this.ctx);
     }
 
-    // Volume of the clicks, from 0 to 1
+    // Volume of hitsounds / clicks, from 0 to 1
     setVolume(volume: number): void {
         this.master.gain.value = volume;
+    }
+
+    async loadMapHitsounds(
+        mapPath: string,
+        chart: Chart,
+        virtualFileMap?: Readonly<Record<string, string>>,
+    ): Promise<void> {
+        await this.bank.loadForMap(mapPath, chart, virtualFileMap);
+    }
+
+    async ensureChartHitsounds(chart: Chart): Promise<void> {
+        await this.bank.ensureChartSamples(chart);
+    }
+
+    clearMapHitsounds(): void {
+        this.bank.clear();
+    }
+
+    listMapSampleFiles(excludeAudioFile?: string): string[] {
+        return this.bank.listSampleFiles(excludeAudioFile);
+    }
+
+    registerMapSampleFile(relPath: string, fullPath: string): void {
+        this.bank.registerFile(relPath, fullPath);
+    }
+
+    async previewSampleFile(sampleKey: string): Promise<boolean> {
+        const vol = Math.max(0.25, this.master.gain.value);
+        return this.bank.previewSample(sampleKey, vol);
+    }
+
+    previewAddition(
+        kind: AdditionKind,
+        set: SampleSetName = "normal",
+        volume: number = 0.85,
+    ): void {
+        if (this.ctx.state === "suspended") {
+            void this.ctx.resume();
+        }
+        this.playSynthAddition(kind, set, this.ctx.currentTime, volume);
+    }
+
+    // Plays an immediate single-note default click.
+    playNow(): void {
+        if (this.ctx.state === "suspended") {
+            void this.ctx.resume();
+        }
+        this.click(this.ctx.currentTime, chordClickGain(1));
+    }
+
+    // Plays live feedback for a key press in Playtest or Hitsound preview:
+    // uses the hit note's real map hitsound(s) when available, otherwise falls
+    // back to default synthesized clicks and additions.
+    playNoteNow(
+        chart: Chart,
+        note: Note | null,
+        useMapHitsounds: boolean,
+    ): void {
+        if (this.ctx.state === "suspended") {
+            void this.ctx.resume();
+        }
+        const now = this.ctx.currentTime;
+        if (
+            note &&
+            (note.type === "mine" || isChartNoteUnjudgeable(chart, note))
+        ) {
+            return;
+        }
+        if (!note || !useMapHitsounds) {
+            this.click(now, chordClickGain(1));
+            return;
+        }
+        const playedSynthAdds = new Set<string>();
+        const res = this.scheduleNoteMapSamples(
+            chart,
+            note,
+            now,
+            generalSampleSet(chart),
+            playedSynthAdds,
+        );
+        if (!res.baseHandled && res.volume > 0.001) {
+            this.click(now, chordClickGain(1) * res.volume);
+        }
     }
 
     // Playback started or jumped: forget what was scheduled and cancel it
     reset(songMs: number): void {
         this.scheduledUntil = songMs;
-        for (const osc of this.pending) osc.stop();
+        for (const src of this.pending) {
+            try {
+                src.stop();
+            } catch {
+                // Already stopped naturally
+            }
+        }
         this.pending.clear();
     }
 
-    // Call on every screen frame while playing.
-    // offsetMs > 0 makes the clicks sound earlier.
-    tick(notes: Note[], offsetMs: number): void {
+    // Call periodically while playing.
+    // offsetMs > 0 makes hitsounds sound earlier.
+    tick(chart: Chart, offsetMs: number, useMapHitsounds: boolean): void {
         const player = this.player;
-        if (!player.playing) return;
+        if (!player.clockReady) return;
 
         const now = this.ctx.currentTime;
-        const until = player.timeMs() + LOOKAHEAD_MS * player.rate;
+        const until =
+            player.timeMs() +
+            (LOOKAHEAD_MS + Math.max(offsetMs, 0)) * player.rate;
 
-        for (const t of noteTimesInWindow(notes, this.scheduledUntil, until)) {
-            // The same song-to-sound-card link the music uses
-            const when = player.toCtxTime(t) - offsetMs / 1000;
-            if (when < now - 0.02) continue; // too late to be useful
-            this.click(Math.max(when, now));
+        const { chords, nextFrom } = noteChordsInWindow(
+            chart.notes,
+            this.scheduledUntil,
+            until,
+        );
+
+        const fallbackSet = useMapHitsounds
+            ? generalSampleSet(chart)
+            : "normal";
+
+        for (const chord of chords) {
+            const playable = chord.notes.filter(
+                (n) => n.type !== "mine" && !isChartNoteUnjudgeable(chart, n),
+            );
+            if (playable.length === 0) continue;
+
+            const when = player.toCtxTime(chord.time) - offsetMs / 1000;
+            if (when < now - 0.02) continue;
+            const playAt = Math.max(when, now);
+
+            if (!useMapHitsounds) {
+                this.click(playAt, chordClickGain(playable.length));
+                continue;
+            }
+
+            let fallbackCount = 0;
+            let fallbackVolSum = 0;
+            const playedSynthAdds = new Set<string>();
+
+            for (const note of playable) {
+                const res = this.scheduleNoteMapSamples(
+                    chart,
+                    note,
+                    playAt,
+                    fallbackSet,
+                    playedSynthAdds,
+                );
+                if (!res.baseHandled) {
+                    fallbackCount++;
+                    fallbackVolSum += res.volume;
+                }
+            }
+
+            if (fallbackCount > 0) {
+                const avgVol = fallbackVolSum / fallbackCount;
+                if (avgVol > 0.001) {
+                    this.click(playAt, chordClickGain(fallbackCount) * avgVol);
+                }
+            }
         }
-        this.scheduledUntil = until;
+
+        this.scheduledUntil = nextFrom;
     }
 
-    // A short beep, scheduled to start exactly at `when`
-    private click(when: number): void {
+    // Schedules map-folder samples for a note head, falling back to synthesized
+    // default additions (Whistle / Finish / Clap) when no map file exists.
+    private scheduleNoteMapSamples(
+        chart: Chart,
+        note: Note,
+        when: number,
+        fallbackSet: SampleSetName,
+        playedSynthAdds: Set<string>,
+    ): { baseHandled: boolean; volume: number } {
+        const resolved = resolveNoteHitsound(chart, note, fallbackSet);
+        let baseHandled = false;
+
+        if (resolved.baseSample) {
+            const sample = this.bank.get(resolved.baseSample.key);
+            if (sample === "silent") {
+                baseHandled = true;
+            } else if (sample) {
+                this.playBuffer(sample, when, resolved.baseSample.volume);
+                baseHandled = true;
+            }
+        }
+
+        const handledAddKinds = new Set<AdditionKind>();
+        for (const add of resolved.additionSamples) {
+            const sample = this.bank.get(add.key);
+            const kind: AdditionKind | null = add.key.includes("hitwhistle")
+                ? "whistle"
+                : add.key.includes("hitfinish")
+                  ? "finish"
+                  : add.key.includes("hitclap")
+                    ? "clap"
+                    : null;
+
+            if (sample === "silent") {
+                if (kind) handledAddKinds.add(kind);
+            } else if (sample) {
+                this.playBuffer(sample, when, add.volume);
+                if (kind) handledAddKinds.add(kind);
+            }
+        }
+
+        const bits = resolved.hitSoundBits;
+        if (bits !== 0 && resolved.volume > 0.001) {
+            const pairs: readonly [number, AdditionKind][] = [
+                [HITSOUND_WHISTLE, "whistle"],
+                [HITSOUND_FINISH, "finish"],
+                [HITSOUND_CLAP, "clap"],
+            ];
+            for (const [mask, kind] of pairs) {
+                if ((bits & mask) === 0 || handledAddKinds.has(kind)) continue;
+                const dedupKey = `${kind}:${resolved.additionSet}`;
+                if (playedSynthAdds.has(dedupKey)) continue;
+                playedSynthAdds.add(dedupKey);
+                this.playSynthAddition(
+                    kind,
+                    resolved.additionSet,
+                    when,
+                    resolved.volume,
+                );
+            }
+        }
+
+        return { baseHandled, volume: resolved.volume };
+    }
+
+    private getNoiseBuffer(): AudioBuffer {
+        if (this.noiseBuffer) return this.noiseBuffer;
+        const len = Math.floor(this.ctx.sampleRate * 0.4);
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+            data[i] = Math.random() * 2 - 1;
+        }
+        this.noiseBuffer = buf;
+        return buf;
+    }
+
+    private playSynthAddition(
+        kind: AdditionKind,
+        set: SampleSetName,
+        when: number,
+        volume: number,
+    ): void {
+        if (volume <= 0.001) return;
+
+        if (kind === "whistle") {
+            const baseFreq =
+                set === "soft" ? 2150 : set === "drum" ? 3050 : 2620;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = set === "soft" ? "sine" : "triangle";
+            osc.frequency.setValueAtTime(baseFreq, when);
+            osc.frequency.exponentialRampToValueAtTime(
+                baseFreq * 1.07,
+                when + 0.085,
+            );
+            gain.gain.setValueAtTime(0.001, when);
+            gain.gain.linearRampToValueAtTime(volume * 0.24, when + 0.005);
+            gain.gain.exponentialRampToValueAtTime(0.001, when + 0.095);
+            osc.connect(gain);
+            gain.connect(this.bus);
+            osc.onended = () => {
+                this.pending.delete(osc);
+                osc.disconnect();
+                gain.disconnect();
+            };
+            this.pending.add(osc);
+            osc.start(when);
+            osc.stop(when + 0.1);
+            return;
+        }
+
+        if (kind === "clap") {
+            const src = this.ctx.createBufferSource();
+            src.buffer = this.getNoiseBuffer();
+            const filter = this.ctx.createBiquadFilter();
+            filter.type = "bandpass";
+            filter.frequency.value =
+                set === "soft" ? 1150 : set === "drum" ? 1950 : 1550;
+            filter.Q.value = 1.6;
+
+            const gain = this.ctx.createGain();
+            const peak = volume * 0.45;
+            gain.gain.setValueAtTime(peak, when);
+            gain.gain.exponentialRampToValueAtTime(peak * 0.35, when + 0.012);
+            gain.gain.setValueAtTime(peak * 0.9, when + 0.016);
+            gain.gain.exponentialRampToValueAtTime(0.001, when + 0.085);
+
+            src.connect(filter);
+            filter.connect(gain);
+            gain.connect(this.bus);
+            src.onended = () => {
+                this.pending.delete(src);
+                src.disconnect();
+                filter.disconnect();
+                gain.disconnect();
+            };
+            this.pending.add(src);
+            src.start(when);
+            src.stop(when + 0.09);
+            return;
+        }
+
+        // Finish: high-passed cymbal wash + subtle low punch
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.getNoiseBuffer();
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.value =
+            set === "soft" ? 2600 : set === "drum" ? 3800 : 3200;
+
+        const nGain = this.ctx.createGain();
+        nGain.gain.setValueAtTime(volume * 0.36, when);
+        nGain.gain.exponentialRampToValueAtTime(0.001, when + 0.27);
+        src.connect(hp);
+        hp.connect(nGain);
+        nGain.connect(this.bus);
+        src.onended = () => {
+            this.pending.delete(src);
+            src.disconnect();
+            hp.disconnect();
+            nGain.disconnect();
+        };
+        this.pending.add(src);
+        src.start(when);
+        src.stop(when + 0.28);
+
+        const body = this.ctx.createOscillator();
+        const bGain = this.ctx.createGain();
+        body.type = "sine";
+        body.frequency.setValueAtTime(set === "drum" ? 150 : 115, when);
+        body.frequency.exponentialRampToValueAtTime(52, when + 0.08);
+        bGain.gain.setValueAtTime(volume * 0.28, when);
+        bGain.gain.exponentialRampToValueAtTime(0.001, when + 0.09);
+        body.connect(bGain);
+        bGain.connect(this.bus);
+        body.onended = () => {
+            this.pending.delete(body);
+            body.disconnect();
+            bGain.disconnect();
+        };
+        this.pending.add(body);
+        body.start(when);
+        body.stop(when + 0.095);
+    }
+
+    private playBuffer(
+        buffer: AudioBuffer,
+        when: number,
+        volume: number,
+    ): void {
+        if (volume <= 0.001) return;
+        const src = this.ctx.createBufferSource();
+        src.buffer = buffer;
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(volume, when);
+        src.connect(gain);
+        gain.connect(this.bus);
+        src.onended = () => {
+            this.pending.delete(src);
+            src.disconnect();
+            gain.disconnect();
+        };
+        this.pending.add(src);
+        src.start(when);
+    }
+
+    // Default synthesized click, scaled by chord size.
+    private click(when: number, gainScale: number): void {
+        if (gainScale <= 0.001) return;
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();
-        osc.type = "square"; // brighter than a sine: easier to hear over music
+        osc.type = "square";
         osc.frequency.value = 1600;
-        gain.gain.setValueAtTime(1, when);
+        gain.gain.setValueAtTime(gainScale, when);
         gain.gain.exponentialRampToValueAtTime(0.001, when + 0.04);
         osc.connect(gain);
-        gain.connect(this.master);
-        osc.onended = () => this.pending.delete(osc);
+        gain.connect(this.bus);
+        osc.onended = () => {
+            this.pending.delete(osc);
+            osc.disconnect();
+            gain.disconnect();
+        };
         this.pending.add(osc);
         osc.start(when);
         osc.stop(when + 0.04);

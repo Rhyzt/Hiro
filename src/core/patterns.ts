@@ -1,0 +1,395 @@
+import type { Chart, Note, TimingPoint } from "./model";
+import { noteEnd, isHoldNote } from "./model";
+import { timingPointAt } from "./timing";
+import { isRangeOccupied } from "./edit";
+import {
+    filterUnlockedIds,
+    isRangeLocked,
+    type ChartSection,
+} from "./sections";
+
+const EPS = 1; // ms tolerance for time comparisons
+
+export interface ShuffleOptions {
+    avoidMinijacks?: boolean;
+    minJackDivisor?: number; // default 4 (avoid gaps shorter than 1/4 snap)
+    rng?: () => number;
+}
+
+function stepMsAt(
+    points: TimingPoint[],
+    time: number,
+    divisor: number,
+): number {
+    if (divisor <= 0) return 0;
+    const tp = timingPointAt(points, time);
+    const bpm = tp && tp.bpm > 0 ? tp.bpm : 120;
+    return 60000 / bpm / divisor;
+}
+
+function soundFields(note: Note): { hitSound?: number; sound?: string } {
+    return {
+        ...(note.hitSound !== undefined ? { hitSound: note.hitSound } : {}),
+        ...(note.sound !== undefined ? { sound: note.sound } : {}),
+    };
+}
+
+// Cyclically shifts all selected notes by `delta` lanes (wrapping around keyCount).
+// Ignores the edit if any target collides with an unselected note.
+export function rotateNotes(
+    chart: Chart,
+    ids: ReadonlySet<number>,
+    delta: number,
+    sections?: readonly ChartSection[],
+): Chart {
+    const k = chart.keyCount;
+    const editable = filterUnlockedIds(chart.notes, ids, sections);
+    if (editable.size === 0 || k <= 1) return chart;
+    const shift = ((delta % k) + k) % k;
+    if (shift === 0) return chart;
+
+    let changed = false;
+    for (const note of chart.notes) {
+        if (!editable.has(note.id)) continue;
+        const newLane = (note.lane + shift) % k;
+        changed = true;
+        if (
+            isRangeOccupied(
+                chart.notes,
+                newLane,
+                note.time,
+                noteEnd(note),
+                editable,
+            )
+        ) {
+            return chart;
+        }
+    }
+    if (!changed) return chart;
+
+    const notes = chart.notes.map((note) =>
+        editable.has(note.id)
+            ? { ...note, lane: (note.lane + shift) % k }
+            : note,
+    );
+    return { ...chart, notes };
+}
+
+// Swaps `laneA` and `laneB` on all selected notes.
+// Ignores the edit if any swapped note collides with an unselected note.
+export function swapLanes(
+    chart: Chart,
+    ids: ReadonlySet<number>,
+    laneA: number,
+    laneB: number,
+    sections?: readonly ChartSection[],
+): Chart {
+    const editable = filterUnlockedIds(chart.notes, ids, sections);
+    if (
+        editable.size === 0 ||
+        laneA === laneB ||
+        laneA < 0 ||
+        laneB < 0 ||
+        laneA >= chart.keyCount ||
+        laneB >= chart.keyCount
+    ) {
+        return chart;
+    }
+
+    let changed = false;
+    for (const note of chart.notes) {
+        if (!editable.has(note.id)) continue;
+        if (note.lane !== laneA && note.lane !== laneB) continue;
+        const newLane = note.lane === laneA ? laneB : laneA;
+        changed = true;
+        if (
+            isRangeOccupied(chart.notes, newLane, note.time, noteEnd(note), ids)
+        ) {
+            return chart;
+        }
+    }
+    if (!changed) return chart;
+
+    const notes = chart.notes.map((note) => {
+        if (!editable.has(note.id)) return note;
+        if (note.lane === laneA) return { ...note, lane: laneB };
+        if (note.lane === laneB) return { ...note, lane: laneA };
+        return note;
+    });
+    return { ...chart, notes };
+}
+
+// Randomly reassigns lanes of selected notes chord-by-chord while preserving
+// chord sizes, avoiding overlaps, and optionally avoiding minijacks shorter
+// than `minJackDivisor` (default 1/4 snap).
+export function shuffleNotes(
+    chart: Chart,
+    ids: ReadonlySet<number>,
+    options: ShuffleOptions = {},
+    sections?: readonly ChartSection[],
+): Chart {
+    const k = chart.keyCount;
+    const editable = filterUnlockedIds(chart.notes, ids, sections);
+    if (editable.size === 0 || k <= 1) return chart;
+
+    const avoidMinijacks = options.avoidMinijacks ?? true;
+    const minJackDivisor = options.minJackDivisor ?? 4;
+    const rng = options.rng ?? Math.random;
+
+    const selected = chart.notes
+        .filter((n) => editable.has(n.id))
+        .sort((a, b) => a.time - b.time || a.lane - b.lane);
+    if (selected.length === 0) return chart;
+
+    const unselected = chart.notes.filter((n) => !editable.has(n.id));
+
+    // Group notes occurring at the same timestamp into chords
+    const chords: Note[][] = [];
+    for (const note of selected) {
+        const last = chords[chords.length - 1];
+        if (last && Math.abs(note.time - last[0].time) < EPS) {
+            last.push(note);
+        } else {
+            chords.push([note]);
+        }
+    }
+
+    const assignedLane = new Map<number, number>();
+    const laneBusyUntil = new Array<number>(k).fill(-Infinity);
+
+    for (const chord of chords) {
+        // Place longer LNs first so they have the most lane choices
+        const ordered = [...chord].sort(
+            (a, b) => noteEnd(b) - b.time - (noteEnd(a) - a.time),
+        );
+        const minGap = avoidMinijacks
+            ? stepMsAt(chart.timingPoints, chord[0].time, minJackDivisor)
+            : 0;
+
+        const usedInChord = new Set<number>();
+        const chordPlan = new Map<number, number>();
+        let chordFailed = false;
+
+        for (const note of ordered) {
+            const start = note.time;
+            const end = noteEnd(note);
+            const clean: number[] = [];
+            const fallback: { lane: number; gap: number }[] = [];
+
+            for (let lane = 0; lane < k; lane++) {
+                if (usedInChord.has(lane)) continue;
+                if (laneBusyUntil[lane] + EPS >= start) continue;
+                if (isRangeOccupied(unselected, lane, start, end)) continue;
+
+                const gapFromPrev = start - laneBusyUntil[lane];
+                const hitsUnselectedJack =
+                    avoidMinijacks &&
+                    unselected.some(
+                        (u) =>
+                            u.lane === lane &&
+                            ((noteEnd(u) <= start &&
+                                start - noteEnd(u) < minGap - EPS) ||
+                                (u.time >= end && u.time - end < minGap - EPS)),
+                    );
+
+                if (
+                    !avoidMinijacks ||
+                    (gapFromPrev >= minGap - EPS && !hitsUnselectedJack)
+                ) {
+                    clean.push(lane);
+                } else {
+                    fallback.push({ lane, gap: gapFromPrev });
+                }
+            }
+
+            let chosen = -1;
+            if (clean.length > 0) {
+                chosen = clean[Math.floor(rng() * clean.length)];
+            } else if (fallback.length > 0) {
+                // When a jack is unavoidable, pick among lanes with the widest gap
+                const bestGap = Math.max(...fallback.map((f) => f.gap));
+                const best = fallback.filter((f) => f.gap >= bestGap - EPS);
+                chosen = best[Math.floor(rng() * best.length)].lane;
+            } else {
+                chordFailed = true;
+                break;
+            }
+
+            usedInChord.add(chosen);
+            chordPlan.set(note.id, chosen);
+        }
+
+        if (chordFailed) {
+            for (const note of chord) {
+                assignedLane.set(note.id, note.lane);
+                laneBusyUntil[note.lane] = Math.max(
+                    laneBusyUntil[note.lane],
+                    noteEnd(note),
+                );
+            }
+        } else {
+            for (const note of chord) {
+                const lane = chordPlan.get(note.id) ?? note.lane;
+                assignedLane.set(note.id, lane);
+                laneBusyUntil[lane] = Math.max(
+                    laneBusyUntil[lane],
+                    noteEnd(note),
+                );
+            }
+        }
+    }
+
+    let changed = false;
+    const notes = chart.notes.map((note) => {
+        const nextLane = assignedLane.get(note.id);
+        if (nextLane === undefined || nextLane === note.lane) return note;
+        changed = true;
+        return { ...note, lane: nextLane };
+    });
+
+    return changed ? { ...chart, notes } : chart;
+}
+
+// Converts every selected note into a Full LN ending `gapDivisor` snap before
+// the next note in the same lane. Leaves the last note of each lane untouched
+// and keeps notes that are closer than the chosen gap as rices.
+export function convertToFullLn(
+    chart: Chart,
+    ids: ReadonlySet<number>,
+    gapDivisor: number,
+    sections?: readonly ChartSection[],
+): Chart {
+    const editable = filterUnlockedIds(chart.notes, ids, sections);
+    if (editable.size === 0 || gapDivisor <= 0) return chart;
+
+    // Group all chart notes by lane (sorted by time) to locate each note's successor
+    const byLane = new Map<number, Note[]>();
+    for (const note of chart.notes) {
+        let list = byLane.get(note.lane);
+        if (!list) {
+            list = [];
+            byLane.set(note.lane, list);
+        }
+        list.push(note);
+    }
+    for (const list of byLane.values()) {
+        list.sort((a, b) => a.time - b.time);
+    }
+
+    const nextTimeById = new Map<number, number>();
+    for (const list of byLane.values()) {
+        for (let i = 0; i < list.length - 1; i++) {
+            nextTimeById.set(list[i].id, list[i + 1].time);
+        }
+    }
+
+    let changed = false;
+    const notes = chart.notes.map((note) => {
+        if (
+            !editable.has(note.id) ||
+            note.type === "mine" ||
+            note.type === "lift"
+        ) {
+            return note;
+        }
+        const nextTime = nextTimeById.get(note.id);
+        if (nextTime === undefined) return note;
+
+        const gapMs = stepMsAt(chart.timingPoints, nextTime, gapDivisor);
+        const targetRelease = nextTime - gapMs;
+
+        if (
+            targetRelease - note.time >= EPS &&
+            isRangeLocked(sections, note.time, targetRelease)
+        ) {
+            return note;
+        }
+
+        if (targetRelease - note.time < EPS) {
+            if (note.type === "rice") return note;
+            changed = true;
+            return {
+                id: note.id,
+                type: "rice" as const,
+                lane: note.lane,
+                time: note.time,
+                ...soundFields(note),
+            };
+        }
+
+        const holdType: "ln" | "roll" = note.type === "roll" ? "roll" : "ln";
+        if (
+            note.type === holdType &&
+            Math.abs(note.release - targetRelease) < 1e-6
+        ) {
+            return note;
+        }
+        changed = true;
+        return {
+            id: note.id,
+            type: holdType,
+            lane: note.lane,
+            time: note.time,
+            release: targetRelease,
+            ...soundFields(note),
+        };
+    });
+
+    return changed ? { ...chart, notes } : chart;
+}
+
+// Converts all selected long notes to rice notes (NLN), preserving sound data.
+export function convertToRice(
+    chart: Chart,
+    ids: ReadonlySet<number>,
+    sections?: readonly ChartSection[],
+): Chart {
+    const editable = filterUnlockedIds(chart.notes, ids, sections);
+    if (editable.size === 0) return chart;
+    let changed = false;
+    const notes = chart.notes.map((note) => {
+        if (!editable.has(note.id) || !isHoldNote(note)) return note;
+        changed = true;
+        return {
+            id: note.id,
+            type: "rice" as const,
+            lane: note.lane,
+            time: note.time,
+            ...soundFields(note),
+        };
+    });
+
+    return changed ? { ...chart, notes } : chart;
+}
+
+// Shortens all selected long notes by one step of `stepDivisor`.
+// Any LN shortened down to its head becomes a rice note.
+export function shortenLns(
+    chart: Chart,
+    ids: ReadonlySet<number>,
+    stepDivisor: number,
+    sections?: readonly ChartSection[],
+): Chart {
+    const editable = filterUnlockedIds(chart.notes, ids, sections);
+    if (editable.size === 0 || stepDivisor <= 0) return chart;
+    let changed = false;
+    const notes = chart.notes.map((note) => {
+        if (!editable.has(note.id) || !isHoldNote(note)) return note;
+        const step = stepMsAt(chart.timingPoints, note.release, stepDivisor);
+        const nextRelease = note.release - step;
+        changed = true;
+
+        if (nextRelease - note.time < EPS) {
+            return {
+                id: note.id,
+                type: "rice" as const,
+                lane: note.lane,
+                time: note.time,
+                ...soundFields(note),
+            };
+        }
+        return { ...note, release: nextRelease };
+    });
+
+    return changed ? { ...chart, notes } : chart;
+}

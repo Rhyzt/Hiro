@@ -1,0 +1,200 @@
+import { describe, expect, it } from "vitest";
+import {
+    audioOffsetForMap,
+    DEFAULT_SETTINGS,
+    MAX_AUDIO_OFFSET,
+    MAX_CLICK_OFFSET,
+    MAX_RATE,
+    MIN_AUDIO_OFFSET,
+    MIN_CLICK_OFFSET,
+    DEFAULT_LIBRARY_AUDIO_OFFSETS,
+    MIN_RATE,
+    parseSettings,
+    serializeSettings,
+    defaultAudioOffsetForLibrary,
+    normalizeMapAudioOffsetKey,
+    parseMapAudioOffsetStore,
+    resolveMapAudioOffset,
+    serializeMapAudioOffsetStore,
+} from "./settings";
+import { type Settings } from "./settings";
+
+describe("settings", () => {
+    it("falls back to defaults on null or invalid JSON", () => {
+        expect(parseSettings(null)).toEqual(DEFAULT_SETTINGS);
+        expect(parseSettings("not json")).toEqual(DEFAULT_SETTINGS);
+        expect(parseSettings("[]")).toEqual(DEFAULT_SETTINGS);
+    });
+
+    it("round-trips valid settings", () => {
+        const custom: Settings = {
+            musicVolume: 0.45,
+            clickVolume: 0.8,
+            clicksOn: false,
+            customSnaps: [1.5, 5],
+            clickOffsetMs: -12,
+            stableAudioOffsetMs: 24,
+            upscroll: true,
+            pxPerMs: 0.9,
+            backgroundDim: 0.5,
+            fieldOpacity: 0.5,
+            librarySortBy: "bpm",
+            invertScroll: true,
+            playbackRate: 0.75,
+            referenceSvOn: true,
+            referenceOpacity: 0.75,
+            skinColumnWidths: { "hiro-default": { 4: 58, 7: 44 } },
+            fastScrollOnPlay: false,
+            fastScrollBeats: 2,
+            showFpsCounter: true,
+            editorSkinId: "hiro-circles",
+            playtestSkinId: "my-osu-skin-hd",
+            referenceSkinId: "hiro-mania-bars",
+            preservePitch: true,
+            autosaveEnabled: false,
+            autosaveIntervalSec: 300,
+            mapHitsoundsOn: false,
+            playtestHitsoundsOn: false,
+            metronomeOn: true,
+            masterVolume: 0.75,
+            showTimingLines: false,
+            snapColors: {
+                measure: "#ffffff",
+                default: "#444455",
+                byDivisor: {
+                    "1": "#aaaaaa",
+                    "2": "#ff0000",
+                    "4": "#0088ff",
+                    "5": "#00ff88",
+                },
+            },
+            masterMuted: true,
+            musicMuted: true,
+            disabledPluginIds: ["user.sample-note-stats"],
+            metronomeVolume: 0.35,
+            waveformOn: false,
+            audioVisualMode: "spectrogram",
+            spectrogramOpacity: 0.65,
+            spectrogramScale: "linear",
+            spectrogramMinHz: 80,
+            spectrogramMaxHz: 10000,
+            spectrogramGainDb: 6,
+            spectrogramRangeDb: 55,
+            spectrogramPalette: "viridis",
+            waveformOpacity: 0.7,
+            playtestPxPerMs: 1.4,
+            playtestSvOn: false,
+            waveformGain: 2.5,
+            smartPasteAdapt: false,
+            videoEnabled: false,
+            hideLazerStableLinks: false,
+            libraryAutoPreviewSet: false,
+            libraryAutoPreviewDiff: true,
+            playtestJudgmentMode: "custom",
+            playtestCustomWindows: {
+                max: 16,
+                w300: 40,
+                w200: 75,
+                w100: 105,
+                w50: 130,
+                miss: 165,
+            },
+            libraryAudioOffsets: {
+                ...DEFAULT_LIBRARY_AUDIO_OFFSETS,
+                "osu-stable": 24,
+                quaver: 20,
+                stepmania: -10,
+            },
+            waveformThreshold: 0.15,
+            laneKeybinds: { 4: ["KeyZ", "KeyX", "Period", "Slash"] },
+            shortcuts: {
+                save: { code: "KeyE", ctrl: true },
+                mirror: null,
+            },
+            waveformColorMode: "solid",
+            waveformPresets: [
+                {
+                    id: "wf-quiet-hats",
+                    name: "Quiet Hats",
+                    filter: { mode: "hpf", freqHz: 5000, q: 0.7 },
+                    gain: 3.5,
+                    threshold: 0.12,
+                },
+            ],
+        };
+        expect(parseSettings(serializeSettings(custom))).toEqual(custom);
+    });
+
+    it("clamps out-of-range numbers and fills missing fields", () => {
+        const parsed = parseSettings(
+            JSON.stringify({
+                musicVolume: 5,
+                clickVolume: -1,
+                playbackRate: 99,
+                clickOffsetMs: 1500,
+                stableAudioOffsetMs: 1500,
+                pxPerMs: 0.001,
+                invertScroll: "yes", // wrong type -> fallback
+            }),
+        );
+        expect(parsed.musicVolume).toBe(1);
+        expect(parsed.clickVolume).toBe(0);
+        expect(parsed.playbackRate).toBe(MAX_RATE);
+        expect(parsed.clickOffsetMs).toBe(MAX_CLICK_OFFSET);
+        expect(parsed.stableAudioOffsetMs).toBe(MAX_AUDIO_OFFSET);
+        expect(parsed.pxPerMs).toBe(0.1);
+        expect(parsed.invertScroll).toBe(false);
+
+        const low = parseSettings(
+            JSON.stringify({
+                playbackRate: 0.01,
+                clickOffsetMs: -1500,
+                stableAudioOffsetMs: -1500,
+            }),
+        );
+        expect(low.playbackRate).toBe(MIN_RATE);
+        expect(low.clickOffsetMs).toBe(MIN_CLICK_OFFSET);
+        expect(low.stableAudioOffsetMs).toBe(MIN_AUDIO_OFFSET);
+    });
+});
+
+describe("audioOffsetForMap", () => {
+    it("applies the stable audio offset to osu-stable maps regardless of file format", () => {
+        expect(audioOffsetForMap("osu-stable", 26)).toBe(26);
+        expect(audioOffsetForMap("quaver", 26)).toBe(0);
+        expect(audioOffsetForMap(null, 26)).toBe(0);
+    });
+});
+
+describe("library & per-map audio offsets", () => {
+    it("migrates legacy stableAudioOffsetMs into libraryAudioOffsets", () => {
+        const parsed = parseSettings(
+            JSON.stringify({ stableAudioOffsetMs: 32 }),
+        );
+        expect(parsed.stableAudioOffsetMs).toBe(32);
+        expect(parsed.libraryAudioOffsets["osu-stable"]).toBe(32);
+        expect(parsed.libraryAudioOffsets.quaver).toBe(26);
+        expect(parsed.libraryAudioOffsets.hiro).toBe(0);
+    });
+
+    it("prefers explicit per-map overrides (including 0ms) over library defaults", () => {
+        const offsets = { "osu-stable": 26, quaver: 26, hiro: 0 };
+        expect(defaultAudioOffsetForLibrary("osu-stable", offsets)).toBe(26);
+        expect(resolveMapAudioOffset("osu-stable", offsets, null)).toBe(26);
+        expect(resolveMapAudioOffset("osu-stable", offsets, 0)).toBe(0);
+        expect(resolveMapAudioOffset("hiro", offsets, 35)).toBe(35);
+    });
+
+    it("normalizes and clamps persisted per-map audio offsets", () => {
+        const key = normalizeMapAudioOffsetKey("C:\\Maps\\Song\\diff.osu");
+        expect(key).toBe("c:/maps/song/diff.osu");
+
+        const raw = serializeMapAudioOffsetStore({
+            "C:\\Maps\\Song\\diff.osu": 5000,
+            "maps/other.osu": -18,
+        });
+        const loaded = parseMapAudioOffsetStore(raw);
+        expect(loaded["c:/maps/song/diff.osu"]).toBe(1000);
+        expect(loaded["maps/other.osu"]).toBe(-18);
+    });
+});

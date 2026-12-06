@@ -19,20 +19,43 @@ export function formatStamp(date: Date): string {
     return `${day}-${time}-${pad(date.getMilliseconds(), 3)}`;
 }
 
+// Parses a stamp produced by formatStamp ("20261124-153045-123") back to a Date.
+export function parseStamp(tag: string): Date | null {
+    const match = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})$/.exec(
+        tag,
+    );
+    if (!match) return null;
+    const [, y, mo, d, h, mi, s, ms] = match;
+    const date = new Date(
+        Number(y),
+        Number(mo) - 1,
+        Number(d),
+        Number(h),
+        Number(mi),
+        Number(s),
+        Number(ms),
+    );
+    return Number.isNaN(date.getTime()) ? null : date;
+}
+
 // tag is a timestamp, or ORIGINAL_TAG for the copy made when opening.
 export function backupFileName(
     mapper: string,
     title: string,
     diffName: string,
     tag: string,
+    ext: string = ".osu",
 ): string {
+    const cleanExt = ext.startsWith(".")
+        ? ext.toLowerCase()
+        : `.${ext.toLowerCase()}`;
     const base = sanitize(`${mapper} - ${title} (${diffName})`).slice(0, 100);
-    return `${base}[${tag}].osu`;
+    return `${base}[${tag}]${cleanExt}`;
 }
 
-// What is inside the last [...] before ".osu", or undefined.
+// What is inside the last [...] before a supported chart extension, or undefined.
 export function backupTag(fileName: string): string | undefined {
-    const match = /\[([^\]]*)\]\.osu$/.exec(fileName);
+    const match = /\[([^\]]*)\]\.(?:osu|qua|sm|ssc)$/i.exec(fileName);
     return match ? match[1] : undefined;
 }
 
@@ -93,7 +116,67 @@ export function planBackup(
     title: string,
     diffName: string,
     now: Date,
+    ext: string = ".osu",
 ): BackupPlan {
-    const create = backupFileName(mapper, title, diffName, formatStamp(now));
+    const create = backupFileName(
+        mapper,
+        title,
+        diffName,
+        formatStamp(now),
+        ext,
+    );
     return { create, remove: backupsToDelete([...existing, create]) };
+}
+
+export type BackupAgePreset = "7d" | "30d" | "90d" | "180d" | "all";
+
+export interface BackupAgeOption {
+    id: BackupAgePreset;
+    label: string;
+    days: number | null;
+}
+
+export const BACKUP_AGE_OPTIONS: readonly BackupAgeOption[] = [
+    { id: "7d", label: "Older than 1 week", days: 7 },
+    { id: "30d", label: "Older than 1 month", days: 30 },
+    { id: "90d", label: "Older than 3 months", days: 90 },
+    { id: "180d", label: "Older than 6 months", days: 180 },
+    {
+        id: "all",
+        label: "All dated backups (keep [original] only)",
+        days: null,
+    },
+];
+
+export interface BackupCleanupCutoff {
+    cutoffStamp: string | null;
+    cutoffEpochMs: number | null;
+}
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+export function backupCleanupCutoff(
+    preset: BackupAgePreset,
+    now: Date = new Date(),
+): BackupCleanupCutoff {
+    const opt = BACKUP_AGE_OPTIONS.find((o) => o.id === preset);
+    if (!opt || opt.days === null) {
+        return { cutoffStamp: null, cutoffEpochMs: null };
+    }
+    const cutoffDate = new Date(now.getTime() - opt.days * MS_PER_DAY);
+    return {
+        cutoffStamp: formatStamp(cutoffDate),
+        cutoffEpochMs: cutoffDate.getTime(),
+    };
+}
+
+export function formatByteSize(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    const kb = bytes / 1024;
+    if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+    const mb = kb / 1024;
+    if (mb < 1024) return `${mb < 10 ? mb.toFixed(2) : mb.toFixed(1)} MB`;
+    const gb = mb / 1024;
+    return `${gb.toFixed(2)} GB`;
 }

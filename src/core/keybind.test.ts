@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import {
+    defaultKeybinds,
+    eventToCombo,
+    formatShortcut,
+    keyLabel,
+    laneForKey,
+    matchesShortcut,
+    resetLaneKeybinds,
+    resetShortcut,
+    resolveLaneKeybinds,
+    resolveShortcuts,
+    sanitizeLaneKeybinds,
+    sanitizeShortcutOverrides,
+    setAllLaneKeys,
+    setLaneKey,
+    setShortcut,
+} from "./keybinds";
+
+describe("defaultKeybinds", () => {
+    it("provides the expected layouts for common mania keymodes", () => {
+        expect(defaultKeybinds(4)).toEqual(["KeyD", "KeyF", "KeyJ", "KeyK"]);
+        expect(defaultKeybinds(7)).toEqual([
+            "KeyS",
+            "KeyD",
+            "KeyF",
+            "Space",
+            "KeyJ",
+            "KeyK",
+            "KeyL",
+        ]);
+    });
+
+    it("generates unique keys matching every key count from 1K to 18K", () => {
+        for (let k = 1; k <= 18; k++) {
+            const binds = defaultKeybinds(k);
+            expect(binds).toHaveLength(k);
+            expect(new Set(binds).size).toBe(k);
+        }
+    });
+
+    it("finds the lane for a key code and formats readable labels", () => {
+        const binds = defaultKeybinds(7);
+        expect(laneForKey(binds, "Space")).toBe(3);
+        expect(laneForKey(binds, "KeyZ")).toBe(-1);
+        expect(keyLabel("KeyD")).toBe("D");
+        expect(keyLabel("Space")).toBe("SPC");
+        expect(keyLabel("Semicolon")).toBe(";");
+    });
+});
+
+describe("custom lane keybinds", () => {
+    it("reassigns a key to the new lane and unbinds the previous lane", () => {
+        // Default 4K: D, F, J, K
+        let overrides = setLaneKey({}, 4, 1, "KeyD");
+        expect(resolveLaneKeybinds(overrides, 4)).toEqual([
+            "",
+            "KeyD",
+            "KeyJ",
+            "KeyK",
+        ]);
+        expect(laneForKey(resolveLaneKeybinds(overrides, 4), "")).toBe(-1);
+
+        // Restoring the exact default prunes the override entry
+        overrides = setLaneKey(overrides, 4, 0, "KeyD");
+        overrides = setLaneKey(overrides, 4, 1, "KeyF");
+        expect(overrides).toEqual({});
+
+        const defaults = resolveShortcuts(undefined);
+        expect(formatShortcut(defaults.commandPalette)).toBe("Ctrl+P");
+    });
+
+    it("supports left-to-right full rebind, deduplication, and reset", () => {
+        const overrides = setAllLaneKeys({}, 4, [
+            "KeyZ",
+            "KeyX",
+            "KeyZ",
+            "KeyC",
+        ]);
+        expect(resolveLaneKeybinds(overrides, 4)).toEqual([
+            "",
+            "KeyX",
+            "KeyZ",
+            "KeyC",
+        ]);
+        expect(resetLaneKeybinds(overrides, 4)).toEqual({});
+        expect(
+            sanitizeLaneKeybinds({
+                4: ["KeyZ", "KeyZ", "KeyX", "KeyC"],
+                99: ["KeyA"],
+            }),
+        ).toEqual({ 4: ["KeyZ", "", "KeyX", "KeyC"] });
+    });
+});
+
+describe("configurable editor shortcuts", () => {
+    it("reassigns conflicting shortcuts by unbinding the previous action", () => {
+        // Move Save from Ctrl+S to Ctrl+H (which belonged to Mirror)
+        const overrides = setShortcut({}, "save", { code: "KeyH", ctrl: true });
+        const resolved = resolveShortcuts(overrides);
+
+        expect(resolved.save).toEqual({ code: "KeyH", ctrl: true });
+        expect(resolved.mirror).toBeNull();
+        expect(formatShortcut(resolved.save)).toBe("Ctrl+H");
+        expect(formatShortcut(resolved.mirror)).toBe("");
+
+        // Resetting Mirror restores Ctrl+H to Mirror and unbinds Save
+        const afterReset = resetShortcut(overrides, "mirror");
+        const resolvedAfter = resolveShortcuts(afterReset);
+        expect(resolvedAfter.mirror).toEqual({ code: "KeyH", ctrl: true });
+        expect(resolvedAfter.save).toBeNull();
+    });
+
+    it("matches KeyboardEvents, ignores lone modifiers, and sanitizes JSON", () => {
+        expect(
+            eventToCombo({
+                code: "ControlLeft",
+                ctrlKey: true,
+                metaKey: false,
+                shiftKey: false,
+                altKey: false,
+            }),
+        ).toBeNull();
+
+        const combo = eventToCombo({
+            code: "KeyA",
+            ctrlKey: true,
+            metaKey: false,
+            shiftKey: true,
+            altKey: false,
+        });
+        expect(combo).toEqual({ code: "KeyA", ctrl: true, shift: true });
+        expect(
+            matchesShortcut(
+                {
+                    code: "KeyA",
+                    ctrlKey: true,
+                    metaKey: false,
+                    shiftKey: true,
+                    altKey: false,
+                },
+                combo,
+            ),
+        ).toBe(true);
+
+        expect(
+            sanitizeShortcutOverrides({
+                save: { code: "KeyE", ctrl: true },
+                mirror: null,
+                bogusAction: { code: "KeyQ" },
+                undo: { code: "ControlLeft" },
+            }),
+        ).toEqual({
+            save: { code: "KeyE", ctrl: true },
+            mirror: null,
+        });
+    });
+});

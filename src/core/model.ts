@@ -1,3 +1,5 @@
+import type { ChartSection } from "./sections";
+
 export interface Metadata {
     title: string;
     artist: string;
@@ -33,10 +35,88 @@ export interface Difficulty {
     od: number;
 }
 
-export interface OriginalData {
-    format: "osu";
-    sections: Record<string, string[]>;
+export type ChartFormat = "osu" | "qua" | "sm" | "ssc";
+
+export interface SmBeatValue {
+    beat: number;
+    value: number;
 }
+
+export interface SmTimeSignature {
+    beat: number;
+    numerator: number;
+    denominator: number;
+}
+
+export interface SmSpeedSegment {
+    beat: number;
+    ratio: number;
+    duration: number;
+    unit: "beats" | "seconds";
+}
+
+export interface SmComboSegment {
+    beat: number;
+    hit: number;
+    miss: number;
+}
+
+export interface SmTimingData {
+    offsetSec: number;
+    bpms: SmBeatValue[];
+    stops: SmBeatValue[];
+    delays: SmBeatValue[];
+    warps: SmBeatValue[];
+    scrolls: SmBeatValue[];
+    speeds: SmSpeedSegment[];
+    fakes: SmBeatValue[];
+    tickcounts: SmBeatValue[];
+    combos: SmComboSegment[];
+    timeSignatures: SmTimeSignature[];
+    splitTiming?: boolean;
+}
+
+export type OriginalData =
+    | {
+          format: "osu";
+          sections: Record<string, string[]>;
+      }
+    | {
+          format: "qua";
+          previewTimeMs?: number;
+          bpmDoesNotAffectSv?: boolean;
+          initialScrollVelocity?: number;
+          hasScratchKey?: boolean;
+      }
+    | {
+          format: "sm";
+          rawText: string;
+          chartIndex: number;
+          stepType: string;
+          description: string;
+          difficultySlot: string;
+          meter: number;
+          radar: string;
+          initialTitle: string;
+          hasSubtitle: boolean;
+          hasStopsOrDelays: boolean;
+          initialTimingPoints: TimingPoint[];
+          previewTimeMs?: number;
+      }
+    | {
+          format: "ssc";
+          rawText?: string;
+          chartIndex: number;
+          stepType: string;
+          description?: string;
+          difficultySlot: string;
+          meter: number;
+          radar?: string;
+          initialTitle?: string;
+          hasSubtitle?: boolean;
+          hasSplitTiming?: boolean;
+          previewTimeMs?: number;
+      };
 
 export interface Chart {
     keyCount: number;
@@ -45,7 +125,12 @@ export interface Chart {
     difficulty?: Difficulty;
     original?: OriginalData;
     backgroundFile?: string;
+    videoFile?: string;
+    videoOffsetMs?: number;
     timingPoints: TimingPoint[];
+    smTiming?: SmTimingData;
+    bookmarks?: number[];
+    sections?: ChartSection[];
     svPoints: SVPoint[];
     breaks: BreakPeriod[];
     notes: Note[];
@@ -55,6 +140,8 @@ interface NoteBase {
     time: number;
     lane: number;
     id: number;
+    fake?: boolean; // StepMania explicit fake tap note ('F')
+    warped?: boolean; // StepMania note inside a #WARPS beat range
     hitSound?: number; // which sounds play (whistle, finish, clap...)
     sound?: string; // sample data of the .osu line, without the release time
 }
@@ -68,14 +155,57 @@ export interface LongNote extends NoteBase {
     release: number;
 }
 
-export type Note = RiceNote | LongNote;
+export interface MineNote extends NoteBase {
+    type: "mine";
+}
+
+export interface LiftNote extends NoteBase {
+    type: "lift";
+}
+
+export interface RollNote extends NoteBase {
+    type: "roll";
+    release: number;
+}
+
+export type Note = RiceNote | LongNote | MineNote | LiftNote | RollNote;
+export type NoteType = Note["type"];
+export type HoldNote = LongNote | RollNote;
+
+export function isHoldNote(n: Note): n is HoldNote {
+    return n.type === "ln" || n.type === "roll";
+}
 
 export function noteEnd(n: Note): number {
-    return n.type === "ln" ? n.release : n.time;
+    return isHoldNote(n) ? n.release : n.time;
+}
+
+export function chartFormat(chart: Pick<Chart, "original">): ChartFormat {
+    return chart.original?.format ?? "osu";
+}
+
+export function supportedNoteTypes(format: ChartFormat): readonly NoteType[] {
+    switch (format) {
+        case "qua":
+            return ["rice", "ln", "mine"];
+        case "sm":
+        case "ssc":
+            return ["rice", "ln", "roll", "mine", "lift"];
+        case "osu":
+        default:
+            return ["rice", "ln"];
+    }
+}
+
+export function isNoteTypeSupported(
+    format: ChartFormat,
+    type: NoteType,
+): boolean {
+    return supportedNoteTypes(format).includes(type);
 }
 
 // A rest period without notes.
 export interface BreakPeriod {
-  start: number; // ms
-  end: number;   // ms
+    start: number; // ms
+    end: number; // ms
 }

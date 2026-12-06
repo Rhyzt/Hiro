@@ -1,68 +1,617 @@
-import { useEffect, useRef, useState} from "react";
-import type { Chart } from "../core/model";
-import { drawField, type FieldView } from "../render/field";
-import { fieldLeft, xToLane, yToTime } from "../core/view";
+import { useEffect, useRef, useState } from "react";
+import {
+    isHoldNote,
+    type Chart,
+    type Note,
+    type NoteType,
+} from "../core/model";
+import type { SnapColorConfig } from "../core/snapColors";
+import {
+    drawField,
+    type FieldGhost,
+    type SelectionAnchor,
+    type SelectionBox,
+    type WaveformRenderState,
+    type SpectrogramRenderState,
+} from "../render/field";
+import type { Player } from "../platform/player";
+import {
+    DEFAULT_SKIN_RENDER_CONTEXT,
+    skinLnTailCapHeight,
+    skinNoteHeadHeight,
+    type SkinRenderContext,
+} from "../render/skinDraw";
+import {
+    filterUnlockedIds,
+    isNoteLocked,
+    isRangeLocked,
+    isTimeLocked,
+    type ChartSection,
+} from "../core/sections";
+import {
+    computeFieldLayout,
+    fieldLeft,
+    timeToY,
+    xToLane,
+    yToTime,
+} from "../core/view";
 import { snapTime } from "../core/timing";
+import { snapTimesInRange } from "../core/grid";
+import { canMoveNotes, isRangeOccupied, notesInBox } from "../core/edit";
+import { svTimeToY, svYToTime, type SvScrollTrack } from "../core/svEdit";
 
-const WIDTH = 600;
-const HEIGHT = 700;
-const LAYOUT = { pxPerMs: 0.5, laneWidth: 70, hitY: 600, noteHeight: 20 };
+const EPS = 1;
 
-type Ghost = FieldView["ghost"];
+export type ToolMode = "edit" | "rice" | "ln" | "roll" | "mine" | "lift";
+
+export interface FieldPointer {
+    lane: number;
+    time: number;
+    halfMs: number;
+}
+
 type MouseEv = React.MouseEvent<HTMLCanvasElement>;
+type CursorKind = "default" | "grab" | "grabbing" | "ns-resize";
+
+type DragState =
+    | {
+          kind: "moveGroup";
+          anchor: Note;
+          notes: Note[];
+          ids: Set<number>;
+          grabOffsetMs: number;
+          startX: number;
+          startY: number;
+          moved: boolean;
+          narrowOnClick: boolean;
+      }
+    | {
+          kind: "boxSelect";
+          startX: number;
+          startY: number;
+          startTime: number;
+          additive: boolean;
+          baseSelection: Set<number>;
+          moved: boolean;
+      }
+    | {
+          kind: "singleDrag";
+          lane: number;
+          startTime: number;
+          noteType: "rice" | "mine" | "lift";
+      }
+    | {
+          kind: "newHold";
+          lane: number;
+          startTime: number;
+          holdType: "ln" | "roll";
+      }
+    | {
+          kind: "resize";
+          note: Note;
+          holdType: "ln" | "roll";
+          selectOnClick?: boolean;
+          startX?: number;
+          startY?: number;
+          moved?: boolean;
+      };
 
 interface FieldProps {
     chart: Chart;
     currentTime: number;
+    pxPerMs: number;
     snapDivisor: number;
-    onPlace: (lane: number, start: number, end: number) => void;
+    mode: ToolMode;
+    selectedIds: ReadonlySet<number>;
+    background?: HTMLImageElement;
+    backgroundDim?: number;
+    extraGhosts?: FieldGhost[];
+    keyLabels?: string[];
+    activeLanes?: number[];
+    upscroll?: boolean;
+    hideNotes?: boolean;
+    preferredLaneWidth?: number;
+    player?: Player;
+    playing?: boolean;
+    snapColors?: SnapColorConfig;
+    showTimingLines?: boolean;
+    fieldOpacity?: number;
+    spectrogram?: SpectrogramRenderState;
+    sections?: readonly ChartSection[];
+    svTrack?: SvScrollTrack;
+    skin?: SkinRenderContext;
+    waveform?: WaveformRenderState;
+    selectionAnchor?: SelectionAnchor;
+    pointerGetterRef?: React.RefObject<(() => FieldPointer | null) | null>;
+    transparentBackdrop?: boolean;
+    onSelect: (ids: Set<number>) => void;
+    onPlace: (
+        lane: number,
+        start: number,
+        end: number,
+        noteType?: NoteType,
+    ) => void;
+    onPlaceRices: (
+        lane: number,
+        times: number[],
+        noteType?: "rice" | "mine" | "lift",
+    ) => void;
+    onResize: (
+        id: number,
+        releaseTime: number,
+        holdType?: "ln" | "roll",
+    ) => void;
+    onMoveNotes: (
+        ids: ReadonlySet<number>,
+        deltaLane: number,
+        deltaTime: number,
+    ) => void;
     onRemove: (lane: number, time: number, halfMs: number) => void;
     onScroll: (direction: 1 | -1) => void;
+    onZoom: (direction: 1 | -1) => void;
+    onCompleteAnchorSelect?: (point: FieldPointer) => void;
+    onDraggingChange?: (dragging: boolean) => void;
 }
 
 // Ghost covering the range between two snapped times, in any order.
 // If both are the same time, it is a plain single-note ghost.
-function rangeGhost(lane: number, a: number, b: number): Ghost {
+function rangeGhost(
+    lane: number,
+    a: number,
+    b: number,
+    invalid: boolean,
+    holdType: "ln" | "roll" = "ln",
+): FieldGhost {
     const time = Math.min(a, b);
     const release = Math.max(a, b);
-    return { lane, time, release: release === time ? undefined : release };
+    return {
+        lane,
+        time,
+        release: release - time < EPS ? undefined : release,
+        noteType: release - time < EPS ? "rice" : holdType,
+        invalid,
+    };
 }
 
 export function Field({
     chart,
     currentTime,
+    pxPerMs,
     snapDivisor,
+    mode,
+    selectedIds,
+    background,
+    backgroundDim,
+    extraGhosts,
+    keyLabels,
+    activeLanes,
+    svTrack,
+    selectionAnchor,
+    pointerGetterRef,
+    waveform,
+    upscroll = false,
+    sections,
+    transparentBackdrop = false,
+    skin,
+    hideNotes,
+    preferredLaneWidth,
+    player,
+    playing = false,
+    snapColors,
+    showTimingLines = true,
+    fieldOpacity = 0.84,
+    spectrogram,
+    onSelect,
     onPlace,
+    onPlaceRices,
+    onResize,
+    onMoveNotes,
     onRemove,
     onScroll,
+    onZoom,
+    onCompleteAnchorSelect,
+    onDraggingChange,
 }: FieldProps) {
+    const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
-    // Where the left button was pressed (null when not dragging)
-    const dragRef = useRef<{ lane: number; time: number } | null>(null);
-    const [ghost, setGhost] = useState<Ghost>(undefined);
+    const dragRef = useRef<DragState | null>(null);
+    function setDrag(next: DragState | null) {
+        const wasDragging = dragRef.current !== null;
+        dragRef.current = next;
+        const isDragging = next !== null;
+        if (wasDragging !== isDragging) {
+            onDraggingChange?.(isDragging);
+        }
+    }
+    const pointerRef = useRef<{ x: number; y: number } | null>(null);
+    const [pointerPx, setPointerPx] = useState<{ x: number; y: number } | null>(
+        null,
+    );
+    const [size, setSize] = useState({ width: 600, height: 500 });
+    const [ghosts, setGhosts] = useState<FieldGhost[]>([]);
+    const [dimNoteIds, setDimNoteIds] = useState<
+        ReadonlySet<number> | undefined
+    >(undefined);
+    const [selectionBox, setSelectionBox] = useState<SelectionBox | undefined>(
+        undefined,
+    );
+    const [boxPreviewIds, setBoxPreviewIds] = useState<
+        ReadonlySet<number> | undefined
+    >(undefined);
+    const boxPreviewRef = useRef<Set<number> | undefined>(undefined);
+    const effectiveSelectedIds = boxPreviewIds ?? selectedIds;
+
+    const [cursor, setCursor] = useState<CursorKind>("default");
+
+    const layout = computeFieldLayout(
+        size.width,
+        size.height,
+        chart.keyCount,
+        upscroll,
+        preferredLaneWidth,
+    );
+    const halfMs = layout.noteHeight / 2 / pxPerMs;
+
+    const liveTimeRef = useRef(currentTime);
+    if (!playing) {
+        liveTimeRef.current = currentTime;
+    }
+
+    const mapTimeToY = (t: number) => {
+        const now = playing && player ? player.timeMs() : liveTimeRef.current;
+        return svTrack
+            ? svTimeToY(svTrack, t, now, pxPerMs, layout.hitY, upscroll)
+            : timeToY(t, now, pxPerMs, layout.hitY, upscroll);
+    };
+    const mapYToTime = (y: number) => {
+        const now = playing && player ? player.timeMs() : liveTimeRef.current;
+        return svTrack
+            ? svYToTime(svTrack, y, now, pxPerMs, layout.hitY, upscroll)
+            : yToTime(y, now, pxPerMs, layout.hitY, upscroll);
+    };
+
+    function pointerAtPx(px: { x: number; y: number }): FieldPointer {
+        const x0 = fieldLeft(size.width, chart.keyCount, layout.laneWidth);
+        const lane = Math.max(
+            0,
+            Math.min(
+                chart.keyCount - 1,
+                Math.floor((px.x - x0) / layout.laneWidth),
+            ),
+        );
+        const time = mapYToTime(px.y);
+        return { lane, time, halfMs };
+    }
+
+    if (pointerGetterRef) {
+        pointerGetterRef.current = () =>
+            pointerRef.current ? pointerAtPx(pointerRef.current) : null;
+    }
 
     useEffect(() => {
-        const ctx = canvasRef.current?.getContext("2d");
-        if (!ctx) return;
+        setPointerPx(selectionAnchor ? pointerRef.current : null);
+    }, [selectionAnchor]);
+
+    const pointerSpot =
+        selectionAnchor && pointerPx ? pointerAtPx(pointerPx) : undefined;
+
+    // Keep the canvas matched to whatever space the window gives it
+    useEffect(() => {
+        const el = containerRef.current;
+        if (!el) return;
+        const update = () => {
+            const width = Math.floor(el.clientWidth);
+            const height = Math.floor(el.clientHeight);
+            if (width > 0 && height > 0) {
+                setSize((prev) =>
+                    prev.width === width && prev.height === height
+                        ? prev
+                        : { width, height },
+                );
+            }
+        };
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, []);
+
+    // Switching tool modes cancels any in-progress drag
+    useEffect(() => {
+        setDrag(null);
+        setGhosts([]);
+        setDimNoteIds(undefined);
+        setSelectionBox(undefined);
+        boxPreviewRef.current = undefined;
+        setBoxPreviewIds(undefined);
+        setCursor("default");
+    }, [mode, hideNotes]);
+
+    const drawStateRef = useRef({
+        size,
+        layout,
+        chart,
+        pxPerMs,
+        spectrogram,
+        background,
+        backgroundDim,
+        ghosts,
+        extraGhosts,
+        dimNoteIds,
+        selectedIds: effectiveSelectedIds,
+        selectionBox,
+        keyLabels,
+        activeLanes,
+        snapColors,
+        showTimingLines,
+        snapDivisor,
+        selectionAnchor,
+        pointerSpot,
+        svTrack,
+        waveform,
+        upscroll,
+        sections,
+        transparentBackdrop,
+        skin,
+        hideNotes,
+        fieldOpacity,
+    });
+    drawStateRef.current = {
+        size,
+        layout,
+        chart,
+        pxPerMs,
+        background,
+        backgroundDim,
+        ghosts,
+        extraGhosts,
+        dimNoteIds,
+        selectedIds: effectiveSelectedIds,
+        selectionBox,
+        spectrogram,
+        keyLabels,
+        activeLanes,
+        snapDivisor,
+        selectionAnchor,
+        snapColors,
+        showTimingLines,
+        pointerSpot,
+        svTrack,
+        waveform,
+        upscroll,
+        sections,
+        transparentBackdrop,
+        skin,
+        hideNotes,
+        fieldOpacity,
+    };
+
+    function computeLiveBoxSelection(
+        st: typeof drawStateRef.current,
+        drag: Extract<DragState, { kind: "boxSelect" }>,
+        px: { x: number; y: number },
+        timeMs: number,
+    ): { box: SelectionBox; ids: Set<number> } {
+        const y1 = st.svTrack
+            ? svTimeToY(
+                  st.svTrack,
+                  drag.startTime,
+                  timeMs,
+                  st.pxPerMs,
+                  st.layout.hitY,
+                  st.upscroll,
+              )
+            : timeToY(
+                  drag.startTime,
+                  timeMs,
+                  st.pxPerMs,
+                  st.layout.hitY,
+                  st.upscroll,
+              );
+        const tNow = st.svTrack
+            ? svYToTime(
+                  st.svTrack,
+                  px.y,
+                  timeMs,
+                  st.pxPerMs,
+                  st.layout.hitY,
+                  st.upscroll,
+              )
+            : yToTime(px.y, timeMs, st.pxPerMs, st.layout.hitY, st.upscroll);
+        const box: SelectionBox = {
+            x1: drag.startX,
+            y1,
+            x2: px.x,
+            y2: px.y,
+        };
+
+        const x0 = fieldLeft(
+            st.size.width,
+            st.chart.keyCount,
+            st.layout.laneWidth,
+        );
+        const minX = Math.min(drag.startX, px.x);
+        const maxX = Math.max(drag.startX, px.x);
+        const minLane = Math.max(
+            0,
+            Math.floor((minX - x0) / st.layout.laneWidth),
+        );
+        const maxLane = Math.min(
+            st.chart.keyCount - 1,
+            Math.ceil((maxX - x0) / st.layout.laneWidth) - 1,
+        );
+        const half = st.layout.noteHeight / 2 / st.pxPerMs;
+        const inside =
+            minLane <= maxLane
+                ? notesInBox(
+                      st.chart.notes,
+                      minLane,
+                      maxLane,
+                      Math.min(drag.startTime, tNow) - half,
+                      Math.max(drag.startTime, tNow) - half,
+                      half,
+                  )
+                : [];
+        const ids = drag.additive
+            ? new Set(drag.baseSelection)
+            : new Set<number>();
+        for (const n of inside) ids.add(n.id);
+        return { box, ids };
+    }
+
+    function renderCanvasAt(timeMs: number) {
+        const canvas = canvasRef.current;
+        const ctx = canvas?.getContext("2d");
+        const st = drawStateRef.current;
+        if (!canvas || !ctx || st.size.width <= 0 || st.size.height <= 0)
+            return;
+
+        const dpr = window.devicePixelRatio || 1;
+        const pixelW = Math.round(st.size.width * dpr);
+        const pixelH = Math.round(st.size.height * dpr);
+        if (canvas.width !== pixelW || canvas.height !== pixelH) {
+            canvas.width = pixelW;
+            canvas.height = pixelH;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const allGhosts =
+            st.extraGhosts && st.extraGhosts.length > 0
+                ? [...st.ghosts, ...st.extraGhosts]
+                : st.ghosts;
+
+        let activeSelectionBox = st.selectionBox;
+        let activeSelectedIds = st.selectedIds;
+        const activeDrag = dragRef.current;
+        if (
+            activeDrag?.kind === "boxSelect" &&
+            activeDrag.moved &&
+            pointerRef.current
+        ) {
+            const live = computeLiveBoxSelection(
+                st,
+                activeDrag,
+                pointerRef.current,
+                timeMs,
+            );
+            activeSelectionBox = live.box;
+            activeSelectedIds = live.ids;
+            boxPreviewRef.current = live.ids;
+        }
+
         drawField(
             ctx,
-            chart,
-            { ...LAYOUT, currentTime, ghost, snapDivisor },
-            WIDTH,
-            HEIGHT,
+            st.chart,
+            {
+                ...st.layout,
+                pxPerMs: st.pxPerMs,
+                currentTime: timeMs,
+                background: st.background,
+                backgroundDim: st.backgroundDim,
+                fieldOpacity: st.fieldOpacity,
+                ghosts: allGhosts,
+                dimNoteIds: st.dimNoteIds,
+                selectedIds: activeSelectedIds,
+                selectionBox: activeSelectionBox,
+                keyLabels: st.keyLabels,
+                activeLanes: st.activeLanes,
+                snapDivisor: st.snapDivisor,
+                snapColors: st.snapColors,
+                showTimingLines: st.showTimingLines,
+                selectionAnchor: st.selectionAnchor,
+                pointerSpot: st.pointerSpot,
+                svTrack: st.svTrack,
+                waveform: st.waveform,
+                spectrogram: st.spectrogram,
+                upscroll: st.upscroll,
+                sections: st.sections,
+                transparentBackdrop: st.transparentBackdrop,
+                skin: st.skin,
+                hideNotes: st.hideNotes,
+            },
+            st.size.width,
+            st.size.height,
         );
-    }, [chart, currentTime, ghost, snapDivisor]);
+    }
 
-        // The wheel moves one snap step per notch. It needs a native listener
-    // (not React's onWheel) so that we can stop the page from scrolling.
+    // Immediate redraw whenever chart or visual settings change
+    useEffect(() => {
+        const t = playing && player ? player.timeMs() : currentTime;
+        liveTimeRef.current = t;
+        renderCanvasAt(t);
+    }, [
+        size,
+        layout.laneWidth,
+        layout.hitY,
+        layout.noteHeight,
+        pointerSpot?.lane,
+        pointerSpot?.time,
+        ghosts,
+        dimNoteIds,
+        selectionBox,
+        effectiveSelectedIds,
+        spectrogram,
+        fieldOpacity,
+        snapColors,
+        showTimingLines,
+        hideNotes,
+        skin,
+        transparentBackdrop,
+        sections,
+        background,
+        backgroundDim,
+        extraGhosts,
+        chart,
+        pxPerMs,
+        keyLabels,
+        activeLanes,
+        snapDivisor,
+        selectionAnchor,
+        upscroll,
+        svTrack,
+        waveform,
+        playing,
+        player,
+    ]);
+
+    // Redraw on currentTime changes only while paused (during playback the loop below drives the canvas)
+    useEffect(() => {
+        if (playing && player) return;
+        liveTimeRef.current = currentTime;
+        renderCanvasAt(currentTime);
+    }, [currentTime, playing, player]);
+
+    // Dedicated zero-React-render canvas loop synced to display refresh rate
+    useEffect(() => {
+        if (!playing || !player) return;
+        let rafId = 0;
+        const step = () => {
+            const nowMs = player.timeMs();
+            liveTimeRef.current = nowMs;
+            renderCanvasAt(nowMs);
+            rafId = window.requestAnimationFrame(step);
+        };
+        rafId = window.requestAnimationFrame(step);
+        return () => window.cancelAnimationFrame(rafId);
+    }, [playing, player]);
+
+    // Plain wheel steps one snap per notch; Ctrl+wheel zooms scroll speed.
+    // Needs a native non-passive listener so we can prevent browser zoom/scroll.
     const scrollRef = useRef(onScroll);
     scrollRef.current = onScroll;
+    const zoomRef = useRef(onZoom);
+    zoomRef.current = onZoom;
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
         let accumulated = 0;
         function onWheel(e: WheelEvent) {
+            if (e.altKey) return; // handled globally by Alt+Wheel volume HUD
             e.preventDefault();
+            if (e.ctrlKey || e.metaKey) {
+                if (e.deltaY !== 0) zoomRef.current(e.deltaY < 0 ? 1 : -1);
+                return;
+            }
             accumulated += e.deltaY;
             // A mouse notch is about 100; a trackpad sends many small values
             while (Math.abs(accumulated) >= 100) {
@@ -78,12 +627,144 @@ export function Field({
     // Unsnapped time under the mouse (ms)
     function timeAt(e: MouseEv): number {
         const rect = e.currentTarget.getBoundingClientRect();
-        return yToTime(
-            e.clientY - rect.top,
-            currentTime,
-            LAYOUT.pxPerMs,
-            LAYOUT.hitY,
+        return mapYToTime(e.clientY - rect.top);
+    }
+
+    function mouseYAt(e: MouseEv): number {
+        const rect = e.currentTarget.getBoundingClientRect();
+        return e.clientY - rect.top;
+    }
+
+    function visualHeadHeight(lane: number, noteType: NoteType): number {
+        const skinCtx = skin ?? DEFAULT_SKIN_RENDER_CONTEXT;
+        return skinNoteHeadHeight(
+            skinCtx,
+            chart.keyCount,
+            lane,
+            layout.laneWidth,
+            layout.noteHeight,
+            noteType,
         );
+    }
+
+    function visualTailCapHeight(lane: number, noteType: NoteType): number {
+        const skinCtx = skin ?? DEFAULT_SKIN_RENDER_CONTEXT;
+        return skinLnTailCapHeight(
+            skinCtx,
+            chart.keyCount,
+            lane,
+            layout.laneWidth,
+            layout.noteHeight,
+            noteType,
+        );
+    }
+
+    function lnTailHitMetrics(note: Note, yHead: number, yTail: number) {
+        const visualUpscroll =
+            Math.abs(yTail - yHead) > 0.5 ? yTail > yHead : upscroll;
+        const capH = visualTailCapHeight(note.lane, note.type);
+        const capTop = visualUpscroll ? yTail : yTail - capH;
+        const capBot = visualUpscroll ? yTail + capH : yTail;
+        const center = (capTop + capBot) / 2;
+        const halfZone = Math.max(16, capH / 2 + 8);
+        return {
+            visualUpscroll,
+            capTop,
+            capBot,
+            center,
+            halfZone,
+            hitTop: center - halfZone,
+            hitBot: center + halfZone,
+        };
+    }
+
+    // Pixel-accurate hit-test against the exact drawn note head/body/tail in `lane`.
+    function hitTestNote(lane: number, mouseY: number): Note | undefined {
+        if (lane < 0 || lane >= chart.keyCount) return undefined;
+        const clickPadPx = 3;
+        let best: Note | undefined;
+        let bestScore = Infinity;
+
+        for (const n of chart.notes) {
+            if (n.lane !== lane) continue;
+            const yHead = mapTimeToY(n.time);
+            if (!Number.isFinite(yHead)) continue;
+
+            const headH = visualHeadHeight(lane, n.type);
+            const headTop = upscroll ? yHead : yHead - headH;
+            const headBot = headTop + headH;
+            const headCenter = (headTop + headBot) / 2;
+
+            let visualMinY = headTop;
+            let visualMaxY = headBot;
+            let tailMetrics: ReturnType<typeof lnTailHitMetrics> | null = null;
+
+            if (isHoldNote(n)) {
+                const yTail = mapTimeToY(n.release);
+                if (Number.isFinite(yTail)) {
+                    tailMetrics = lnTailHitMetrics(n, yHead, yTail);
+                    visualMinY = Math.min(visualMinY, tailMetrics.capTop);
+                    visualMaxY = Math.max(visualMaxY, tailMetrics.capBot);
+                }
+            }
+
+            const visualOutDist =
+                mouseY < visualMinY
+                    ? visualMinY - mouseY
+                    : mouseY > visualMaxY
+                      ? mouseY - visualMaxY
+                      : 0;
+
+            const inTailZone =
+                tailMetrics !== null &&
+                mouseY >= tailMetrics.hitTop &&
+                mouseY <= tailMetrics.hitBot;
+
+            if (visualOutDist > clickPadPx && !inTailZone) continue;
+
+            let score: number;
+            if (visualOutDist === 0) {
+                const distHead = Math.abs(mouseY - headCenter);
+                const distTail = tailMetrics
+                    ? Math.abs(mouseY - tailMetrics.center)
+                    : Infinity;
+                score = Math.min(distHead, distTail);
+            } else if (inTailZone && tailMetrics) {
+                // Enlarged tail grab margin: beats empty space, never steals a direct
+                // click on an adjacent note's drawn head.
+                score = 500 + Math.abs(mouseY - tailMetrics.center);
+            } else {
+                score = 1000 + visualOutDist;
+            }
+
+            if (score < bestScore) {
+                best = n;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    function isOnLnTailPx(note: Note, mouseY: number): boolean {
+        if (!isHoldNote(note)) return false;
+        const yHead = mapTimeToY(note.time);
+        const yTail = mapTimeToY(note.release);
+        if (!Number.isFinite(yHead) || !Number.isFinite(yTail)) return false;
+
+        const headH = visualHeadHeight(note.lane, note.type);
+        const headTop = upscroll ? yHead : yHead - headH;
+        const headBot = headTop + headH;
+        const headCenter = (headTop + headBot) / 2;
+
+        const tail = lnTailHitMetrics(note, yHead, yTail);
+        const distTail = Math.abs(mouseY - tail.center);
+        if (distTail > tail.halfZone) return false;
+
+        const onTailSideOfHead = tail.visualUpscroll
+            ? mouseY > headBot
+            : mouseY < headTop;
+        const distHead = Math.abs(mouseY - headCenter);
+        return onTailSideOfHead || distTail < distHead;
     }
 
     function snappedTimeAt(e: MouseEv): number {
@@ -93,66 +774,534 @@ export function Field({
     // Lane under the mouse, or -1 if outside the field
     function laneAt(e: MouseEv): number {
         const rect = e.currentTarget.getBoundingClientRect();
-        const x0 = fieldLeft(WIDTH, chart.keyCount, LAYOUT.laneWidth);
+        const x0 = fieldLeft(size.width, chart.keyCount, layout.laneWidth);
         return xToLane(
             e.clientX - rect.left,
             x0,
-            LAYOUT.laneWidth,
+            layout.laneWidth,
             chart.keyCount,
         );
     }
 
+    function singleDragGhosts(
+        lane: number,
+        start: number,
+        end: number,
+        noteType: "rice" | "mine" | "lift",
+    ): FieldGhost[] {
+        const times = snapTimesInRange(
+            chart.timingPoints,
+            start,
+            end,
+            snapDivisor,
+        );
+        return times
+            .filter(
+                (t) =>
+                    t >= 0 &&
+                    !isTimeLocked(sections, t) &&
+                    !isRangeOccupied(chart.notes, lane, t, t),
+            )
+            .map((t) => ({ lane, time: t, noteType }));
+    }
+
+    function resizeGhost(
+        note: Note,
+        targetTime: number,
+        holdType: "ln" | "roll",
+    ): FieldGhost {
+        if (targetTime - note.time < EPS) {
+            return { lane: note.lane, time: note.time, noteType: "rice" };
+        }
+        const invalid =
+            isRangeLocked(sections, note.time, targetTime) ||
+            isRangeOccupied(
+                chart.notes,
+                note.lane,
+                note.time,
+                targetTime,
+                note.id,
+            );
+        return {
+            lane: note.lane,
+            time: note.time,
+            release: targetTime,
+            noteType: holdType,
+            invalid,
+        };
+    }
+
+    function updateHover(e: MouseEv) {
+        if (hideNotes) return;
+        const lane = laneAt(e);
+        if (lane === -1) {
+            setGhosts([]);
+            setCursor("default");
+            return;
+        }
+
+        const rawTime = timeAt(e);
+        const mouseY = mouseYAt(e);
+        const existing = hitTestNote(lane, mouseY);
+
+        if (mode === "edit") {
+            setGhosts([]);
+            if (!existing || isNoteLocked(sections, existing)) {
+                setCursor("default");
+            } else if (isOnLnTailPx(existing, mouseY)) {
+                setCursor("ns-resize");
+            } else {
+                setCursor("grab");
+            }
+            return;
+        }
+
+        if (mode === "rice" || mode === "mine" || mode === "lift") {
+            if (existing) {
+                setGhosts([]);
+            } else {
+                const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
+                setGhosts(
+                    t >= 0
+                        ? [
+                              {
+                                  lane,
+                                  time: t,
+                                  noteType: mode,
+                                  invalid: isTimeLocked(sections, t),
+                              },
+                          ]
+                        : [],
+                );
+            }
+            setCursor("default");
+            return;
+        }
+
+        // LN / Roll mode
+        if (existing) {
+            const canResize =
+                !isNoteLocked(sections, existing) &&
+                (existing.type === "rice" || isOnLnTailPx(existing, mouseY));
+            setGhosts([]);
+            setCursor(canResize ? "ns-resize" : "default");
+        } else {
+            const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
+            setGhosts(
+                t >= 0
+                    ? [
+                          {
+                              lane,
+                              time: t,
+                              noteType: mode,
+                              invalid: isTimeLocked(sections, t),
+                          },
+                      ]
+                    : [],
+            );
+            setCursor("default");
+        }
+    }
+
     function handleMouseDown(e: MouseEv) {
         if (e.button !== 0) return; // left button only
+        if (hideNotes) return;
+
+        // Complete a pending Ctrl+A two-point selection with a simple left click
+        if (selectionAnchor && onCompleteAnchorSelect) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            onCompleteAnchorSelect(
+                pointerAtPx({
+                    x: e.clientX - rect.left,
+                    y: e.clientY - rect.top,
+                }),
+            );
+            return;
+        }
+
         const lane = laneAt(e);
+        const rawTime = timeAt(e);
+        const mouseY = mouseYAt(e);
+
+        if (mode === "edit") {
+            const existing =
+                lane === -1 ? undefined : hitTestNote(lane, mouseY);
+
+            if (existing) {
+                const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(existing.id)) next.delete(existing.id);
+                    else next.add(existing.id);
+                    onSelect(next);
+                    return;
+                }
+
+                if (
+                    !isNoteLocked(sections, existing) &&
+                    isOnLnTailPx(existing, mouseY)
+                ) {
+                    const holdType: "ln" | "roll" =
+                        existing.type === "roll" ? "roll" : "ln";
+                    setDrag({
+                        kind: "resize",
+                        note: existing,
+                        holdType,
+                        selectOnClick: true,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        moved: false,
+                    });
+                    setCursor("ns-resize");
+                    return;
+                }
+
+                // Dragging an already-selected note moves the entire selection;
+                // dragging an unselected note selects just that note.
+                const alreadySelected = selectedIds.has(existing.id);
+                const ids = alreadySelected
+                    ? new Set(selectedIds)
+                    : new Set([existing.id]);
+                if (!alreadySelected) onSelect(ids);
+
+                if (isNoteLocked(sections, existing)) {
+                    if (alreadySelected && ids.size > 1) {
+                        onSelect(new Set([existing.id]));
+                    }
+                    return;
+                }
+                const movableIds = new Set(
+                    filterUnlockedIds(chart.notes, ids, sections),
+                );
+                if (movableIds.size === 0) return;
+
+                const notes = chart.notes.filter((n) => movableIds.has(n.id));
+                const grabOffsetMs = rawTime - existing.time;
+                setDrag({
+                    kind: "moveGroup",
+                    anchor: existing,
+                    notes,
+                    ids: movableIds,
+                    grabOffsetMs,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    moved: false,
+                    narrowOnClick: alreadySelected && ids.size > 1,
+                });
+                setCursor("grabbing");
+                return;
+            }
+
+            // Empty space (even outside the lanes): start marquee box selection
+            const rect = e.currentTarget.getBoundingClientRect();
+            const startX = e.clientX - rect.left;
+            const startY = e.clientY - rect.top;
+            pointerRef.current = { x: startX, y: startY };
+            setDrag({
+                kind: "boxSelect",
+                startX,
+                startY,
+                startTime: rawTime,
+                additive: e.shiftKey || e.ctrlKey || e.metaKey,
+                baseSelection: new Set(selectedIds),
+                moved: false,
+            });
+            return;
+        }
+
         if (lane === -1) return;
-        dragRef.current = { lane, time: snappedTimeAt(e) };
+        const existing = hitTestNote(lane, mouseY);
+
+        if (mode === "rice" || mode === "mine" || mode === "lift") {
+            if (existing) return;
+            const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
+            if (t < 0) return;
+            if (isTimeLocked(sections, t)) return;
+            setDrag({ kind: "singleDrag", lane, startTime: t, noteType: mode });
+            setGhosts(singleDragGhosts(lane, t, t, mode));
+            return;
+        }
+
+        // LN / Roll mode: stretch a rice, resize a hold from its tail, or create a new hold
+        const activeHoldType: "ln" | "roll" = mode === "roll" ? "roll" : "ln";
+        if (existing) {
+            if (
+                !isNoteLocked(sections, existing) &&
+                (existing.type === "rice" || isOnLnTailPx(existing, mouseY))
+            ) {
+                const holdType: "ln" | "roll" = isHoldNote(existing)
+                    ? existing.type
+                    : activeHoldType;
+                setDrag({ kind: "resize", note: existing, holdType });
+                setDimNoteIds(new Set([existing.id]));
+                setGhosts([resizeGhost(existing, snappedTimeAt(e), holdType)]);
+                setCursor("ns-resize");
+            }
+            return;
+        }
+
+        const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
+        if (t < 0) return;
+        if (isTimeLocked(sections, t)) return;
+        setDrag({
+            kind: "newHold",
+            lane,
+            startTime: t,
+            holdType: activeHoldType,
+        });
+        setGhosts([{ lane, time: t, noteType: activeHoldType }]);
     }
 
     function handleMouseMove(e: MouseEv) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const px = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        pointerRef.current = px;
+        if (hideNotes) return;
+        if (selectionAnchor) setPointerPx(px);
+
         const drag = dragRef.current;
-        if (drag) {
-            // Dragging: the lane stays fixed, only the end time follows the mouse
-            setGhost(rangeGhost(drag.lane, drag.time, snappedTimeAt(e)));
+        if (!drag) {
+            updateHover(e);
             return;
         }
-        const lane = laneAt(e);
-        setGhost(lane === -1 ? undefined : { lane, time: snappedTimeAt(e) });
+
+        if (drag.kind === "boxSelect") {
+            const x = px.x;
+            const y = px.y;
+            if (!drag.moved) {
+                const dx = x - drag.startX;
+                const dy = y - drag.startY;
+                if (dx * dx + dy * dy < 9) return;
+                drag.moved = true;
+            }
+            const nowMs =
+                playing && player ? player.timeMs() : liveTimeRef.current;
+            const live = computeLiveBoxSelection(
+                drawStateRef.current,
+                drag,
+                px,
+                nowMs,
+            );
+            boxPreviewRef.current = live.ids;
+            if (!playing || !player) {
+                setSelectionBox(live.box);
+                setBoxPreviewIds(live.ids);
+            }
+            return;
+        }
+
+        if (drag.kind === "moveGroup") {
+            if (!drag.moved) {
+                const dx = e.clientX - drag.startX;
+                const dy = e.clientY - drag.startY;
+                if (dx * dx + dy * dy < 9) return; // tiny click jitter
+                drag.moved = true;
+                setDimNoteIds(drag.ids);
+            }
+            const targetLane = laneAt(e);
+            if (targetLane === -1) {
+                setGhosts([]);
+                return;
+            }
+            const newAnchorTime = snapTime(
+                chart.timingPoints,
+                timeAt(e) - drag.grabOffsetMs,
+                snapDivisor,
+            );
+            const deltaLane = targetLane - drag.anchor.lane;
+            const deltaTime = newAnchorTime - drag.anchor.time;
+            const invalid = !canMoveNotes(
+                chart,
+                drag.ids,
+                deltaLane,
+                deltaTime,
+                sections,
+            );
+
+            setGhosts(
+                drag.notes.map((n) => ({
+                    lane: n.lane + deltaLane,
+                    time: n.time + deltaTime,
+                    release: isHoldNote(n) ? n.release + deltaTime : undefined,
+                    noteType: n.type,
+                    invalid,
+                })),
+            );
+            return;
+        }
+
+        if (drag.kind === "singleDrag") {
+            setGhosts(
+                singleDragGhosts(
+                    drag.lane,
+                    drag.startTime,
+                    snappedTimeAt(e),
+                    drag.noteType,
+                ),
+            );
+            return;
+        }
+
+        if (drag.kind === "resize") {
+            if (drag.selectOnClick && !drag.moved) {
+                const dx = e.clientX - (drag.startX ?? e.clientX);
+                const dy = e.clientY - (drag.startY ?? e.clientY);
+                if (dx * dx + dy * dy < 9) return;
+                drag.moved = true;
+                setDimNoteIds(new Set([drag.note.id]));
+            }
+            setGhosts([
+                resizeGhost(drag.note, snappedTimeAt(e), drag.holdType),
+            ]);
+            return;
+        }
+
+        // newHold
+        const t = snappedTimeAt(e);
+        const start = Math.min(drag.startTime, t);
+        const end = Math.max(drag.startTime, t);
+        const invalid =
+            start < 0 ||
+            isRangeLocked(sections, start, end) ||
+            isRangeOccupied(chart.notes, drag.lane, start, end);
+        setGhosts([
+            rangeGhost(drag.lane, drag.startTime, t, invalid, drag.holdType),
+        ]);
     }
 
     function handleMouseUp(e: MouseEv) {
+        if (hideNotes) return;
         if (e.button !== 0) return;
         const drag = dragRef.current;
-        dragRef.current = null;
+        setDrag(null);
+        setDimNoteIds(undefined);
+        setSelectionBox(undefined);
         if (!drag) return;
 
+        if (drag.kind === "boxSelect") {
+            let preview = boxPreviewRef.current;
+            if (drag.moved && pointerRef.current) {
+                const nowMs =
+                    playing && player ? player.timeMs() : liveTimeRef.current;
+                preview = computeLiveBoxSelection(
+                    drawStateRef.current,
+                    drag,
+                    pointerRef.current,
+                    nowMs,
+                ).ids;
+            }
+            boxPreviewRef.current = undefined;
+            setBoxPreviewIds(undefined);
+            if (drag.moved && preview) {
+                onSelect(preview);
+            } else if (!drag.moved && !drag.additive && selectedIds.size > 0) {
+                onSelect(new Set());
+            }
+            updateHover(e);
+            return;
+        }
+
+        if (drag.kind === "moveGroup") {
+            if (drag.moved) {
+                const targetLane = laneAt(e);
+                if (targetLane !== -1) {
+                    const newAnchorTime = snapTime(
+                        chart.timingPoints,
+                        timeAt(e) - drag.grabOffsetMs,
+                        snapDivisor,
+                    );
+                    const deltaLane = targetLane - drag.anchor.lane;
+                    const deltaTime = newAnchorTime - drag.anchor.time;
+                    onMoveNotes(drag.ids, deltaLane, deltaTime);
+                }
+            } else if (drag.narrowOnClick) {
+                onSelect(new Set([drag.anchor.id]));
+            }
+            updateHover(e);
+            return;
+        }
+
         const t = snappedTimeAt(e);
-        // Dragging down or up gives the same result: earliest time first
-        onPlace(drag.lane, Math.min(drag.time, t), Math.max(drag.time, t));
-        setGhost({ lane: drag.lane, time: t });
+
+        if (drag.kind === "singleDrag") {
+            const times = snapTimesInRange(
+                chart.timingPoints,
+                drag.startTime,
+                t,
+                snapDivisor,
+            );
+            onPlaceRices(drag.lane, times, drag.noteType);
+            updateHover(e);
+            return;
+        }
+
+        if (drag.kind === "resize") {
+            if (drag.selectOnClick && !drag.moved) {
+                onSelect(new Set([drag.note.id]));
+            } else {
+                onResize(drag.note.id, t, drag.holdType);
+            }
+            updateHover(e);
+            return;
+        }
+
+        // newHold
+        const start = Math.min(drag.startTime, t);
+        const end = Math.max(drag.startTime, t);
+        if (start >= 0) onPlace(drag.lane, start, end, drag.holdType);
+        updateHover(e);
     }
 
     function handleContextMenu(e: MouseEv) {
+        if (hideNotes) return;
         e.preventDefault(); // hide the browser's own right-click menu
         const lane = laneAt(e);
         if (lane === -1) return;
-        const halfMs = LAYOUT.noteHeight / 2 / LAYOUT.pxPerMs;
-        onRemove(lane, timeAt(e), halfMs);
+        const existing = hitTestNote(lane, mouseYAt(e));
+        if (!existing) return;
+        onRemove(lane, existing.time, 1);
     }
 
     return (
-        <canvas
-            ref={canvasRef}
-            width={WIDTH}
-            height={HEIGHT}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-            onMouseLeave={() => {
-                dragRef.current = null; // cancel an unfinished drag
-                setGhost(undefined);
+        <div
+            ref={containerRef}
+            style={{
+                flex: 1,
+                minHeight: 0,
+                width: "100%",
+                overflow: "hidden",
+                background: "transparent",
             }}
-            onContextMenu={handleContextMenu}
-        />
+        >
+            <canvas
+                ref={canvasRef}
+                style={{
+                    display: "block",
+                    width: size.width,
+                    height: size.height,
+                    cursor,
+                }}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                onMouseLeave={() => {
+                    const drag = dragRef.current;
+                    const preview = boxPreviewRef.current;
+                    boxPreviewRef.current = undefined;
+                    setBoxPreviewIds(undefined);
+                    if (drag?.kind === "boxSelect" && drag.moved && preview) {
+                        onSelect(preview);
+                    }
+                    setDrag(null); // cancel an unfinished drag
+                    setDimNoteIds(undefined);
+                    setSelectionBox(undefined);
+                    setGhosts([]);
+                    setCursor("default");
+                    pointerRef.current = null;
+                    setPointerPx(null);
+                }}
+                onContextMenu={handleContextMenu}
+            />
+        </div>
     );
 }

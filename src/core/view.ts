@@ -1,12 +1,88 @@
+export const MIN_ZOOM = 0.1;
+export const MAX_ZOOM = 2.5;
+export const DEFAULT_ZOOM = 0.5;
+
+export interface FieldLayout {
+    laneWidth: number; // px
+    hitY: number; // y of the judgment line
+    noteHeight: number; // px
+}
+
+export interface Rect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+// Clamps scroll speed (px/ms) to a sensible editor range.
+export function clampZoom(pxPerMs: number): number {
+    return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pxPerMs));
+}
+
+// Computes lane width, note height and judgment line position so any keymode
+// (1K to 18K) fits comfortably inside the current canvas size.
+export function computeFieldLayout(
+    width: number,
+    height: number,
+    keyCount: number,
+    upscroll: boolean = false,
+    preferredLaneWidth?: number,
+): FieldLayout {
+    const safeKeys = Math.max(1, keyCount);
+    const margin = Math.min(32, Math.floor(width * 0.08));
+    const available = Math.max(safeKeys * 8, width - margin);
+    const maxFit = Math.max(8, Math.floor(available / safeKeys));
+    const autoWidth = Math.max(8, Math.min(70, maxFit));
+    const laneWidth =
+        preferredLaneWidth !== undefined &&
+        Number.isFinite(preferredLaneWidth) &&
+        preferredLaneWidth > 0
+            ? Math.max(8, Math.min(maxFit, Math.round(preferredLaneWidth)))
+            : autoWidth;
+
+    const edgeSpace = Math.max(64, Math.round(height * 0.14));
+    const hitY = upscroll
+        ? Math.min(height - 40, edgeSpace)
+        : Math.max(40, height - edgeSpace);
+    const noteHeight = Math.max(10, Math.min(20, Math.round(laneWidth * 0.4)));
+
+    return { laneWidth, hitY, noteHeight };
+}
+
+// Destination rectangle that fills [dstW, dstH] while keeping the image aspect
+// ratio (CSS "object-fit: cover" behavior).
+export function coverRect(
+    srcW: number,
+    srcH: number,
+    dstW: number,
+    dstH: number,
+): Rect {
+    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+        return { x: 0, y: 0, width: 0, height: 0 };
+    }
+    const scale = Math.max(dstW / srcW, dstH / srcH);
+    const width = srcW * scale;
+    const height = srcH * scale;
+    return {
+        x: (dstW - width) / 2,
+        y: (dstH - height) / 2,
+        width,
+        height,
+    };
+}
+
 // Converts a time (ms) to a vertical position (px).
-// hitY is the y of the judgment line; future notes appear above it.
+// Downscroll: future notes appear above hitY. Upscroll: future notes appear below hitY.
 export function timeToY(
     t: number,
     currentTime: number,
     pxPerMs: number,
     hitY: number,
+    upscroll: boolean = false,
 ): number {
-    return hitY - (t - currentTime) * pxPerMs;
+    const dir = upscroll ? 1 : -1;
+    return hitY + dir * (t - currentTime) * pxPerMs;
 }
 
 // Inverse of timeToY: converts a vertical position (px) to a time (ms).
@@ -15,8 +91,10 @@ export function yToTime(
     currentTime: number,
     pxPerMs: number,
     hitY: number,
+    upscroll: boolean = false,
 ): number {
-    return (hitY - y) / pxPerMs + currentTime;
+    const dir = upscroll ? 1 : -1;
+    return ((y - hitY) * dir) / pxPerMs + currentTime;
 }
 
 // X position (px) where the field starts, so it is centered.

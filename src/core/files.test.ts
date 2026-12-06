@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { demoChart } from "../demo";
 import { writeOsu } from "./formats/osu";
 import { MemoryFs } from "./memoryFs";
-import { MissingAudioError, openMap } from "./openMap";
+import { MissingAudioError, openMap, relativePathInside } from "./openMap";
 import { ensureOriginal, saveMap } from "./saveMap";
+import type { DiskState } from "./saveMap";
 
 const mapPath = "songs/set/diff.osu";
 const backupDir = "backups/map1";
@@ -27,7 +28,9 @@ describe("saveMap", () => {
             fs.count = 0;
             fs.failAt = k;
             try {
-                await saveMap(fs, mapPath, backupDir, newChart, new Date(), { text: oldText });
+                await saveMap(fs, mapPath, backupDir, newChart, new Date(), {
+                    text: oldText,
+                });
             } catch {
                 // the simulated crash
             }
@@ -38,40 +41,83 @@ describe("saveMap", () => {
 
     it("keeps the original plus the 10 newest backups", async () => {
         const fs = await diskWithMap();
-        const known = { text: oldText };
+        let known: DiskState = { text: oldText };
         for (let i = 0; i < 15; i++) {
             const chart = i % 2 === 0 ? newChart : demoChart; // every save is a real change
-            await saveMap(fs, mapPath, backupDir, chart, new Date(2027, 0, 1, 12, 0, i), known);
+            const result = await saveMap(
+                fs,
+                mapPath,
+                backupDir,
+                chart,
+                new Date(2027, 0, 1, 12, 0, i),
+                known,
+            );
+            expect(result.status).toBe("saved");
+            if (result.status !== "conflict") known = result.known;
         }
         expect(await fs.list(backupDir)).toHaveLength(11);
     });
 
     it("does nothing when nothing changed", async () => {
         const fs = await diskWithMap();
-        const known = { text: oldText };
-        expect(await saveMap(fs, mapPath, backupDir, newChart, new Date(2027, 0, 1, 12, 0, 0), known)).toBe("saved");
+        let known: DiskState = { text: oldText };
+        const first = await saveMap(
+            fs,
+            mapPath,
+            backupDir,
+            newChart,
+            new Date(2027, 0, 1, 12, 0, 0),
+            known,
+        );
+        expect(first.status).toBe("saved");
+        if (first.status !== "conflict") known = first.known;
+
         for (let i = 1; i <= 5; i++) {
-            const result = await saveMap(fs, mapPath, backupDir, newChart, new Date(2027, 0, 1, 12, 0, i), known);
-            expect(result).toBe("unchanged");
+            const result = await saveMap(
+                fs,
+                mapPath,
+                backupDir,
+                newChart,
+                new Date(2027, 0, 1, 12, 0, i),
+                known,
+            );
+            expect(result.status).toBe("unchanged");
         }
         expect(await fs.list(backupDir)).toHaveLength(2); // the original and one backup
     });
 
     it("detects an outside edit and keeps that version in the backups", async () => {
         const fs = await diskWithMap();
-        const known = { text: oldText };
+        const known: DiskState = { text: oldText };
         fs.files.set(mapPath, "edited by another program");
 
-        const first = await saveMap(fs, mapPath, backupDir, newChart, new Date(2027, 0, 1, 12, 0, 0), known);
-        expect(first).toBe("conflict");
+        const first = await saveMap(
+            fs,
+            mapPath,
+            backupDir,
+            newChart,
+            new Date(2027, 0, 1, 12, 0, 0),
+            known,
+        );
+        expect(first.status).toBe("conflict");
         expect(fs.files.get(mapPath)).toBe("edited by another program");
 
-        const forced = await saveMap(fs, mapPath, backupDir, newChart, new Date(2027, 0, 1, 12, 0, 1), known, true);
-        expect(forced).toBe("saved");
+        const forced = await saveMap(
+            fs,
+            mapPath,
+            backupDir,
+            newChart,
+            new Date(2027, 0, 1, 12, 0, 1),
+            known,
+            true,
+        );
+        expect(forced.status).toBe("saved");
         const names = await fs.list(backupDir);
         expect(names).toHaveLength(2);
         const backup = names.find((n) => !n.includes("[original]"));
-        expect(fs.files.get(`${backupDir}/${backup}`)).toBe("edited by another program");
+        expect(fs.files.get(`${backupDir}/${backup}`)).toBe(
+            "edited by another program",
+        );
     });
 });
 
@@ -83,7 +129,9 @@ describe("openMap", () => {
     }
 
     it("fails with a recognizable error when the audio is missing", async () => {
-        await expect(openMap(disk(), mapPath)).rejects.toBeInstanceOf(MissingAudioError);
+        await expect(openMap(disk(), mapPath)).rejects.toBeInstanceOf(
+            MissingAudioError,
+        );
     });
 
     it("opens with a black background when the image is missing", async () => {
@@ -101,5 +149,31 @@ describe("openMap", () => {
         const opened = await openMap(fs, mapPath);
         expect(opened.backgroundPath).toBe("songs/set/bg.jpg");
         expect(opened.known.text).toBe(oldText);
+    });
+
+    it("preserves Windows backslashes when resolving sibling files", async () => {
+        const fs = new MemoryFs();
+        const winMap = "C:\\osu!\\Songs\\123 Set\\diff.osu";
+        fs.files.set(winMap, oldText);
+        fs.files.set("C:\\osu!\\Songs\\123 Set\\audio.mp3", "audio");
+        const opened = await openMap(fs, winMap);
+        expect(opened.audioPath).toBe("C:\\osu!\\Songs\\123 Set\\audio.mp3");
+    });
+});
+
+describe("relativePathInside", () => {
+    it("handles Windows case-insensitivity and trailing slashes", () => {
+        expect(
+            relativePathInside(
+                "C:\\osu!\\Songs\\",
+                "c:\\osu!\\songs\\123 Set\\diff.osu",
+            ),
+        ).toBe("123 Set/diff.osu");
+    });
+
+    it("rejects sibling folders that share the same prefix", () => {
+        expect(
+            relativePathInside("C:\\osu!\\Songs", "C:\\osu!\\Songs2\\diff.osu"),
+        ).toBeNull();
     });
 });

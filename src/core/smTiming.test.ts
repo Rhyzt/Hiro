@@ -1,0 +1,188 @@
+import { describe, expect, it } from "vitest";
+import { parseSmCharts, writeSm } from "./formats/sm";
+import { sanitizePluginChart } from "./plugins/runner";
+import {
+    buildChartSvTrack,
+    buildSmBeatClock,
+    buildSmSvTrack,
+    hasSmGimmicks,
+    isNoteFake,
+    resolveSmGimmickMarkers,
+} from "./smTiming";
+import { svDeltaPos } from "./svEdit";
+
+const GIMMICK_SSC = `#TITLE:Gimmick Lab;
+#ARTIST:Stepper;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Challenge;
+#METER:15;
+#BPMS:0.000=120.000;
+#STOPS:1.000=0.500;
+#DELAYS:2.000=0.250;
+#WARPS:3.000=1.000;
+#SCROLLS:0.000=1.000,4.000=-1.000,6.000=0.000,7.000=2.000;
+#SPEEDS:0.000=1.000=0.000=0,4.000=2.000=1.000=1;
+#FAKES:5.000=1.000;
+#TICKCOUNTS:0.000=4,4.000=8;
+#COMBOS:0.000=1,4.000=2=1;
+#TIMESIGNATURES:0.000=4=4,4.000=3=4;
+#NOTES:
+1000
+0100
+0010
+0001
+,
+1000
+0100
+00F0
+0001
+;
+`;
+
+describe("StepMania / Etterna gimmick timing & scroll engine", () => {
+    it("parses all SSC gimmick tags, split timing, and explicit F fake notes", () => {
+        const parsed = parseSmCharts(GIMMICK_SSC);
+        expect(parsed).toHaveLength(1);
+        const { chart } = parsed[0];
+        const sm = chart.smTiming!;
+
+        expect(sm).toBeDefined();
+        expect(sm.splitTiming).toBe(true);
+        expect(hasSmGimmicks(sm)).toBe(true);
+        expect(sm.stops).toEqual([{ beat: 1, value: 0.5 }]);
+        expect(sm.delays).toEqual([{ beat: 2, value: 0.25 }]);
+        expect(sm.warps).toEqual([{ beat: 3, value: 1 }]);
+        expect(sm.scrolls).toEqual([
+            { beat: 0, value: 1 },
+            { beat: 4, value: -1 },
+            { beat: 6, value: 0 },
+            { beat: 7, value: 2 },
+        ]);
+        expect(sm.speeds).toEqual([
+            { beat: 0, ratio: 1, duration: 0, unit: "beats" },
+            { beat: 4, ratio: 2, duration: 1, unit: "seconds" },
+        ]);
+        expect(sm.fakes).toEqual([{ beat: 5, value: 1 }]);
+        expect(sm.tickcounts).toEqual([
+            { beat: 0, value: 4 },
+            { beat: 4, value: 8 },
+        ]);
+        expect(sm.combos).toEqual([
+            { beat: 0, hit: 1, miss: 1 },
+            { beat: 4, hit: 2, miss: 1 },
+        ]);
+        expect(sm.timeSignatures).toEqual([
+            { beat: 0, numerator: 4, denominator: 4 },
+            { beat: 4, numerator: 3, denominator: 4 },
+        ]);
+
+        // Verify exact beat -> ms semantics:
+        // beat 0 -> 0 ms
+        // beat 1 -> 500 ms (arrives before 0.5s stop; departs at 1000 ms)
+        // beat 2 -> 1750 ms (arrives at 1500 ms, waits 0.25s delay before note)
+        // beat 3 -> 2250 ms (warped 1 beat -> beat 4 also lands at 2250 ms)
+        // beat 5 -> 2750 ms (inside #FAKES)
+        // beat 6 -> 3250 ms (explicit F note)
+        // beat 7 -> 3750 ms
+        const clock = buildSmBeatClock(sm);
+        expect(clock.beatToMs(0)).toBeCloseTo(0, 3);
+        expect(clock.beatToMs(1)).toBeCloseTo(500, 3);
+        expect(clock.beatToMs(2)).toBeCloseTo(1750, 3);
+        expect(clock.beatToMs(3)).toBeCloseTo(2250, 3);
+        expect(clock.beatToMs(4)).toBeCloseTo(2250, 3);
+        expect(clock.beatToMs(5)).toBeCloseTo(2750, 3);
+        expect(clock.beatToMs(6)).toBeCloseTo(3250, 3);
+        expect(clock.beatToMs(7)).toBeCloseTo(3750, 3);
+
+        expect(clock.isBeatWarped(3)).toBe(true);
+        expect(clock.isBeatWarped(4)).toBe(false);
+        expect(clock.isBeatFake(5)).toBe(true);
+        expect(clock.isBeatFake(6)).toBe(false);
+
+        const fakeTap = chart.notes.find((n) => n.fake);
+        expect(fakeTap).toMatchObject({ lane: 2, time: 3250, fake: true });
+        expect(isNoteFake(fakeTap!, clock)).toBe(true);
+        const insideFakeRegion = chart.notes.find(
+            (n) => n.lane === 1 && n.time === 2750,
+        );
+        expect(isNoteFake(insideFakeRegion!, clock)).toBe(true);
+
+        const markers = resolveSmGimmickMarkers(sm);
+        expect(markers.map((m) => m.kind)).toContain("stop");
+        expect(markers.map((m) => m.kind)).toContain("delay");
+        expect(markers.map((m) => m.kind)).toContain("warp");
+        expect(markers.map((m) => m.kind)).toContain("scroll");
+        expect(markers.map((m) => m.kind)).toContain("speed");
+        expect(markers.map((m) => m.kind)).toContain("fake");
+    });
+
+    it("integrates stops, delays, negative/zero scrolls, and speed ramps in buildSmSvTrack", () => {
+        const { chart } = parseSmCharts(GIMMICK_SSC)[0];
+        const track = buildChartSvTrack(chart, 4500);
+
+        // 0..500ms: 1x scroll
+        expect(svDeltaPos(track, 0, 500)).toBeCloseTo(500, 1);
+        // 500..1000ms: #STOP freezes scroll completely
+        expect(svDeltaPos(track, 500, 1000)).toBeCloseTo(0, 3);
+        // 1500..1750ms: #DELAY freezes scroll completely before beat 2
+        expect(svDeltaPos(track, 1500, 1750)).toBeCloseTo(0, 3);
+        // 2250..3250ms (beats 4..6): scroll = -1, speed ramps 1 -> 2 over 1s (avg 1.5) => -1500
+        expect(svDeltaPos(track, 2250, 3250)).toBeCloseTo(-1500, 1);
+        // 3250..3750ms (beats 6..7): scroll = 0 => frozen
+        expect(svDeltaPos(track, 3250, 3750)).toBeCloseTo(0, 3);
+        // 3750..4250ms (beat 7+): scroll = 2, speed = 2 => 4x => +2000
+        expect(svDeltaPos(track, 3750, 4250)).toBeCloseTo(2000, 1);
+
+        expect(buildSmSvTrack(chart.smTiming!, 4500).monotonic).toBe(false);
+    });
+
+    it("round-trips explicit F fake notes in .sm and preserves special notes in plugin sanitizer", () => {
+        const rawSm = `#TITLE:Fake Tap;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     10:
+     0,0,0,0,0:
+1F00
+0M0L
+0040
+0030
+;
+`;
+        const parsed = parseSmCharts(rawSm)[0].chart;
+        expect(
+            parsed.notes.find((n) => n.lane === 1 && n.time === 0)?.fake,
+        ).toBe(true);
+
+        const reparsed = parseSmCharts(writeSm(parsed))[0].chart;
+        expect(
+            reparsed.notes.map((n) => ({
+                type: n.type,
+                lane: n.lane,
+                fake: Boolean(n.fake),
+            })),
+        ).toEqual([
+            { type: "rice", lane: 0, fake: false },
+            { type: "rice", lane: 1, fake: true },
+            { type: "mine", lane: 1, fake: false },
+            { type: "lift", lane: 3, fake: false },
+            { type: "roll", lane: 2, fake: false },
+        ]);
+
+        const { chart: sanitized } = sanitizePluginChart(parsed, parsed, {
+            allowKeyCountChange: false,
+            respectLockedSections: false,
+        });
+        expect(sanitized.notes).toEqual(parsed.notes);
+    });
+});

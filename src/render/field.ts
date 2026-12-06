@@ -1,13 +1,121 @@
-import type { Chart } from "../core/model";
-import { timeToY, fieldLeft, yToTime } from "../core/view";
-import { gridLines } from "../core/grid";
+import {
+    isHoldNote,
+    type Chart,
+    type Note,
+    type NoteType,
+} from "../core/model";
+import { coverRect, fieldLeft, timeToY, yToTime } from "../core/view";
+import { detailedGridLines } from "../core/grid";
+import {
+    drawFieldSpectrogram,
+    type SpectrogramRenderState,
+} from "./spectrogram";
+export type { SpectrogramRenderState } from "./spectrogram";
+import {
+    DEFAULT_SNAP_COLORS,
+    resolveSnapLineColor,
+    type SnapColorConfig,
+} from "../core/snapColors";
+import { formatBpm } from "../core/timingEdit";
+import { breakHasConflict } from "../core/breakEdit";
+import type { ChartSection } from "../core/sections";
+import {
+    isChartNoteUnjudgeable,
+    resolveSmGimmickMarkers,
+    type SmGimmickMarkerKind,
+} from "../core/smTiming";
+import {
+    applyGainAndThreshold,
+    filterSolidColor,
+    sampleWaveformSlice,
+    type WaveformColorMode,
+    type WaveformData,
+    type WaveformFilterMode,
+} from "../core/waveform";
+import {
+    DEFAULT_SKIN_RENDER_CONTEXT,
+    drawSkinGhost,
+    drawSkinNote,
+    type SkinRenderContext,
+} from "./skinDraw";
+import {
+    createSvAnchor,
+    formatSv,
+    svTimeToYAnchored,
+    svVisibleTimeRanges,
+    svYToTime,
+    type SvScrollTrack,
+    type SvSegmentCursor,
+    type SvTimeRange,
+} from "../core/svEdit";
 
-
-const GRID_COLORS = {
-    measure: "#8a8aa0",
-    beat: "#5a5a70",
-    sub: "#2f2f3b",
+const GIMMICK_STYLES: Record<
+    SmGimmickMarkerKind,
+    { line: string; fill: string; text: string; dashed?: boolean }
+> = {
+    stop: {
+        line: "#f59f00",
+        fill: "rgba(245, 159, 0, 0.14)",
+        text: "#ffd166",
+    },
+    delay: {
+        line: "#3bc9db",
+        fill: "rgba(59, 201, 219, 0.14)",
+        text: "#8ce9f5",
+    },
+    warp: {
+        line: "#b197fc",
+        fill: "rgba(177, 151, 252, 0.14)",
+        text: "#d0bfff",
+        dashed: true,
+    },
+    scroll: {
+        line: "#69db7c",
+        fill: "rgba(105, 219, 124, 0.1)",
+        text: "#8ce99a",
+    },
+    speed: {
+        line: "#4dabf7",
+        fill: "rgba(77, 171, 247, 0.11)",
+        text: "#a5d8ff",
+    },
+    fake: {
+        line: "#da77f2",
+        fill: "rgba(218, 119, 242, 0.14)",
+        text: "#eebefa",
+        dashed: true,
+    },
 };
+
+export interface FieldGhost {
+    lane: number;
+    time: number;
+    release?: number;
+    noteType?: NoteType;
+    invalid?: boolean;
+}
+
+export interface SelectionBox {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+}
+
+export interface SelectionAnchor {
+    lane: number;
+    time: number;
+}
+
+export interface WaveformRenderState {
+    data: WaveformData;
+    audioOffsetMs: number;
+    opacity: number;
+    gain: number;
+    threshold: number;
+    colorMode: WaveformColorMode;
+    filterMode: WaveformFilterMode;
+}
 
 export interface FieldView {
     currentTime: number; // ms
@@ -15,8 +123,161 @@ export interface FieldView {
     laneWidth: number; // px
     hitY: number; // y of the judgment line
     noteHeight: number; // px
-    ghost?: { lane: number; time: number; release?: number };
+    upscroll?: boolean;
+    background?: HTMLImageElement;
+    backgroundDim?: number; // 0 = bright, 1 = fully black
+    ghosts?: FieldGhost[];
+    hideNotes?: boolean;
+    dimNoteIds?: ReadonlySet<number>; // notes currently being moved or resized
+    selectedIds?: ReadonlySet<number>; // notes currently selected
+    selectionBox?: SelectionBox; // active marquee rectangle in Edit mode
+    keyLabels?: string[]; // lane key hints drawn below the judgment line
+    activeLanes?: number[]; // lanes currently held down on the keyboard
+    transparentBackdrop?: boolean;
     snapDivisor: number;
+    spectrogram?: SpectrogramRenderState;
+    fieldOpacity?: number; // 0 = transparent columns, 1 = solid dark
+    snapColors?: SnapColorConfig;
+    showTimingLines?: boolean;
+    skin?: SkinRenderContext;
+    selectionAnchor?: SelectionAnchor; // first point of Ctrl+A two-point selection
+    pointerSpot?: SelectionAnchor; // live mouse position while selectionAnchor is active
+    svTrack?: SvScrollTrack;
+    waveform?: WaveformRenderState;
+    sections?: readonly ChartSection[];
+}
+
+function lowerBoundTime<T extends { time: number }>(
+    items: readonly T[],
+    target: number,
+): number {
+    let lo = 0;
+    let hi = items.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (items[mid].time < target) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+function hasTimingNear(
+    points: readonly { time: number }[],
+    time: number,
+    eps = 0.5,
+): boolean {
+    const idx = lowerBoundTime(points, time - eps);
+    return idx < points.length && Math.abs(points[idx].time - time) < eps;
+}
+
+interface NotePartition {
+    nonHolds: Note[];
+    holds: Note[];
+    maxHoldMs: number;
+}
+
+const notePartitionCache = new WeakMap<readonly Note[], NotePartition>();
+
+function getNotePartition(notes: readonly Note[]): NotePartition {
+    const cached = notePartitionCache.get(notes);
+    if (cached !== undefined) return cached;
+
+    const nonHolds: Note[] = [];
+    const holds: Note[] = [];
+    let maxHoldMs = 0;
+
+    for (let i = 0; i < notes.length; i++) {
+        const n = notes[i];
+        if (isHoldNote(n)) {
+            holds.push(n);
+            const dur = n.release - n.time;
+            if (dur > maxHoldMs) maxHoldMs = dur;
+        } else {
+            nonHolds.push(n);
+        }
+    }
+
+    const part: NotePartition = { nonHolds, holds, maxHoldMs };
+    notePartitionCache.set(notes, part);
+    return part;
+}
+
+function mergeTimeRanges(ranges: SvTimeRange[]): SvTimeRange[] {
+    if (ranges.length <= 1) return ranges;
+    ranges.sort((a, b) => a.start - b.start);
+    const merged: SvTimeRange[] = [ranges[0]];
+    for (let i = 1; i < ranges.length; i++) {
+        const last = merged[merged.length - 1];
+        if (ranges[i].start <= last.end + 1) {
+            if (ranges[i].end > last.end) last.end = ranges[i].end;
+        } else {
+            merged.push(ranges[i]);
+        }
+    }
+    return merged;
+}
+
+// Precomputed 16x16 quantized DJ-style RGB palette (zero string allocations per frame)
+const RGB_LUT_BINS = 15;
+const RGB_LUT_STRIDE = RGB_LUT_BINS + 1;
+const RGB_LUT_FALLBACK = RGB_LUT_STRIDE * RGB_LUT_STRIDE;
+const RGB_COLOR_LUT: string[] = (() => {
+    const table = new Array<string>(RGB_LUT_FALLBACK + 1);
+    for (let ai = 0; ai <= RGB_LUT_BINS; ai++) {
+        for (let bi = 0; bi <= RGB_LUT_BINS; bi++) {
+            const a = ai / RGB_LUT_BINS;
+            const b = bi / RGB_LUT_BINS;
+            const c = Math.max(0, 1 - a - b);
+            const r = Math.min(
+                255,
+                Math.max(0, Math.round(a * 245 + b * 95 + c * 75)),
+            );
+            const g = Math.min(
+                255,
+                Math.max(0, Math.round(a * 92 + b * 220 + c * 195)),
+            );
+            const bl = Math.min(
+                255,
+                Math.max(0, Math.round(a * 82 + b * 125 + c * 250)),
+            );
+            table[ai * RGB_LUT_STRIDE + bi] = `rgb(${r}, ${g}, ${bl})`;
+        }
+    }
+    table[RGB_LUT_FALLBACK] = "rgb(90, 123, 216)";
+    return table;
+})();
+
+function rgbBandColorIndex(low: number, mid: number, high: number): number {
+    const wLow = low;
+    const wMid = mid * 1.35;
+    const wHigh = high * 1.9;
+    const total = wLow + wMid + wHigh;
+    if (total <= 1e-4) return RGB_LUT_FALLBACK;
+    const ai = Math.min(
+        RGB_LUT_BINS,
+        Math.round((wLow / total) * RGB_LUT_BINS),
+    );
+    const bi = Math.min(
+        RGB_LUT_BINS - ai,
+        Math.round((wMid / total) * RGB_LUT_BINS),
+    );
+    return ai * RGB_LUT_STRIDE + bi;
+}
+
+// Reusable scratch buffers for waveform rows (avoids GC churn on every frame)
+let wfScratchCap = 1024;
+let wfScratchY = new Int32Array(wfScratchCap);
+let wfScratchPeak = new Float32Array(wfScratchCap);
+let wfScratchRms = new Float32Array(wfScratchCap);
+let wfScratchColor = new Uint16Array(wfScratchCap);
+
+function ensureWfScratch(needed: number): void {
+    if (needed <= wfScratchCap) return;
+    wfScratchCap = Math.max(needed, wfScratchCap * 2);
+    wfScratchY = new Int32Array(wfScratchCap);
+    wfScratchPeak = new Float32Array(wfScratchCap);
+    wfScratchRms = new Float32Array(wfScratchCap);
+    wfScratchColor = new Uint16Array(wfScratchCap);
 }
 
 export function drawField(
@@ -26,14 +287,204 @@ export function drawField(
     width: number,
     height: number,
 ): void {
-    ctx.clearRect(0, 0, width, height);
+    if (view.transparentBackdrop) {
+        ctx.clearRect(0, 0, width, height);
+    } else {
+        // Solid black base (also shown when the map has no background image)
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, width, height);
+
+        // Optional beatmap background image + dim overlay
+        if (view.background) {
+            const rect = coverRect(
+                view.background.naturalWidth,
+                view.background.naturalHeight,
+                width,
+                height,
+            );
+            if (rect.width > 0 && rect.height > 0) {
+                ctx.drawImage(
+                    view.background,
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                );
+            }
+            const dim = view.backgroundDim ?? 0.7;
+            if (dim > 0) {
+                ctx.fillStyle = `rgba(0, 0, 0, ${Math.min(1, Math.max(0, dim))})`;
+                ctx.fillRect(0, 0, width, height);
+            }
+        }
+    }
 
     const fieldWidth = chart.keyCount * view.laneWidth;
     const x0 = fieldLeft(width, chart.keyCount, view.laneWidth);
 
-    // Background and lane separators
-    ctx.fillStyle = "#1b1b22";
-    ctx.fillRect(x0, 0, fieldWidth, height);
+    const upscroll = view.upscroll ?? false;
+
+    const svAnchor = view.svTrack
+        ? createSvAnchor(view.svTrack, view.currentTime)
+        : null;
+
+    const toY = (t: number) =>
+        svAnchor
+            ? svTimeToYAnchored(svAnchor, t, view.pxPerMs, view.hitY, upscroll)
+            : timeToY(t, view.currentTime, view.pxPerMs, view.hitY, upscroll);
+    const toYWithCursor = (t: number, cursor: SvSegmentCursor) =>
+        svAnchor
+            ? svTimeToYAnchored(
+                  svAnchor,
+                  t,
+                  view.pxPerMs,
+                  view.hitY,
+                  upscroll,
+                  cursor,
+              )
+            : timeToY(t, view.currentTime, view.pxPerMs, view.hitY, upscroll);
+    const toTime = (y: number) =>
+        view.svTrack
+            ? svYToTime(
+                  view.svTrack,
+                  y,
+                  view.currentTime,
+                  view.pxPerMs,
+                  view.hitY,
+                  upscroll,
+              )
+            : yToTime(y, view.currentTime, view.pxPerMs, view.hitY, upscroll);
+
+    // Lane field backdrop and separators
+    const fieldAlpha = Math.min(1, Math.max(0, view.fieldOpacity ?? 0.84));
+    if (fieldAlpha > 0) {
+        ctx.fillStyle = `rgba(20, 20, 26, ${fieldAlpha})`;
+        ctx.fillRect(x0, 0, fieldWidth, height);
+    }
+
+    // Frequency spectrogram behind the lanes (left = low Hz, right = high Hz)
+    if (
+        view.spectrogram &&
+        view.spectrogram.data.frameCount > 0 &&
+        (!view.svTrack || view.svTrack.monotonic)
+    ) {
+        drawFieldSpectrogram(
+            ctx,
+            view.spectrogram,
+            x0,
+            fieldWidth,
+            height,
+            view.currentTime,
+            view.pxPerMs,
+            view.hitY,
+            upscroll,
+            view.svTrack ? toTime : undefined,
+        );
+    }
+
+    // Symmetrical mono waveform behind the lanes (2-pass Peak + RMS with zero string allocs)
+    if (
+        view.waveform &&
+        view.waveform.data.peaks.length > 0 &&
+        (!view.svTrack || view.svTrack.monotonic)
+    ) {
+        const wf = view.waveform;
+        const cx = x0 + fieldWidth / 2;
+        const halfW = fieldWidth * 0.48;
+        const stepPx = 2;
+        const useRgb =
+            wf.colorMode === "rgb" &&
+            wf.filterMode === "off" &&
+            wf.data.low !== undefined &&
+            wf.data.mid !== undefined &&
+            wf.data.high !== undefined;
+        const solidColor = filterSolidColor(wf.filterMode);
+        const maxRows = Math.ceil(height / stepPx) + 1;
+        ensureWfScratch(maxRows);
+
+        let rowCount = 0;
+        const hasSv = Boolean(view.svTrack);
+        const invPxPerMs = 1 / view.pxPerMs;
+        const baseT = view.currentTime + wf.audioOffsetMs;
+
+        for (let y = 0; y < height; y += stepPx) {
+            const tA = hasSv
+                ? toTime(y + stepPx) + wf.audioOffsetMs
+                : baseT +
+                  (upscroll
+                      ? y + stepPx - view.hitY
+                      : view.hitY - (y + stepPx)) *
+                      invPxPerMs;
+            const tB = hasSv
+                ? toTime(y) + wf.audioOffsetMs
+                : baseT +
+                  (upscroll ? y - view.hitY : view.hitY - y) * invPxPerMs;
+
+            if (
+                !Number.isFinite(tA) ||
+                !Number.isFinite(tB) ||
+                Math.abs(tB - tA) > 10000
+            ) {
+                continue;
+            }
+
+            const slice = sampleWaveformSlice(wf.data, tA, tB);
+            const peakW =
+                applyGainAndThreshold(slice.peak, wf.gain, wf.threshold) *
+                halfW;
+            if (peakW < 0.5) continue;
+
+            const rmsW =
+                applyGainAndThreshold(slice.rms, wf.gain, wf.threshold) * halfW;
+
+            wfScratchY[rowCount] = y;
+            wfScratchPeak[rowCount] = peakW;
+            wfScratchRms[rowCount] = rmsW;
+            wfScratchColor[rowCount] = useRgb
+                ? rgbBandColorIndex(slice.low, slice.mid, slice.high)
+                : 0;
+            rowCount++;
+        }
+
+        if (rowCount > 0) {
+            if (!useRgb) {
+                ctx.fillStyle = solidColor;
+            }
+
+            // Pass 1: outer peak layer (single globalAlpha switch)
+            ctx.globalAlpha = wf.opacity * 0.45;
+            let lastColorIdx = -1;
+            for (let i = 0; i < rowCount; i++) {
+                if (useRgb) {
+                    const ci = wfScratchColor[i];
+                    if (ci !== lastColorIdx) {
+                        ctx.fillStyle = RGB_COLOR_LUT[ci];
+                        lastColorIdx = ci;
+                    }
+                }
+                const pw = wfScratchPeak[i];
+                ctx.fillRect(cx - pw, wfScratchY[i], pw * 2, stepPx);
+            }
+
+            // Pass 2: inner RMS layer (single globalAlpha switch)
+            ctx.globalAlpha = wf.opacity;
+            lastColorIdx = -1;
+            for (let i = 0; i < rowCount; i++) {
+                const rw = wfScratchRms[i];
+                if (rw < 0.5) continue;
+                if (useRgb) {
+                    const ci = wfScratchColor[i];
+                    if (ci !== lastColorIdx) {
+                        ctx.fillStyle = RGB_COLOR_LUT[ci];
+                        lastColorIdx = ci;
+                    }
+                }
+                ctx.fillRect(cx - rw, wfScratchY[i], rw * 2, stepPx);
+            }
+            ctx.globalAlpha = 1;
+        }
+    }
+
     ctx.strokeStyle = "#33333f";
     ctx.lineWidth = 1;
     for (let i = 0; i <= chart.keyCount; i++) {
@@ -44,20 +495,494 @@ export function drawField(
         ctx.stroke();
     }
 
-    // Snap grid, under the notes. The screen shows the times from
-    // bottomTime (at y = height) up to topTime (at y = 0).
-    const bottomTime = yToTime(height, view.currentTime, view.pxPerMs, view.hitY);
-    const topTime = yToTime(0, view.currentTime, view.pxPerMs, view.hitY);
-    for (const line of gridLines(chart.timingPoints, bottomTime, topTime, view.snapDivisor)) {
-        const y = timeToY(line.time, view.currentTime, view.pxPerMs, view.hitY);
-        ctx.strokeStyle = GRID_COLORS[line.kind];
-        ctx.lineWidth = line.kind === "measure" ? 2 : 1;
-        ctx.beginPath();
-        ctx.moveTo(x0, y);
-        ctx.lineTo(x0 + fieldWidth, y);
-        ctx.stroke();
+    const cullMargin = Math.max(view.noteHeight * 3, view.laneWidth * 3);
+    const padDelta = cullMargin / Math.max(0.05, view.pxPerMs);
+    const visibleRanges: SvTimeRange[] = view.svTrack
+        ? (() => {
+              const d0 = (upscroll ? -view.hitY : view.hitY) / view.pxPerMs;
+              const dH =
+                  (upscroll ? height - view.hitY : view.hitY - height) /
+                  view.pxPerMs;
+              return svVisibleTimeRanges(
+                  view.svTrack,
+                  view.currentTime,
+                  Math.min(d0, dH) - padDelta,
+                  Math.max(d0, dH) + padDelta,
+              );
+          })()
+        : (() => {
+              const t0 = toTime(0);
+              const tH = toTime(height);
+              return [
+                  {
+                      start: Math.min(t0, tH) - padDelta,
+                      end: Math.max(t0, tH) + padDelta,
+                  },
+              ];
+          })();
+
+    const timeVisible = (t: number) =>
+        visibleRanges.some((r) => t >= r.start - 1 && t <= r.end + 1);
+    const spanVisible = (start: number, end: number) =>
+        visibleRanges.some((r) => end >= r.start && start <= r.end);
+
+    // Break period bands (tinted blue when clean, red when overlapping notes)
+    if (chart.breaks.length > 0) {
+        ctx.font =
+            "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+        const rightEdge = x0 + fieldWidth;
+
+        for (const br of chart.breaks) {
+            if (!spanVisible(br.start, br.end)) continue;
+
+            const yStart = toY(br.start);
+            const yEnd = toY(br.end);
+            const topY = Math.max(0, Math.min(yStart, yEnd));
+            const botY = Math.min(height, Math.max(yStart, yEnd));
+            if (botY <= topY) continue;
+
+            const conflict = breakHasConflict(chart.notes, br);
+
+            ctx.fillStyle = conflict
+                ? "rgba(224, 82, 82, 0.14)"
+                : "rgba(110, 196, 255, 0.09)";
+            ctx.fillRect(x0, topY, fieldWidth, botY - topY);
+
+            ctx.save();
+            ctx.strokeStyle = conflict ? "#e05252" : "#6ec4ff";
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([5, 4]);
+            for (const edgeY of [yStart, yEnd]) {
+                if (edgeY < 0 || edgeY > height) continue;
+                ctx.beginPath();
+                ctx.moveTo(x0, edgeY);
+                ctx.lineTo(rightEdge, edgeY);
+                ctx.stroke();
+            }
+            ctx.restore();
+
+            const durSec = ((br.end - br.start) / 1000).toFixed(1);
+            const label = conflict
+                ? `BREAK ! (${durSec}s)`
+                : `BREAK (${durSec}s)`;
+            ctx.fillStyle = conflict ? "#ff8585" : "#8ad4ff";
+            ctx.textBaseline = "bottom";
+            const labelY = Math.min(
+                botY - 3,
+                Math.max(topY + 12, upscroll ? yStart + 13 : yStart - 3),
+            );
+            if (width - rightEdge >= 88) {
+                ctx.textAlign = "left";
+                ctx.fillText(label, rightEdge + 6, labelY);
+            } else {
+                ctx.textAlign = "right";
+                ctx.fillText(label, rightEdge - 4, labelY);
+            }
+        }
     }
+
+    // Named & lockable section bands
+    if (view.sections && view.sections.length > 0) {
+        ctx.font =
+            "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+        const rightEdge = x0 + fieldWidth;
+
+        for (const sec of view.sections) {
+            if (!spanVisible(sec.start, sec.end)) continue;
+
+            const yStart = toY(sec.start);
+            const yEnd = toY(sec.end);
+            const topY = Math.max(0, Math.min(yStart, yEnd));
+            const botY = Math.min(height, Math.max(yStart, yEnd));
+            const bandH = botY - topY;
+            if (bandH <= 0) continue;
+
+            // Tinted fill + subtle diagonal hatch when locked
+            ctx.save();
+            ctx.fillStyle = sec.color;
+            ctx.globalAlpha = sec.locked ? 0.1 : 0.04;
+            ctx.fillRect(x0, topY, fieldWidth, bandH);
+
+            if (sec.locked) {
+                ctx.beginPath();
+                ctx.rect(x0, topY, fieldWidth, bandH);
+                ctx.clip();
+                ctx.strokeStyle = sec.color;
+                ctx.globalAlpha = 0.14;
+                ctx.lineWidth = 1;
+                const step = 14;
+                for (let d = -bandH; d < fieldWidth + bandH; d += step) {
+                    ctx.beginPath();
+                    ctx.moveTo(x0 + d, topY);
+                    ctx.lineTo(x0 + d + bandH, botY);
+                    ctx.stroke();
+                }
+            }
+
+            // Left accent stripe along the playfield edge
+            ctx.globalAlpha = sec.locked ? 0.9 : 0.5;
+            ctx.fillStyle = sec.color;
+            ctx.fillRect(x0, topY, sec.locked ? 3 : 2, bandH);
+
+            // Start & end boundary lines
+            ctx.strokeStyle = sec.color;
+            ctx.globalAlpha = sec.locked ? 0.85 : 0.45;
+            ctx.lineWidth = sec.locked ? 1.5 : 1;
+            if (!sec.locked) ctx.setLineDash([4, 4]);
+            for (const edgeY of [yStart, yEnd]) {
+                if (edgeY < 0 || edgeY > height) continue;
+                ctx.beginPath();
+                ctx.moveTo(x0, edgeY);
+                ctx.lineTo(rightEdge, edgeY);
+                ctx.stroke();
+            }
+
+            // Section label
+            ctx.globalAlpha = sec.locked ? 0.95 : 0.7;
+            ctx.fillStyle = sec.color;
+            ctx.textBaseline = "bottom";
+            const label = sec.locked ? `[LOCKED] ${sec.name}` : sec.name;
+            const labelY = Math.min(
+                botY - 3,
+                Math.max(topY + 12, upscroll ? yStart + 13 : yStart - 3),
+            );
+            if (width - rightEdge >= 96) {
+                ctx.textAlign = "left";
+                ctx.fillText(label, rightEdge + 6, labelY);
+            } else {
+                ctx.textAlign = "right";
+                ctx.fillText(label, rightEdge - 4, labelY);
+            }
+            ctx.restore();
+        }
+    }
+
+    // Beat grid (binary-searched timing sections + cursor O(1) + row dedup + color-batched strokes)
+    const snapColors = view.snapColors ?? DEFAULT_SNAP_COLORS;
+    const measureYs: number[] = [];
+    const beatYs: number[] = [];
+    const subBatches = new Map<string, number[]>();
+    const drawnGridRows = new Set<number>();
+    const tps = chart.timingPoints;
+    const gridCursor: SvSegmentCursor = { segIdx: -1 };
+    const MAX_GRID_LINES_FRAME = 1500;
+    let totalGridEmitted = 0;
+
+    for (
+        let rIdx = 0;
+        rIdx < visibleRanges.length && totalGridEmitted < MAX_GRID_LINES_FRAME;
+        rIdx++
+    ) {
+        const range = visibleRanges[rIdx];
+        if (tps.length === 0) break;
+        const firstIdx = Math.max(0, lowerBoundTime(tps, range.start) - 1);
+
+        for (
+            let idx = firstIdx;
+            idx < tps.length && totalGridEmitted < MAX_GRID_LINES_FRAME;
+            idx++
+        ) {
+            const tp = tps[idx];
+            if (idx > 0 && tp.time > range.end) break;
+            const absBpm = Math.abs(tp.bpm);
+            if (!(absBpm > 0) || !Number.isFinite(absBpm)) continue;
+
+            const spanStart =
+                idx === 0 ? range.start : Math.max(range.start, tp.time);
+            const spanEnd =
+                idx + 1 < tps.length
+                    ? Math.min(range.end, tps[idx + 1].time)
+                    : range.end;
+            if (spanEnd <= spanStart) continue;
+
+            const step = 60000 / absBpm / view.snapDivisor;
+            if (
+                !Number.isFinite(step) ||
+                step < 0.5 ||
+                (spanEnd - spanStart) / step > MAX_GRID_LINES_FRAME
+            ) {
+                continue;
+            }
+
+            const ySampleA = toYWithCursor(spanStart, gridCursor);
+            const ySampleB = toYWithCursor(spanStart + step, gridCursor);
+            if (
+                !Number.isFinite(ySampleA) ||
+                !Number.isFinite(ySampleB) ||
+                Math.abs(ySampleB - ySampleA) < 1.5
+            ) {
+                continue;
+            }
+
+            const singleSection = [{ ...tp, bpm: absBpm }];
+            for (const line of detailedGridLines(
+                singleSection,
+                spanStart,
+                spanEnd,
+                view.snapDivisor,
+            )) {
+                const y = toYWithCursor(line.time, gridCursor);
+                if (!Number.isFinite(y) || y < -2 || y > height + 2) continue;
+                const rowKey = Math.round(y);
+                if (drawnGridRows.has(rowKey)) continue;
+                drawnGridRows.add(rowKey);
+
+                if (line.kind === "measure") {
+                    measureYs.push(y);
+                } else if (line.kind === "beat") {
+                    beatYs.push(y);
+                } else {
+                    const color = resolveSnapLineColor(
+                        snapColors,
+                        "sub",
+                        line.snapDivisor,
+                    );
+                    let batch = subBatches.get(color);
+                    if (!batch) {
+                        batch = [];
+                        subBatches.set(color, batch);
+                    }
+                    batch.push(y);
+                }
+                if (++totalGridEmitted >= MAX_GRID_LINES_FRAME) break;
+            }
+        }
+    }
+
+    const strokeRowBatch = (ys: number[], color: string, lineWidth: number) => {
+        if (ys.length === 0) return;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+        ctx.beginPath();
+        const rightEdge = x0 + fieldWidth;
+        for (let i = 0; i < ys.length; i++) {
+            const y = ys[i];
+            ctx.moveTo(x0, y);
+            ctx.lineTo(rightEdge, y);
+        }
+        ctx.stroke();
+    };
+    for (const [color, ys] of subBatches) {
+        strokeRowBatch(ys, color, 2);
+    }
+    strokeRowBatch(beatYs, resolveSnapLineColor(snapColors, "beat", 1), 2);
+    strokeRowBatch(measureYs, snapColors.measure, 4);
     ctx.lineWidth = 1;
+
+    if (view.showTimingLines ?? true) {
+        // Red-line BPM section markers
+        ctx.font =
+            "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+        ctx.textBaseline = "bottom";
+        for (const tp of chart.timingPoints) {
+            if (!timeVisible(tp.time)) continue;
+            const y = toY(tp.time);
+            if (!Number.isFinite(y) || y < -20 || y > height + 20) continue;
+            ctx.strokeStyle = "#e05252";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(x0, y);
+            ctx.lineTo(x0 + fieldWidth, y);
+            ctx.stroke();
+
+            const label = `${formatBpm(tp.bpm)} BPM`;
+            ctx.fillStyle = "#ff8585";
+            const rightEdge = x0 + fieldWidth;
+            if (width - rightEdge >= 66) {
+                ctx.textAlign = "left";
+                ctx.fillText(label, rightEdge + 6, y - 2);
+            } else {
+                ctx.textAlign = "right";
+                ctx.fillText(label, rightEdge - 4, y - 2);
+            }
+        }
+        ctx.lineWidth = 1;
+
+        // Green-line SV markers (strided + O(1) cursor + batched into <= 6 strokes)
+        if (chart.svPoints.length > 0 && visibleRanges.length > 0) {
+            const svs = chart.svPoints;
+            const svSpans: { start: number; end: number }[] = [];
+            let totalSvInView = 0;
+
+            for (let r = 0; r < visibleRanges.length; r++) {
+                const range = visibleRanges[r];
+                const startIdx = lowerBoundTime(svs, range.start - 1);
+                const endIdx = lowerBoundTime(svs, range.end + 1);
+                if (endIdx > startIdx) {
+                    svSpans.push({ start: startIdx, end: endIdx });
+                    totalSvInView += endIdx - startIdx;
+                }
+            }
+
+            if (totalSvInView > 0) {
+                const svStride =
+                    totalSvInView > 1600 ? Math.ceil(totalSvInView / 1600) : 1;
+                const drawnRows = new Set<number>();
+                const drawnLabelSlots = new Set<number>();
+                const rightEdge = x0 + fieldWidth;
+                const svCursor: SvSegmentCursor = { segIdx: -1 };
+
+                const posSolid: number[] = [];
+                const posDash: number[] = [];
+                const negSolid: number[] = [];
+                const negDash: number[] = [];
+                const zeroSolid: number[] = [];
+                const zeroDash: number[] = [];
+                const labels: { text: string; y: number; color: string }[] = [];
+                const multiRed = chart.timingPoints.length > 1;
+                const singleRedTime = chart.timingPoints[0]?.time ?? -Infinity;
+
+                for (let s = 0; s < svSpans.length; s++) {
+                    const { start, end } = svSpans[s];
+                    for (let idx = start; idx < end; idx += svStride) {
+                        const sv = svs[idx];
+                        const y = toYWithCursor(sv.time, svCursor);
+                        if (!Number.isFinite(y) || y < -20 || y > height + 20) {
+                            continue;
+                        }
+
+                        const rowKey = Math.round(y);
+                        if (drawnRows.has(rowKey)) continue;
+                        drawnRows.add(rowKey);
+
+                        const sharesRed = multiRed
+                            ? hasTimingNear(chart.timingPoints, sv.time, 0.5)
+                            : Math.abs(sv.time - singleRedTime) < 0.5;
+
+                        if (sv.multiplier < 0) {
+                            (sharesRed ? negDash : negSolid).push(y);
+                        } else if (sv.multiplier === 0) {
+                            (sharesRed ? zeroDash : zeroSolid).push(y);
+                        } else {
+                            (sharesRed ? posDash : posSolid).push(y);
+                        }
+
+                        const labelY = sharesRed ? y + 11 : y - 2;
+                        const labelSlot = Math.floor(labelY / 11);
+                        if (!drawnLabelSlots.has(labelSlot)) {
+                            drawnLabelSlots.add(labelSlot);
+                            labels.push({
+                                text: `${formatSv(sv.multiplier)}x`,
+                                y: labelY,
+                                color:
+                                    sv.multiplier < 0
+                                        ? "#ffc078"
+                                        : sv.multiplier === 0
+                                          ? "#c4c4d8"
+                                          : "#7be88c",
+                            });
+                        }
+                    }
+                }
+
+                const strokeSvBatch = (
+                    ys: number[],
+                    color: string,
+                    dashed: boolean,
+                ) => {
+                    if (ys.length === 0) return;
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 1.5;
+                    ctx.setLineDash(dashed ? [6, 4] : []);
+                    ctx.beginPath();
+                    for (let i = 0; i < ys.length; i++) {
+                        const y = ys[i];
+                        ctx.moveTo(x0, y);
+                        ctx.lineTo(rightEdge, y);
+                    }
+                    ctx.stroke();
+                };
+
+                strokeSvBatch(posSolid, "#4cd964", false);
+                strokeSvBatch(posDash, "#4cd964", true);
+                strokeSvBatch(negSolid, "#ff9f43", false);
+                strokeSvBatch(negDash, "#ff9f43", true);
+                strokeSvBatch(zeroSolid, "#9a9ab0", false);
+                strokeSvBatch(zeroDash, "#9a9ab0", true);
+                ctx.setLineDash([]);
+
+                if (labels.length > 0) {
+                    const labelOutside = width - rightEdge >= 54;
+                    const labelX = labelOutside ? rightEdge + 6 : rightEdge - 4;
+                    ctx.textAlign = labelOutside ? "left" : "right";
+                    let lastFill = "";
+                    for (let i = 0; i < labels.length; i++) {
+                        const lb = labels[i];
+                        if (lb.color !== lastFill) {
+                            ctx.fillStyle = lb.color;
+                            lastFill = lb.color;
+                        }
+                        ctx.fillText(lb.text, labelX, lb.y);
+                    }
+                }
+            }
+        }
+        ctx.lineWidth = 2;
+
+        // StepMania / Etterna gimmick lines & bands (#STOPS, #DELAYS, #WARPS, #SCROLLS, #SPEEDS, #FAKES)
+        if (chart.smTiming) {
+            const markers = resolveSmGimmickMarkers(chart.smTiming);
+            if (markers.length > 0) {
+                ctx.font =
+                    "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+                ctx.textBaseline = "bottom";
+                const rightEdge = x0 + fieldWidth;
+                const drawnSlots = new Set<number>();
+
+                for (const mk of markers) {
+                    const endMs = mk.endTimeMs ?? mk.timeMs;
+                    if (!spanVisible(mk.timeMs, endMs)) continue;
+
+                    const style = GIMMICK_STYLES[mk.kind];
+                    const yStart = toY(mk.timeMs);
+                    if (!Number.isFinite(yStart)) continue;
+
+                    if (
+                        mk.endTimeMs !== undefined &&
+                        mk.endTimeMs > mk.timeMs
+                    ) {
+                        const yEnd = toY(mk.endTimeMs);
+                        if (Number.isFinite(yEnd)) {
+                            const topY = Math.max(0, Math.min(yStart, yEnd));
+                            const botY = Math.min(
+                                height,
+                                Math.max(yStart, yEnd),
+                            );
+                            if (botY > topY) {
+                                ctx.fillStyle = style.fill;
+                                ctx.fillRect(x0, topY, fieldWidth, botY - topY);
+                            }
+                        }
+                    }
+
+                    if (yStart < -20 || yStart > height + 20) continue;
+
+                    ctx.save();
+                    ctx.strokeStyle = style.line;
+                    ctx.lineWidth = 1.5;
+                    if (style.dashed) ctx.setLineDash([5, 3]);
+                    ctx.beginPath();
+                    ctx.moveTo(x0, yStart);
+                    ctx.lineTo(rightEdge, yStart);
+                    ctx.stroke();
+                    ctx.restore();
+
+                    const slot = Math.floor(yStart / 11);
+                    if (!drawnSlots.has(slot)) {
+                        drawnSlots.add(slot);
+                        ctx.fillStyle = style.text;
+                        if (width - rightEdge >= 72) {
+                            ctx.textAlign = "left";
+                            ctx.fillText(mk.label, rightEdge + 6, yStart - 2);
+                        } else {
+                            ctx.textAlign = "right";
+                            ctx.fillText(mk.label, rightEdge - 4, yStart - 2);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Judgment line
     ctx.strokeStyle = "#ffffff";
@@ -66,56 +991,211 @@ export function drawField(
     ctx.lineTo(x0 + fieldWidth, view.hitY);
     ctx.stroke();
 
-    // Notes
-    const half = view.noteHeight / 2;
-    for (const note of chart.notes) {
-        const x = x0 + note.lane * view.laneWidth + 2;
-        const w = view.laneWidth - 4;
-        const yHead = timeToY(
-            note.time,
-            view.currentTime,
-            view.pxPerMs,
-            view.hitY,
-        );
+    if (!view.hideNotes) {
+        // Notes sit above their snap line: bottom edge rests on yHead.
+        // Partitioned into nonHolds (exact visibleRanges) + holds (expanded by maxHoldMs)
+        // with O(1) cursor projection and pixel-row dedup on folded negative-SV charts.
+        const skinCtx = view.skin ?? DEFAULT_SKIN_RENDER_CONTEXT;
+        const { nonHolds, holds, maxHoldMs } = getNotePartition(chart.notes);
+        const nonMonotonic = Boolean(view.svTrack && !view.svTrack.monotonic);
+        const drawnRiceCells = nonMonotonic ? new Set<number>() : null;
+        const noteCursor: SvSegmentCursor = { segIdx: -1 };
 
-        if (note.type === "ln") {
-            const yTail = timeToY(
-                note.release,
-                view.currentTime,
-                view.pxPerMs,
-                view.hitY,
+        const drawVisibleNote = (note: Note, yHead: number, yTail?: number) => {
+            const minY = yTail !== undefined ? Math.min(yHead, yTail) : yHead;
+            const maxY = yTail !== undefined ? Math.max(yHead, yTail) : yHead;
+            if (maxY + cullMargin < 0 || minY - cullMargin > height) return;
+
+            const dimmed = view.dimNoteIds?.has(note.id) ?? false;
+            const selected = view.selectedIds?.has(note.id) ?? false;
+
+            if (drawnRiceCells && yTail === undefined && !selected && !dimmed) {
+                const cellKey = (Math.round(yHead) + 10000) * 32 + note.lane;
+                if (drawnRiceCells.has(cellKey)) return;
+                drawnRiceCells.add(cellKey);
+            }
+
+            drawSkinNote(ctx, {
+                skinCtx,
+                keyCount: chart.keyCount,
+                lane: note.lane,
+                x0,
+                laneWidth: view.laneWidth,
+                baseNoteHeight: view.noteHeight,
+                yHead,
+                yTail,
+                noteType: note.type,
+                upscroll,
+                selected,
+                alpha: dimmed ? 0.25 : 1,
+                fake: isChartNoteUnjudgeable(chart, note),
+                viewportHeight: height,
+            });
+        };
+
+        // 1. Holds (LNs / Rolls)
+        if (holds.length > 0) {
+            const holdRanges = mergeTimeRanges(
+                visibleRanges.map((r) => ({
+                    start: r.start - maxHoldMs - 1,
+                    end: r.end + 1,
+                })),
             );
-            if (yHead < -half || yTail > height) continue; // not visible
-            ctx.fillStyle = "#3d4f8f"; // body
-            ctx.fillRect(x + 4, yTail, w - 8, yHead - yTail);
-            ctx.fillStyle = "#5a7bd8"; // head
-            ctx.fillRect(x, yHead - half, w, view.noteHeight);
-        } else {
-            if (yHead < -half || yHead - half > height) continue; // not visible
-            ctx.fillStyle = "#5a7bd8";
-            ctx.fillRect(x, yHead - half, w, view.noteHeight);
+            for (let r = 0; r < holdRanges.length; r++) {
+                const hr = holdRanges[r];
+                const startIdx = lowerBoundTime(holds, hr.start);
+                for (let i = startIdx; i < holds.length; i++) {
+                    const note = holds[i];
+                    if (note.time > hr.end) break;
+                    const yHead = toYWithCursor(note.time, noteCursor);
+                    const yTail = isHoldNote(note)
+                        ? toY(note.release)
+                        : undefined;
+                    if (
+                        !Number.isFinite(yHead) ||
+                        (yTail !== undefined && !Number.isFinite(yTail))
+                    ) {
+                        continue;
+                    }
+                    drawVisibleNote(note, yHead, yTail);
+                }
+            }
+        }
+
+        // 2. Non-hold notes (Rice / Mine / Lift)
+        noteCursor.segIdx = -1;
+        for (let r = 0; r < visibleRanges.length; r++) {
+            const nr = visibleRanges[r];
+            const startIdx = lowerBoundTime(nonHolds, nr.start - 1);
+            for (let i = startIdx; i < nonHolds.length; i++) {
+                const note = nonHolds[i];
+                if (note.time > nr.end + 1) break;
+                const yHead = toYWithCursor(note.time, noteCursor);
+                if (!Number.isFinite(yHead)) continue;
+                drawVisibleNote(note, yHead);
+            }
+        }
+
+        // Ghosts under the mouse (placement preview, move preview, or resize preview)
+        if (view.ghosts && view.ghosts.length > 0) {
+            for (const ghost of view.ghosts) {
+                const { lane, time, release, noteType, invalid } = ghost;
+                const yHead = toY(time);
+                const yTail = release !== undefined ? toY(release) : undefined;
+                if (
+                    !Number.isFinite(yHead) ||
+                    (yTail !== undefined && !Number.isFinite(yTail))
+                ) {
+                    continue;
+                }
+
+                drawSkinGhost(ctx, {
+                    skinCtx,
+                    keyCount: chart.keyCount,
+                    lane,
+                    x0,
+                    laneWidth: view.laneWidth,
+                    baseNoteHeight: view.noteHeight,
+                    yHead,
+                    yTail,
+                    noteType,
+                    upscroll,
+                    viewportHeight: height,
+                    invalid,
+                });
+            }
+        }
+
+        // Marquee selection box
+        if (view.selectionBox) {
+            const { x1, y1, x2, y2 } = view.selectionBox;
+            const bx = Math.min(x1, x2);
+            const by = Math.min(y1, y2);
+            const bw = Math.abs(x2 - x1);
+            const bh = Math.abs(y2 - y1);
+            ctx.fillStyle = "rgba(90, 123, 216, 0.2)";
+            ctx.fillRect(bx, by, bw, bh);
+            ctx.strokeStyle = "#7a9bf0";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh);
+        }
+
+        // Two-point Ctrl+A selection anchor and live preview
+        if (view.selectionAnchor) {
+            const anchorY = toY(view.selectionAnchor.time);
+            const anchorX =
+                x0 + (view.selectionAnchor.lane + 0.5) * view.laneWidth;
+
+            if (view.pointerSpot) {
+                const minLane = Math.min(
+                    view.selectionAnchor.lane,
+                    view.pointerSpot.lane,
+                );
+                const maxLane = Math.max(
+                    view.selectionAnchor.lane,
+                    view.pointerSpot.lane,
+                );
+                const pointerY = toY(view.pointerSpot.time);
+                const bx = x0 + minLane * view.laneWidth;
+                const bw = (maxLane - minLane + 1) * view.laneWidth;
+                const by = Math.min(anchorY, pointerY);
+                const bh = Math.abs(pointerY - anchorY);
+
+                ctx.fillStyle = "rgba(255, 209, 102, 0.14)";
+                ctx.fillRect(bx, by, bw, bh);
+                ctx.save();
+                ctx.setLineDash([5, 4]);
+                ctx.strokeStyle = "#ffd166";
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(bx + 0.5, by + 0.5, Math.max(1, bw - 1), bh);
+                ctx.restore();
+            }
+
+            if (anchorY >= -10 && anchorY <= height + 10) {
+                ctx.fillStyle = "#ffd166";
+                ctx.beginPath();
+                ctx.arc(anchorX, anchorY, 5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = "#111116";
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+                ctx.lineWidth = 1;
+            }
         }
     }
 
-    // Ghost under the mouse (a long note shape while dragging)
-    if (view.ghost) {
-        const { lane, time, release } = view.ghost;
-        const gx = x0 + lane * view.laneWidth + 2;
-        const gw = view.laneWidth - 4;
-        const yHead = timeToY(time, view.currentTime, view.pxPerMs, view.hitY);
+    // Keyboard placement hints below the judgment line
+    if (view.keyLabels && view.keyLabels.length > 0) {
+        const active = new Set(view.activeLanes ?? []);
+        const fontSize = Math.max(
+            9,
+            Math.min(13, Math.floor(view.laneWidth * 0.45)),
+        );
+        ctx.font = `bold ${fontSize}px sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
 
-        ctx.globalAlpha = 0.4;
-        ctx.fillStyle = "#ffffff";
-        if (release !== undefined) {
-            const yTail = timeToY(
-                release,
-                view.currentTime,
-                view.pxPerMs,
-                view.hitY,
-            );
-            ctx.fillRect(gx + 4, yTail, gw - 8, yHead - yTail); // body
+        for (let i = 0; i < chart.keyCount; i++) {
+            const label = view.keyLabels[i];
+            if (!label) continue;
+            const lx = x0 + i * view.laneWidth;
+            const isHeld = active.has(i);
+
+            if (isHeld) {
+                ctx.fillStyle = "rgba(90, 123, 216, 0.25)";
+                ctx.fillRect(
+                    lx + 1,
+                    upscroll ? view.hitY : view.hitY - view.noteHeight,
+                    view.laneWidth - 2,
+                    view.noteHeight,
+                );
+            }
+
+            ctx.fillStyle = isHeld ? "#ffffff" : "#8a8aa0";
+            const labelY = upscroll
+                ? Math.max(14, view.hitY - 32)
+                : view.hitY + 32;
+            ctx.fillText(label, lx + view.laneWidth / 2, labelY);
         }
-        ctx.fillRect(gx, yHead - half, gw, view.noteHeight); // head
-        ctx.globalAlpha = 1;
     }
 }

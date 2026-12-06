@@ -1,0 +1,214 @@
+import { describe, expect, it } from "vitest";
+import {
+    activeLineSoundAt,
+    chordClickGain,
+    collectChartSampleKeys,
+    parseHitSample,
+    resolveNoteHitsound,
+} from "./hitsounds";
+import type { Chart, Note } from "./model";
+import { noteChordsInWindow } from "./schedule";
+
+function makeChart(notes: Note[]): Chart {
+    return {
+        keyCount: 4,
+        metadata: {
+            title: "HS Test",
+            artist: "Hiro",
+            mapper: "Tester",
+            diffName: "4K",
+            source: "",
+            tags: [],
+        },
+        original: {
+            format: "osu",
+            sections: {
+                General: ["AudioFilename: audio.mp3", "SampleSet: Soft"],
+            },
+        },
+        audioFile: "audio.mp3",
+        timingPoints: [
+            {
+                time: 0,
+                bpm: 120,
+                meter: 4,
+                sound: { sampleSet: 1, sampleIndex: 1, volume: 80, effects: 0 },
+            },
+            {
+                time: 2000,
+                bpm: 120,
+                meter: 4,
+                sound: { sampleSet: 2, sampleIndex: 2, volume: 60, effects: 0 },
+            },
+        ],
+        svPoints: [
+            {
+                time: 1000,
+                multiplier: 1,
+                sound: { sampleSet: 3, sampleIndex: 0, volume: 50, effects: 0 },
+            },
+            // Ties with red line at 2000 -> green wins
+            {
+                time: 2000,
+                multiplier: 1,
+                sound: { sampleSet: 2, sampleIndex: 3, volume: 90, effects: 0 },
+            },
+        ],
+        breaks: [],
+        notes,
+    };
+}
+
+describe("hitsounds core", () => {
+    it("scales default click gain clearly from single notes up to quads and 5K+ chords", () => {
+        expect(chordClickGain(0)).toBe(0);
+        expect(chordClickGain(1)).toBe(0.2);
+        expect(chordClickGain(2)).toBeGreaterThan(chordClickGain(1));
+        expect(chordClickGain(3)).toBeGreaterThan(chordClickGain(2));
+        expect(chordClickGain(4)).toBe(1.0);
+        expect(chordClickGain(7)).toBeGreaterThan(1.0);
+        expect(chordClickGain(18)).toBeLessThanOrEqual(1.3);
+    });
+
+    it("parses .osu hitSample fields including custom filenames", () => {
+        expect(parseHitSample("2:3:4:75:hs\\piano_c4.wav")).toEqual({
+            normalSet: 2,
+            additionSet: 3,
+            index: 4,
+            volume: 75,
+            filename: "hs\\piano_c4.wav",
+        });
+        expect(parseHitSample("")).toEqual({
+            normalSet: 0,
+            additionSet: 0,
+            index: 0,
+            volume: 0,
+            filename: "",
+        });
+    });
+
+    it("inherits timing/SV line sound with green-line tie priority", () => {
+        const chart = makeChart([]);
+        expect(
+            activeLineSoundAt(chart.timingPoints, chart.svPoints, 500),
+        ).toEqual({
+            sampleSet: 1,
+            sampleIndex: 1,
+            volume: 80,
+            effects: 0,
+        });
+        expect(
+            activeLineSoundAt(chart.timingPoints, chart.svPoints, 1200),
+        ).toEqual({
+            sampleSet: 3,
+            sampleIndex: 0,
+            volume: 50,
+            effects: 0,
+        });
+        expect(
+            activeLineSoundAt(chart.timingPoints, chart.svPoints, 2000),
+        ).toEqual({
+            sampleSet: 2,
+            sampleIndex: 3,
+            volume: 90,
+            effects: 0,
+        });
+    });
+
+    it("resolves custom filenames, sampleIndex >= 1 additions, and default fallback on index 0", () => {
+        const notes: Note[] = [
+            // At 500ms: normal set, index 1, vol 80, clap bit (8)
+            {
+                id: 1,
+                type: "rice",
+                lane: 0,
+                time: 500,
+                hitSound: 8,
+                sound: "0:0:0:0:",
+            },
+            // At 1200ms: SV line has sampleIndex 0 -> no map base sample (default click)
+            {
+                id: 2,
+                type: "rice",
+                lane: 1,
+                time: 1200,
+                hitSound: 2,
+                sound: "0:0:0:0:",
+            },
+            // At 1200ms with custom filename & explicit note volume 45%
+            {
+                id: 3,
+                type: "ln",
+                lane: 2,
+                time: 1200,
+                release: 1800,
+                hitSound: 0,
+                sound: "0:0:0:45:keys/synth_01.wav",
+            },
+            // At 2000ms: green line wins -> soft set, index 3, vol 90, whistle + finish (6)
+            {
+                id: 4,
+                type: "rice",
+                lane: 3,
+                time: 2000,
+                hitSound: 6,
+                sound: "0:3:0:0:",
+            },
+        ];
+        const chart = makeChart(notes);
+
+        const r1 = resolveNoteHitsound(chart, notes[0]);
+        expect(r1.baseSample).toEqual({ key: "normal-hitnormal", volume: 0.8 });
+        expect(r1.additionSamples).toEqual([
+            { key: "normal-hitclap", volume: 0.8 },
+        ]);
+
+        const r2 = resolveNoteHitsound(chart, notes[1]);
+        expect(r2.baseSample).toBeNull();
+        expect(r2.additionSamples).toEqual([]);
+
+        const r3 = resolveNoteHitsound(chart, notes[2]);
+        expect(r3.baseSample).toEqual({
+            key: "keys/synth_01.wav",
+            volume: 0.45,
+        });
+
+        const r4 = resolveNoteHitsound(chart, notes[3]);
+        expect(r4.baseSample).toEqual({ key: "soft-hitnormal3", volume: 0.9 });
+        expect(r4.additionSamples).toEqual([
+            { key: "drum-hitwhistle3", volume: 0.9 },
+            { key: "drum-hitfinish3", volume: 0.9 },
+        ]);
+
+        expect(collectChartSampleKeys(chart)).toEqual([
+            "normal-hitnormal",
+            "normal-hitclap",
+            "keys/synth_01.wav",
+            "soft-hitnormal3",
+            "drum-hitwhistle3",
+            "drum-hitfinish3",
+        ]);
+    });
+
+    it("groups simultaneous notes into chords without splitting across lookahead boundary", () => {
+        const notes: Note[] = [
+            { id: 1, type: "rice", lane: 0, time: 100 },
+            { id: 2, type: "rice", lane: 0, time: 200 },
+            { id: 3, type: "rice", lane: 1, time: 200.8 },
+            { id: 4, type: "rice", lane: 2, time: 201.0 },
+            { id: 5, type: "rice", lane: 3, time: 300 },
+        ];
+
+        // Boundary at 200.5 slices right through the 3-note chord at ~200ms
+        const first = noteChordsInWindow(notes, 0, 200.5);
+        expect(first.chords).toHaveLength(2);
+        expect(first.chords[0].notes).toHaveLength(1);
+        expect(first.chords[1].notes).toHaveLength(3);
+        expect(first.nextFrom).toBeGreaterThan(201.0);
+
+        // Next tick starts from `first.nextFrom` and does not replay notes 3 or 4
+        const second = noteChordsInWindow(notes, first.nextFrom, 400);
+        expect(second.chords).toHaveLength(1);
+        expect(second.chords[0].notes.map((n) => n.id)).toEqual([5]);
+    });
+});

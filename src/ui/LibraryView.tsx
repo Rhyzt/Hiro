@@ -1,0 +1,2312 @@
+import {
+    buildExplorerRows,
+    DEFAULT_LIBRARY_FILTER,
+    filterBeatmapSets,
+    formatBpmRange,
+    groupBeatmapSets,
+    libraryKindLabel,
+    mapEntryKey,
+    nextRandomSeed,
+    packGroupId,
+    sortBeatmapSets,
+    type BeatmapSetGroup,
+    type ExplorerListRow,
+    type KeymodeFilter,
+    type LibraryFilter,
+    type LibraryMapEntry,
+    type LibrarySortBy,
+    type LibrarySource,
+    type PackGroup,
+} from "../core/library";
+import { AudioPreviewPlayer } from "../platform/audioPreview";
+import {
+    getCachedThumbnail,
+    loadBannerThumbnail,
+    loadCardThumbnail,
+} from "../platform/thumbnailCache";
+import type { ScanProgress } from "../platform/libraryScanner";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import "./LibraryView.css";
+
+const SET_ROW_HEIGHT = 62;
+const PACK_ROW_HEIGHT = 50;
+const ROW_GAP = 6;
+const LIST_OVERSCAN = 4;
+
+interface RowLayout {
+    row: ExplorerListRow;
+    top: number;
+    height: number;
+}
+
+interface StickyPackInfo {
+    pack: PackGroup;
+    headerTop: number;
+}
+
+type ContextMenuState =
+    | {
+          kind: "set";
+          x: number;
+          y: number;
+          set: BeatmapSetGroup;
+      }
+    | {
+          kind: "pack";
+          x: number;
+          y: number;
+          pack: PackGroup;
+      }
+    | {
+          kind: "diff";
+          x: number;
+          y: number;
+          set: BeatmapSetGroup;
+          diff: LibraryMapEntry;
+      };
+
+function formatPreviewTime(ms: number): string {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const minutes = Math.floor(totalSec / 60);
+    const seconds = totalSec % 60;
+    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function findFirstRowIndexAtY(
+    layouts: readonly RowLayout[],
+    y: number,
+): number {
+    let lo = 0;
+    let hi = layouts.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (layouts[mid].top + layouts[mid].height < y) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+function useCardThumbnail(
+    mapPath: string | null,
+    libraryRoot: string | undefined,
+    beatmapsetId: number | undefined,
+): string | null {
+    const [url, setUrl] = useState<string | null>(() =>
+        mapPath ? (getCachedThumbnail(mapPath, "card") ?? null) : null,
+    );
+
+    useEffect(() => {
+        if (!mapPath) {
+            setUrl(null);
+            return;
+        }
+        const cached = getCachedThumbnail(mapPath, "card");
+        if (cached !== undefined) {
+            setUrl(cached);
+            return;
+        }
+        setUrl(null);
+
+        const controller = new AbortController();
+        // Small debounce avoids loading thumbnails while flick-scrolling past rows
+        const timer = window.setTimeout(() => {
+            void loadCardThumbnail(
+                mapPath,
+                libraryRoot,
+                beatmapsetId,
+                controller.signal,
+            ).then((loaded) => {
+                if (!controller.signal.aborted) setUrl(loaded);
+            });
+        }, 60);
+
+        return () => {
+            window.clearTimeout(timer);
+            controller.abort();
+        };
+    }, [mapPath, libraryRoot, beatmapsetId]);
+
+    return url;
+}
+
+function useBannerThumbnail(mapPath: string | null): string | null {
+    const [url, setUrl] = useState<string | null>(() =>
+        mapPath
+            ? (getCachedThumbnail(mapPath, "banner") ??
+              getCachedThumbnail(mapPath, "card") ??
+              null)
+            : null,
+    );
+
+    useEffect(() => {
+        if (!mapPath) {
+            setUrl(null);
+            return;
+        }
+        const cachedBanner = getCachedThumbnail(mapPath, "banner");
+        if (cachedBanner !== undefined) {
+            setUrl(cachedBanner);
+            return;
+        }
+        setUrl(getCachedThumbnail(mapPath, "card") ?? null);
+
+        const controller = new AbortController();
+        void loadBannerThumbnail(mapPath, controller.signal).then((loaded) => {
+            if (!controller.signal.aborted && loaded !== null) {
+                setUrl(loaded);
+            }
+        });
+
+        return () => controller.abort();
+    }, [mapPath]);
+
+    return url;
+}
+
+interface PackRowProps {
+    pack: PackGroup;
+    libraryRoot: string | undefined;
+    expanded: boolean;
+    top?: number;
+    sticky?: boolean;
+    onToggle: () => void;
+    onContextMenu?: (e: React.MouseEvent) => void;
+}
+
+function PackRow({
+    pack,
+    libraryRoot,
+    expanded,
+    top,
+    sticky = false,
+    onToggle,
+    onContextMenu,
+}: PackRowProps) {
+    const iconUrl = useCardThumbnail(pack.coverMapPath, libraryRoot, undefined);
+
+    return (
+        <button
+            className={`pack-row${expanded ? " expanded" : ""}${sticky ? " sticky" : ""}`}
+            style={
+                sticky
+                    ? undefined
+                    : {
+                          position: "absolute",
+                          top,
+                          left: 0,
+                          right: 0,
+                          height: PACK_ROW_HEIGHT,
+                      }
+            }
+            title={
+                sticky
+                    ? `Collapse pack "${pack.packName}"`
+                    : expanded
+                      ? `Collapse pack "${pack.packName}"`
+                      : `Expand pack "${pack.packName}"`
+            }
+            onClick={(e) => {
+                e.currentTarget.blur();
+                onToggle();
+            }}
+            onContextMenu={onContextMenu}
+        >
+            <div className="pack-row-left">
+                <span className="pack-chevron" aria-hidden="true">
+                    {expanded ? "▾" : "▸"}
+                </span>
+                <div
+                    className="pack-icon"
+                    style={
+                        iconUrl
+                            ? { backgroundImage: `url("${iconUrl}")` }
+                            : undefined
+                    }
+                >
+                    {!iconUrl && <span>▤</span>}
+                </div>
+                <div className="pack-info">
+                    <span className="pack-name">{pack.packName}</span>
+                    <span className="pack-sub">
+                        {pack.sets.length}{" "}
+                        {pack.sets.length === 1 ? "song" : "songs"} ·{" "}
+                        {pack.chartCount}{" "}
+                        {pack.chartCount === 1 ? "chart" : "charts"}
+                    </span>
+                </div>
+            </div>
+            <div className="pack-row-right">
+                <span className="lib-badge">{pack.libraryName}</span>
+                {pack.keyCounts.slice(0, 4).map((k) => (
+                    <span key={k} className="lib-badge key">
+                        {k}K
+                    </span>
+                ))}
+                {sticky && <span className="pack-close-hint">Collapse ✕</span>}
+            </div>
+        </button>
+    );
+}
+
+interface SetRowProps {
+    set: BeatmapSetGroup;
+    libraryRoot: string | undefined;
+    top: number;
+    indented: boolean;
+    selected: boolean;
+    batchSelected: boolean;
+    showCheckbox: boolean;
+    onSelect: (e: React.MouseEvent) => void;
+    onToggleBatch: () => void;
+    onOpenFirst: () => void;
+    onContextMenu: (e: React.MouseEvent) => void;
+}
+
+function SetRow({
+    set,
+    libraryRoot,
+    top,
+    indented,
+    selected,
+    batchSelected,
+    showCheckbox,
+    onSelect,
+    onToggleBatch,
+    onOpenFirst,
+    onContextMenu,
+}: SetRowProps) {
+    const thumbUrl = useCardThumbnail(
+        set.difficulties[0]?.mapPath ?? null,
+        libraryRoot,
+        set.beatmapsetId,
+    );
+
+    return (
+        <div
+            className={`set-row-slot${indented ? " indented" : ""}`}
+            style={{
+                position: "absolute",
+                top,
+                left: 0,
+                right: 0,
+                height: SET_ROW_HEIGHT,
+            }}
+        >
+            <button
+                className={`set-card${selected ? " selected" : ""}${batchSelected ? " batch-selected" : ""}`}
+                onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelect(e);
+                }}
+                onDoubleClick={onOpenFirst}
+                onContextMenu={onContextMenu}
+            >
+                {thumbUrl && (
+                    <>
+                        <div
+                            className="set-card-bg"
+                            style={{ backgroundImage: `url("${thumbUrl}")` }}
+                        />
+                        <div className="set-card-scrim" />
+                    </>
+                )}
+
+                {(showCheckbox || batchSelected) && (
+                    <span
+                        className="set-batch-check"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleBatch();
+                        }}
+                    >
+                        <input
+                            type="checkbox"
+                            checked={batchSelected}
+                            disabled={set.libraryKind === "osu-lazer"}
+                            onChange={() => {}}
+                            tabIndex={-1}
+                        />
+                    </span>
+                )}
+
+                <div className="set-info">
+                    <span className="set-title">{set.title}</span>
+                    <span className="set-sub">
+                        {set.artist} · {set.mapper || "Unknown"}
+                        {!indented && set.packName ? ` · ${set.packName}` : ""}
+                    </span>
+                </div>
+
+                <div className="set-right">
+                    <div className="set-keys">
+                        {!indented && (
+                            <span className="lib-badge">{set.libraryName}</span>
+                        )}
+                        {set.keyCounts.map((k) => (
+                            <span key={k} className="lib-badge key">
+                                {k}K
+                            </span>
+                        ))}
+                    </div>
+                    <span className="set-meta-line">
+                        {formatBpmRange(set.minBpm, set.maxBpm)} ·{" "}
+                        {set.difficulties.length}{" "}
+                        {set.difficulties.length === 1 ? "diff" : "diffs"}
+                    </span>
+                </div>
+            </button>
+        </div>
+    );
+}
+
+const KEYMODE_OPTIONS: readonly { value: KeymodeFilter; label: string }[] = [
+    { value: "all", label: "All Keys" },
+    { value: 4, label: "4K" },
+    { value: 5, label: "5K" },
+    { value: 6, label: "6K" },
+    { value: 7, label: "7K" },
+    { value: 8, label: "8K" },
+    { value: 9, label: "9K" },
+    { value: "10+", label: "10K+" },
+];
+
+interface OpenSessionSummary {
+    mapPath: string;
+    title: string;
+    diffName: string;
+    keyCount: number;
+    dirty: boolean;
+    chartIndex?: number;
+}
+
+interface LibraryViewProps {
+    libraries: readonly LibrarySource[];
+    maps: readonly LibraryMapEntry[];
+    initialLibraryId: string | "all";
+    scanning: boolean;
+    scanProgress: ScanProgress | null;
+    scanError: string | null;
+    openingPath: string | null;
+    activeSession: OpenSessionSummary | null;
+    focusSet?: {
+        libraryId: string;
+        folderName: string;
+        nonce: number;
+    } | null;
+    hideLazerStableLinks: boolean;
+    autoPreviewSet?: boolean;
+    autoPreviewDiff?: boolean;
+    refreshNotice?: string | null;
+    optionsShortcut?: string;
+    previewVolume: number;
+    masterVolume: number;
+    masterMuted: boolean;
+    sortBy?: LibrarySortBy;
+    randomSeed?: number;
+    onCreateRatesForDiff: (diff: LibraryMapEntry) => void;
+    onBatchEditSets: (sets: BeatmapSetGroup[]) => void;
+    onChangeSortBy?: (sortBy: LibrarySortBy) => void;
+    onReshuffleRandom?: () => void;
+    onStepVolume: (direction: 1 | -1, fine?: boolean) => void;
+    onOpenOptions?: () => void;
+    onDismissRefreshNotice?: () => void;
+    onChangeAutoPreviewSet?: (enabled: boolean) => void;
+    onChangeAutoPreviewDiff?: (enabled: boolean) => void;
+    onToggleHideLazerStableLinks: (hide: boolean) => void;
+    onExportSet: (set: BeatmapSetGroup) => void;
+    onCloneLazerSet: (set: BeatmapSetGroup) => void;
+    onChangeLibraryFilter?: (libraryId: string | "all") => void;
+    onOpenFolder: (mapPath: string) => void;
+    onDeleteSet: (set: BeatmapSetGroup) => void;
+    onDeleteDifficulty: (diff: LibraryMapEntry, set: BeatmapSetGroup) => void;
+    onSaveAndCloseSession: () => void;
+    onNewChart: () => void;
+    onShowVolume: () => void;
+    onGoHome: () => void;
+    onResumeEditor: () => void;
+    onAddLibrary: () => void;
+    onRescan: () => void;
+    onOpenFileDialog: () => void;
+    onOpenMap: (entry: LibraryMapEntry) => void;
+}
+
+export function LibraryView({
+    libraries,
+    maps,
+    initialLibraryId,
+    scanning,
+    scanProgress,
+    scanError,
+    openingPath,
+    activeSession,
+    focusSet,
+    hideLazerStableLinks,
+    autoPreviewSet,
+    autoPreviewDiff,
+    refreshNotice,
+    optionsShortcut,
+    previewVolume,
+    masterVolume,
+    masterMuted,
+    sortBy,
+    randomSeed,
+    onCreateRatesForDiff,
+    onBatchEditSets,
+    onChangeSortBy,
+    onReshuffleRandom,
+    onStepVolume,
+    onOpenOptions,
+    onDismissRefreshNotice,
+    onChangeAutoPreviewSet,
+    onChangeAutoPreviewDiff,
+    onToggleHideLazerStableLinks,
+    onCloneLazerSet,
+    onExportSet,
+    onChangeLibraryFilter,
+    onOpenFolder,
+    onDeleteSet,
+    onDeleteDifficulty,
+    onSaveAndCloseSession,
+    onNewChart,
+    onShowVolume,
+    onGoHome,
+    onResumeEditor,
+    onAddLibrary,
+    onRescan,
+    onOpenFileDialog,
+    onOpenMap,
+}: LibraryViewProps) {
+    const [filter, setFilter] = useState<LibraryFilter>({
+        ...DEFAULT_LIBRARY_FILTER,
+        libraryId: initialLibraryId,
+        sortBy: sortBy ?? DEFAULT_LIBRARY_FILTER.sortBy,
+    });
+    const [localRandomSeed, setLocalRandomSeed] = useState<number>(() =>
+        nextRandomSeed(0),
+    );
+    const effectiveRandomSeed = randomSeed ?? localRandomSeed;
+
+    function reshuffleRandom() {
+        if (onReshuffleRandom) onReshuffleRandom();
+        else setLocalRandomSeed((prev) => nextRandomSeed(prev));
+    }
+    const [groupByPack, setGroupByPack] = useState(true);
+    const [expandedPackIds, setExpandedPackIds] = useState<Set<string>>(
+        () => new Set(),
+    );
+    const [collapsedWhileSearching, setCollapsedWhileSearching] = useState<
+        Set<string>
+    >(() => new Set());
+    const [selectedSetId, setSelectedSetId] = useState<string | null>(null);
+    const [selectedDiffKey, setSelectedDiffKey] = useState<string | null>(null);
+    const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(
+        null,
+    );
+    const [multiSelectMode, setMultiSelectMode] = useState(false);
+    const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(
+        () => new Set(),
+    );
+
+    const [localAutoPreviewSet, setLocalAutoPreviewSet] = useState(true);
+    const [localAutoPreviewDiff, setLocalAutoPreviewDiff] = useState(true);
+    const effectiveAutoPreviewSet = autoPreviewSet ?? localAutoPreviewSet;
+    const effectiveAutoPreviewDiff = autoPreviewDiff ?? localAutoPreviewDiff;
+
+    function updateAutoPreviewSet(next: boolean) {
+        if (onChangeAutoPreviewSet) onChangeAutoPreviewSet(next);
+        else setLocalAutoPreviewSet(next);
+        if (!next) stopPreview();
+    }
+
+    function updateAutoPreviewDiff(next: boolean) {
+        if (onChangeAutoPreviewDiff) onChangeAutoPreviewDiff(next);
+        else setLocalAutoPreviewDiff(next);
+        if (!next) stopPreview();
+    }
+
+    const listRef = useRef<HTMLDivElement>(null);
+    const [scrollTop, setScrollTop] = useState(0);
+    const [viewportHeight, setViewportHeight] = useState(600);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+
+    const pendingFocusRef = useRef<{
+        libraryId: string;
+        folderName: string;
+    } | null>(null);
+
+    useEffect(() => {
+        if (!focusSet) return;
+        pendingFocusRef.current = {
+            libraryId: focusSet.libraryId,
+            folderName: focusSet.folderName,
+        };
+        setFilter((prev) => ({
+            ...DEFAULT_LIBRARY_FILTER,
+            libraryId: focusSet.libraryId,
+            sortBy: prev.sortBy,
+        }));
+    }, [focusSet]);
+
+    useEffect(() => {
+        setFilter((prev) =>
+            prev.libraryId === initialLibraryId
+                ? prev
+                : { ...prev, libraryId: initialLibraryId },
+        );
+    }, [initialLibraryId]);
+
+    useEffect(() => {
+        if (!sortBy) return;
+        setFilter((prev) =>
+            prev.sortBy === sortBy ? prev : { ...prev, sortBy },
+        );
+    }, [sortBy]);
+
+    useEffect(() => {
+        searchInputRef.current?.focus();
+    }, []);
+
+    const deferredQuery = useDeferredValue(filter.query);
+    const hasSearchQuery = deferredQuery.trim().length > 0;
+
+    // Reset temporary search collapses whenever the search query changes
+    useEffect(() => {
+        setCollapsedWhileSearching(new Set());
+    }, [deferredQuery]);
+
+    const libraryRootById = useMemo(
+        () => new Map(libraries.map((l) => [l.id, l.rootPath])),
+        [libraries],
+    );
+
+    const allSets = useMemo(() => groupBeatmapSets(maps), [maps]);
+    const sortedSets = useMemo(
+        () => sortBeatmapSets(allSets, filter.sortBy, effectiveRandomSeed),
+        [allSets, filter.sortBy, effectiveRandomSeed],
+    );
+    const filteredSets = useMemo(
+        () =>
+            filterBeatmapSets(sortedSets, {
+                query: deferredQuery,
+                libraryId: filter.libraryId,
+                keymode: filter.keymode,
+            }),
+        [sortedSets, deferredQuery, filter.libraryId, filter.keymode],
+    );
+
+    const hasPackSets = useMemo(
+        () => filteredSets.some((s) => Boolean(s.packName?.trim())),
+        [filteredSets],
+    );
+
+    const explorerRows = useMemo(
+        () =>
+            buildExplorerRows(filteredSets, {
+                groupByPack: groupByPack && hasPackSets,
+                expandedPackIds,
+                autoExpandAll: hasSearchQuery,
+                collapsedWhileSearching,
+                sortBy: filter.sortBy,
+                randomSeed: effectiveRandomSeed,
+            }),
+        [
+            filteredSets,
+            groupByPack,
+            hasPackSets,
+            expandedPackIds,
+            hasSearchQuery,
+            collapsedWhileSearching,
+            filter.sortBy,
+            effectiveRandomSeed,
+        ],
+    );
+
+    const { rowLayouts, totalHeight } = useMemo(() => {
+        const layouts: RowLayout[] = [];
+        let y = 0;
+        for (const row of explorerRows) {
+            const height =
+                row.kind === "pack" ? PACK_ROW_HEIGHT : SET_ROW_HEIGHT;
+            layouts.push({ row, top: y, height });
+            y += height + ROW_GAP;
+        }
+        return {
+            rowLayouts: layouts,
+            totalHeight: layouts.length > 0 ? y - ROW_GAP : 0,
+        };
+    }, [explorerRows]);
+
+    const visibleSetLayouts = useMemo(
+        () => rowLayouts.filter((l) => l.row.kind === "set"),
+        [rowLayouts],
+    );
+
+    const setById = useMemo(
+        () => new Map(allSets.map((s) => [s.id, s])),
+        [allSets],
+    );
+
+    const batchSelectedSets = useMemo(() => {
+        const list: BeatmapSetGroup[] = [];
+        for (const id of batchSelectedIds) {
+            const found = setById.get(id);
+            if (found) list.push(found);
+        }
+        return list;
+    }, [batchSelectedIds, setById]);
+
+    const editableBatchCount = useMemo(
+        () =>
+            batchSelectedSets.filter((s) => s.libraryKind !== "osu-lazer")
+                .length,
+        [batchSelectedSets],
+    );
+
+    function toggleBatchSetId(setId: string) {
+        setBatchSelectedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(setId)) next.delete(setId);
+            else next.add(setId);
+            return next;
+        });
+    }
+
+    function clearBatchSelection() {
+        setBatchSelectedIds(new Set());
+        setMultiSelectMode(false);
+    }
+
+    function selectAllVisibleEditableSets() {
+        setBatchSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const s of filteredSets) {
+                if (s.libraryKind !== "osu-lazer") next.add(s.id);
+            }
+            return next;
+        });
+    }
+
+    function selectPackSets(pack: PackGroup) {
+        setMultiSelectMode(true);
+        setBatchSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const s of pack.sets) {
+                if (s.libraryKind !== "osu-lazer") next.add(s.id);
+            }
+            return next;
+        });
+    }
+
+    // Measure visible list height for virtualization
+    useEffect(() => {
+        const el = listRef.current;
+        if (!el) return;
+        const update = () => {
+            const h = el.clientHeight;
+            if (h > 0) setViewportHeight(h);
+        };
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [filteredSets.length === 0]);
+
+    // Reset scroll position when search/filter/sort criteria change
+    useEffect(() => {
+        if (pendingFocusRef.current !== null) return;
+        if (listRef.current) listRef.current.scrollTop = 0;
+        setScrollTop(0);
+    }, [filter, effectiveRandomSeed, groupByPack]);
+
+    const selectedSet = useMemo(() => {
+        if (visibleSetLayouts.length === 0) return null;
+        if (selectedSetId) {
+            const found = visibleSetLayouts.find(
+                (l) => l.row.kind === "set" && l.row.set.id === selectedSetId,
+            );
+            if (found && found.row.kind === "set") return found.row.set;
+        }
+        const first = visibleSetLayouts[0];
+        return first && first.row.kind === "set" ? first.row.set : null;
+    }, [visibleSetLayouts, selectedSetId]);
+
+    const selectedDiff = useMemo(() => {
+        if (!selectedSet || selectedSet.difficulties.length === 0) return null;
+        if (selectedDiffKey) {
+            const found = selectedSet.difficulties.find(
+                (d) => mapEntryKey(d) === selectedDiffKey,
+            );
+            if (found) return found;
+        }
+        return selectedSet.difficulties[0];
+    }, [selectedSet, selectedDiffKey]);
+
+    const selectedDiffKeyResolved = selectedDiff
+        ? mapEntryKey(selectedDiff)
+        : null;
+
+    const detailBannerUrl = useBannerThumbnail(
+        selectedDiff?.mapPath ?? selectedSet?.difficulties[0]?.mapPath ?? null,
+    );
+
+    // Select, expand pack if needed, and center a newly imported beatmapset
+    useEffect(() => {
+        const pending = pendingFocusRef.current;
+        if (!pending) return;
+        const targetFolder = pending.folderName.toLowerCase();
+        const targetSet = filteredSets.find(
+            (s) =>
+                s.libraryId === pending.libraryId &&
+                s.folderName.toLowerCase() === targetFolder,
+        );
+        if (!targetSet) return;
+
+        if (targetSet.packName?.trim() && groupByPack) {
+            const pid = packGroupId(targetSet.libraryId, targetSet.packName);
+            if (!expandedPackIds.has(pid)) {
+                setExpandedPackIds((prev) => {
+                    const next = new Set(prev);
+                    next.add(pid);
+                    return next;
+                });
+                return;
+            }
+        }
+
+        const layout = rowLayouts.find(
+            (l) => l.row.kind === "set" && l.row.set.id === targetSet.id,
+        );
+        if (!layout) return;
+
+        pendingFocusRef.current = null;
+        setSelectedSetId(targetSet.id);
+        setSelectedDiffKey(
+            targetSet.difficulties[0]
+                ? mapEntryKey(targetSet.difficulties[0])
+                : null,
+        );
+
+        const el = listRef.current;
+        if (el) {
+            const targetTop = Math.max(
+                0,
+                layout.top -
+                    Math.floor(el.clientHeight / 2) +
+                    Math.floor(layout.height / 2),
+            );
+            el.scrollTop = targetTop;
+            setScrollTop(targetTop);
+        }
+    }, [filteredSets, rowLayouts, focusSet, groupByPack, expandedPackIds]);
+
+    const stickyPack = useMemo<StickyPackInfo | null>(() => {
+        if (scrollTop <= 0 || rowLayouts.length === 0) return null;
+        let active: StickyPackInfo | null = null;
+        for (let i = 0; i < rowLayouts.length; i++) {
+            const item = rowLayouts[i];
+            if (item.top >= scrollTop) break;
+            if (item.row.kind === "pack") {
+                active = item.row.expanded
+                    ? { pack: item.row.pack, headerTop: item.top }
+                    : null;
+            } else if (item.row.kind === "set" && !item.row.indented) {
+                active = null;
+            }
+        }
+        return active;
+    }, [rowLayouts, scrollTop]);
+
+    function togglePack(pack: PackGroup, scrollToHeaderOnCollapse?: number) {
+        const isCurrentlyExpanded = hasSearchQuery
+            ? !collapsedWhileSearching.has(pack.id)
+            : expandedPackIds.has(pack.id);
+
+        if (hasSearchQuery) {
+            setCollapsedWhileSearching((prev) => {
+                const next = new Set(prev);
+                if (isCurrentlyExpanded) next.add(pack.id);
+                else next.delete(pack.id);
+                return next;
+            });
+        } else {
+            setExpandedPackIds((prev) => {
+                const next = new Set(prev);
+                if (isCurrentlyExpanded) next.delete(pack.id);
+                else next.add(pack.id);
+                return next;
+            });
+        }
+
+        if (isCurrentlyExpanded && scrollToHeaderOnCollapse !== undefined) {
+            const el = listRef.current;
+            if (el) {
+                el.scrollTop = scrollToHeaderOnCollapse;
+                setScrollTop(scrollToHeaderOnCollapse);
+            }
+        } else if (!isCurrentlyExpanded && pack.sets[0]) {
+            setSelectedSetId(pack.sets[0].id);
+            setSelectedDiffKey(
+                pack.sets[0].difficulties[0]
+                    ? mapEntryKey(pack.sets[0].difficulties[0])
+                    : null,
+            );
+        }
+    }
+
+    const [previewPlayer] = useState(() => new AudioPreviewPlayer());
+    const [previewState, setPreviewState] = useState<{
+        status: "idle" | "loading" | "playing" | "unavailable";
+        mapPath: string | null;
+        previewTimeMs: number | null;
+    }>({ status: "idle", mapPath: null, previewTimeMs: null });
+
+    const selectedPreviewPath =
+        selectedDiff?.mapPath ?? selectedSet?.difficulties[0]?.mapPath ?? null;
+
+    useEffect(() => {
+        previewPlayer.setVolume(previewVolume);
+    }, [previewPlayer, previewVolume]);
+    // Stop preview cleanly when leaving the Library Explorer
+    useEffect(() => {
+        return () => previewPlayer.stop();
+    }, [previewPlayer]);
+
+    function stopPreview() {
+        previewPlayer.stop();
+        setPreviewState({ status: "idle", mapPath: null, previewTimeMs: null });
+    }
+
+    async function startPreview(
+        mapPath: string,
+        options?: { keepIfSameAudio?: boolean },
+    ) {
+        setPreviewState((prev) => ({
+            status:
+                options?.keepIfSameAudio && prev.status === "playing"
+                    ? "playing"
+                    : "loading",
+            mapPath,
+            previewTimeMs:
+                options?.keepIfSameAudio && prev.status === "playing"
+                    ? prev.previewTimeMs
+                    : null,
+        }));
+        const res = await previewPlayer.play(mapPath, options);
+        if (res.status === "cancelled") return;
+        if (res.status === "playing") {
+            setPreviewState({
+                status: "playing",
+                mapPath,
+                previewTimeMs: res.previewTimeMs,
+            });
+        } else {
+            setPreviewState({
+                status: "unavailable",
+                mapPath,
+                previewTimeMs: null,
+            });
+        }
+    }
+
+    function togglePreviewForSelected() {
+        if (!selectedPreviewPath) return;
+        if (
+            previewState.mapPath === selectedPreviewPath &&
+            (previewState.status === "playing" ||
+                previewState.status === "loading")
+        ) {
+            stopPreview();
+        } else {
+            void startPreview(selectedPreviewPath);
+        }
+    }
+
+    const selectedSetFirstPath = selectedSet?.difficulties[0]?.mapPath ?? null;
+    const selectedSetKey = selectedSet?.id ?? null;
+    const togglePreviewRef = useRef(togglePreviewForSelected);
+    togglePreviewRef.current = togglePreviewForSelected;
+
+    // Switching sets stops the previous preview; if Set auto-preview is ON, starts the new one
+    useEffect(() => {
+        if (!selectedSetKey || !selectedSetFirstPath) {
+            stopPreview();
+            return;
+        }
+        if (!effectiveAutoPreviewSet) {
+            if (previewState.mapPath) {
+                stopPreview();
+            }
+            return;
+        }
+
+        const timer = window.setTimeout(() => {
+            void startPreview(selectedSetFirstPath);
+        }, 160);
+        return () => window.clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedSetKey, selectedSetFirstPath, effectiveAutoPreviewSet]);
+
+    function handleSelectSet(set: BeatmapSetGroup, e?: React.MouseEvent) {
+        setContextMenu(null);
+
+        if (e && e.shiftKey && selectedSet) {
+            const a = visibleSetLayouts.findIndex(
+                (l) => l.row.kind === "set" && l.row.set.id === selectedSet.id,
+            );
+            const b = visibleSetLayouts.findIndex(
+                (l) => l.row.kind === "set" && l.row.set.id === set.id,
+            );
+            if (a !== -1 && b !== -1) {
+                const lo = Math.min(a, b);
+                const hi = Math.max(a, b);
+                setBatchSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    for (let i = lo; i <= hi; i++) {
+                        const row = visibleSetLayouts[i].row;
+                        if (
+                            row.kind === "set" &&
+                            row.set.libraryKind !== "osu-lazer"
+                        ) {
+                            next.add(row.set.id);
+                        }
+                    }
+                    return next;
+                });
+            }
+        } else if ((e && (e.ctrlKey || e.metaKey)) || (e && multiSelectMode)) {
+            if (set.libraryKind !== "osu-lazer") {
+                toggleBatchSetId(set.id);
+            }
+        }
+
+        setSelectedSetId(set.id);
+        setSelectedDiffKey(
+            set.difficulties[0] ? mapEntryKey(set.difficulties[0]) : null,
+        );
+    }
+
+    function handleSelectDifficulty(diff: LibraryMapEntry) {
+        setContextMenu(null);
+        setSelectedDiffKey(mapEntryKey(diff));
+        if (effectiveAutoPreviewDiff) {
+            void startPreview(diff.mapPath, { keepIfSameAudio: true });
+        }
+    }
+
+    function deleteSetKeepingPlace(targetSet: BeatmapSetGroup) {
+        const idx = visibleSetLayouts.findIndex(
+            (l) => l.row.kind === "set" && l.row.set.id === targetSet.id,
+        );
+        if (idx !== -1) {
+            const neighbor =
+                visibleSetLayouts[idx + 1] ?? visibleSetLayouts[idx - 1];
+            if (neighbor && neighbor.row.kind === "set") {
+                setSelectedSetId(neighbor.row.set.id);
+                setSelectedDiffKey(
+                    neighbor.row.set.difficulties[0]
+                        ? mapEntryKey(neighbor.row.set.difficulties[0])
+                        : null,
+                );
+            } else {
+                setSelectedSetId(null);
+                setSelectedDiffKey(null);
+            }
+        }
+        stopPreview();
+        onDeleteSet(targetSet);
+    }
+
+    function openContextMenu(e: React.MouseEvent, menu: ContextMenuState) {
+        e.preventDefault();
+        e.stopPropagation();
+        const menuW = 210;
+        const menuH = 220;
+        const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW));
+        const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH));
+        setContextMenu({ ...menu, x, y });
+    }
+
+    // Dismiss context menu on click outside, Escape, or scroll
+    useEffect(() => {
+        if (!contextMenu) return;
+        const close = () => setContextMenu(null);
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") close();
+        };
+        window.addEventListener("mousedown", close);
+        window.addEventListener("keydown", onKey);
+        window.addEventListener("resize", close);
+        return () => {
+            window.removeEventListener("mousedown", close);
+            window.removeEventListener("keydown", onKey);
+            window.removeEventListener("resize", close);
+        };
+    }, [contextMenu]);
+
+    // Keyboard navigation: Up/Down through visible sets, Enter opens selected diff, Space toggles preview
+    useEffect(() => {
+        function onKeyDown(e: KeyboardEvent) {
+            if (visibleSetLayouts.length === 0) return;
+            if (document.querySelector(".modal-backdrop")) return;
+            const target = e.target as HTMLElement;
+            if (target.tagName === "SELECT") return;
+
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                const currentIdx = visibleSetLayouts.findIndex(
+                    (l) =>
+                        l.row.kind === "set" &&
+                        l.row.set.id === selectedSet?.id,
+                );
+                const delta = e.key === "ArrowDown" ? 1 : -1;
+                const nextIdx = Math.min(
+                    visibleSetLayouts.length - 1,
+                    Math.max(0, (currentIdx === -1 ? 0 : currentIdx) + delta),
+                );
+                if (nextIdx === currentIdx) return;
+                const nextLayout = visibleSetLayouts[nextIdx];
+                if (nextLayout.row.kind !== "set") return;
+                handleSelectSet(nextLayout.row.set);
+
+                const el = listRef.current;
+                if (el) {
+                    const topPad = nextLayout.row.indented
+                        ? PACK_ROW_HEIGHT + ROW_GAP
+                        : 0;
+                    const rowTop = nextLayout.top - topPad;
+                    const rowBottom = nextLayout.top + nextLayout.height;
+                    if (rowTop < el.scrollTop) {
+                        el.scrollTop = Math.max(0, rowTop);
+                    } else if (
+                        rowBottom + 20 >
+                        el.scrollTop + el.clientHeight
+                    ) {
+                        el.scrollTop = rowBottom + 20 - el.clientHeight;
+                    }
+                }
+            } else if (
+                e.key === "Enter" &&
+                target.tagName !== "BUTTON" &&
+                openingPath === null
+            ) {
+                const targetDiff = selectedDiff ?? selectedSet?.difficulties[0];
+                if (targetDiff) {
+                    e.preventDefault();
+                    stopPreview();
+                    onOpenMap(targetDiff);
+                }
+            } else if (
+                e.code === "Space" &&
+                !e.repeat &&
+                !e.defaultPrevented &&
+                target.tagName !== "INPUT" &&
+                target.tagName !== "TEXTAREA" &&
+                target.tagName !== "BUTTON"
+            ) {
+                e.preventDefault();
+                togglePreviewRef.current();
+            }
+        }
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visibleSetLayouts, selectedSet, selectedDiff, openingPath, onOpenMap]);
+
+    const startIndex = Math.max(
+        0,
+        findFirstRowIndexAtY(rowLayouts, scrollTop) - LIST_OVERSCAN,
+    );
+    const endIndex = Math.min(
+        rowLayouts.length,
+        findFirstRowIndexAtY(rowLayouts, scrollTop + viewportHeight) +
+            1 +
+            LIST_OVERSCAN,
+    );
+    const visibleLayouts = rowLayouts.slice(startIndex, endIndex);
+
+    const totalFilteredCharts = useMemo(
+        () => filteredSets.reduce((sum, s) => sum + s.difficulties.length, 0),
+        [filteredSets],
+    );
+
+    return (
+        <main className="hub-page">
+            <header className="hub-topbar">
+                <div className="hub-topbar-left">
+                    <button className="hub-btn" onClick={onGoHome}>
+                        ← Home
+                    </button>
+                    <span className="brand">HIRO</span>
+                    <span className="hub-title">Library Explorer</span>
+                </div>
+
+                <div className="hub-topbar-right">
+                    {activeSession && (
+                        <>
+                            <button
+                                className="hub-resume-btn"
+                                onClick={onResumeEditor}
+                            >
+                                {activeSession.dirty && (
+                                    <span
+                                        className="dirty-dot"
+                                        title="Unsaved changes"
+                                    />
+                                )}
+                                <span>
+                                    Resume: {activeSession.title} [
+                                    {activeSession.diffName}]
+                                </span>
+                            </button>
+
+                            <button
+                                className="hub-btn"
+                                title={
+                                    activeSession.dirty
+                                        ? "Save changes and close the active map"
+                                        : "Close the active map session"
+                                }
+                                onClick={onSaveAndCloseSession}
+                            >
+                                {activeSession.dirty
+                                    ? "Save & Exit"
+                                    : "Close map"}
+                            </button>
+                        </>
+                    )}
+
+                    <button
+                        className="hub-btn"
+                        title="Create a new chart (Ctrl+N)"
+                        onClick={onNewChart}
+                    >
+                        + New Chart
+                    </button>
+
+                    <button className="hub-btn" onClick={onAddLibrary}>
+                        + Add Library
+                    </button>
+
+                    <button
+                        className="hub-btn"
+                        disabled={scanning || libraries.length === 0}
+                        onClick={onRescan}
+                    >
+                        {scanning ? "Scanning…" : "Rescan"}
+                    </button>
+
+                    <button className="hub-btn" onClick={onOpenFileDialog}>
+                        Open / Import…
+                    </button>
+
+                    {onOpenOptions && (
+                        <button
+                            className="hub-btn"
+                            title={
+                                optionsShortcut
+                                    ? `Options (${optionsShortcut})`
+                                    : "Options"
+                            }
+                            onClick={onOpenOptions}
+                        >
+                            Options
+                        </button>
+                    )}
+
+                    <button
+                        className="hub-btn"
+                        title="Master volume (click or scroll, Shift for 1%, or Alt + Wheel anywhere)"
+                        onClick={onShowVolume}
+                        onWheel={(e) => {
+                            if (e.altKey) return;
+                            const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+                            if (delta === 0) return;
+                            e.preventDefault();
+                            onStepVolume(delta < 0 ? 1 : -1, e.shiftKey);
+                        }}
+                    >
+                        {masterMuted
+                            ? "Vol Muted"
+                            : `Vol ${Math.round(masterVolume * 100)}%`}
+                    </button>
+                </div>
+            </header>
+
+            <section className="explorer-toolbar">
+                <div className="explorer-search-row">
+                    <div className="explorer-search-wrap">
+                        <input
+                            ref={searchInputRef}
+                            type="text"
+                            className="explorer-search"
+                            placeholder="Search title, artist, mapper, pack, difficulty, or 4k / 7k…"
+                            value={filter.query}
+                            onChange={(e) =>
+                                setFilter((prev) => ({
+                                    ...prev,
+                                    query: e.target.value,
+                                }))
+                            }
+                        />
+                        {filter.query && (
+                            <button
+                                className="explorer-search-clear"
+                                title="Clear search"
+                                onClick={() =>
+                                    setFilter((prev) => ({
+                                        ...prev,
+                                        query: "",
+                                    }))
+                                }
+                            >
+                                ✕
+                            </button>
+                        )}
+                    </div>
+
+                    <div className="explorer-sort-group">
+                        <select
+                            className="explorer-select"
+                            value={filter.sortBy}
+                            onChange={(e) => {
+                                const nextSort = e.target
+                                    .value as LibrarySortBy;
+                                if (nextSort === "random") {
+                                    reshuffleRandom();
+                                }
+                                setFilter((prev) => ({
+                                    ...prev,
+                                    sortBy: nextSort,
+                                }));
+                                onChangeSortBy?.(nextSort);
+                            }}
+                        >
+                            <option value="title">Sort: Title (A–Z)</option>
+                            <option value="artist">Sort: Artist (A–Z)</option>
+                            <option value="mapper">Sort: Mapper (A–Z)</option>
+                            <option value="recent">
+                                Sort: Recently Modified
+                            </option>
+                            <option value="bpm">Sort: BPM (High–Low)</option>
+                            <option value="random">Sort: Random</option>
+                        </select>
+                        {filter.sortBy === "random" && (
+                            <button
+                                className="hub-btn explorer-reshuffle-btn"
+                                title="Shuffle order again"
+                                onClick={reshuffleRandom}
+                            >
+                                ↻
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                <div className="explorer-filters-row">
+                    <div className="filter-pills">
+                        <button
+                            className={`filter-pill${filter.libraryId === "all" ? " active" : ""}`}
+                            onClick={() => {
+                                setFilter((prev) => ({
+                                    ...prev,
+                                    libraryId: "all",
+                                }));
+                                onChangeLibraryFilter?.("all");
+                            }}
+                        >
+                            All Libraries
+                        </button>
+                        {libraries.map((lib) => (
+                            <button
+                                key={lib.id}
+                                className={`filter-pill${filter.libraryId === lib.id ? " active" : ""}`}
+                                onClick={() => {
+                                    setFilter((prev) => ({
+                                        ...prev,
+                                        libraryId: lib.id,
+                                    }));
+                                    onChangeLibraryFilter?.(lib.id);
+                                }}
+                            >
+                                {lib.name}
+                            </button>
+                        ))}
+                    </div>
+
+                    <div className="filter-pills">
+                        {KEYMODE_OPTIONS.map((opt) => (
+                            <button
+                                key={String(opt.value)}
+                                className={`filter-pill${filter.keymode === opt.value ? " active" : ""}`}
+                                onClick={() =>
+                                    setFilter((prev) => ({
+                                        ...prev,
+                                        keymode: opt.value,
+                                    }))
+                                }
+                            >
+                                {opt.label}
+                            </button>
+                        ))}
+                    </div>
+
+                    {hasPackSets && (
+                        <label
+                            className="preview-auto"
+                            title="Group StepMania / Etterna maps into collapsible packs"
+                        >
+                            <input
+                                type="checkbox"
+                                checked={groupByPack}
+                                onChange={(e) =>
+                                    setGroupByPack(e.target.checked)
+                                }
+                            />
+                            <span>Group packs</span>
+                        </label>
+                    )}
+
+                    {libraries.some((l) => l.kind === "osu-lazer") && (
+                        <label
+                            className="preview-auto"
+                            title="Hide osu!lazer charts hard-linked from osu!stable"
+                        >
+                            <input
+                                type="checkbox"
+                                checked={hideLazerStableLinks}
+                                disabled={scanning}
+                                onChange={(e) =>
+                                    onToggleHideLazerStableLinks(
+                                        e.target.checked,
+                                    )
+                                }
+                            />
+                            <span>Hide stable links</span>
+                        </label>
+                    )}
+
+                    <button
+                        className={`filter-pill${multiSelectMode || batchSelectedIds.size > 0 ? " active" : ""}`}
+                        title="Toggle multi-select mode to batch edit metadata across multiple sets (or use Ctrl+Click / Shift+Click)"
+                        onClick={() => {
+                            if (multiSelectMode || batchSelectedIds.size > 0) {
+                                clearBatchSelection();
+                            } else {
+                                setMultiSelectMode(true);
+                            }
+                        }}
+                    >
+                        {batchSelectedIds.size > 0
+                            ? `Selected (${batchSelectedIds.size})`
+                            : "Multi-select"}
+                    </button>
+
+                    <span className="explorer-stats">
+                        {scanning
+                            ? scanProgress
+                                ? `Scanning… ${scanProgress.maniaFound.toLocaleString()} charts / ${scanProgress.filesChecked.toLocaleString()} files checked`
+                                : "Scanning library folders…"
+                            : `${filteredSets.length.toLocaleString()} ${filteredSets.length === 1 ? "set" : "sets"} · ${totalFilteredCharts.toLocaleString()} ${totalFilteredCharts === 1 ? "chart" : "charts"}`}
+                    </span>
+                </div>
+            </section>
+
+            {scanning && (
+                <div className="scan-banner">
+                    <div className="scan-banner-left">
+                        <span className="scan-dot" />
+                        <span>
+                            Scanning {scanProgress?.libraryName ?? "libraries"}…
+                        </span>
+                    </div>
+                    <div className="scan-counts">
+                        <span>
+                            <strong>
+                                {(
+                                    scanProgress?.maniaFound ?? 0
+                                ).toLocaleString()}
+                            </strong>{" "}
+                            mania charts
+                        </span>
+                        <span>
+                            <strong>
+                                {(
+                                    scanProgress?.filesChecked ?? 0
+                                ).toLocaleString()}
+                            </strong>{" "}
+                            files checked
+                        </span>
+                        <span>
+                            <strong>
+                                {(
+                                    scanProgress?.foldersScanned ?? 0
+                                ).toLocaleString()}
+                            </strong>{" "}
+                            folders
+                        </span>
+                    </div>
+                </div>
+            )}
+
+            {scanError && <div className="explorer-error">{scanError}</div>}
+
+            {!scanning && refreshNotice && (
+                <div className="refresh-notice" role="status">
+                    <span>{refreshNotice}</span>
+                    {onDismissRefreshNotice && (
+                        <button
+                            className="refresh-notice-close"
+                            title="Dismiss"
+                            onClick={onDismissRefreshNotice}
+                        >
+                            ✕
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {libraries.length === 0 ? (
+                <div className="home-content">
+                    <div className="hub-empty">
+                        No library folders added yet. Click{" "}
+                        <strong>+ Add Library</strong> above to select your{" "}
+                        <code>Songs</code> folder.
+                    </div>
+                </div>
+            ) : filteredSets.length === 0 ? (
+                <div className="home-content">
+                    <div className="hub-empty">
+                        {scanning
+                            ? "Scanning your library for VSRG charts…"
+                            : maps.length === 0
+                              ? "No compatible VSRG charts were found in your configured libraries. Try clicking Rescan or verify the folder path."
+                              : "No beatmapsets match your current search or filter."}
+                    </div>
+                </div>
+            ) : (
+                <div className="explorer-body">
+                    <div className="explorer-sets-pane">
+                        {(multiSelectMode || batchSelectedIds.size > 0) && (
+                            <div className="batch-selection-bar">
+                                <span className="batch-selection-info">
+                                    <strong>{editableBatchCount}</strong>{" "}
+                                    {editableBatchCount === 1 ? "set" : "sets"}{" "}
+                                    selected
+                                    <span className="batch-selection-hint">
+                                        {" "}
+                                        · Ctrl/Shift+Click to select
+                                    </span>
+                                </span>
+                                <div className="batch-selection-actions">
+                                    <button
+                                        className="hub-btn"
+                                        onClick={selectAllVisibleEditableSets}
+                                    >
+                                        Select visible ({filteredSets.length})
+                                    </button>
+                                    <button
+                                        className="hub-btn"
+                                        onClick={clearBatchSelection}
+                                    >
+                                        Clear
+                                    </button>
+                                    <button
+                                        className="hub-btn primary"
+                                        disabled={editableBatchCount === 0}
+                                        onClick={() => {
+                                            stopPreview();
+                                            onBatchEditSets(batchSelectedSets);
+                                        }}
+                                    >
+                                        Batch Edit Metadata…
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                        <div
+                            style={{
+                                position: "relative",
+                                flex: 1,
+                                minHeight: 0,
+                                display: "flex",
+                                flexDirection: "column",
+                            }}
+                        >
+                            {stickyPack && (
+                                <div className="pack-sticky-wrap">
+                                    <PackRow
+                                        pack={stickyPack.pack}
+                                        libraryRoot={libraryRootById.get(
+                                            stickyPack.pack.libraryId,
+                                        )}
+                                        expanded={true}
+                                        sticky={true}
+                                        onToggle={() =>
+                                            togglePack(
+                                                stickyPack.pack,
+                                                stickyPack.headerTop,
+                                            )
+                                        }
+                                        onContextMenu={(e) =>
+                                            openContextMenu(e, {
+                                                kind: "pack",
+                                                x: e.clientX,
+                                                y: e.clientY,
+                                                pack: stickyPack.pack,
+                                            })
+                                        }
+                                    />
+                                </div>
+                            )}
+
+                            <div
+                                ref={listRef}
+                                className="explorer-sets"
+                                onScroll={(e) => {
+                                    setScrollTop(e.currentTarget.scrollTop);
+                                    if (contextMenu) setContextMenu(null);
+                                }}
+                            >
+                                <div
+                                    className="explorer-sets-inner"
+                                    style={{ height: totalHeight }}
+                                >
+                                    {visibleLayouts.map((item) => {
+                                        if (item.row.kind === "pack") {
+                                            const { pack, expanded } = item.row;
+                                            return (
+                                                <PackRow
+                                                    key={pack.id}
+                                                    pack={pack}
+                                                    libraryRoot={libraryRootById.get(
+                                                        pack.libraryId,
+                                                    )}
+                                                    expanded={expanded}
+                                                    top={item.top}
+                                                    onToggle={() =>
+                                                        togglePack(pack)
+                                                    }
+                                                    onContextMenu={(e) =>
+                                                        openContextMenu(e, {
+                                                            kind: "pack",
+                                                            x: e.clientX,
+                                                            y: e.clientY,
+                                                            pack,
+                                                        })
+                                                    }
+                                                />
+                                            );
+                                        }
+
+                                        const { set, indented } = item.row;
+                                        return (
+                                            <SetRow
+                                                key={set.id}
+                                                set={set}
+                                                libraryRoot={libraryRootById.get(
+                                                    set.libraryId,
+                                                )}
+                                                top={item.top}
+                                                indented={indented}
+                                                selected={
+                                                    selectedSet?.id === set.id
+                                                }
+                                                batchSelected={batchSelectedIds.has(
+                                                    set.id,
+                                                )}
+                                                showCheckbox={
+                                                    multiSelectMode ||
+                                                    batchSelectedIds.size > 0
+                                                }
+                                                onSelect={(e) =>
+                                                    handleSelectSet(set, e)
+                                                }
+                                                onToggleBatch={() => {
+                                                    if (
+                                                        set.libraryKind !==
+                                                        "osu-lazer"
+                                                    ) {
+                                                        toggleBatchSetId(
+                                                            set.id,
+                                                        );
+                                                    }
+                                                }}
+                                                onOpenFirst={() => {
+                                                    if (
+                                                        openingPath === null &&
+                                                        set.difficulties[0]
+                                                    ) {
+                                                        stopPreview();
+                                                        onOpenMap(
+                                                            set.difficulties[0],
+                                                        );
+                                                    }
+                                                }}
+                                                onContextMenu={(e) => {
+                                                    handleSelectSet(set);
+                                                    openContextMenu(e, {
+                                                        kind: "set",
+                                                        x: e.clientX,
+                                                        y: e.clientY,
+                                                        set,
+                                                    });
+                                                }}
+                                            />
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <aside className="explorer-detail">
+                        {!selectedSet ? (
+                            <div className="hub-empty">
+                                Select a song or expand a pack on the left to
+                                inspect its difficulties and preview audio.
+                            </div>
+                        ) : (
+                            <>
+                                <div className="detail-banner">
+                                    {detailBannerUrl && (
+                                        <>
+                                            <div
+                                                className="detail-banner-bg"
+                                                style={{
+                                                    backgroundImage: `url("${detailBannerUrl}")`,
+                                                }}
+                                            />
+                                            <div className="detail-banner-scrim" />
+                                        </>
+                                    )}
+                                    <div className="detail-banner-content">
+                                        <h2 className="detail-title">
+                                            {selectedSet.title}
+                                        </h2>
+                                        <span className="detail-artist">
+                                            {selectedSet.artist}
+                                        </span>
+                                        <div className="detail-meta">
+                                            <span className="lib-badge">
+                                                {selectedSet.libraryName} (
+                                                {libraryKindLabel(
+                                                    selectedSet.libraryKind,
+                                                )}
+                                                )
+                                            </span>
+                                            {selectedSet.packName && (
+                                                <span className="lib-badge">
+                                                    {selectedSet.packName}
+                                                </span>
+                                            )}
+                                            <span>
+                                                Mapped by{" "}
+                                                {selectedDiff?.mapper ||
+                                                    selectedSet.mapper}
+                                            </span>
+                                            <span>
+                                                {selectedDiff
+                                                    ? formatBpmRange(
+                                                          selectedDiff.minBpm,
+                                                          selectedDiff.maxBpm,
+                                                      )
+                                                    : formatBpmRange(
+                                                          selectedSet.minBpm,
+                                                          selectedSet.maxBpm,
+                                                      )}
+                                            </span>
+                                        </div>
+                                        <span className="detail-folder">
+                                            {selectedSet.folderName}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div className="preview-bar">
+                                    <div className="preview-bar-left">
+                                        <button
+                                            className={`preview-btn${
+                                                previewState.mapPath ===
+                                                    selectedPreviewPath &&
+                                                previewState.status ===
+                                                    "playing"
+                                                    ? " playing"
+                                                    : ""
+                                            }`}
+                                            disabled={!selectedPreviewPath}
+                                            title="Toggle audio preview (Space)"
+                                            onClick={(e) => {
+                                                e.currentTarget.blur();
+                                                togglePreviewForSelected();
+                                            }}
+                                        >
+                                            {previewState.mapPath ===
+                                                selectedPreviewPath &&
+                                            previewState.status === "playing"
+                                                ? "■ Stop"
+                                                : previewState.mapPath ===
+                                                        selectedPreviewPath &&
+                                                    previewState.status ===
+                                                        "loading"
+                                                  ? "Loading…"
+                                                  : "▶ Preview"}
+                                        </button>
+                                        <span className="preview-status">
+                                            {previewState.mapPath ===
+                                                selectedPreviewPath &&
+                                            previewState.status === "playing" &&
+                                            previewState.previewTimeMs !== null
+                                                ? `Playing from ${formatPreviewTime(previewState.previewTimeMs)}`
+                                                : previewState.mapPath ===
+                                                        selectedPreviewPath &&
+                                                    previewState.status ===
+                                                        "unavailable"
+                                                  ? "Audio preview unavailable"
+                                                  : "Audio preview"}
+                                        </span>
+                                    </div>
+                                    <div className="preview-auto-group">
+                                        <label
+                                            className="preview-auto"
+                                            title="Automatically play audio preview when selecting a beatmapset"
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                checked={
+                                                    effectiveAutoPreviewSet
+                                                }
+                                                onChange={(e) =>
+                                                    updateAutoPreviewSet(
+                                                        e.target.checked,
+                                                    )
+                                                }
+                                            />
+                                            <span>Set</span>
+                                        </label>
+                                        <label
+                                            className="preview-auto"
+                                            title="Automatically play each difficulty's own audio preview on single-click"
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                checked={
+                                                    effectiveAutoPreviewDiff
+                                                }
+                                                onChange={(e) =>
+                                                    updateAutoPreviewDiff(
+                                                        e.target.checked,
+                                                    )
+                                                }
+                                            />
+                                            <span>Diff</span>
+                                        </label>
+                                    </div>
+                                </div>
+
+                                <div className="detail-actions">
+                                    {selectedSet.libraryKind === "osu-lazer" ? (
+                                        <button
+                                            className="hub-btn"
+                                            disabled={
+                                                !selectedPreviewPath ||
+                                                openingPath !== null
+                                            }
+                                            title="Copy this beatmapset with real filenames into an editable library so you can edit or export it"
+                                            onClick={() => {
+                                                stopPreview();
+                                                onCloneLazerSet(selectedSet);
+                                            }}
+                                        >
+                                            Copy to Workspace…
+                                        </button>
+                                    ) : (
+                                        <>
+                                            <button
+                                                className="hub-btn"
+                                                disabled={!selectedPreviewPath}
+                                                title="Open this beatmapset folder in your file manager"
+                                                onClick={() => {
+                                                    if (selectedPreviewPath) {
+                                                        onOpenFolder(
+                                                            selectedPreviewPath,
+                                                        );
+                                                    }
+                                                }}
+                                            >
+                                                Open folder
+                                            </button>
+
+                                            <button
+                                                className="hub-btn"
+                                                disabled={
+                                                    !selectedPreviewPath ||
+                                                    openingPath !== null
+                                                }
+                                                title="Export this beatmapset as .osz, .qp, .zip, or chart file"
+                                                onClick={() => {
+                                                    stopPreview();
+                                                    onExportSet(selectedSet);
+                                                }}
+                                            >
+                                                Export…
+                                            </button>
+
+                                            {selectedDiff?.mapPath
+                                                .toLowerCase()
+                                                .endsWith(".osu") && (
+                                                <button
+                                                    className="hub-btn"
+                                                    disabled={
+                                                        openingPath !== null
+                                                    }
+                                                    title="Create sped-up / slowed-down rate difficulties (.osu + .mp3)"
+                                                    onClick={() => {
+                                                        stopPreview();
+                                                        onCreateRatesForDiff(
+                                                            selectedDiff,
+                                                        );
+                                                    }}
+                                                >
+                                                    Rates…
+                                                </button>
+                                            )}
+
+                                            <button
+                                                className="hub-btn danger"
+                                                disabled={openingPath !== null}
+                                                title="Permanently delete this beatmapset folder from disk"
+                                                onClick={() => {
+                                                    deleteSetKeepingPlace(
+                                                        selectedSet,
+                                                    );
+                                                }}
+                                            >
+                                                Delete set
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+
+                                <div className="diff-list-hint">
+                                    Click to select &amp; preview · Double-click
+                                    or Enter to open · Right-click for options
+                                </div>
+
+                                <div className="diff-list">
+                                    {selectedSet.difficulties.map((diff) => {
+                                        const diffKey = mapEntryKey(diff);
+                                        const isSelectedDiff =
+                                            selectedDiffKeyResolved === diffKey;
+                                        const isOpening =
+                                            openingPath === diff.mapPath;
+                                        const isActive =
+                                            activeSession?.mapPath ===
+                                                diff.mapPath &&
+                                            activeSession?.chartIndex ===
+                                                diff.chartIndex;
+                                        const isSsc = diff.mapPath
+                                            .toLowerCase()
+                                            .endsWith(".ssc");
+                                        const isLazerSet =
+                                            selectedSet.libraryKind ===
+                                            "osu-lazer";
+                                        const canDeleteSingle =
+                                            !isLazerSet &&
+                                            selectedSet.difficulties.length >
+                                                1 &&
+                                            diff.mapPath
+                                                .toLowerCase()
+                                                .endsWith(".osu");
+
+                                        return (
+                                            <div
+                                                key={diffKey}
+                                                className="diff-row-wrap"
+                                            >
+                                                <button
+                                                    className={`diff-row${isSelectedDiff ? " selected" : ""}`}
+                                                    disabled={
+                                                        openingPath !== null
+                                                    }
+                                                    onClick={(e) => {
+                                                        e.currentTarget.blur();
+                                                        handleSelectDifficulty(
+                                                            diff,
+                                                        );
+                                                    }}
+                                                    onDoubleClick={() => {
+                                                        stopPreview();
+                                                        onOpenMap(diff);
+                                                    }}
+                                                    onContextMenu={(e) => {
+                                                        handleSelectDifficulty(
+                                                            diff,
+                                                        );
+                                                        openContextMenu(e, {
+                                                            kind: "diff",
+                                                            x: e.clientX,
+                                                            y: e.clientY,
+                                                            set: selectedSet,
+                                                            diff,
+                                                        });
+                                                    }}
+                                                >
+                                                    <div className="diff-row-left">
+                                                        <span className="lib-badge key">
+                                                            {diff.keyCount}K
+                                                        </span>
+
+                                                        <span className="diff-name">
+                                                            [{diff.diffName}]
+                                                        </span>
+
+                                                        {isSsc && (
+                                                            <span className="lib-badge">
+                                                                .ssc
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="diff-row-right">
+                                                        <span>
+                                                            {formatBpmRange(
+                                                                diff.minBpm,
+                                                                diff.maxBpm,
+                                                            )}
+                                                        </span>
+
+                                                        {isActive && (
+                                                            <span className="lib-badge active-map">
+                                                                Open
+                                                            </span>
+                                                        )}
+
+                                                        <span>
+                                                            {isOpening
+                                                                ? "Opening…"
+                                                                : isLazerSet
+                                                                  ? "Open →"
+                                                                  : "Edit →"}
+                                                        </span>
+                                                    </div>
+                                                </button>
+                                                {canDeleteSingle && (
+                                                    <button
+                                                        className="diff-delete-btn"
+                                                        disabled={
+                                                            openingPath !== null
+                                                        }
+                                                        title={`Delete [${diff.diffName}] (.osu file only)`}
+                                                        onClick={() => {
+                                                            stopPreview();
+                                                            onDeleteDifficulty(
+                                                                diff,
+                                                                selectedSet,
+                                                            );
+                                                        }}
+                                                    >
+                                                        ✕
+                                                    </button>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </>
+                        )}
+                    </aside>
+                </div>
+            )}
+
+            {contextMenu && (
+                <div
+                    className="explorer-context-menu"
+                    style={{ left: contextMenu.x, top: contextMenu.y }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                >
+                    {contextMenu.kind === "pack" ? (
+                        <>
+                            <button
+                                onClick={() => {
+                                    const p = contextMenu.pack;
+                                    setContextMenu(null);
+                                    togglePack(p);
+                                }}
+                            >
+                                Toggle Pack
+                            </button>
+                            <div className="explorer-context-sep" />
+                            <button
+                                onClick={() => {
+                                    const p = contextMenu.pack;
+                                    setContextMenu(null);
+                                    selectPackSets(p);
+                                }}
+                            >
+                                Select All Sets in Pack (
+                                {contextMenu.pack.sets.length})
+                            </button>
+                            <button
+                                disabled={contextMenu.pack.sets.every(
+                                    (s) => s.libraryKind === "osu-lazer",
+                                )}
+                                onClick={() => {
+                                    const setsInPack = contextMenu.pack.sets;
+                                    setContextMenu(null);
+                                    stopPreview();
+                                    onBatchEditSets(setsInPack);
+                                }}
+                            >
+                                Batch Edit Pack Metadata…
+                            </button>
+                        </>
+                    ) : contextMenu.kind === "diff" ? (
+                        <>
+                            <button
+                                onClick={() => {
+                                    const path = contextMenu.diff.mapPath;
+                                    setContextMenu(null);
+                                    onOpenFolder(path);
+                                }}
+                            >
+                                Open Folder
+                            </button>
+
+                            <button
+                                disabled={openingPath !== null}
+                                onClick={() => {
+                                    const targetSet = contextMenu.set;
+                                    setContextMenu(null);
+                                    stopPreview();
+                                    onExportSet(targetSet);
+                                }}
+                            >
+                                Export Set…
+                            </button>
+
+                            {contextMenu.diff.mapPath
+                                .toLowerCase()
+                                .endsWith(".osu") && (
+                                <button
+                                    disabled={openingPath !== null}
+                                    onClick={() => {
+                                        const d = contextMenu.diff;
+                                        setContextMenu(null);
+                                        stopPreview();
+                                        onCreateRatesForDiff(d);
+                                    }}
+                                >
+                                    Create Rates…
+                                </button>
+                            )}
+
+                            <button
+                                onClick={() => {
+                                    const s = contextMenu.set;
+                                    setContextMenu(null);
+                                    stopPreview();
+                                    const targets =
+                                        batchSelectedIds.has(s.id) &&
+                                        batchSelectedSets.length > 1
+                                            ? batchSelectedSets
+                                            : [s];
+                                    onBatchEditSets(targets);
+                                }}
+                            >
+                                {batchSelectedIds.has(contextMenu.set.id) &&
+                                batchSelectedSets.length > 1
+                                    ? `Batch Edit Metadata (${batchSelectedSets.length} sets)…`
+                                    : "Batch Edit Metadata…"}
+                            </button>
+                            {contextMenu.set.difficulties.length > 1 &&
+                                contextMenu.diff.mapPath
+                                    .toLowerCase()
+                                    .endsWith(".osu") && (
+                                    <>
+                                        <div className="explorer-context-sep" />
+                                        <button
+                                            className="danger"
+                                            disabled={openingPath !== null}
+                                            onClick={() => {
+                                                const d = contextMenu.diff;
+                                                const s = contextMenu.set;
+                                                setContextMenu(null);
+                                                stopPreview();
+                                                onDeleteDifficulty(d, s);
+                                            }}
+                                        >
+                                            Delete Difficulty…
+                                        </button>
+                                    </>
+                                )}
+                            <button
+                                className="danger"
+                                disabled={openingPath !== null}
+                                onClick={() => {
+                                    const s = contextMenu.set;
+                                    setContextMenu(null);
+                                    deleteSetKeepingPlace(s);
+                                }}
+                            >
+                                Delete Beatmapset…
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <button
+                                disabled={
+                                    openingPath !== null ||
+                                    !contextMenu.set.difficulties[0]
+                                }
+                                onClick={() => {
+                                    const first =
+                                        contextMenu.set.difficulties[0];
+                                    setContextMenu(null);
+                                    if (first) {
+                                        stopPreview();
+                                        onOpenMap(first);
+                                    }
+                                }}
+                            >
+                                Open First Difficulty
+                            </button>
+                            <button
+                                disabled={!contextMenu.set.difficulties[0]}
+                                onClick={() => {
+                                    const first =
+                                        contextMenu.set.difficulties[0];
+                                    setContextMenu(null);
+                                    if (first) {
+                                        if (
+                                            previewState.mapPath ===
+                                                first.mapPath &&
+                                            previewState.status === "playing"
+                                        ) {
+                                            stopPreview();
+                                        } else {
+                                            void startPreview(first.mapPath);
+                                        }
+                                    }
+                                }}
+                            >
+                                {previewState.mapPath ===
+                                    contextMenu.set.difficulties[0]?.mapPath &&
+                                previewState.status === "playing"
+                                    ? "Stop Audio Preview"
+                                    : "Play Audio Preview"}
+                            </button>
+                            <div className="explorer-context-sep" />
+                            {contextMenu.set.libraryKind === "osu-lazer" ? (
+                                <button
+                                    disabled={openingPath !== null}
+                                    onClick={() => {
+                                        const s = contextMenu.set;
+                                        setContextMenu(null);
+                                        stopPreview();
+                                        onCloneLazerSet(s);
+                                    }}
+                                >
+                                    Copy Set to Workspace…
+                                </button>
+                            ) : (
+                                <>
+                                    <button
+                                        disabled={
+                                            !contextMenu.set.difficulties[0]
+                                        }
+                                        onClick={() => {
+                                            const path =
+                                                contextMenu.set.difficulties[0]
+                                                    ?.mapPath;
+                                            setContextMenu(null);
+                                            if (path) onOpenFolder(path);
+                                        }}
+                                    >
+                                        Open Folder
+                                    </button>
+
+                                    <button
+                                        disabled={openingPath !== null}
+                                        onClick={() => {
+                                            const s = contextMenu.set;
+                                            setContextMenu(null);
+                                            stopPreview();
+                                            onExportSet(s);
+                                        }}
+                                    >
+                                        Export Set…
+                                    </button>
+
+                                    {contextMenu.set.difficulties.some((d) =>
+                                        d.mapPath
+                                            .toLowerCase()
+                                            .endsWith(".osu"),
+                                    ) && (
+                                        <button
+                                            disabled={openingPath !== null}
+                                            onClick={() => {
+                                                const targetDiff =
+                                                    contextMenu.set.difficulties.find(
+                                                        (d) =>
+                                                            d.mapPath
+                                                                .toLowerCase()
+                                                                .endsWith(
+                                                                    ".osu",
+                                                                ),
+                                                    );
+                                                setContextMenu(null);
+                                                if (targetDiff) {
+                                                    stopPreview();
+                                                    onCreateRatesForDiff(
+                                                        targetDiff,
+                                                    );
+                                                }
+                                            }}
+                                        >
+                                            Create Rates…
+                                        </button>
+                                    )}
+
+                                    <button
+                                        onClick={() => {
+                                            const s = contextMenu.set;
+                                            setContextMenu(null);
+                                            stopPreview();
+                                            const targets =
+                                                batchSelectedIds.has(s.id) &&
+                                                batchSelectedSets.length > 1
+                                                    ? batchSelectedSets
+                                                    : [s];
+                                            onBatchEditSets(targets);
+                                        }}
+                                    >
+                                        {batchSelectedIds.has(
+                                            contextMenu.set.id,
+                                        ) && batchSelectedSets.length > 1
+                                            ? `Batch Edit Metadata (${batchSelectedSets.length} sets)…`
+                                            : "Batch Edit Metadata…"}
+                                    </button>
+
+                                    <div className="explorer-context-sep" />
+                                    <button
+                                        className="danger"
+                                        disabled={openingPath !== null}
+                                        onClick={() => {
+                                            const s = contextMenu.set;
+                                            setContextMenu(null);
+                                            deleteSetKeepingPlace(s);
+                                        }}
+                                    >
+                                        Delete Beatmapset…
+                                    </button>
+                                </>
+                            )}
+                        </>
+                    )}
+                </div>
+            )}
+        </main>
+    );
+}

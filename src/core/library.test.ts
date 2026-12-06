@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+import {
+    createLibrarySource,
+    DEFAULT_LIBRARY_FILTER,
+    filterAndSortSets,
+    findLibraryForPath,
+    formatBpmRange,
+    groupBeatmapSets,
+    parseLibraries,
+    recordRecentMap,
+    type LibraryMapEntry,
+} from "./library";
+
+function sampleEntries(): LibraryMapEntry[] {
+    return [
+        {
+            libraryId: "osu-stable",
+            libraryName: "osu! stable",
+            libraryKind: "osu-stable",
+            mapPath: "C:\\osu\\Songs\\1000 Camellia - Ghost\\ghost_4k.osu",
+            folderName: "1000 Camellia - Ghost",
+            title: "Ghost",
+            titleUnicode: "Ghost",
+            artist: "Camellia",
+            artistUnicode: "かめりあ",
+            mapper: "Rhyzt",
+            diffName: "4K Hard",
+            keyCount: 4,
+            minBpm: 110,
+            maxBpm: 220,
+            modifiedMs: 2000,
+        },
+        {
+            libraryId: "osu-stable",
+            libraryName: "osu! stable",
+            libraryKind: "osu-stable",
+            mapPath: "C:\\osu\\Songs\\1000 Camellia - Ghost\\ghost_7k.osu",
+            folderName: "1000 Camellia - Ghost",
+            title: "Ghost",
+            titleUnicode: "Ghost",
+            artist: "Camellia",
+            artistUnicode: "かめりあ",
+            mapper: "Rhyzt",
+            diffName: "7K Insane",
+            keyCount: 7,
+            minBpm: 220,
+            maxBpm: 220,
+            modifiedMs: 3000,
+        },
+        {
+            libraryId: "osu-stable-2",
+            libraryName: "osu! stable (Pack)",
+            libraryKind: "osu-stable",
+            mapPath: "D:\\Pack\\2000 XI - Freedom Dive\\fd.osu",
+            folderName: "2000 XI - Freedom Dive",
+            title: "Freedom Dive",
+            titleUnicode: "Freedom Dive",
+            artist: "xi",
+            artistUnicode: "xi",
+            mapper: "Nakagawa",
+            diffName: "10K Another",
+            keyCount: 10,
+            minBpm: 222.2,
+            maxBpm: 222.2,
+            modifiedMs: 5000,
+        },
+    ];
+}
+
+describe("library core", () => {
+    it("migrates legacy libraryRoot and avoids duplicate paths on Windows", () => {
+        const migrated = parseLibraries(null, "C:\\osu\\Songs");
+        expect(migrated).toEqual([
+            {
+                id: "osu-stable",
+                name: "osu! stable",
+                kind: "osu-stable",
+                rootPath: "C:\\osu\\Songs",
+            },
+        ]);
+
+        // Duplicate with different casing/trailing slash is rejected
+        expect(createLibrarySource(migrated, "c:/osu/Songs/")).toBeNull();
+
+        const second = createLibrarySource(migrated, "D:\\CustomMaps");
+        expect(second).toMatchObject({
+            id: "osu-stable-2",
+            kind: "osu-stable",
+            rootPath: "D:\\CustomMaps",
+        });
+    });
+
+    it("resolves the library containing a file path", () => {
+        const libs = [
+            {
+                id: "osu-stable",
+                name: "osu! stable",
+                kind: "osu-stable" as const,
+                rootPath: "C:\\osu\\Songs",
+            },
+        ];
+        const match = findLibraryForPath(
+            libs,
+            "c:\\osu\\Songs\\1000 Camellia - Ghost\\ghost_4k.osu",
+        );
+        expect(match?.library.id).toBe("osu-stable");
+        expect(match?.relativePath).toBe("1000 Camellia - Ghost/ghost_4k.osu");
+        expect(findLibraryForPath(libs, "D:\\Other\\map.osu")).toBeNull();
+    });
+
+    it("groups difficulties by beatmapset and filters by query, library, and keymode", () => {
+        const sets = groupBeatmapSets(sampleEntries());
+        expect(sets).toHaveLength(2);
+
+        const ghost = sets.find((s) => s.title === "Ghost")!;
+        expect(ghost.keyCounts).toEqual([4, 7]);
+        expect(formatBpmRange(ghost.minBpm, ghost.maxBpm)).toBe("110–220 BPM");
+
+        // Multi-token search across artist + keymode
+        const only7k = filterAndSortSets(sets, {
+            ...DEFAULT_LIBRARY_FILTER,
+            query: "camellia 7k",
+            keymode: 7,
+        });
+        expect(only7k).toHaveLength(1);
+        expect(only7k[0].difficulties).toHaveLength(1);
+        expect(only7k[0].difficulties[0].diffName).toBe("7K Insane");
+
+        // 10+ keymode filter + library filter
+        const highKey = filterAndSortSets(sets, {
+            ...DEFAULT_LIBRARY_FILTER,
+            keymode: "10+",
+            libraryId: "osu-stable-2",
+        });
+        expect(highKey.map((s) => s.title)).toEqual(["Freedom Dive"]);
+
+        // Recent sort puts Freedom Dive (5000) before Ghost (3000)
+        const byRecent = filterAndSortSets(sets, {
+            ...DEFAULT_LIBRARY_FILTER,
+            sortBy: "recent",
+        });
+        expect(byRecent.map((s) => s.title)).toEqual(["Freedom Dive", "Ghost"]);
+    });
+
+    it("records recent maps in MRU order without duplicates", () => {
+        const a = {
+            mapPath: "C:\\osu\\Songs\\A\\a.osu",
+            libraryId: "osu-stable",
+            libraryName: "osu! stable",
+            libraryKind: "osu-stable" as const,
+            title: "A",
+            artist: "Art",
+            mapper: "Map",
+            diffName: "4K",
+            keyCount: 4,
+            openedAt: 100,
+        };
+        const b = {
+            ...a,
+            mapPath: "C:\\osu\\Songs\\B\\b.osu",
+            title: "B",
+            openedAt: 200,
+        };
+        const aAgain = { ...a, mapPath: "c:/osu/Songs/A/a.osu", openedAt: 300 };
+
+        let list = recordRecentMap([], a);
+        list = recordRecentMap(list, b);
+        list = recordRecentMap(list, aAgain);
+        expect(list.map((r) => r.title)).toEqual(["A", "B"]);
+        expect(list[0].openedAt).toBe(300);
+    });
+});

@@ -8,15 +8,55 @@ export interface GridLine {
     kind: GridKind;
 }
 
-// The snap lines with from <= time <= to. Each timing point owns the stretch
-// until the next one, and its grid starts again at its own time.
-export function gridLines(
+export interface DetailedGridLine extends GridLine {
+    snapDivisor: number;
+}
+
+const MIN_GRID_STEP_MS = 0.05;
+const MAX_LINES_PER_SECTION = 2000;
+const MAX_SAFE_GRID_INDEX = 1e15;
+
+function gcdInt(a: number, b: number): number {
+    let x = Math.abs(a);
+    let y = Math.abs(b);
+    while (y !== 0) {
+        const t = x % y;
+        x = y;
+        y = t;
+    }
+    return x || 1;
+}
+
+// Irreducible divisor of the beat for grid step `n` under `divisor`.
+// Example: at divisor=16, n=4 -> 4 (1/4), n=8 -> 2 (1/2), n=1 -> 16 (1/16).
+export function resolveGridLineDivisor(n: number, divisor: number): number {
+    const beats = n / divisor;
+    const whole = Math.round(beats);
+    if (Math.abs(beats - whole) <= 1e-6) return 1;
+
+    const roundedDiv = Math.round(divisor);
+    if (Math.abs(divisor - roundedDiv) <= 1e-6 && roundedDiv >= 1) {
+        const rem = ((n % roundedDiv) + roundedDiv) % roundedDiv;
+        if (rem === 0) return 1;
+        return roundedDiv / gcdInt(rem, roundedDiv);
+    }
+
+    return Math.round(divisor * 10000) / 10000;
+}
+
+// The snap lines with from <= time <= to, including each line's irreducible
+// beat divisor (for snap-colored grid rendering).
+export function detailedGridLines(
     points: TimingPoint[],
     from: number,
     to: number,
     divisor: number,
-): GridLine[] {
-    const lines: GridLine[] = [];
+): DetailedGridLine[] {
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) {
+        return [];
+    }
+
+    const lines: DetailedGridLine[] = [];
 
     for (let i = 0; i < points.length; i++) {
         const tp = points[i];
@@ -26,19 +66,54 @@ export function gridLines(
         const start = i === 0 ? -Infinity : tp.time;
         const lo = Math.max(from, start);
         const hi = next === undefined ? to : Math.min(to, next.time);
+        if (hi < lo) continue;
 
         const step = snapStep(tp.bpm, divisor);
-        if (!(step > 0) || !Number.isFinite(step) || (hi - lo) / step > 2000) continue;
+        if (
+            !(step >= MIN_GRID_STEP_MS) ||
+            !Number.isFinite(step) ||
+            (hi - lo) / step > MAX_LINES_PER_SECTION
+        ) {
+            continue;
+        }
 
         const first = Math.ceil((lo - tp.time) / step);
         const last = Math.floor((hi - tp.time) / step);
+        if (
+            !Number.isFinite(first) ||
+            !Number.isFinite(last) ||
+            Math.abs(first) > MAX_SAFE_GRID_INDEX ||
+            Math.abs(last) > MAX_SAFE_GRID_INDEX ||
+            last - first > MAX_LINES_PER_SECTION
+        ) {
+            continue;
+        }
+
+        const meter = Math.max(1, Math.round(tp.meter) || 4);
         for (let n = first; n <= last; n++) {
             const time = tp.time + n * step;
             if (next !== undefined && time >= next.time) break; // the next point owns it
-            lines.push({ time, kind: kindOf(n / divisor, tp.meter) });
+            lines.push({
+                time,
+                kind: kindOf(n / divisor, meter),
+                snapDivisor: resolveGridLineDivisor(n, divisor),
+            });
         }
     }
     return lines;
+}
+
+// The snap lines with from <= time <= to. Each timing point owns the stretch
+// until the next one, and its grid starts again at its own time.
+export function gridLines(
+    points: TimingPoint[],
+    from: number,
+    to: number,
+    divisor: number,
+): GridLine[] {
+    return detailedGridLines(points, from, to, divisor).map(
+        ({ time, kind }) => ({ time, kind }),
+    );
 }
 
 // beats = how many whole beats from the timing point (e.g. 4.25 is a subdivision)
@@ -46,4 +121,24 @@ function kindOf(beats: number, meter: number): GridKind {
     const whole = Math.round(beats);
     if (Math.abs(beats - whole) > 1e-6) return "sub";
     return whole % meter === 0 ? "measure" : "beat";
+}
+
+// All snap line times between `a` and `b` (in any order).
+// A tiny padding prevents floating-point rounding from dropping the endpoints.
+export function snapTimesInRange(
+    points: TimingPoint[],
+    a: number,
+    b: number,
+    divisor: number,
+): number[] {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return [];
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    if (hi - lo < 1e-3 || points.length === 0) return [lo];
+
+    const pad = 1e-3;
+    const times = gridLines(points, lo - pad, hi + pad, divisor).map(
+        (l) => l.time,
+    );
+    return times.length > 0 ? times : [lo];
 }

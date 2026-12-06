@@ -1,0 +1,803 @@
+import { clampZoom, DEFAULT_ZOOM } from "./view";
+import {
+    clampWaveformGain,
+    clampWaveformOpacity,
+    clampWaveformThreshold,
+    type WaveformColorMode,
+    sanitizeWaveformPresets,
+    type WaveformPreset,
+} from "./waveform";
+import {
+    clampSpecFreqHz,
+    clampSpecGainDb,
+    clampSpecOpacity,
+    clampSpecRangeDb,
+    DEFAULT_SPEC_GAIN_DB,
+    DEFAULT_SPEC_MAX_HZ,
+    DEFAULT_SPEC_MIN_HZ,
+    DEFAULT_SPEC_OPACITY,
+    DEFAULT_SPEC_PALETTE,
+    DEFAULT_SPEC_RANGE_DB,
+    DEFAULT_SPEC_SCALE,
+    normalizeSpecFreqRange,
+    sanitizeAudioVisualMode,
+    sanitizeSpecPalette,
+    sanitizeSpecScale,
+    type AudioVisualMode,
+    type SpectrogramPalette,
+    type SpectrogramScale,
+} from "./spectrogram";
+import type { LibrarySortBy } from "./library";
+import {
+    clampPlaytestSpeed,
+    DEFAULT_PLAYTEST_SPEED,
+    DEFAULT_PLAYTEST_WINDOWS,
+    sanitizeJudgmentWindows,
+    type JudgmentWindows,
+    type PlaytestJudgmentMode,
+} from "./playtest";
+import {
+    cloneSnapColors,
+    DEFAULT_SNAP_COLORS,
+    sanitizeSnapColors,
+    type SnapColorConfig,
+} from "./snapColors";
+import {
+    sanitizeLaneKeybinds,
+    sanitizeShortcutOverrides,
+    type LaneKeybindMap,
+    type ShortcutOverrides,
+} from "./keybinds";
+import {
+    DEFAULT_EDITOR_SKIN_ID,
+    DEFAULT_REFERENCE_SKIN_ID,
+    INHERIT_SKIN_ID,
+} from "./skin";
+import { sanitizeCustomSnaps } from "./snaps";
+import { clampRefOpacity, DEFAULT_REF_OPACITY } from "./reference";
+import { sanitizeDisabledPluginIds } from "./plugins/registry";
+
+export const MIN_RATE = 0.1;
+export const MAX_RATE = 3;
+export const MIN_CLICK_OFFSET = -1000;
+export const MAX_CLICK_OFFSET = 1000;
+export const MIN_AUDIO_OFFSET = -1000;
+export const MAX_AUDIO_OFFSET = 1000;
+export const MIN_AUTOSAVE_SEC = 30;
+export const MAX_AUTOSAVE_SEC = 1800;
+export const DEFAULT_AUTOSAVE_SEC = 120;
+export const MIN_COLUMN_WIDTH = 16;
+export const MAX_COLUMN_WIDTH = 120;
+export const MIN_FAST_SCROLL_BEATS = 1;
+export const MAX_FAST_SCROLL_BEATS = 16;
+export const DEFAULT_FAST_SCROLL_BEATS = 1;
+export const DEFAULT_FIELD_OPACITY = 0.84;
+
+const VALID_LIBRARY_SORTS: ReadonlySet<string> = new Set<LibrarySortBy>([
+    "title",
+    "artist",
+    "mapper",
+    "recent",
+    "bpm",
+    "random",
+]);
+
+export type SkinColumnWidthMap = Record<string, Record<number, number>>;
+
+export interface LibraryAudioOffsetOption {
+    kind: string;
+    label: string;
+    defaultMs: number;
+}
+
+export const AUDIO_OFFSET_LIBRARY_KINDS: readonly LibraryAudioOffsetOption[] = [
+    { kind: "osu-stable", label: "osu!stable", defaultMs: 26 },
+    { kind: "quaver", label: "Quaver", defaultMs: 26 },
+    { kind: "stepmania", label: "StepMania / Etterna", defaultMs: 0 },
+    { kind: "osu-lazer", label: "osu!lazer", defaultMs: 0 },
+    { kind: "hiro", label: "Hiro Workspace", defaultMs: 0 },
+];
+
+export const DEFAULT_LIBRARY_AUDIO_OFFSETS: Record<string, number> =
+    Object.fromEntries(
+        AUDIO_OFFSET_LIBRARY_KINDS.map((o) => [o.kind, o.defaultMs]),
+    );
+
+export interface Settings {
+    musicVolume: number; // 0 to 1
+    clickVolume: number; // 0 to 1
+    clicksOn: boolean;
+    clickOffsetMs: number; // positive = clicks sound earlier
+    pxPerMs: number; // scroll speed (zoom)
+    backgroundDim: number; // 0 to 1
+    invertScroll: boolean;
+    playbackRate: number; // 0.1 to 3
+    preservePitch: boolean;
+    metronomeOn: boolean;
+    metronomeVolume: number; // 0 to 1
+    waveformOn: boolean;
+    waveformOpacity: number; // 0.1 to 1
+    waveformGain: number; // 0.5 to 8
+    waveformThreshold: number; // 0 to 0.6
+    customSnaps: number[];
+    upscroll: boolean;
+    editorSkinId: string;
+    playtestSkinId: string;
+    referenceSkinId: string;
+    playtestPxPerMs: number;
+    playtestSvOn: boolean;
+    referenceSvOn: boolean;
+    autosaveEnabled: boolean;
+    autosaveIntervalSec: number;
+    mapHitsoundsOn: boolean;
+    playtestHitsoundsOn: boolean;
+    stableAudioOffsetMs: number; // legacy mirror of libraryAudioOffsets["osu-stable"]
+    libraryAudioOffsets: Record<string, number>;
+    referenceOpacity: number;
+    smartPasteAdapt: boolean;
+    hideLazerStableLinks: boolean;
+    libraryAutoPreviewSet: boolean;
+    libraryAutoPreviewDiff: boolean;
+    videoEnabled: boolean;
+    masterVolume: number; // 0 to 1
+    masterMuted: boolean;
+    musicMuted: boolean;
+    showFpsCounter: boolean;
+    showTimingLines: boolean;
+    fieldOpacity: number; // 0 to 1
+    audioVisualMode: AudioVisualMode;
+    spectrogramOpacity: number;
+    spectrogramScale: SpectrogramScale;
+    spectrogramMinHz: number;
+    spectrogramMaxHz: number;
+    spectrogramGainDb: number;
+    spectrogramRangeDb: number;
+    spectrogramPalette: SpectrogramPalette;
+    librarySortBy: LibrarySortBy;
+    snapColors: SnapColorConfig;
+    skinColumnWidths: SkinColumnWidthMap;
+    fastScrollOnPlay: boolean;
+    fastScrollBeats: number; // integer multiple of 1/1 beat
+    waveformPresets: WaveformPreset[];
+    playtestJudgmentMode: PlaytestJudgmentMode;
+    playtestCustomWindows: JudgmentWindows;
+    laneKeybinds: LaneKeybindMap;
+    shortcuts: ShortcutOverrides;
+    waveformColorMode: WaveformColorMode;
+    disabledPluginIds: string[];
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+    musicVolume: 1,
+    clickVolume: 0.6,
+    clicksOn: true,
+    clickOffsetMs: 0,
+    pxPerMs: DEFAULT_ZOOM,
+    backgroundDim: 0.7,
+    invertScroll: false,
+    playbackRate: 1,
+    preservePitch: false,
+    metronomeOn: false,
+    metronomeVolume: 0.5,
+    waveformOn: true,
+    waveformOpacity: 0.45,
+    waveformGain: 1,
+    waveformThreshold: 0,
+    upscroll: false,
+    playtestPxPerMs: DEFAULT_PLAYTEST_SPEED,
+    playtestSvOn: true,
+    referenceSvOn: false,
+    autosaveEnabled: true,
+    mapHitsoundsOn: true,
+    playtestHitsoundsOn: true,
+    stableAudioOffsetMs: 26,
+    hideLazerStableLinks: true,
+    libraryAutoPreviewSet: true,
+    libraryAutoPreviewDiff: true,
+    videoEnabled: true,
+    masterVolume: 1,
+    masterMuted: false,
+    musicMuted: false,
+    skinColumnWidths: {},
+    fastScrollOnPlay: true,
+    showFpsCounter: false,
+    showTimingLines: true,
+    audioVisualMode: "waveform",
+    spectrogramOpacity: DEFAULT_SPEC_OPACITY,
+    spectrogramScale: DEFAULT_SPEC_SCALE,
+    spectrogramMinHz: DEFAULT_SPEC_MIN_HZ,
+    spectrogramMaxHz: DEFAULT_SPEC_MAX_HZ,
+    spectrogramGainDb: DEFAULT_SPEC_GAIN_DB,
+    spectrogramRangeDb: DEFAULT_SPEC_RANGE_DB,
+    spectrogramPalette: DEFAULT_SPEC_PALETTE,
+    fieldOpacity: DEFAULT_FIELD_OPACITY,
+    librarySortBy: "title",
+    snapColors: cloneSnapColors(DEFAULT_SNAP_COLORS),
+    fastScrollBeats: DEFAULT_FAST_SCROLL_BEATS,
+    libraryAudioOffsets: { ...DEFAULT_LIBRARY_AUDIO_OFFSETS },
+    autosaveIntervalSec: DEFAULT_AUTOSAVE_SEC,
+    referenceOpacity: DEFAULT_REF_OPACITY,
+    smartPasteAdapt: true,
+    editorSkinId: DEFAULT_EDITOR_SKIN_ID,
+    playtestSkinId: INHERIT_SKIN_ID,
+    referenceSkinId: DEFAULT_REFERENCE_SKIN_ID,
+    playtestJudgmentMode: "default",
+    playtestCustomWindows: { ...DEFAULT_PLAYTEST_WINDOWS },
+    customSnaps: [],
+    waveformPresets: [],
+    laneKeybinds: {},
+    shortcuts: {},
+    disabledPluginIds: [],
+    waveformColorMode: "rgb",
+};
+
+function clamp(n: number, min: number, max: number): number {
+    return Math.min(max, Math.max(min, n));
+}
+
+export function clampVolume(volume: number): number {
+    if (!Number.isFinite(volume)) return 0;
+    return Math.round(clamp(volume, 0, 1) * 100) / 100;
+}
+
+export function effectiveChannelVolume(
+    masterVolume: number,
+    masterMuted: boolean,
+    channelVolume: number,
+    channelEnabled: boolean,
+): number {
+    if (masterMuted || !channelEnabled) return 0;
+    return clamp(masterVolume, 0, 1) * clamp(channelVolume, 0, 1);
+}
+
+export function clampRate(rate: number): number {
+    const clamped = clamp(rate, MIN_RATE, MAX_RATE);
+    return Math.round(clamped * 100) / 100;
+}
+
+export function clampClickOffset(offsetMs: number): number {
+    return Math.round(clamp(offsetMs, MIN_CLICK_OFFSET, MAX_CLICK_OFFSET));
+}
+
+export function clampAudioOffset(offsetMs: number): number {
+    return Math.round(clamp(offsetMs, MIN_AUDIO_OFFSET, MAX_AUDIO_OFFSET));
+}
+
+export function clampAutosaveInterval(sec: number): number {
+    return Math.round(clamp(sec, MIN_AUTOSAVE_SEC, MAX_AUTOSAVE_SEC));
+}
+
+export function clampColumnWidth(widthPx: number): number {
+    if (!Number.isFinite(widthPx)) return MIN_COLUMN_WIDTH;
+    return Math.round(clamp(widthPx, MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH));
+}
+
+export function clampFastScrollBeats(beats: number): number {
+    if (!Number.isFinite(beats)) return DEFAULT_FAST_SCROLL_BEATS;
+    return Math.round(
+        clamp(beats, MIN_FAST_SCROLL_BEATS, MAX_FAST_SCROLL_BEATS),
+    );
+}
+
+export function clampFieldOpacity(opacity: number): number {
+    if (!Number.isFinite(opacity)) return DEFAULT_FIELD_OPACITY;
+    return Math.round(clamp(opacity, 0, 1) * 100) / 100;
+}
+
+export function sanitizeLibrarySortBy(raw: unknown): LibrarySortBy {
+    return typeof raw === "string" && VALID_LIBRARY_SORTS.has(raw)
+        ? (raw as LibrarySortBy)
+        : DEFAULT_SETTINGS.librarySortBy;
+}
+
+export function sanitizeSkinColumnWidths(raw: unknown): SkinColumnWidthMap {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        return {};
+    }
+    const out: SkinColumnWidthMap = {};
+    for (const [skinId, kmRaw] of Object.entries(
+        raw as Record<string, unknown>,
+    )) {
+        const cleanSkin = skinId.trim();
+        if (
+            !cleanSkin ||
+            typeof kmRaw !== "object" ||
+            kmRaw === null ||
+            Array.isArray(kmRaw)
+        ) {
+            continue;
+        }
+        const inner: Record<number, number> = {};
+        for (const [kStr, v] of Object.entries(
+            kmRaw as Record<string, unknown>,
+        )) {
+            const k = Number(kStr);
+            if (!Number.isInteger(k) || k < 1 || k > 18) continue;
+            if (typeof v !== "number" || !Number.isFinite(v)) continue;
+            inner[k] = clampColumnWidth(v);
+        }
+        if (Object.keys(inner).length > 0) {
+            out[cleanSkin] = inner;
+        }
+    }
+    return out;
+}
+
+export function resolveSkinColumnWidth(
+    widths: Readonly<SkinColumnWidthMap>,
+    skinId: string,
+    keyCount: number,
+): number | undefined {
+    const val = widths[skinId]?.[keyCount];
+    return typeof val === "number" && Number.isFinite(val)
+        ? clampColumnWidth(val)
+        : undefined;
+}
+
+export function setSkinColumnWidth(
+    widths: Readonly<SkinColumnWidthMap>,
+    skinId: string,
+    keyCount: number,
+    widthPx: number | null,
+): SkinColumnWidthMap {
+    const cleanSkin = skinId.trim();
+    if (
+        !cleanSkin ||
+        !Number.isInteger(keyCount) ||
+        keyCount < 1 ||
+        keyCount > 18
+    ) {
+        return { ...widths };
+    }
+    const next: SkinColumnWidthMap = { ...widths };
+    const prevSkin = next[cleanSkin] ? { ...next[cleanSkin] } : {};
+    if (widthPx === null) {
+        delete prevSkin[keyCount];
+    } else {
+        prevSkin[keyCount] = clampColumnWidth(widthPx);
+    }
+    if (Object.keys(prevSkin).length === 0) {
+        delete next[cleanSkin];
+    } else {
+        next[cleanSkin] = prevSkin;
+    }
+    return next;
+}
+
+// Audio buffer offset (ms) to apply for a given map library.
+// osu!stable maps often sit ~26 ms behind raw decoded Web Audio (from BASS
+// playback timing or MP3 encoder delay baked into converted OGGs).
+export function audioOffsetForMap(
+    library: string | null,
+    stableAudioOffsetMs: number,
+): number {
+    return library === "osu-stable" ? stableAudioOffsetMs : 0;
+}
+
+export function sanitizeLibraryAudioOffsets(
+    raw: unknown,
+    legacyStableOffsetMs?: number,
+): Record<string, number> {
+    const out: Record<string, number> = { ...DEFAULT_LIBRARY_AUDIO_OFFSETS };
+    if (
+        legacyStableOffsetMs !== undefined &&
+        Number.isFinite(legacyStableOffsetMs)
+    ) {
+        out["osu-stable"] = clampAudioOffset(legacyStableOffsetMs);
+    }
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+            const key = k.trim();
+            if (!key || typeof v !== "number" || !Number.isFinite(v)) continue;
+            out[key] = clampAudioOffset(v);
+        }
+    }
+    return out;
+}
+
+export function defaultAudioOffsetForLibrary(
+    libraryKind: string | null,
+    libraryAudioOffsets: Readonly<Record<string, number>>,
+): number {
+    if (!libraryKind) return 0;
+    const configured = libraryAudioOffsets[libraryKind];
+    if (typeof configured === "number" && Number.isFinite(configured)) {
+        return clampAudioOffset(configured);
+    }
+    return DEFAULT_LIBRARY_AUDIO_OFFSETS[libraryKind] ?? 0;
+}
+
+export function resolveMapAudioOffset(
+    libraryKind: string | null,
+    libraryAudioOffsets: Readonly<Record<string, number>>,
+    mapOverrideMs?: number | null,
+): number {
+    if (typeof mapOverrideMs === "number" && Number.isFinite(mapOverrideMs)) {
+        return clampAudioOffset(mapOverrideMs);
+    }
+    return defaultAudioOffsetForLibrary(libraryKind, libraryAudioOffsets);
+}
+
+export function normalizeMapAudioOffsetKey(mapPath: string): string {
+    const norm = mapPath.trim().replace(/\\/g, "/");
+    return /^[a-zA-Z]:/.test(norm) ? norm.toLowerCase() : norm;
+}
+
+export function parseMapAudioOffsetStore(
+    raw: string | null,
+): Record<string, number> {
+    if (!raw) return {};
+    try {
+        const parsed = JSON.parse(raw);
+        if (
+            typeof parsed !== "object" ||
+            parsed === null ||
+            Array.isArray(parsed)
+        ) {
+            return {};
+        }
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(
+            parsed as Record<string, unknown>,
+        )) {
+            const key = normalizeMapAudioOffsetKey(k);
+            if (!key || typeof v !== "number" || !Number.isFinite(v)) continue;
+            out[key] = clampAudioOffset(v);
+        }
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+export function serializeMapAudioOffsetStore(
+    store: Readonly<Record<string, number>>,
+): string {
+    return JSON.stringify(store);
+}
+
+function readNumber(
+    obj: Record<string, unknown>,
+    key: string,
+    fallback: number,
+): number {
+    const val = obj[key];
+    return typeof val === "number" && Number.isFinite(val) ? val : fallback;
+}
+
+function readBoolean(
+    obj: Record<string, unknown>,
+    key: string,
+    fallback: boolean,
+): boolean {
+    const val = obj[key];
+    return typeof val === "boolean" ? val : fallback;
+}
+
+function readString(
+    obj: Record<string, unknown>,
+    key: string,
+    fallback: string,
+): string {
+    const val = obj[key];
+    return typeof val === "string" && val.trim() !== "" ? val.trim() : fallback;
+}
+
+// Parses saved JSON into a valid Settings object, clamping numbers and filling
+// any missing or invalid fields with defaults.
+export function parseSettings(raw: string | null): Settings {
+    if (!raw)
+        return {
+            ...DEFAULT_SETTINGS,
+            snapColors: cloneSnapColors(DEFAULT_SNAP_COLORS),
+        };
+    try {
+        const parsed = JSON.parse(raw);
+        if (
+            typeof parsed !== "object" ||
+            parsed === null ||
+            Array.isArray(parsed)
+        ) {
+            return { ...DEFAULT_SETTINGS };
+        }
+        const obj = parsed as Record<string, unknown>;
+        const legacyStable = readNumber(
+            obj,
+            "stableAudioOffsetMs",
+            DEFAULT_SETTINGS.stableAudioOffsetMs,
+        );
+        const libraryAudioOffsets = sanitizeLibraryAudioOffsets(
+            obj.libraryAudioOffsets,
+            legacyStable,
+        );
+        const legacyWaveformOn = readBoolean(
+            obj,
+            "waveformOn",
+            DEFAULT_SETTINGS.waveformOn,
+        );
+        const audioVisualMode = sanitizeAudioVisualMode(
+            obj.audioVisualMode,
+            legacyWaveformOn,
+        );
+        const specRange = normalizeSpecFreqRange(
+            clampSpecFreqHz(
+                readNumber(
+                    obj,
+                    "spectrogramMinHz",
+                    DEFAULT_SETTINGS.spectrogramMinHz,
+                ),
+            ),
+            clampSpecFreqHz(
+                readNumber(
+                    obj,
+                    "spectrogramMaxHz",
+                    DEFAULT_SETTINGS.spectrogramMaxHz,
+                ),
+            ),
+        );
+
+        return {
+            waveformOn: audioVisualMode === "waveform",
+            laneKeybinds: sanitizeLaneKeybinds(obj.laneKeybinds),
+            shortcuts: sanitizeShortcutOverrides(obj.shortcuts),
+            waveformOpacity: clampWaveformOpacity(
+                readNumber(
+                    obj,
+                    "waveformOpacity",
+                    DEFAULT_SETTINGS.waveformOpacity,
+                ),
+            ),
+            waveformPresets: sanitizeWaveformPresets(obj.waveformPresets),
+            autosaveEnabled: readBoolean(
+                obj,
+                "autosaveEnabled",
+                DEFAULT_SETTINGS.autosaveEnabled,
+            ),
+            autosaveIntervalSec: clampAutosaveInterval(
+                readNumber(
+                    obj,
+                    "autosaveIntervalSec",
+                    DEFAULT_SETTINGS.autosaveIntervalSec,
+                ),
+            ),
+            playtestPxPerMs: clampPlaytestSpeed(
+                readNumber(
+                    obj,
+                    "playtestPxPerMs",
+                    DEFAULT_SETTINGS.playtestPxPerMs,
+                ),
+            ),
+            videoEnabled: readBoolean(
+                obj,
+                "videoEnabled",
+                DEFAULT_SETTINGS.videoEnabled,
+            ),
+            referenceOpacity: clampRefOpacity(
+                readNumber(
+                    obj,
+                    "referenceOpacity",
+                    DEFAULT_SETTINGS.referenceOpacity,
+                ),
+            ),
+            smartPasteAdapt: readBoolean(
+                obj,
+                "smartPasteAdapt",
+                DEFAULT_SETTINGS.smartPasteAdapt,
+            ),
+            playtestSvOn: readBoolean(
+                obj,
+                "playtestSvOn",
+                DEFAULT_SETTINGS.playtestSvOn,
+            ),
+            hideLazerStableLinks: readBoolean(
+                obj,
+                "hideLazerStableLinks",
+                DEFAULT_SETTINGS.hideLazerStableLinks,
+            ),
+            libraryAutoPreviewSet: readBoolean(
+                obj,
+                "libraryAutoPreviewSet",
+                DEFAULT_SETTINGS.libraryAutoPreviewSet,
+            ),
+            skinColumnWidths: sanitizeSkinColumnWidths(obj.skinColumnWidths),
+            fastScrollOnPlay: readBoolean(
+                obj,
+                "fastScrollOnPlay",
+                DEFAULT_SETTINGS.fastScrollOnPlay,
+            ),
+
+            fastScrollBeats: clampFastScrollBeats(
+                readNumber(
+                    obj,
+                    "fastScrollBeats",
+                    DEFAULT_SETTINGS.fastScrollBeats,
+                ),
+            ),
+            libraryAutoPreviewDiff: readBoolean(
+                obj,
+                "libraryAutoPreviewDiff",
+                DEFAULT_SETTINGS.libraryAutoPreviewDiff,
+            ),
+            playtestJudgmentMode:
+                obj.playtestJudgmentMode === "default" ||
+                obj.playtestJudgmentMode === "mapOd" ||
+                obj.playtestJudgmentMode === "custom"
+                    ? obj.playtestJudgmentMode
+                    : DEFAULT_SETTINGS.playtestJudgmentMode,
+            playtestCustomWindows: sanitizeJudgmentWindows(
+                obj.playtestCustomWindows,
+            ),
+            audioVisualMode,
+            spectrogramOpacity: clampSpecOpacity(
+                readNumber(
+                    obj,
+                    "spectrogramOpacity",
+                    DEFAULT_SETTINGS.spectrogramOpacity,
+                ),
+            ),
+            spectrogramScale: sanitizeSpecScale(obj.spectrogramScale),
+            spectrogramMinHz: specRange.minHz,
+            spectrogramMaxHz: specRange.maxHz,
+            spectrogramGainDb: clampSpecGainDb(
+                readNumber(
+                    obj,
+                    "spectrogramGainDb",
+                    DEFAULT_SETTINGS.spectrogramGainDb,
+                ),
+            ),
+            spectrogramRangeDb: clampSpecRangeDb(
+                readNumber(
+                    obj,
+                    "spectrogramRangeDb",
+                    DEFAULT_SETTINGS.spectrogramRangeDb,
+                ),
+            ),
+            spectrogramPalette: sanitizeSpecPalette(obj.spectrogramPalette),
+            disabledPluginIds: sanitizeDisabledPluginIds(obj.disabledPluginIds),
+            editorSkinId: readString(
+                obj,
+                "editorSkinId",
+                DEFAULT_SETTINGS.editorSkinId,
+            ),
+            showTimingLines: readBoolean(
+                obj,
+                "showTimingLines",
+                DEFAULT_SETTINGS.showTimingLines,
+            ),
+            snapColors: sanitizeSnapColors(obj.snapColors),
+            playtestSkinId: readString(
+                obj,
+                "playtestSkinId",
+                DEFAULT_SETTINGS.playtestSkinId,
+            ),
+            masterVolume: clampVolume(
+                readNumber(obj, "masterVolume", DEFAULT_SETTINGS.masterVolume),
+            ),
+            masterMuted: readBoolean(
+                obj,
+                "masterMuted",
+                DEFAULT_SETTINGS.masterMuted,
+            ),
+            musicMuted: readBoolean(
+                obj,
+                "musicMuted",
+                DEFAULT_SETTINGS.musicMuted,
+            ),
+            referenceSkinId: readString(
+                obj,
+                "referenceSkinId",
+                DEFAULT_SETTINGS.referenceSkinId,
+            ),
+            referenceSvOn: readBoolean(
+                obj,
+                "referenceSvOn",
+                DEFAULT_SETTINGS.referenceSvOn,
+            ),
+            upscroll: readBoolean(obj, "upscroll", DEFAULT_SETTINGS.upscroll),
+            customSnaps: sanitizeCustomSnaps(obj.customSnaps),
+            waveformGain: clampWaveformGain(
+                readNumber(obj, "waveformGain", DEFAULT_SETTINGS.waveformGain),
+            ),
+            waveformThreshold: clampWaveformThreshold(
+                readNumber(
+                    obj,
+                    "waveformThreshold",
+                    DEFAULT_SETTINGS.waveformThreshold,
+                ),
+            ),
+            waveformColorMode:
+                obj.waveformColorMode === "solid" ||
+                obj.waveformColorMode === "rgb"
+                    ? obj.waveformColorMode
+                    : DEFAULT_SETTINGS.waveformColorMode,
+            musicVolume: clamp(
+                readNumber(obj, "musicVolume", DEFAULT_SETTINGS.musicVolume),
+                0,
+                1,
+            ),
+            clickVolume: clamp(
+                readNumber(obj, "clickVolume", DEFAULT_SETTINGS.clickVolume),
+                0,
+                1,
+            ),
+            fieldOpacity: clampFieldOpacity(
+                readNumber(obj, "fieldOpacity", DEFAULT_SETTINGS.fieldOpacity),
+            ),
+            librarySortBy: sanitizeLibrarySortBy(obj.librarySortBy),
+            clickOffsetMs: clampClickOffset(
+                readNumber(
+                    obj,
+                    "clickOffsetMs",
+                    DEFAULT_SETTINGS.clickOffsetMs,
+                ),
+            ),
+            stableAudioOffsetMs: libraryAudioOffsets["osu-stable"],
+            libraryAudioOffsets,
+            mapHitsoundsOn: readBoolean(
+                obj,
+                "mapHitsoundsOn",
+                DEFAULT_SETTINGS.mapHitsoundsOn,
+            ),
+            clicksOn: readBoolean(obj, "clicksOn", DEFAULT_SETTINGS.clicksOn),
+            metronomeOn: readBoolean(
+                obj,
+                "metronomeOn",
+                DEFAULT_SETTINGS.metronomeOn,
+            ),
+            metronomeVolume: clamp(
+                readNumber(
+                    obj,
+                    "metronomeVolume",
+                    DEFAULT_SETTINGS.metronomeVolume,
+                ),
+                0,
+                1,
+            ),
+            playtestHitsoundsOn: readBoolean(
+                obj,
+                "playtestHitsoundsOn",
+                DEFAULT_SETTINGS.playtestHitsoundsOn,
+            ),
+            pxPerMs: clampZoom(
+                readNumber(obj, "pxPerMs", DEFAULT_SETTINGS.pxPerMs),
+            ),
+            backgroundDim: clamp(
+                readNumber(
+                    obj,
+                    "backgroundDim",
+                    DEFAULT_SETTINGS.backgroundDim,
+                ),
+                0,
+                1,
+            ),
+            showFpsCounter: readBoolean(
+                obj,
+                "showFpsCounter",
+                DEFAULT_SETTINGS.showFpsCounter,
+            ),
+            invertScroll: readBoolean(
+                obj,
+                "invertScroll",
+                DEFAULT_SETTINGS.invertScroll,
+            ),
+            playbackRate: clampRate(
+                readNumber(obj, "playbackRate", DEFAULT_SETTINGS.playbackRate),
+            ),
+            preservePitch: readBoolean(
+                obj,
+                "preservePitch",
+                DEFAULT_SETTINGS.preservePitch,
+            ),
+        };
+    } catch {
+        return {
+            ...DEFAULT_SETTINGS,
+            libraryAudioOffsets: { ...DEFAULT_LIBRARY_AUDIO_OFFSETS },
+            snapColors: cloneSnapColors(DEFAULT_SNAP_COLORS),
+        };
+    }
+}
+
+export function serializeSettings(settings: Settings): string {
+    return JSON.stringify(settings);
+}

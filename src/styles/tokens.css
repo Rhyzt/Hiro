@@ -1,0 +1,246 @@
+:root {
+    --bg-app: #0f1015;
+    --bg-surface: #16171f;
+    --bg-elevated: #1e202b;
+    --bg-control: #242634;
+    --bg-control-hover: #2d3042;
+    --border-subtle: #272938;
+    --border-strong: #373a4e;
+    --text-primary: #e8eaf2;
+    --text-muted: #8f94ab;
+    --accent: #5a7bd8;
+    --accent-soft: rgba(90, 123, 216, 0.22);
+    --selection: #ffd166;
+    --danger: #e05252;
+    --topbar-h: 38px;
+    --rail-w: 56px;
+    --inspector-w: 248px;
+    --transport-h: 44px;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg-app);
+    color: var(--text-primary);
+    font-family:
+        Inter,
+        system-ui,
+        -apple-system,
+        sans-serif;
+    font-size: 12px;
+    user-select: none;
+}
+
+/* Shared form controls */
+button,
+select,
+input[type="number"],
+input[type="text"] {
+    background: var(--bg-control);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    font-family: inherit;
+    font-size: 12px;
+}
+
+button,
+select {
+    cursor: pointer;
+}
+
+button:hover:not(:disabled),
+select:hover {
+    background: var(--bg-control-hover);
+    border-color: var(--accent);
+}
+
+button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+select {
+    padding: 3px 6px;
+}
+
+input[type="number"] {
+    padding: 3px 6px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+input[type="text"] {
+    width: 100%;
+    padding: 5px 7px;
+    user-select: text;
+}
+
+input[type="text"]:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+input[type="range"] {
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
+input[type="checkbox"] {
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+}
+
+/* Shared buttons, pills, labels & hints */
+.btn-ghost {
+    background: transparent;
+    border-color: transparent;
+    padding: 4px 8px;
+}
+
+.btn-ghost:hover:not(:disabled) {
+    background: var(--bg-elevated);
+    border-color: var(--border-subtle);
+}
+
+.btn-ghost.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+}
+
+.btn-icon {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+}
+
+.btn-compact {
+    padding: 3px 7px;
+    font-size: 11px;
+}
+
+.btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+}
+
+.btn-danger-solid {
+    background: #c93b3b;
+    border-color: #e05252;
+    color: #ffffff;
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+    background: #d94848;
+}
+
+.btn-danger-solid:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.danger-text:hover:not(:disabled) {
+    border-color: var(--danger);
+    color: var(--danger);
+}
+
+.full-btn {
+    width: 100%;
+    padding: 6px 10px;
+}
+
+.active-seg {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--text-primary);
+}
+
+.pill {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    font-size: 11px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.pill.muted {
+    color: var(--text-muted);
+}
+
+.pill.accent {
+    color: var(--selection);
+    border-color: rgba(255, 209, 102, 0.4);
+    background: rgba(255, 209, 102, 0.1);
+}
+
+.pill.ref-pill {
+    color: #8ad4ff;
+    border-color: rgba(110, 196, 255, 0.45);
+    background: rgba(110, 196, 255, 0.12);
+}
+
+.pill.danger-pill {
+    background: rgba(224, 82, 82, 0.2);
+    color: #ff9c9c;
+}
+
+.field-label {
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.check-compact {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.panel-hint {
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: var(--bg-app);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    line-height: 1.35;
+}
+
+.panel-hint.active {
+    color: var(--selection);
+    border-color: rgba(255, 209, 102, 0.35);
+    background: rgba(255, 209, 102, 0.07);
+}
+
+.ok-hint {
+    color: #7be88c;
+    border-color: rgba(76, 217, 100, 0.4);
+    background: rgba(76, 217, 100, 0.08);
+}
+
+.danger-hint {
+    color: #ff9a9a;
+    border-color: rgba(224, 82, 82, 0.45);
+    background: rgba(224, 82, 82, 0.1);
+}
+
+.panel-hint.danger-hint {
+    border-color: rgba(224, 82, 82, 0.5);
+    color: #ff9c9c;
+}

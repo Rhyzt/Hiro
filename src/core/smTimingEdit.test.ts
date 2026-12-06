@@ -1,0 +1,545 @@
+import { describe, expect, it } from "vitest";
+import { parseSmCharts } from "./formats/sm";
+import { writeSm, writeSsc } from "./formats/sm";
+import { MemoryFs } from "./memoryFs";
+import { copyNotes, pasteNotes, toggleFakeNotes } from "./edit";
+import { addSection } from "./sections";
+import { buildSmBeatClock } from "./smTiming";
+import { openMap } from "./openMap";
+import { ensureOriginal, saveMap } from "./saveMap";
+import { parseChartText, serializeChartText } from "./formats/chartFormat";
+import { convertSmChartToSsc, replaceSmExtensionWithSsc } from "./formats/sm";
+import { createNewChart } from "./newChart";
+import { addNote } from "./edit";
+import {
+    advancePlaytest,
+    createPlaytestState,
+    pressPlaytestLane,
+} from "./playtest";
+import {
+    addSmBeatValue,
+    addSmSpeed,
+    addSmTimeSignature,
+    removeSmBeatValue,
+    setSmSplitTiming,
+    updateSmBeatValue,
+    updateSmOffset,
+    addSmRangeFromSelection,
+    addSmBpmAtTime,
+    moveSmBpmToTime,
+} from "./smTimingEdit";
+
+const BASE_SSC = `#TITLE:Edit Test;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Hard;
+#METER:10;
+#WARPS:1.000=1.000;
+#FAKES:3.000=1.000;
+#NOTES:
+1000
+0100
+0010
+0001
+,
+1F00
+0000
+0000
+0000
+;
+`;
+
+describe("SM/SSC timing editing & fake/warp playtest rules", () => {
+    it("remaps note timestamps when adding/editing stops and offset while preserving beats", () => {
+        const simple = `#TITLE:Stop Remap;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     10:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+;
+`;
+        let chart = parseSmCharts(simple)[0].chart;
+        expect(chart.notes.map((n) => n.time)).toEqual([0, 500, 1000, 1500]);
+
+        // Add a 0.5s stop at beat 1 -> beat 0 and beat 1 stay at 0/500ms; beats 2 and 3 shift +500ms
+        chart = addSmBeatValue(chart, "stops", 1, 0.5);
+        expect(chart.notes.map((n) => n.time)).toEqual([0, 500, 1500, 2000]);
+
+        // Shift #OFFSET by -0.1s (+100ms in audio time)
+        chart = updateSmOffset(chart, -0.1);
+        expect(chart.notes.map((n) => n.time)).toEqual([100, 600, 1600, 2100]);
+
+        // Non-clock gimmicks (scrolls, speeds, splitTiming, timeSignatures) keep note times intact
+        const beforeTimes = chart.notes.map((n) => n.time);
+        chart = addSmBeatValue(chart, "scrolls", 2, -1);
+        chart = addSmSpeed(chart, 2, 2, 1, "beats");
+        chart = addSmTimeSignature(chart, 0, 3, 4);
+        chart = setSmSplitTiming(chart, true);
+        expect(chart.notes.map((n) => n.time)).toEqual(beforeTimes);
+        expect(chart.smTiming?.splitTiming).toBe(true);
+        expect(chart.timingPoints[0].meter).toBe(3);
+
+        // Removing the stop returns beats 2 and 3 to 1100 and 1600ms
+        chart = removeSmBeatValue(chart, "stops", 0);
+        expect(chart.notes.map((n) => n.time)).toEqual([100, 600, 1100, 1600]);
+
+        // Updating BPM scales downstream note times
+        chart = updateSmBeatValue(chart, "bpms", 0, { value: 240 });
+        expect(chart.notes.map((n) => n.time)).toEqual([100, 350, 600, 850]);
+    });
+
+    it("marks warped, #FAKES, and explicit F notes as unjudgeable fake decoys in Playtest", () => {
+        const chart = parseSmCharts(BASE_SSC)[0].chart;
+        const ps = createPlaytestState(chart, 0);
+
+        // beat 0 (0ms): real
+        // beat 1 (500ms): inside #WARPS 1..2 -> fake
+        // beat 2 (500ms): after warp -> real
+        // beat 3 (1000ms): inside #FAKES 3..4 -> fake
+        // beat 4 lane 0 (1500ms): real; beat 4 lane 1 (1500ms): explicit F -> fake
+        expect(ps.notes.map((n) => n.status)).toEqual([
+            "pending",
+            "fake",
+            "pending",
+            "fake",
+            "pending",
+            "fake",
+        ]);
+
+        // Hit only the 3 real notes; passing all 3 fakes causes 0 misses
+        expect(pressPlaytestLane(ps, 0, 0)).toBe("MAX");
+        expect(pressPlaytestLane(ps, 2, 500)).toBe("MAX");
+        expect(pressPlaytestLane(ps, 0, 1500)).toBe("MAX");
+        advancePlaytest(ps, 3000);
+
+        expect(ps.counts.MAX).toBe(3);
+        expect(ps.counts.MISS).toBe(0);
+        expect(ps.combo).toBe(3);
+        expect(ps.finished).toBe(true);
+    });
+
+    it("patches .sm with stops and .ssc with split-timing in-place while preserving sibling charts & unknown tags", () => {
+        const smWithStop = `// Keep this comment
+#TITLE:Stop Song;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#STOPS:1.000=0.250;
+#BGCHANGES:0.000=bg.mp4=1.000=0=0=1;
+
+#NOTES:
+     dance-single:
+     Main:
+     Hard:
+     10:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+;
+
+#NOTES:
+     dance-single:
+     Sibling:
+     Easy:
+     5:
+     0,0,0,0,0:
+1000
+0000
+0001
+0000
+;
+`;
+        let smChart = parseSmCharts(smWithStop)[0].chart;
+        smChart = updateSmBeatValue(smChart, "stops", 0, { value: 0.75 });
+        const savedSm = writeSm(smChart);
+        expect(savedSm).toContain("// Keep this comment");
+        expect(savedSm).toContain("#BGCHANGES:0.000=bg.mp4=1.000=0=0=1;");
+        expect(savedSm).toContain("#STOPS:1.000=0.750;");
+        const reparsedSm = parseSmCharts(savedSm);
+        expect(reparsedSm).toHaveLength(2);
+        expect(reparsedSm[0].chart.smTiming?.stops).toEqual([
+            { beat: 1, value: 0.75 },
+        ]);
+        expect(reparsedSm[1].chart.notes).toHaveLength(2);
+
+        const multiSsc = `// SSC comment preserved
+#VERSION:0.83;
+#TITLE:Split Lab;
+#ARTIST:Etterna;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#BGCHANGES:0.000=movie.avi=1.000=0=0=1;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DESCRIPTION:Untouched;
+#DIFFICULTY:Hard;
+#METER:11;
+#NOTES:
+1000
+0000
+0000
+0000
+;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DESCRIPTION:Gimmick Diff;
+#DIFFICULTY:Challenge;
+#METER:15;
+#ATTACKS:TIME=1.000:LEN=0.500:MODS=drunk;
+#BPMS:0.000=150.000;
+#SCROLLS:0.000=1.000;
+#NOTES:
+1000
+0100
+0010
+0001
+;
+`;
+        const parsedSsc = parseSmCharts(multiSsc);
+        expect(parsedSsc[1].difficultySlot).toBe("Challenge");
+        expect(parsedSsc[1].meter).toBe(15);
+
+        let diff2 = parsedSsc[1].chart;
+        diff2 = addSmBeatValue(diff2, "stops", 2, 0.5);
+        diff2 = addSmBeatValue(diff2, "scrolls", 2, -1);
+        diff2 = addSmSpeed(diff2, 2, 2, 1, "seconds");
+
+        const savedSsc = writeSsc(diff2);
+        expect(savedSsc).toContain("// SSC comment preserved");
+        expect(savedSsc).toContain("#BGCHANGES:0.000=movie.avi=1.000=0=0=1;");
+        expect(savedSsc).toContain("#ATTACKS:TIME=1.000:LEN=0.500:MODS=drunk;");
+
+        const reparsedSsc = parseSmCharts(savedSsc);
+        expect(reparsedSsc).toHaveLength(2);
+        // Sibling difficulty #0 kept song-level 120 BPM & untouched notes
+        expect(reparsedSsc[0].chart.timingPoints[0].bpm).toBe(120);
+        expect(reparsedSsc[0].chart.notes).toHaveLength(1);
+        // Edited difficulty #1 preserved split-timing + new gimmicks
+        expect(reparsedSsc[1].chart.smTiming?.splitTiming).toBe(true);
+        expect(reparsedSsc[1].chart.smTiming?.stops).toEqual([
+            { beat: 2, value: 0.5 },
+        ]);
+        expect(reparsedSsc[1].chart.smTiming?.scrolls).toEqual([
+            { beat: 0, value: 1 },
+            { beat: 2, value: -1 },
+        ]);
+        expect(reparsedSsc[1].chart.smTiming?.speeds).toEqual([
+            { beat: 2, ratio: 2, duration: 1, unit: "seconds" },
+        ]);
+
+        // Disabling split-timing promotes timing to song header and clears block overrides
+        const promoted = writeSsc(setSmSplitTiming(diff2, false));
+        const afterPromote = parseSmCharts(promoted);
+        expect(afterPromote[1].chart.smTiming?.splitTiming).toBe(false);
+        expect(afterPromote[0].chart.timingPoints[0].bpm).toBe(150);
+    });
+
+    it("opens and saves .ssc files atomically via openMap + saveMap with backups", async () => {
+        const fs = new MemoryFs();
+        const dir = "songs/Gimmick";
+        const mapPath = `${dir}/chart.ssc`;
+        const backupDir = "backups/Gimmick";
+        fs.files.set(mapPath, BASE_SSC);
+        fs.files.set(`${dir}/song.ogg`, "audio-bytes");
+
+        const opened = await openMap(fs, mapPath, { chartIndex: 0 });
+        expect(opened.format).toBe("ssc");
+        expect(opened.readOnly).toBe(false);
+
+        await ensureOriginal(fs, mapPath, backupDir, opened.chart);
+        const edited = addNote(opened.chart, 3, 2000, 2000, undefined, "mine");
+        const res = await saveMap(
+            fs,
+            mapPath,
+            backupDir,
+            edited,
+            new Date("2026-12-01T12:00:00Z"),
+            opened.known,
+        );
+        expect(res.status).toBe("saved");
+
+        const reopened = await openMap(fs, mapPath, { chartIndex: 0 });
+        expect(reopened.chart.notes.some((n) => n.type === "mine")).toBe(true);
+    });
+
+    it("toggles fake rice notes (respecting locks & cross-format paste) and creates #FAKES/#WARPS from selection", () => {
+        const sm = `#TITLE:Fake Toggle;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     10:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+;
+`;
+        let chart = parseSmCharts(sm)[0].chart;
+        const ids = new Set([chart.notes[0].id, chart.notes[1].id]);
+
+        // Locked section protects note 0 while note 1 toggles cleanly
+        const locked = addSection([], { start: 0, end: 100, locked: true });
+        chart = toggleFakeNotes(chart, ids, locked);
+        expect(chart.notes[0].fake).toBeUndefined();
+        expect(chart.notes[1].fake).toBe(true);
+
+        // Toggling note 1 again clears fake
+        const cleared = toggleFakeNotes(chart, new Set([chart.notes[1].id]));
+        expect(cleared.notes[1].fake).toBeUndefined();
+
+        // Copy/paste preserves fake in SM, strips fake when pasting into .osu
+        const clip = copyNotes(chart.notes, new Set([chart.notes[1].id]));
+        const pastedSm = pasteNotes(chart, clip, 2000).chart;
+        expect(pastedSm.notes.find((n) => n.time === 2000)?.fake).toBe(true);
+
+        const osuTarget = {
+            ...chart,
+            original: { format: "osu" as const, sections: {} },
+            notes: [],
+        };
+        const pastedOsu = pasteNotes(osuTarget, clip, 2000).chart;
+        expect(pastedOsu.notes[0].fake).toBeUndefined();
+
+        // + From sel creates a #FAKES range spanning beat 1..beat 3 (+ 1/48 beat)
+        const selRange = new Set([chart.notes[1].id, chart.notes[3].id]);
+        const withFakeRange = addSmRangeFromSelection(chart, "fakes", selRange);
+        expect(withFakeRange.smTiming?.fakes).toHaveLength(1);
+        expect(withFakeRange.smTiming?.fakes[0].beat).toBeCloseTo(1, 3);
+        expect(withFakeRange.smTiming?.fakes[0].value).toBeGreaterThan(2);
+    });
+
+    it("upgrades .sm to .ssc in memory safely and writes .ssc only on save while keeping .sm intact", async () => {
+        const rawSm = `// Original comment
+#TITLE:Upgrade Test;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#BGCHANGES:0.000=bg.mp4=1.000=0=0=1;
+
+#NOTES:
+     dance-single:
+     Sibling:
+     Hard:
+     10:
+     0,0,0,0,0:
+1000
+0000
+0000
+0000
+;
+
+#NOTES:
+     dance-single:
+     Target:
+     Challenge:
+     15:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+;
+`;
+        const fs = new MemoryFs();
+        const smPath = "songs/Upgrade/song.sm";
+        const sscPath = replaceSmExtensionWithSsc(smPath);
+        fs.files.set(smPath, rawSm);
+        fs.files.set("songs/Upgrade/song.ogg", "audio");
+
+        const opened = await openMap(fs, smPath, {
+            chartIndex: 1,
+            diffName: "Challenge 15",
+        });
+
+        // In-memory conversion enables all SSC gimmicks without touching disk
+        let upgraded = convertSmChartToSsc(opened.chart);
+        upgraded = addSmBeatValue(upgraded, "warps", 1, 1);
+        upgraded = addSmBeatValue(upgraded, "scrolls", 2, -1);
+        expect(upgraded.original?.format).toBe("ssc");
+        expect(await fs.exists(sscPath)).toBe(false);
+        expect(fs.files.get(smPath)).toBe(rawSm);
+
+        // Explicit save creates song.ssc atomically and preserves original song.sm
+        const res = await saveMap(
+            fs,
+            sscPath,
+            "backups/Upgrade",
+            upgraded,
+            new Date("2026-12-01T18:00:00Z"),
+            { text: undefined },
+            true,
+            true,
+        );
+        expect(res.status).toBe("saved");
+        expect(fs.files.get(smPath)).toBe(rawSm);
+
+        const sscText = fs.files.get(sscPath)!;
+        expect(sscText).toContain("#VERSION:0.83;");
+        expect(sscText).toContain("// Original comment");
+        expect(sscText).toContain("#BGCHANGES:0.000=bg.mp4=1.000=0=0=1;");
+
+        const reparsed = parseSmCharts(sscText);
+        expect(reparsed).toHaveLength(2);
+        expect(reparsed[0].chart.notes).toHaveLength(1);
+        expect(reparsed[1].chart.smTiming?.warps).toEqual([
+            { beat: 1, value: 1 },
+        ]);
+        expect(reparsed[1].chart.smTiming?.scrolls).toEqual([
+            { beat: 2, value: -1 },
+        ]);
+    });
+
+    it("creates and round-trips brand-new charts in all 4 formats (.osu, .qua, .sm, .ssc)", () => {
+        for (const format of ["osu", "qua", "sm", "ssc"] as const) {
+            const created = createNewChart({
+                format,
+                title: "Fresh Track",
+                artist: "Hiro",
+                mapper: "Tester",
+                diffName: "Expert",
+                keyCount: 4,
+                bpm: 160,
+                meter: 4,
+                hp: 8,
+                od: 8,
+                smDifficultySlot: "Challenge",
+                smMeter: 12,
+                audioFile: "audio.ogg",
+                backgroundFile: "bg.png",
+            });
+            const text = serializeChartText(format, created);
+            const parsed = parseChartText(format, text, { chartIndex: 0 });
+            expect(parsed.keyCount).toBe(4);
+            expect(parsed.metadata.title).toBe("Fresh Track");
+            expect(parsed.audioFile).toBe("audio.ogg");
+            expect(parsed.timingPoints[0].bpm).toBe(160);
+            expect(parsed.notes).toHaveLength(0);
+            if (format === "sm" || format === "ssc") {
+                expect(parsed.smTiming?.bpms[0].value).toBe(160);
+            }
+        }
+    });
+
+    it("locks note timestamps and later BPM changes in ms when lockTimeMs is enabled", () => {
+        const multiBpmSsc = `#VERSION:0.83;
+#TITLE:Lock BPM Test;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000,4.000=180.000,10.000=150.000;
+#STOPS:2.000=0.500;
+#SCROLLS:4.000=2.000;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Hard;
+#METER:12;
+#NOTES:
+1000
+0100
+0010
+0001
+,
+1000
+0100
+0010
+0001
+;
+`;
+        let chart = parseSmCharts(multiBpmSsc)[0].chart;
+        const initClock = buildSmBeatClock(chart.smTiming!, 0);
+        const origNoteTimes = chart.notes.map((n) => n.time);
+        const origBpm1Ms = initClock.beatToMs(4); // 2500ms (2000ms + 500ms stop)
+        const origBpm2Ms = initClock.beatToMs(10); // 4500ms
+        const origStopMs = initClock.beatToMs(2); // 1000ms
+        const origScrollMs = initClock.beatToMs(4); // 2500ms
+
+        // 1. Change first BPM from 120 -> 240 with lockTimeMs: notes, stop, scroll & later BPMs stay at exact ms
+        chart = updateSmBeatValue(
+            chart,
+            "bpms",
+            0,
+            { value: 240 },
+            { lockTimeMs: true },
+        );
+        expect(chart.notes.map((n) => n.time)).toEqual(origNoteTimes);
+
+        const c1 = buildSmBeatClock(chart.smTiming!, 0);
+        expect(chart.smTiming!.bpms[0]).toEqual({ beat: 0, value: 240 });
+        expect(c1.beatToMs(chart.smTiming!.bpms[1].beat)).toBeCloseTo(
+            origBpm1Ms,
+            1,
+        );
+        expect(c1.beatToMs(chart.smTiming!.bpms[2].beat)).toBeCloseTo(
+            origBpm2Ms,
+            1,
+        );
+        expect(c1.beatToMs(chart.smTiming!.stops[0].beat)).toBeCloseTo(
+            origStopMs,
+            1,
+        );
+        expect(c1.beatToMs(chart.smTiming!.scrolls[0].beat)).toBeCloseTo(
+            origScrollMs,
+            1,
+        );
+
+        // 2. Move BPM #1 to cursor timestamp 3000 ms ("Here") without shifting notes or BPM #2
+        chart = moveSmBpmToTime(chart, 1, 3000, { lockTimeMs: true });
+        expect(chart.notes.map((n) => n.time)).toEqual(origNoteTimes);
+        const c2 = buildSmBeatClock(chart.smTiming!, 0);
+        expect(c2.beatToMs(chart.smTiming!.bpms[1].beat)).toBeCloseTo(3000, 1);
+        expect(c2.beatToMs(chart.smTiming!.bpms[2].beat)).toBeCloseTo(
+            origBpm2Ms,
+            1,
+        );
+
+        // 3. Insert a new 200 BPM at 3500 ms without shifting notes or BPM at 4500 ms
+        chart = addSmBpmAtTime(chart, 3500, 200, { lockTimeMs: true });
+        expect(chart.notes.map((n) => n.time)).toEqual(origNoteTimes);
+        const c3 = buildSmBeatClock(chart.smTiming!, 0);
+        expect(chart.smTiming!.bpms).toHaveLength(4);
+        expect(c3.beatToMs(chart.smTiming!.bpms[2].beat)).toBeCloseTo(3500, 1);
+        expect(c3.beatToMs(chart.smTiming!.bpms[3].beat)).toBeCloseTo(
+            origBpm2Ms,
+            1,
+        );
+
+        // 4. Delete the inserted BPM without shifting notes or the 4500 ms BPM
+        chart = removeSmBeatValue(chart, "bpms", 2, { lockTimeMs: true });
+        expect(chart.notes.map((n) => n.time)).toEqual(origNoteTimes);
+        const c4 = buildSmBeatClock(chart.smTiming!, 0);
+        expect(chart.smTiming!.bpms).toHaveLength(3);
+        expect(c4.beatToMs(chart.smTiming!.bpms[2].beat)).toBeCloseTo(
+            origBpm2Ms,
+            1,
+        );
+    });
+});

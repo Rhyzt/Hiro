@@ -1,0 +1,1148 @@
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use zip::ZipArchive;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkinLaneColor {
+    note: String,
+    ln_body: String,
+    ln_tail: String,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkinLaneSprites {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ln_head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ln_body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ln_tail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_down: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkinKeymodeConfig {
+    key_count: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sprites: Option<Vec<SkinLaneSprites>>,
+    flip_upside_down: bool,
+    ln_body_style: u8,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkinPalette {
+    lane1: SkinLaneColor,
+    lane2: SkinLaneColor,
+    lane_s: SkinLaneColor,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeSkinFile {
+    version: u8,
+    id: String,
+    name: String,
+    author: String,
+    kind: &'static str,
+    resolution: &'static str,
+    source_format: &'static str,
+    note_shape: &'static str,
+    note_height_scale: f64,
+    palette: SkinPalette,
+    keymodes: BTreeMap<u8, SkinKeymodeConfig>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedSkinResult {
+    pub id: String,
+    pub name: String,
+    pub resolution: String,
+    pub keymodes: Vec<u8>,
+    pub asset_count: usize,
+    pub skin_json: String,
+}
+
+#[derive(Default)]
+struct ManiaSection {
+    keys: u8,
+    note_images: HashMap<usize, Vec<String>>,
+    ln_heads: HashMap<usize, Vec<String>>,
+    ln_bodies: HashMap<usize, Vec<String>>,
+    ln_tails: HashMap<usize, Vec<String>>,
+    key_images: HashMap<usize, Vec<String>>,
+    key_down_images: HashMap<usize, Vec<String>>,
+    flip_upside_down: bool,
+    ln_body_style: u8,
+}
+
+impl ManiaSection {
+    fn has_explicit_images(&self) -> bool {
+        !self.note_images.is_empty()
+            || !self.ln_heads.is_empty()
+            || !self.ln_bodies.is_empty()
+            || !self.ln_tails.is_empty()
+            || !self.key_images.is_empty()
+            || !self.key_down_images.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct ParsedSkinIni {
+    name: String,
+    author: String,
+    mania: BTreeMap<u8, ManiaSection>,
+}
+
+enum SlotResolution {
+    Found {
+        sd: Option<String>,
+        hd: Option<String>,
+    },
+    ExplicitBlank,
+    Missing,
+}
+
+enum SkinSource {
+    Folder {
+        root: PathBuf,
+        files: HashMap<String, PathBuf>,
+    },
+    Zip {
+        zip_path: PathBuf,
+        entries: HashMap<String, String>,
+    },
+}
+
+impl SkinSource {
+    fn open(source_path: &Path) -> Result<Self, String> {
+        if source_path.is_dir() {
+            let mut files = HashMap::new();
+            collect_dir_files(source_path, source_path, &mut files, 0);
+            if let Some(prefix) = find_skin_ini_prefix(files.keys().map(|s| s.as_str())) {
+                let mut rebased = HashMap::new();
+                for (k, v) in files {
+                    if let Some(rest) = k.strip_prefix(&prefix) {
+                        rebased.insert(rest.to_string(), v);
+                    }
+                }
+                return Ok(SkinSource::Folder {
+                    root: source_path.to_path_buf(),
+                    files: rebased,
+                });
+            }
+            return Ok(SkinSource::Folder {
+                root: source_path.to_path_buf(),
+                files,
+            });
+        }
+
+        if source_path.is_file() {
+            let ext = source_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if ext != "osk" && ext != "zip" {
+                return Err(
+                    "Select an osu! skin folder or a .osk/.zip skin archive.".to_string(),
+                );
+            }
+            let file =
+                File::open(source_path).map_err(|e| format!("Could not open .osk file: {e}"))?;
+            let mut archive =
+                ZipArchive::new(file).map_err(|e| format!("Invalid .osk archive: {e}"))?;
+            let mut raw_entries = HashMap::new();
+            for i in 0..archive.len() {
+                if let Ok(entry) = archive.by_index(i) {
+                    if entry.is_dir() {
+                        continue;
+                    }
+                    let exact = entry.name().to_string();
+                    let norm = normalize_rel_key(&exact);
+                    if !norm.is_empty() {
+                        raw_entries.insert(norm, exact);
+                    }
+                }
+            }
+            let entries = if let Some(prefix) =
+                find_skin_ini_prefix(raw_entries.keys().map(|s| s.as_str()))
+            {
+                raw_entries
+                    .into_iter()
+                    .filter_map(|(k, v)| k.strip_prefix(&prefix).map(|r| (r.to_string(), v)))
+                    .collect()
+            } else {
+                raw_entries
+            };
+            return Ok(SkinSource::Zip {
+                zip_path: source_path.to_path_buf(),
+                entries,
+            });
+        }
+
+        Err("The selected skin path does not exist.".to_string())
+    }
+
+    fn contains(&self, norm_key: &str) -> bool {
+        match self {
+            SkinSource::Folder { files, .. } => files.contains_key(norm_key),
+            SkinSource::Zip { entries, .. } => entries.contains_key(norm_key),
+        }
+    }
+
+    fn read_bytes(&self, norm_key: &str) -> Result<Vec<u8>, String> {
+        match self {
+            SkinSource::Folder { files, .. } => {
+                let path = files
+                    .get(norm_key)
+                    .ok_or_else(|| format!("Asset not found: {norm_key}"))?;
+                fs::read(path).map_err(|e| format!("Failed to read {norm_key}: {e}"))
+            }
+            SkinSource::Zip { zip_path, entries } => {
+                let exact = entries
+                    .get(norm_key)
+                    .ok_or_else(|| format!("Asset not found in .osk: {norm_key}"))?;
+                let file = File::open(zip_path)
+                    .map_err(|e| format!("Could not reopen .osk file: {e}"))?;
+                let mut archive =
+                    ZipArchive::new(file).map_err(|e| format!("Invalid .osk archive: {e}"))?;
+                let mut entry = archive
+                    .by_name(exact)
+                    .map_err(|e| format!("Could not extract {exact}: {e}"))?;
+                let mut buf = Vec::with_capacity(entry.size() as usize);
+                entry
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("Could not read {exact}: {e}"))?;
+                Ok(buf)
+            }
+        }
+    }
+
+    fn read_skin_ini(&self) -> Option<String> {
+        let bytes = self.read_bytes("skin.ini").ok()?;
+        Some(String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    fn fallback_name(&self, source_path: &Path) -> String {
+        match self {
+            SkinSource::Folder { root, .. } => root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Imported Skin")
+                .to_string(),
+            SkinSource::Zip { .. } => source_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Imported Skin")
+                .to_string(),
+        }
+    }
+}
+
+fn normalize_rel_key(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn collect_dir_files(root: &Path, dir: &Path, out: &mut HashMap<String, PathBuf>, depth: u8) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_dir_files(root, &path, out, depth + 1);
+        } else if path.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let key = normalize_rel_key(&rel.to_string_lossy());
+                if !key.is_empty() {
+                    out.insert(key, path);
+                }
+            }
+        }
+    }
+}
+
+fn find_skin_ini_prefix<'a>(keys: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut best: Option<String> = None;
+    for k in keys {
+        if k == "skin.ini" {
+            return None;
+        }
+        if let Some(prefix) = k.strip_suffix("/skin.ini") {
+            let candidate = format!("{prefix}/");
+            if best.as_ref().is_none_or(|b| candidate.len() < b.len()) {
+                best = Some(candidate);
+            }
+        }
+    }
+    best
+}
+
+fn strip_ini_comment(line: &str) -> &str {
+    if let Some(idx) = line.find("//") {
+        line[..idx].trim()
+    } else {
+        line.trim()
+    }
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() < prefix.len() {
+        return None;
+    }
+    if s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn parse_indexed_note_key(rest: &str, val: &str, sec: &mut ManiaSection) {
+    if let Some(num_str) = rest.strip_suffix(['H', 'h']) {
+        if let Ok(i) = num_str.parse::<usize>() {
+            sec.ln_heads.entry(i).or_default().push(val.to_string());
+        }
+    } else if let Some(num_str) = rest.strip_suffix(['L', 'l']) {
+        if let Ok(i) = num_str.parse::<usize>() {
+            sec.ln_bodies.entry(i).or_default().push(val.to_string());
+        }
+    } else if let Some(num_str) = rest.strip_suffix(['T', 't']) {
+        if let Ok(i) = num_str.parse::<usize>() {
+            sec.ln_tails.entry(i).or_default().push(val.to_string());
+        }
+    } else if let Ok(i) = rest.parse::<usize>() {
+        sec.note_images.entry(i).or_default().push(val.to_string());
+    }
+}
+
+fn parse_skin_ini(text: &str) -> ParsedSkinIni {
+    let mut parsed = ParsedSkinIni::default();
+    let mut section = String::new();
+    let mut current_mania: Option<ManiaSection> = None;
+
+    let flush_mania = |cur: &mut Option<ManiaSection>, map: &mut BTreeMap<u8, ManiaSection>| {
+        if let Some(sec) = cur.take() {
+            if (1..=18).contains(&sec.keys) {
+                if let Some(existing) = map.get_mut(&sec.keys) {
+                    for (k, v) in sec.note_images {
+                        existing.note_images.entry(k).or_default().extend(v);
+                    }
+                    for (k, v) in sec.ln_heads {
+                        existing.ln_heads.entry(k).or_default().extend(v);
+                    }
+                    for (k, v) in sec.ln_bodies {
+                        existing.ln_bodies.entry(k).or_default().extend(v);
+                    }
+                    for (k, v) in sec.ln_tails {
+                        existing.ln_tails.entry(k).or_default().extend(v);
+                    }
+                    for (k, v) in sec.key_images {
+                        existing.key_images.entry(k).or_default().extend(v);
+                    }
+                    for (k, v) in sec.key_down_images {
+                        existing.key_down_images.entry(k).or_default().extend(v);
+                    }
+                    existing.flip_upside_down = sec.flip_upside_down;
+                    existing.ln_body_style = sec.ln_body_style;
+                } else {
+                    map.insert(sec.keys, sec);
+                }
+            }
+        }
+    };
+
+    for (idx, raw_line) in text.lines().enumerate() {
+        let mut line = raw_line;
+        if idx == 0 {
+            line = line.trim_start_matches('\u{feff}');
+        }
+        let clean = strip_ini_comment(line);
+        if clean.is_empty() {
+            continue;
+        }
+
+        if clean.starts_with('[') && clean.ends_with(']') {
+            flush_mania(&mut current_mania, &mut parsed.mania);
+            section = clean[1..clean.len() - 1].trim().to_ascii_lowercase();
+            if section == "mania" {
+                current_mania = Some(ManiaSection {
+                    flip_upside_down: true,
+                    ..ManiaSection::default()
+                });
+            }
+            continue;
+        }
+
+        let Some((raw_key, raw_val)) = clean.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let val = raw_val.trim();
+        if val.is_empty() {
+            continue;
+        }
+
+        if section == "general" {
+            if key.eq_ignore_ascii_case("Name") {
+                parsed.name = val.to_string();
+            } else if key.eq_ignore_ascii_case("Author") {
+                parsed.author = val.to_string();
+            }
+        } else if section == "mania" {
+            if let Some(sec) = current_mania.as_mut() {
+                if key.eq_ignore_ascii_case("Keys") || key.eq_ignore_ascii_case("Key") {
+                    if let Ok(k) = val.parse::<u8>() {
+                        sec.keys = k;
+                    }
+                } else if key.eq_ignore_ascii_case("FlipWhenUpsideDown") {
+                    sec.flip_upside_down = val != "0";
+                } else if key.eq_ignore_ascii_case("NoteBodyStyle") {
+                    if let Ok(style) = val.parse::<u8>() {
+                        if style <= 2 {
+                            sec.ln_body_style = style;
+                        }
+                    }
+                } else if let Some(rest) = strip_prefix_ci(key, "NoteImage") {
+                    parse_indexed_note_key(rest, val, sec);
+                } else if let Some(rest) = strip_prefix_ci(key, "KeyImage") {
+                    if let Some(num_str) = rest.strip_suffix(['D', 'd']) {
+                        if let Ok(i) = num_str.parse::<usize>() {
+                            sec.key_down_images
+                                .entry(i)
+                                .or_default()
+                                .push(val.to_string());
+                        }
+                    } else if let Ok(i) = rest.parse::<usize>() {
+                        sec.key_images.entry(i).or_default().push(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    flush_mania(&mut current_mania, &mut parsed.mania);
+    parsed
+}
+
+fn default_lane_role_tag(key_count: u8, lane: usize) -> &'static str {
+    let k = key_count as usize;
+    if k % 2 == 1 && lane == k / 2 {
+        return "S";
+    }
+    let dist = lane.min(k - 1 - lane);
+    if dist % 2 == 0 { "1" } else { "2" }
+}
+
+fn strip_image_ext(stem: &str) -> &str {
+    for ext in [".png", ".jpg", ".jpeg", ".webp"] {
+        if stem.len() > ext.len() && stem[stem.len() - ext.len()..].eq_ignore_ascii_case(ext) {
+            return &stem[..stem.len() - ext.len()];
+        }
+    }
+    stem
+}
+
+fn clean_stem(raw: &str) -> Option<String> {
+    let norm = normalize_rel_key(raw);
+    let stripped = strip_image_ext(&norm)
+        .trim_end_matches("@2x")
+        .trim_end_matches("@2X");
+    if stripped.is_empty() || stripped.contains("..") || stripped.contains(':') {
+        return None;
+    }
+    Some(stripped.to_string())
+}
+
+fn is_blank_token(stem: &str) -> bool {
+    let file_part = stem.rsplit('/').next().unwrap_or(stem);
+    matches!(file_part, "null" | "none" | "_blank" | "blank")
+}
+
+fn find_stem_variants(source: &SkinSource, raw_stem: &str) -> (Option<String>, Option<String>) {
+    let Some(stem) = clean_stem(raw_stem) else {
+        return (None, None);
+    };
+
+    let sd_candidates = [
+        format!("{stem}.png"),
+        format!("{stem}-0.png"),
+        format!("{stem}0.png"),
+        format!("{stem}.jpg"),
+        format!("{stem}.jpeg"),
+        format!("{stem}.webp"),
+    ];
+    let hd_candidates = [
+        format!("{stem}@2x.png"),
+        format!("{stem}-0@2x.png"),
+        format!("{stem}0@2x.png"),
+        format!("{stem}@2x.jpg"),
+        format!("{stem}@2x.jpeg"),
+        format!("{stem}@2x.webp"),
+    ];
+
+    let sd = sd_candidates.into_iter().find(|c| source.contains(c));
+    let hd = hd_candidates.into_iter().find(|c| source.contains(c));
+    (sd, hd)
+}
+
+// Resolves a slot from skin.ini candidates (first valid entry wins, matching osu!).
+// Explicit blank tokens (`_blank`, `null`, `none`) stop resolution cleanly.
+fn resolve_slot(
+    source: &SkinSource,
+    candidates: Option<&Vec<String>>,
+    legacy_default: Option<&str>,
+) -> SlotResolution {
+    if let Some(list) = candidates {
+        for raw in list.iter() {
+            let Some(stem) = clean_stem(raw) else {
+                continue;
+            };
+            if is_blank_token(&stem) {
+                return SlotResolution::ExplicitBlank;
+            }
+            let (sd, hd) = find_stem_variants(source, &stem);
+            if sd.is_some() || hd.is_some() {
+                return SlotResolution::Found { sd, hd };
+            }
+        }
+    }
+
+    if let Some(stem) = legacy_default {
+        let (sd, hd) = find_stem_variants(source, stem);
+        if sd.is_some() || hd.is_some() {
+            return SlotResolution::Found { sd, hd };
+        }
+    }
+    SlotResolution::Missing
+}
+
+struct ResolvedLaneSlots {
+    note: SlotResolution,
+    ln_head: SlotResolution,
+    ln_body: SlotResolution,
+    ln_tail: SlotResolution,
+    key: SlotResolution,
+    key_down: SlotResolution,
+}
+
+fn resolve_lane_slots(
+    source: &SkinSource,
+    sec: &ManiaSection,
+    lane: usize,
+    allow_legacy_defaults: bool,
+) -> ResolvedLaneSlots {
+    let role = default_lane_role_tag(sec.keys, lane);
+    let def_note = format!("mania-note{role}");
+    let def_head = format!("mania-note{role}H");
+    let def_body = format!("mania-note{role}L");
+    let def_tail = format!("mania-note{role}T");
+    let def_key = format!("mania-key{role}");
+    let def_key_d = format!("mania-key{role}D");
+
+    
+
+    ResolvedLaneSlots {
+        note: resolve_slot(
+            source,
+            sec.note_images.get(&lane),
+            allow_legacy_defaults.then_some(def_note.as_str()),
+        ),
+        ln_head: resolve_slot(
+            source,
+            sec.ln_heads.get(&lane),
+            allow_legacy_defaults.then_some(def_head.as_str()),
+        ),
+        ln_body: resolve_slot(
+            source,
+            sec.ln_bodies.get(&lane),
+            allow_legacy_defaults.then_some(def_body.as_str()),
+        ),
+        ln_tail: resolve_slot(
+            source,
+            sec.ln_tails.get(&lane),
+            allow_legacy_defaults.then_some(def_tail.as_str()),
+        ),
+        key: resolve_slot(
+            source,
+            sec.key_images.get(&lane),
+            allow_legacy_defaults.then_some(def_key.as_str()),
+        ),
+        key_down: resolve_slot(
+            source,
+            sec.key_down_images.get(&lane),
+            allow_legacy_defaults.then_some(def_key_d.as_str()),
+        ),
+    }
+}
+
+fn default_palette() -> SkinPalette {
+    SkinPalette {
+        lane1: SkinLaneColor {
+            note: "#e6eaf5".to_string(),
+            ln_body: "#8f9bb8".to_string(),
+            ln_tail: "#ffffff".to_string(),
+        },
+        lane2: SkinLaneColor {
+            note: "#4ea8de".to_string(),
+            ln_body: "#2d6a94".to_string(),
+            ln_tail: "#90e0ef".to_string(),
+        },
+        lane_s: SkinLaneColor {
+            note: "#f4b942".to_string(),
+            ln_body: "#9c7222".to_string(),
+            ln_tail: "#ffd97d".to_string(),
+        },
+    }
+}
+
+fn sanitize_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "imported-skin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn unique_skin_id(skins_dir: &Path, base_slug: &str) -> String {
+    if !skins_dir.join(base_slug).exists() {
+        return base_slug.to_string();
+    }
+    for i in 2..=1000 {
+        let candidate = format!("{base_slug}-{i}");
+        if !skins_dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    format!("{base_slug}-copy")
+}
+
+fn validate_skin_id(skin_id: &str) -> Result<&str, String> {
+    let trimmed = skin_id.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains(':')
+    {
+        return Err("Invalid skin identifier.".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn safe_relative_path(raw: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for seg in raw.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return None;
+        }
+        for comp in Path::new(seg).components() {
+            match comp {
+                Component::Normal(os) => out.push(os),
+                _ => return None,
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn pick_variant_key(res: &SlotResolution, prefer_hd: bool) -> Option<&str> {
+    match res {
+        SlotResolution::Found { sd, hd } => {
+            if prefer_hd {
+                hd.as_deref().or(sd.as_deref())
+            } else {
+                sd.as_deref().or(hd.as_deref())
+            }
+        }
+        SlotResolution::ExplicitBlank | SlotResolution::Missing => None,
+    }
+}
+
+fn emit_variant(
+    source: &SkinSource,
+    skins_dir: &Path,
+    base_name: &str,
+    author: &str,
+    resolved_sections: &BTreeMap<u8, (bool, u8, Vec<ResolvedLaneSlots>)>,
+    prefer_hd: bool,
+    label_suffix: Option<&str>,
+) -> Result<ImportedSkinResult, String> {
+    let display_name = match label_suffix {
+        Some(suf) => format!("{base_name} ({suf})"),
+        None => base_name.to_string(),
+    };
+    let slug_base = match label_suffix {
+        Some(suf) => sanitize_slug(&format!("{base_name}-{suf}")),
+        None => sanitize_slug(base_name),
+    };
+    let skin_id = unique_skin_id(skins_dir, &slug_base);
+    let dest_dir = skins_dir.join(&skin_id);
+    let assets_dir = dest_dir.join("assets");
+    fs::create_dir_all(&assets_dir)
+        .map_err(|e| format!("Could not create skin folder: {e}"))?;
+
+    let build_result = (|| -> Result<ImportedSkinResult, String> {
+        let mut copied_map: HashMap<String, String> = HashMap::new();
+        let mut copy_idx: usize = 0;
+
+        let mut copy_key = |src_key_opt: Option<&str>| -> Result<Option<String>, String> {
+            let Some(src_key) = src_key_opt else {
+                return Ok(None);
+            };
+            if let Some(existing) = copied_map.get(src_key) {
+                return Ok(Some(existing.clone()));
+            }
+
+            let ext = Path::new(src_key)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png")
+                .to_ascii_lowercase();
+            let file_stem = Path::new(src_key)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(sanitize_slug)
+                .unwrap_or_else(|| "sprite".to_string());
+            copy_idx += 1;
+            let out_name = format!("{copy_idx:03}_{file_stem}.{ext}");
+            let rel = format!("assets/{out_name}");
+
+            let bytes = source.read_bytes(src_key)?;
+            fs::write(assets_dir.join(&out_name), &bytes)
+                .map_err(|e| format!("Could not write skin asset {out_name}: {e}"))?;
+            copied_map.insert(src_key.to_string(), rel.clone());
+            Ok(Some(rel))
+        };
+
+        let palette = default_palette();
+        let mut keymodes: BTreeMap<u8, SkinKeymodeConfig> = BTreeMap::new();
+
+        for (&k, (flip_upside_down, ln_body_style, lanes)) in resolved_sections {
+            let mut sprites = Vec::with_capacity(k as usize);
+            let mut has_note_sprite = false;
+
+            for slot in lanes {
+                let note = copy_key(pick_variant_key(&slot.note, prefer_hd))?;
+                let ln_head = match slot.ln_head {
+                    SlotResolution::ExplicitBlank => None,
+                    _ => copy_key(pick_variant_key(&slot.ln_head, prefer_hd))?
+                        .or_else(|| note.clone()),
+                };
+                let ln_body = copy_key(pick_variant_key(&slot.ln_body, prefer_hd))?;
+                let ln_tail = match slot.ln_tail {
+                    SlotResolution::ExplicitBlank => None,
+                    SlotResolution::Missing => None,
+                    SlotResolution::Found { .. } => {
+                        copy_key(pick_variant_key(&slot.ln_tail, prefer_hd))?
+                    }
+                };
+                let key = copy_key(pick_variant_key(&slot.key, prefer_hd))?;
+                let key_down = copy_key(pick_variant_key(&slot.key_down, prefer_hd))?;
+
+                if note.is_some() || ln_head.is_some() {
+                    has_note_sprite = true;
+                }
+
+                sprites.push(SkinLaneSprites {
+                    note,
+                    ln_head,
+                    ln_body,
+                    ln_tail,
+                    key,
+                    key_down,
+                });
+            }
+
+            if has_note_sprite {
+                keymodes.insert(
+                    k,
+                    SkinKeymodeConfig {
+                        key_count: k,
+                        sprites: Some(sprites),
+                        flip_upside_down: *flip_upside_down,
+                        ln_body_style: *ln_body_style,
+                    },
+                );
+
+                if let Some(first) = keymodes
+                    .get(&k)
+                    .and_then(|km| km.sprites.as_ref())
+                    .and_then(|v| v.first())
+                {
+                    eprintln!(
+                        "[hiro] skin \"{}\" ({}K, bodyStyle={}): note={:?} head={:?} body={:?} tail={:?}",
+                        display_name,
+                        k,
+                        ln_body_style,
+                        first.note,
+                        first.ln_head,
+                        first.ln_body,
+                        first.ln_tail
+                    );
+                }
+            }
+        }
+
+        if keymodes.is_empty() {
+            return Err("No usable osu!mania note sprites were found in this skin.".to_string());
+        }
+
+        let keymode_list: Vec<u8> = keymodes.keys().copied().collect();
+        let native_file = NativeSkinFile {
+            version: 1,
+            id: skin_id.clone(),
+            name: display_name.clone(),
+            author: author.to_string(),
+            kind: "imported",
+            resolution: if prefer_hd { "hd" } else { "sd" },
+            source_format: "osu",
+            note_shape: "bar",
+            note_height_scale: 1.0,
+            palette,
+            keymodes,
+        };
+
+        let skin_json = serde_json::to_string_pretty(&native_file)
+            .map_err(|e| format!("Failed to serialize skin.json: {e}"))?;
+        fs::write(dest_dir.join("skin.json"), skin_json.as_bytes())
+            .map_err(|e| format!("Failed to save skin.json: {e}"))?;
+
+        Ok(ImportedSkinResult {
+            id: skin_id.clone(),
+            name: display_name,
+            resolution: if prefer_hd {
+                "hd".to_string()
+            } else {
+                "sd".to_string()
+            },
+            keymodes: keymode_list,
+            asset_count: copied_map.len(),
+            skin_json,
+        })
+    })();
+
+    if build_result.is_err() {
+        let _ = fs::remove_dir_all(&dest_dir);
+    }
+    build_result
+}
+
+fn do_import_osu_skin(
+    source_path: &Path,
+    skins_dir: &Path,
+) -> Result<Vec<ImportedSkinResult>, String> {
+    let source = SkinSource::open(source_path)?;
+    let mut parsed = source
+        .read_skin_ini()
+        .map(|txt| parse_skin_ini(&txt))
+        .unwrap_or_default();
+
+    let base_name = if parsed.name.trim().is_empty() {
+        source.fallback_name(source_path)
+    } else {
+        parsed.name.trim().to_string()
+    };
+
+    let any_explicit_section = parsed.mania.values().any(|s| s.has_explicit_images());
+
+    // Legacy skin without explicit [Mania] note paths: try default mania-note* for 4K/7K
+    if parsed.mania.is_empty() {
+        let (sd1, hd1) = find_stem_variants(&source, "mania-note1");
+        let (sd2, hd2) = find_stem_variants(&source, "mania-note2");
+        if sd1.is_some() || hd1.is_some() || sd2.is_some() || hd2.is_some() {
+            for k in [4u8, 7u8] {
+                parsed.mania.insert(
+                    k,
+                    ManiaSection {
+                        keys: k,
+                        flip_upside_down: true,
+                        ..ManiaSection::default()
+                    },
+                );
+            }
+        }
+    }
+
+    if parsed.mania.is_empty() {
+        return Err(
+            "No [Mania] sections or osu!mania note sprites were found in this skin.".to_string(),
+        );
+    }
+
+    let mut resolved_sections: BTreeMap<u8, (bool, u8, Vec<ResolvedLaneSlots>)> = BTreeMap::new();
+    let mut both_variants_exist = false;
+    let mut has_hd = false;
+
+    for (&k, sec) in &parsed.mania {
+        // Skip empty [Mania] stubs (like Keys: 1 or Keys: 9 with no NoteImage* lines)
+        // when the skin defines explicit images in other keymodes.
+        if any_explicit_section && !sec.has_explicit_images() {
+            continue;
+        }
+        let allow_legacy = true;
+        let mut lanes = Vec::with_capacity(k as usize);
+        let mut section_has_notes = false;
+
+        for lane in 0..(k as usize) {
+            let slots = resolve_lane_slots(&source, sec, lane, allow_legacy);
+            if matches!(slots.note, SlotResolution::Found { .. })
+                || matches!(slots.ln_head, SlotResolution::Found { .. })
+            {
+                section_has_notes = true;
+            }
+            for res in [
+                &slots.note,
+                &slots.ln_head,
+                &slots.ln_body,
+                &slots.ln_tail,
+                &slots.key,
+                &slots.key_down,
+            ] {
+                if let SlotResolution::Found { sd, hd } = res {
+                    if hd.is_some() {
+                        has_hd = true;
+                    }
+                    if sd.is_some() && hd.is_some() {
+                        both_variants_exist = true;
+                    }
+                }
+            }
+            lanes.push(slots);
+        }
+
+        if section_has_notes {
+            resolved_sections.insert(k, (sec.flip_upside_down, sec.ln_body_style, lanes));
+        }
+    }
+
+    if resolved_sections.is_empty() {
+        return Err("No usable osu!mania note sprites were found in this skin.".to_string());
+    }
+
+    fs::create_dir_all(skins_dir)
+        .map_err(|e| format!("Could not prepare skins folder: {e}"))?;
+
+    let mut emitted = Vec::new();
+    if both_variants_exist {
+        emitted.push(emit_variant(
+            &source,
+            skins_dir,
+            &base_name,
+            &parsed.author,
+            &resolved_sections,
+            false,
+            Some("SD"),
+        )?);
+        emitted.push(emit_variant(
+            &source,
+            skins_dir,
+            &base_name,
+            &parsed.author,
+            &resolved_sections,
+            true,
+            Some("@2x"),
+        )?);
+    } else if has_hd {
+        emitted.push(emit_variant(
+            &source,
+            skins_dir,
+            &base_name,
+            &parsed.author,
+            &resolved_sections,
+            true,
+            Some("@2x"),
+        )?);
+    } else {
+        emitted.push(emit_variant(
+            &source,
+            skins_dir,
+            &base_name,
+            &parsed.author,
+            &resolved_sections,
+            false,
+            None,
+        )?);
+    }
+
+    Ok(emitted)
+}
+
+#[tauri::command]
+pub async fn import_osu_skin(
+    source_path: String,
+    skins_dir: String,
+) -> Result<Vec<ImportedSkinResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        do_import_osu_skin(Path::new(&source_path), Path::new(&skins_dir))
+    })
+    .await
+    .map_err(|e| format!("Skin import task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_skin_asset(
+    skins_dir: String,
+    skin_id: String,
+    source_file: String,
+    slot_hint: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_id = validate_skin_id(&skin_id)?;
+        let src = Path::new(&source_file);
+        if !src.is_file() {
+            return Err("The selected image file does not exist.".to_string());
+        }
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+            return Err("Select a .png, .jpg, .jpeg, or .webp image.".to_string());
+        }
+
+        let assets_dir = Path::new(&skins_dir).join(safe_id).join("assets");
+        fs::create_dir_all(&assets_dir)
+            .map_err(|e| format!("Could not prepare skin assets folder: {e}"))?;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let hint = sanitize_slug(&slot_hint);
+        let file_name = format!("{hint}_{stamp}.{ext}");
+        fs::copy(src, assets_dir.join(&file_name))
+            .map_err(|e| format!("Could not copy skin image: {e}"))?;
+
+        Ok(format!("assets/{file_name}"))
+    })
+    .await
+    .map_err(|e| format!("Import skin asset task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn list_native_skins(skins_dir: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = Path::new(&skins_dir);
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        let rd = fs::read_dir(dir).map_err(|e| format!("Could not list skins folder: {e}"))?;
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let manifest = path.join("skin.json");
+            if manifest.is_file() {
+                if let Ok(text) = fs::read_to_string(&manifest) {
+                    out.push(text);
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("List skins task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_native_skin(
+    skins_dir: String,
+    skin_id: String,
+    skin_json: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_id = validate_skin_id(&skin_id)?;
+        let dir = Path::new(&skins_dir).join(safe_id);
+        fs::create_dir_all(&dir).map_err(|e| format!("Could not create skin folder: {e}"))?;
+        fs::write(dir.join("skin.json"), skin_json.as_bytes())
+            .map_err(|e| format!("Could not write skin.json: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Save skin task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn delete_native_skin(skins_dir: String, skin_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_id = validate_skin_id(&skin_id)?;
+        let dir = Path::new(&skins_dir).join(safe_id);
+        if dir.is_dir() {
+            fs::remove_dir_all(&dir).map_err(|e| format!("Could not delete skin folder: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Delete skin task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn read_skin_asset(
+    skins_dir: String,
+    skin_id: String,
+    asset_rel: String,
+) -> tauri::ipc::Response {
+    let bytes = tauri::async_runtime::spawn_blocking(move || -> Option<Vec<u8>> {
+        let safe_id = validate_skin_id(&skin_id).ok()?;
+        let rel = safe_relative_path(&asset_rel)?;
+        let full = Path::new(&skins_dir).join(safe_id).join(rel);
+        if full.is_file() {
+            fs::read(full).ok()
+        } else {
+            None
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+
+    tauri::ipc::Response::new(bytes)
+}

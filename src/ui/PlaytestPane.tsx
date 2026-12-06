@@ -1,0 +1,811 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Chart, Note } from "../core/model";
+
+import {
+    keyLabel,
+    laneForKey,
+    matchesShortcut,
+    type ShortcutAction,
+    type ShortcutCombo,
+} from "../core/keybinds";
+import type { SkinRenderContext } from "../render/skinDraw";
+import {
+    advancePlaytest,
+    clampPlaytestSpeed,
+    createPlaytestState,
+    DEFAULT_PLAYTEST_WINDOWS,
+    pressPlaytestLane,
+    releasePlaytestLane,
+    resolvePlaytestWindows,
+    sanitizeJudgmentWindows,
+    syncPlaytestChart,
+    type JudgmentWindows,
+    type PlaytestJudgmentMode,
+    type PlaytestState,
+    stepPlaytestAuto,
+} from "../core/playtest";
+import { buildChartSvTrack } from "../core/smTiming";
+import type { Player } from "../platform/player";
+import { drawPlaytestField } from "../render/playtest";
+import { NumberField } from "./NumberField";
+
+const WINDOW_FIELDS: readonly {
+    key: keyof JudgmentWindows;
+    label: string;
+}[] = [
+    { key: "max", label: "MAX" },
+    { key: "w300", label: "300" },
+    { key: "w200", label: "200" },
+    { key: "w100", label: "100" },
+    { key: "w50", label: "50" },
+    { key: "miss", label: "MISS" },
+];
+
+export interface PlaytestBarProps {
+    playbackRate: number;
+    pxPerMs: number;
+    svOn: boolean;
+    judgmentMode: PlaytestJudgmentMode;
+    customWindows: JudgmentWindows;
+    mapOd: number;
+    startTimeMs: number;
+    hitsoundsOn: boolean;
+    autoOn: boolean;
+    onToggleAuto: () => void;
+    onToggleHitsounds: (enabled: boolean) => void;
+    onChangeSpeed: (pxPerMs: number) => void;
+    onToggleSv: (enabled: boolean) => void;
+    onChangeJudgmentMode: (mode: PlaytestJudgmentMode) => void;
+    onChangeCustomWindows: (windows: JudgmentWindows) => void;
+    onRestart: (fromMs: number) => void;
+    onExit: () => void;
+}
+
+export function PlaytestBar({
+    playbackRate,
+    pxPerMs,
+    svOn,
+    judgmentMode,
+    customWindows,
+    mapOd,
+    startTimeMs,
+    hitsoundsOn,
+    autoOn,
+    onToggleAuto,
+    onToggleHitsounds,
+    onChangeSpeed,
+    onToggleSv,
+    onChangeJudgmentMode,
+    onChangeCustomWindows,
+    onRestart,
+    onExit,
+}: PlaytestBarProps) {
+    const judgeMenuRef = useRef<HTMLDivElement>(null);
+    const [judgeOpen, setJudgeOpen] = useState(false);
+
+    const activeWindows = useMemo(
+        () => resolvePlaytestWindows(judgmentMode, customWindows, mapOd),
+        [judgmentMode, customWindows, mapOd],
+    );
+
+    useEffect(() => {
+        if (!judgeOpen) return;
+        function onMouseDown(e: MouseEvent) {
+            if (!judgeMenuRef.current?.contains(e.target as Node)) {
+                setJudgeOpen(false);
+            }
+        }
+        window.addEventListener("mousedown", onMouseDown);
+        return () => window.removeEventListener("mousedown", onMouseDown);
+    }, [judgeOpen]);
+
+    function updateCustomWindow(key: keyof JudgmentWindows, val: number) {
+        const next = sanitizeJudgmentWindows({
+            ...customWindows,
+            [key]: val,
+        });
+        onChangeCustomWindows(next);
+        if (judgmentMode !== "custom") onChangeJudgmentMode("custom");
+    }
+
+    const judgeLabel =
+        judgmentMode === "default"
+            ? "OD8"
+            : judgmentMode === "mapOd"
+              ? `Map OD${mapOd}`
+              : "Custom";
+
+    return (
+        <div
+            className="stage-mode-bar"
+            role="toolbar"
+            aria-label="Playtest controls"
+        >
+            <div className="side-pane-left">
+                <span className="pill accent">PLAYTEST</span>
+                <span className="side-pane-meta">
+                    {playbackRate.toFixed(2)}x
+                </span>
+            </div>
+
+            <div className="side-pane-controls">
+                <div
+                    className="rate-stepper"
+                    title="Playtest scroll speed (F3 / F4)"
+                >
+                    <button
+                        className="btn-step"
+                        onClick={(e) => {
+                            e.currentTarget.blur();
+                            onChangeSpeed(clampPlaytestSpeed(pxPerMs - 0.05));
+                        }}
+                    >
+                        −
+                    </button>
+                    <span className="side-speed-val">{pxPerMs.toFixed(2)}</span>
+                    <button
+                        className="btn-step"
+                        onClick={(e) => {
+                            e.currentTarget.blur();
+                            onChangeSpeed(clampPlaytestSpeed(pxPerMs + 0.05));
+                        }}
+                    >
+                        +
+                    </button>
+                </div>
+
+                <div className="judge-anchor" ref={judgeMenuRef}>
+                    <button
+                        className={`btn-compact${judgeOpen ? " active-seg" : ""}`}
+                        title="Configure playtest judgment windows (ms)"
+                        onClick={(e) => {
+                            e.currentTarget.blur();
+                            setJudgeOpen((o) => !o);
+                        }}
+                    >
+                        Judge: {judgeLabel}
+                    </button>
+                    {judgeOpen && (
+                        <div className="judge-popover">
+                            <div className="section-header-row">
+                                <span className="section-title">
+                                    Judgment (ms)
+                                </span>
+                                <button
+                                    className="btn-compact"
+                                    onClick={() => {
+                                        onChangeCustomWindows({
+                                            ...DEFAULT_PLAYTEST_WINDOWS,
+                                        });
+                                        onChangeJudgmentMode("default");
+                                    }}
+                                >
+                                    Reset
+                                </button>
+                            </div>
+
+                            <div className="sub-tabs three">
+                                <button
+                                    className={`sub-tab accent${
+                                        judgmentMode === "default"
+                                            ? " active"
+                                            : ""
+                                    }`}
+                                    onClick={() =>
+                                        onChangeJudgmentMode("default")
+                                    }
+                                >
+                                    OD8
+                                </button>
+                                <button
+                                    className={`sub-tab accent${
+                                        judgmentMode === "mapOd"
+                                            ? " active"
+                                            : ""
+                                    }`}
+                                    onClick={() =>
+                                        onChangeJudgmentMode("mapOd")
+                                    }
+                                >
+                                    Map OD{mapOd}
+                                </button>
+                                <button
+                                    className={`sub-tab accent${
+                                        judgmentMode === "custom"
+                                            ? " active"
+                                            : ""
+                                    }`}
+                                    onClick={() =>
+                                        onChangeJudgmentMode("custom")
+                                    }
+                                >
+                                    Custom
+                                </button>
+                            </div>
+
+                            <div className="judge-grid">
+                                {WINDOW_FIELDS.map(({ key, label }) => (
+                                    <div key={key} className="inline-row">
+                                        <span className="field-label">
+                                            {label}
+                                        </span>
+                                        <div className="unit-input">
+                                            <NumberField
+                                                value={activeWindows[key]}
+                                                min={1}
+                                                max={500}
+                                                step={1}
+                                                width={58}
+                                                onChange={(v) =>
+                                                    updateCustomWindow(key, v)
+                                                }
+                                            />
+                                            <span className="unit">ms</span>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                </div>
+
+                <button
+                    className={`btn-compact${autoOn ? " active-seg" : ""}`}
+                    title="Toggle Auto play (Tab)"
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onToggleAuto();
+                    }}
+                >
+                    Auto {autoOn ? "ON" : "OFF"}
+                </button>
+
+                <button
+                    className={`btn-compact${svOn ? " active-seg" : ""}`}
+                    title="Toggle SV scroll multipliers during Playtest"
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onToggleSv(!svOn);
+                    }}
+                >
+                    SV {svOn ? "ON" : "OFF"}
+                </button>
+
+                <button
+                    className={`btn-compact${hitsoundsOn ? " active-seg" : ""}`}
+                    title="Toggle hitsounds during Playtest"
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onToggleHitsounds(!hitsoundsOn);
+                    }}
+                >
+                    HS {hitsoundsOn ? "ON" : "OFF"}
+                </button>
+
+                <button
+                    className="btn-compact"
+                    title="Restart playtest from same point (R or ~)"
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onRestart(startTimeMs);
+                    }}
+                >
+                    Retry
+                </button>
+                <button
+                    className="btn-compact"
+                    title="Restart playtest from 00:00 (Shift+F5)"
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onRestart(0);
+                    }}
+                >
+                    Start
+                </button>
+                <button
+                    className="btn-compact danger-text"
+                    title="Exit playtest (Esc)"
+                    onClick={onExit}
+                >
+                    Exit
+                </button>
+            </div>
+        </div>
+    );
+}
+
+function findPlaytestHitNote(
+    state: PlaytestState,
+    lane: number,
+    timeMs: number,
+): Note | null {
+    for (const item of state.notes) {
+        if (item.status !== "pending" || item.note.lane !== lane) continue;
+        if (item.note.type === "mine" || item.note.type === "lift") continue;
+        const delta = timeMs - item.note.time;
+        if (delta < -state.windows.miss) break;
+        if (Math.abs(delta) <= state.windows.miss) {
+            return item.note;
+        }
+    }
+    return null;
+}
+
+function findPlaytestLiftNote(
+    state: PlaytestState,
+    lane: number,
+    timeMs: number,
+): Note | null {
+    const hasHeldLn = state.notes.some(
+        (item) =>
+            item.status === "holding" &&
+            item.note.lane === lane &&
+            item.note.type === "ln",
+    );
+    if (hasHeldLn) return null;
+
+    for (const item of state.notes) {
+        if (
+            item.status !== "pending" ||
+            item.note.lane !== lane ||
+            item.note.type !== "lift"
+        ) {
+            continue;
+        }
+        const delta = timeMs - item.note.time;
+        if (delta < -state.windows.miss) break;
+        if (Math.abs(delta) <= state.windows.miss) {
+            return item.note;
+        }
+    }
+    return null;
+}
+
+interface PlaytestPaneProps {
+    chart: Chart;
+    player: Player;
+    hasAudio: boolean;
+    startTimeMs: number;
+    runId: number;
+    maxTime: number;
+    pxPerMs: number;
+    svOn: boolean;
+    judgmentMode: PlaytestJudgmentMode;
+    customWindows: JudgmentWindows;
+    upscroll: boolean;
+    playbackRate: number;
+    hitsoundsOn: boolean;
+    preferredLaneWidth?: number;
+    keybinds: readonly string[];
+    shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
+    skin?: SkinRenderContext;
+    autoOn: boolean;
+    fieldOpacity?: number;
+    onToggleAuto: () => void;
+    onToggleReference: (finalTimeMs: number) => void;
+    onChangeSpeed: (pxPerMs: number) => void;
+    onKeyHit: (note: Note | null) => void;
+    onRestart: (fromMs: number) => void;
+    onSyncEditorTime: (ms: number) => void;
+    onExit: (finalTimeMs: number) => void;
+}
+
+export function PlaytestPane({
+    chart,
+    player,
+    hasAudio,
+    startTimeMs,
+    runId,
+    maxTime,
+    pxPerMs,
+    svOn,
+    judgmentMode,
+    customWindows,
+    upscroll,
+    playbackRate,
+    hitsoundsOn,
+    keybinds,
+    shortcuts,
+    skin,
+    preferredLaneWidth,
+    autoOn,
+    fieldOpacity,
+    onToggleAuto,
+    onToggleReference,
+    onChangeSpeed,
+    onKeyHit,
+    onRestart,
+    onSyncEditorTime,
+    onExit,
+}: PlaytestPaneProps) {
+    const containerRef = useRef<HTMLDivElement>(null);
+    const canvasRef = useRef<HTMLCanvasElement>(null);
+    const [size, setSize] = useState({ width: 420, height: 500 });
+
+    const mapOd = chart.difficulty?.od ?? 8;
+    const activeWindows = useMemo(
+        () => resolvePlaytestWindows(judgmentMode, customWindows, mapOd),
+        [judgmentMode, customWindows, mapOd],
+    );
+
+    const svTrack = useMemo(
+        () => (svOn ? buildChartSvTrack(chart, maxTime) : undefined),
+        [svOn, chart.timingPoints, chart.svPoints, chart.smTiming, maxTime],
+    );
+
+    const keyLabels = useMemo(() => keybinds.map(keyLabel), [keybinds]);
+
+    const liveRef = useRef({
+        chart,
+        pxPerMs,
+        upscroll,
+        playbackRate,
+        hitsoundsOn,
+        svTrack,
+        activeWindows,
+        keybinds,
+        keyLabels,
+        shortcuts,
+        startTimeMs,
+        skin,
+        preferredLaneWidth,
+        autoOn,
+        fieldOpacity,
+        onToggleAuto,
+        onToggleReference,
+        onChangeSpeed,
+        onKeyHit,
+        onRestart,
+        onSyncEditorTime,
+        onExit,
+    });
+    liveRef.current = {
+        chart,
+        pxPerMs,
+        upscroll,
+        playbackRate,
+        hitsoundsOn,
+        svTrack,
+        activeWindows,
+        keybinds,
+        keyLabels,
+        shortcuts,
+        startTimeMs,
+        skin,
+        preferredLaneWidth,
+        autoOn,
+        fieldOpacity,
+        onToggleAuto,
+        onToggleReference,
+        onChangeSpeed,
+        onKeyHit,
+        onRestart,
+        onSyncEditorTime,
+        onExit,
+    };
+
+    const sizeRef = useRef(size);
+    sizeRef.current = size;
+
+    const heldLanesRef = useRef<Set<number>>(new Set());
+    const autoPulseRef = useRef(new Map<number, number>());
+    const stateRef = useRef(
+        createPlaytestState(chart, startTimeMs, activeWindows),
+    );
+    const currentSongMsRef = useRef(startTimeMs);
+    const demoClockRef = useRef({
+        anchorPerf: performance.now(),
+        anchorSong: startTimeMs,
+    });
+
+    // Measure available right-side pane size
+    useEffect(() => {
+        const el = containerRef.current;
+        if (!el) return;
+        const update = () => {
+            const width = Math.floor(el.clientWidth);
+            const height = Math.floor(el.clientHeight);
+            if (width > 0 && height > 0) {
+                setSize((prev) =>
+                    prev.width === width && prev.height === height
+                        ? prev
+                        : { width, height },
+                );
+            }
+        };
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, []);
+
+    useEffect(() => {
+        heldLanesRef.current.clear();
+        autoPulseRef.current.clear();
+    }, [autoOn]);
+
+    useEffect(() => {
+        stateRef.current.windows = activeWindows;
+    }, [activeWindows]);
+
+    useEffect(() => {
+        syncPlaytestChart(stateRef.current, chart, currentSongMsRef.current);
+    }, [chart]);
+
+    useEffect(() => {
+        const safeStart = Math.max(0, startTimeMs);
+        stateRef.current = createPlaytestState(
+            liveRef.current.chart,
+            safeStart,
+            liveRef.current.activeWindows,
+        );
+        heldLanesRef.current.clear();
+        autoPulseRef.current.clear();
+        currentSongMsRef.current = safeStart;
+        demoClockRef.current = {
+            anchorPerf: performance.now(),
+            anchorSong: safeStart,
+        };
+        if (hasAudio) {
+            player.play(safeStart);
+        }
+    }, [player, hasAudio, startTimeMs, runId]);
+
+    useEffect(() => {
+        function sampleClock(nowPerf: number): number {
+            if (hasAudio) return player.timeMs();
+            const rate = liveRef.current.playbackRate;
+            const { anchorPerf, anchorSong } = demoClockRef.current;
+            return anchorSong + (nowPerf - anchorPerf) * rate;
+        }
+
+        let raf = 0;
+        let lastEditorSync = 0;
+        const editorSyncIntervalMs = hasAudio ? 250 : 67;
+
+        function frame(nowPerf: number) {
+            const live = liveRef.current;
+            const songMs = sampleClock(nowPerf);
+            currentSongMsRef.current = songMs;
+
+            let renderHeldLanes: ReadonlySet<number>;
+            if (live.autoOn) {
+                const autoRes = stepPlaytestAuto(
+                    stateRef.current,
+                    songMs,
+                    autoPulseRef.current,
+                );
+                renderHeldLanes = autoRes.activeLanes;
+                if (live.hitsoundsOn && autoRes.hitNotes.length > 0) {
+                    for (const note of autoRes.hitNotes) {
+                        live.onKeyHit(note);
+                    }
+                }
+            } else {
+                advancePlaytest(stateRef.current, songMs, heldLanesRef.current);
+                renderHeldLanes = heldLanesRef.current;
+            }
+
+            if (nowPerf - lastEditorSync >= editorSyncIntervalMs) {
+                lastEditorSync = nowPerf;
+                live.onSyncEditorTime(Math.max(0, songMs));
+            }
+
+            const canvas = canvasRef.current;
+            const ctx = canvas?.getContext("2d");
+            const { width, height } = sizeRef.current;
+            if (canvas && ctx && width > 0 && height > 0) {
+                const dpr = window.devicePixelRatio || 1;
+                const pixelW = Math.round(width * dpr);
+                const pixelH = Math.round(height * dpr);
+                if (canvas.width !== pixelW || canvas.height !== pixelH) {
+                    canvas.width = pixelW;
+                    canvas.height = pixelH;
+                }
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+                drawPlaytestField(
+                    ctx,
+                    live.chart,
+                    stateRef.current,
+                    {
+                        currentTime: songMs,
+                        pxPerMs: live.pxPerMs,
+                        upscroll: live.upscroll,
+                        svTrack: live.svTrack,
+                        heldLanes: renderHeldLanes,
+                        keyLabels: live.keyLabels,
+                        skin: live.skin,
+                        preferredLaneWidth: live.preferredLaneWidth,
+                        fieldOpacity: live.fieldOpacity,
+                        autoOn: live.autoOn,
+                    },
+                    width,
+                    height,
+                );
+            }
+
+            raf = requestAnimationFrame(frame);
+        }
+
+        raf = requestAnimationFrame(frame);
+
+        function isFormInput(target: EventTarget | null): boolean {
+            if (!(target instanceof HTMLElement)) return false;
+            return (
+                target.tagName === "INPUT" ||
+                target.tagName === "TEXTAREA" ||
+                target.tagName === "SELECT"
+            );
+        }
+
+        function onKeyDown(e: KeyboardEvent) {
+            if (isFormInput(e.target)) return;
+            const live = liveRef.current;
+
+            if (e.code === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                live.onExit(Math.max(0, currentSongMsRef.current));
+                return;
+            }
+
+            if (
+                e.code === "Tab" &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !e.altKey &&
+                !e.shiftKey
+            ) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat) live.onToggleAuto();
+                return;
+            }
+
+            if (e.code === "F3") {
+                e.preventDefault();
+                e.stopPropagation();
+                live.onChangeSpeed(clampPlaytestSpeed(live.pxPerMs - 0.05));
+                return;
+            }
+            if (e.code === "F4") {
+                e.preventDefault();
+                e.stopPropagation();
+                live.onChangeSpeed(clampPlaytestSpeed(live.pxPerMs + 0.05));
+                return;
+            }
+
+            if (matchesShortcut(e, live.shortcuts.playtestFromStart)) {
+                e.preventDefault();
+                e.stopPropagation();
+                live.onRestart(0);
+                return;
+            }
+            if (matchesShortcut(e, live.shortcuts.playtestFromCursor)) {
+                e.preventDefault();
+                e.stopPropagation();
+                live.onRestart(live.startTimeMs);
+                return;
+            }
+
+            if (matchesShortcut(e, live.shortcuts.toggleReference)) {
+                e.preventDefault();
+                e.stopPropagation();
+                live.onToggleReference(Math.max(0, currentSongMsRef.current));
+                return;
+            }
+
+            if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+                const lane = laneForKey(live.keybinds, e.code);
+                if (lane !== -1) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.repeat || live.autoOn) return;
+                    const hitMs = sampleClock(performance.now());
+                    currentSongMsRef.current = hitMs;
+                    advancePlaytest(
+                        stateRef.current,
+                        hitMs,
+                        heldLanesRef.current,
+                    );
+                    const hitNote = findPlaytestHitNote(
+                        stateRef.current,
+                        lane,
+                        hitMs,
+                    );
+                    const prevMines = stateRef.current.mineHits;
+                    pressPlaytestLane(stateRef.current, lane, hitMs);
+                    heldLanesRef.current.add(lane);
+                    if (
+                        live.hitsoundsOn &&
+                        stateRef.current.mineHits === prevMines
+                    ) {
+                        live.onKeyHit(hitNote);
+                    }
+                    return;
+                }
+
+                if (e.code === "Backquote" || e.code === "KeyR") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) live.onRestart(live.startTimeMs);
+                }
+            }
+        }
+
+        function onKeyUp(e: KeyboardEvent) {
+            if (isFormInput(e.target)) return;
+            const lane = laneForKey(liveRef.current.keybinds, e.code);
+            if (lane === -1) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (liveRef.current.autoOn) return;
+            if (!heldLanesRef.current.has(lane)) return;
+            heldLanesRef.current.delete(lane);
+            const relMs = sampleClock(performance.now());
+            currentSongMsRef.current = relMs;
+            const liftNote = findPlaytestLiftNote(
+                stateRef.current,
+                lane,
+                relMs,
+            );
+            const relJudge = releasePlaytestLane(stateRef.current, lane, relMs);
+            if (
+                liveRef.current.hitsoundsOn &&
+                liftNote !== null &&
+                relJudge !== null &&
+                relJudge !== "MISS"
+            ) {
+                liveRef.current.onKeyHit(liftNote);
+            }
+        }
+
+        function onBlur() {
+            heldLanesRef.current.clear();
+        }
+
+        window.addEventListener("keydown", onKeyDown, { capture: true });
+        window.addEventListener("keyup", onKeyUp, { capture: true });
+        window.addEventListener("blur", onBlur);
+
+        return () => {
+            cancelAnimationFrame(raf);
+            window.removeEventListener("keydown", onKeyDown, { capture: true });
+            window.removeEventListener("keyup", onKeyUp, { capture: true });
+            window.removeEventListener("blur", onBlur);
+            heldLanesRef.current.clear();
+            autoPulseRef.current.clear();
+            if (hasAudio) player.pause();
+        };
+    }, [player, hasAudio]);
+
+    return (
+        <section
+            ref={containerRef}
+            className="stage-side"
+            aria-label="Integrated playtest"
+            onWheel={(e) => {
+                if (e.altKey) return;
+                if (e.ctrlKey || e.metaKey) {
+                    e.preventDefault();
+                    onChangeSpeed(
+                        clampPlaytestSpeed(
+                            pxPerMs + (e.deltaY < 0 ? 0.05 : -0.05),
+                        ),
+                    );
+                }
+            }}
+        >
+            <canvas
+                ref={canvasRef}
+                style={{
+                    display: "block",
+                    width: size.width,
+                    height: size.height,
+                    background: "transparent",
+                }}
+            />
+        </section>
+    );
+}

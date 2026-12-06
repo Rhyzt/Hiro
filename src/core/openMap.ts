@@ -1,54 +1,159 @@
-import { parseOsu } from "./formats/osu";
-import type { Chart } from "./model";
+import {
+    detectChartFormat,
+    isReadOnlyFormat,
+    parseChartText,
+    type ChartParseOptions,
+} from "./formats/chartFormat";
+import type { Chart, ChartFormat } from "./model";
 import type { DiskState, FileOps } from "./saveMap";
+
+const AUDIO_EXTENSIONS = [".ogg", ".mp3", ".wav", ".flac", ".m4a"];
 
 export interface OpenedMap {
     chart: Chart;
+    format: ChartFormat;
+    readOnly: boolean;
     known: DiskState; // what the file contained when we read it
     audioPath: string;
     backgroundPath: string | undefined; // undefined: show a black background
+    videoPath: string | undefined;
 }
 
-// Thrown when the audio file is not next to the map. The UI can offer to
-// locate the file by hand.
 export class MissingAudioError extends Error {
     fileName: string;
+    mapPath: string;
+    title: string;
+    diffName: string;
 
-    constructor(fileName: string) {
+    constructor(
+        fileName: string,
+        details?: { mapPath?: string; title?: string; diffName?: string },
+    ) {
         super(
             `The audio file "${fileName}" was not found next to the map. ` +
                 "A map cannot be edited without its audio.",
         );
+        this.name = "MissingAudioError";
         this.fileName = fileName;
+        this.mapPath = details?.mapPath ?? "";
+        this.title = details?.title ?? "";
+        this.diffName = details?.diffName ?? "";
     }
 }
 
-// Folder of a path; works with both / and \ separators.
-function dirName(path: string): string {
+export function dirName(path: string): string {
     return path.replace(/[\\/][^\\/]*$/, "");
 }
 
-function joinPath(dir: string, name: string): string {
-    return `${dir}/${name}`;
+export function joinPath(dir: string, name: string): string {
+    const sep = dir.includes("\\") ? "\\" : "/";
+    const cleanDir = dir.replace(/[\\/]+$/, "");
+    return `${cleanDir}${sep}${name}`;
 }
 
-export async function openMap(ops: FileOps, mapPath: string): Promise<OpenedMap> {
+export function relativePathInside(
+    root: string,
+    filePath: string,
+): string | null {
+    const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normFile = filePath.replace(/\\/g, "/");
+    if (normRoot === "") return null;
+
+    const caseInsensitive = /^[a-zA-Z]:/.test(normRoot);
+    const cmpRoot = caseInsensitive ? normRoot.toLowerCase() : normRoot;
+    const cmpFile = caseInsensitive ? normFile.toLowerCase() : normFile;
+
+    if (!cmpFile.startsWith(`${cmpRoot}/`)) return null;
+    return normFile.slice(normRoot.length + 1);
+}
+
+async function resolveFileInDir(
+    ops: FileOps,
+    dir: string,
+    fileName: string,
+): Promise<string | undefined> {
+    if (!fileName) return undefined;
+    const direct = joinPath(dir, fileName);
+    if (await ops.exists(direct)) return direct;
+
+    if (!fileName.includes("/") && !fileName.includes("\\")) {
+        const lower = fileName.toLowerCase();
+        const entries = await ops.list(dir).catch(() => []);
+        const match = entries.find((e) => e.toLowerCase() === lower);
+        if (match) return joinPath(dir, match);
+    }
+    return undefined;
+}
+
+export interface OpenMapOptions extends ChartParseOptions {
+    forceReadOnly?: boolean;
+    mediaOverride?: {
+        audioPath?: string;
+        backgroundPath?: string;
+        videoPath?: string;
+    };
+}
+
+export async function openMap(
+    ops: FileOps,
+    mapPath: string,
+    options?: OpenMapOptions,
+): Promise<OpenedMap> {
+    const format = detectChartFormat(mapPath);
     const text = await ops.readText(mapPath);
-    const chart = parseOsu(text); // throws if the map is not osu!mania
+    const chart = parseChartText(format, text, options);
     const dir = dirName(mapPath);
 
-    // The audio is required: there is no point in mapping without it
-    const audioPath = joinPath(dir, chart.audioFile);
-    if (chart.audioFile === "" || !(await ops.exists(audioPath))) {
-        throw new MissingAudioError(chart.audioFile);
-    }
-
-    // A missing background is not a problem: the UI shows black
+    let audioPath: string | undefined;
     let backgroundPath: string | undefined;
-    if (chart.backgroundFile) {
-        const candidate = joinPath(dir, chart.backgroundFile);
-        if (await ops.exists(candidate)) backgroundPath = candidate;
+    let videoPath: string | undefined;
+
+    if (options?.mediaOverride) {
+        audioPath = options.mediaOverride.audioPath || undefined;
+        backgroundPath = options.mediaOverride.backgroundPath || undefined;
+        videoPath = options.mediaOverride.videoPath || undefined;
+    } else {
+        audioPath = await resolveFileInDir(ops, dir, chart.audioFile);
+
+        // StepMania fallback: when #MUSIC is blank, pick the first audio file in the folder
+        if (
+            !audioPath &&
+            chart.audioFile === "" &&
+            (format === "sm" || format === "ssc")
+        ) {
+            const entries = await ops.list(dir).catch(() => []);
+            const fallback = entries.find((name) => {
+                const lower = name.toLowerCase();
+                return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+            });
+            if (fallback) {
+                audioPath = joinPath(dir, fallback);
+            }
+        }
+
+        backgroundPath = chart.backgroundFile
+            ? await resolveFileInDir(ops, dir, chart.backgroundFile)
+            : undefined;
+        videoPath = chart.videoFile
+            ? await resolveFileInDir(ops, dir, chart.videoFile)
+            : undefined;
     }
 
-    return { chart, known: { text }, audioPath, backgroundPath };
+    if (!audioPath) {
+        throw new MissingAudioError(chart.audioFile, {
+            mapPath,
+            title: chart.metadata.title,
+            diffName: chart.metadata.diffName,
+        });
+    }
+
+    return {
+        chart,
+        format,
+        readOnly: Boolean(options?.forceReadOnly) || isReadOnlyFormat(format),
+        known: { text },
+        audioPath,
+        backgroundPath,
+        videoPath,
+    };
 }

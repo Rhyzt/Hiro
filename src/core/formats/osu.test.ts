@@ -32,22 +32,41 @@ describe("parseOsu", () => {
         expect(demoChart.difficulty).toEqual({ hp: 7, od: 8 });
     });
 
+    it("clamps negative x values to lane 0", () => {
+        const text = demoText.replace("64,192,500,1", "-10,192,500,1");
+        expect(parseOsu(text).notes[0].lane).toBe(0);
+    });
+
     it("converts positions into lanes and reads long notes", () => {
-        expect(demoChart.notes.map((n) => n.lane)).toEqual([0, 1, 2, 3, 0, 2, 1, 3]);
-        expect(demoChart.notes[4]).toMatchObject({ type: "ln", time: 1500, release: 2000 });
+        expect(demoChart.notes.map((n) => n.lane)).toEqual([
+            0, 1, 2, 3, 0, 2, 1, 3,
+        ]);
+        expect(demoChart.notes[4]).toMatchObject({
+            type: "ln",
+            time: 1500,
+            release: 2000,
+        });
         expect(demoChart.notes[5]).toMatchObject({ type: "rice", time: 1500 });
     });
 
     it("reads timing points and breaks", () => {
         expect(demoChart.timingPoints).toHaveLength(1);
-        expect(demoChart.timingPoints[0]).toMatchObject({ time: 0, bpm: 120, meter: 4 });
+        expect(demoChart.timingPoints[0]).toMatchObject({
+            time: 0,
+            bpm: 120,
+            meter: 4,
+        });
         expect(demoChart.breaks).toEqual([{ start: 2800, end: 4000 }]);
     });
 
     it("rejects maps that are not osu!mania", () => {
-        expect(() => parseOsu(demoText.replace("Mode: 3", "Mode: 0"))).toThrow("not osu!mania");
+        expect(() => parseOsu(demoText.replace("Mode: 3", "Mode: 0"))).toThrow(
+            "not osu!mania",
+        );
         // No Mode line at all means osu!standard
-        expect(() => parseOsu(demoText.replace("Mode: 3\n", ""))).toThrow("not osu!mania");
+        expect(() => parseOsu(demoText.replace("Mode: 3\n", ""))).toThrow(
+            "not osu!mania",
+        );
     });
 
     it("rejects an invalid key count", () => {
@@ -66,6 +85,24 @@ describe("parseTimingPoints", () => {
         expect(svPoints[0].multiplier).toBe(2);
     });
 
+    it("parses negative/extreme BPMs and negative/zero SVs while skipping invalid lines", () => {
+        const { timingPoints, svPoints } = parseTimingPoints([
+            "0,-500,4,1,0,100,1,0", // negative BPM (-120)
+            "500,0,4,1,0,100,1,0", // invalid red line (beatLength = 0) -> skipped
+            "1000,50,4,1,0,100,0,0", // negative SV (-2x)
+            "1500,0,4,1,0,100,0,0", // 0x SV
+            "2000,6e-96,4,1,0,100,1,0", // extreme 1e100 BPM
+        ]);
+        expect(timingPoints).toHaveLength(2);
+        expect(timingPoints[0]).toMatchObject({ time: 0, bpm: -120 });
+        expect(timingPoints[1].time).toBe(2000);
+        expect(timingPoints[1].bpm).toBeCloseTo(1e100, -90);
+
+        expect(svPoints).toHaveLength(2);
+        expect(svPoints[0]).toMatchObject({ time: 1000, multiplier: -2 });
+        expect(svPoints[1]).toMatchObject({ time: 1500, multiplier: 0 });
+    });
+
     it("writes the red line first when both share the same time", () => {
         const chart = {
             ...demoChart,
@@ -81,12 +118,19 @@ describe("parseTimingPoints", () => {
 describe("[Events]", () => {
     it("finds the background but ignores videos", () => {
         expect(parseBackground(['0,0,"bg.jpg",0,0'])).toBe("bg.jpg");
-        expect(parseBackground(['Video,-100,"clip.mp4"', '1,0,"clip.avi",0,0'])).toBeUndefined();
+        expect(
+            parseBackground(['Video,-100,"clip.mp4"', '1,0,"clip.avi",0,0']),
+        ).toBeUndefined();
         expect(parseBackground([])).toBeUndefined();
     });
 
     it("reads breaks and skips invalid ones", () => {
-        const lines = ["2,100,500", "Break,900,1200", '0,0,"bg.jpg",0,0', "2,50,40"];
+        const lines = [
+            "2,100,500",
+            "Break,900,1200",
+            '0,0,"bg.jpg",0,0',
+            "2,50,40",
+        ];
         expect(parseBreaks(lines)).toEqual([
             { start: 100, end: 500 },
             { start: 900, end: 1200 },
@@ -142,7 +186,9 @@ CircleSize:4
     it("keeps the sound when a note changes type", () => {
         const rice = soundy.notes[0];
         const asLn = { ...rice, type: "ln" as const, release: 900 };
-        expect(formatHitObject(asLn, 4)).toBe("64,192,500,128,2,900:1:2:3:80:kick.wav");
+        expect(formatHitObject(asLn, 4)).toBe(
+            "64,192,500,128,2,900:1:2:3:80:kick.wav",
+        );
 
         const ln = soundy.notes[1];
         const asRice = {
