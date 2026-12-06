@@ -10,6 +10,12 @@ import {
 import { useEditorActions } from "./app/useEditorActions";
 import { usePlayback } from "./app/usePlayback";
 import { useEditorShortcuts } from "./app/useEditorShortcuts";
+import { useHitsoundEditing } from "./app/useHitsoundEditing";
+import {
+    useReferencePlaytest,
+    useReferencePlaytestState,
+} from "./app/useReferencePlaytest";
+import { useStageMedia } from "./app/useStageMedia";
 import { useWorkspaceFlows } from "./app/useWorkspaceFlows";
 import {
     EMPTY_CHECK_PREFS,
@@ -24,23 +30,11 @@ import {
     saveRecentCommandsToStorage,
     saveSettingsToStorage,
     type AppView,
-    type EditorSideMode,
 } from "./app/storage";
 import { buildPaletteCommands } from "./app/buildPaletteCommands";
-import { ask, message, open } from "@tauri-apps/plugin-dialog";
-import {
-    applyBackgroundToSiblings,
-    listSiblingBackgroundMaps,
-    setChartBackground,
-} from "./core/mapBackground";
 import { NewDifficultyModal } from "./ui/NewDifficultyModal";
-import {
-    clearNotesHitsound,
-    updateNotesHitsound,
-    type NoteHitsoundPatch,
-} from "./core/hitsounds";
 import { OptionsModal } from "./ui/OptionsModal";
-import { StageVideo } from "./ui/StageVideo";
+import { StageBackdrop } from "./ui/StageBackdrop";
 import { FpsOverlay } from "./ui/FpsOverlay";
 import {
     detectBpmFromAudioBuffer,
@@ -58,28 +52,11 @@ import { SkinsModal } from "./ui/SkinsModal";
 import "./App.css";
 import { Field, type FieldPointer, type ToolMode } from "./ui/Field";
 import type { SelectionAnchor } from "./render/field";
-import {
-    computeRedLineAlignOffset,
-    createReferenceSyncState,
-    effectiveReferenceTime,
-    listExternalFileCharts,
-    listSiblingReferenceMaps,
-    loadReferenceChart,
-    loadReferenceChartFromText,
-    setIndependentReferenceTime,
-    setReferenceOffset,
-    stepIndependentReferenceTime,
-    toggleReferenceSyncState,
-    type LoadedReferenceMap,
-    type ReferenceSiblingInfo,
-    type ReferenceSyncState,
-} from "./core/reference";
+import { effectiveReferenceTime, setReferenceOffset } from "./core/reference";
 import {
     ReferenceBar,
     ReferencePane,
     ReferencePickerModal,
-    type ExternalRefFileChoices,
-    type ReferenceLoadTarget,
 } from "./ui/ReferencePane";
 import {
     chartFormat,
@@ -123,30 +100,14 @@ import {
 } from "./core/edit";
 import { addSvPoint, removeSvPoint, updateSvPoint } from "./core/svEdit";
 import { addSmRangeFromSelection } from "./core/smTimingEdit";
-import { dirName, relativePathInside, joinPath } from "./core/openMap";
 import {
     resolveLaneKeybinds,
     resolveShortcuts,
     formatShortcut,
 } from "./core/keybinds";
 import { KeybindsModal } from "./ui/KeybindsModal";
-import {
-    findLibraryForPath,
-    folderBaseName,
-    mapEntryKey,
-} from "./core/library";
 import { ClickScheduler } from "./platform/clicks";
-import { loadBackgroundImage } from "./platform/media";
-import type { LoadedImage } from "./platform/media";
 import { Player } from "./platform/player";
-import {
-    backupDirFor,
-    tauriFs,
-    readExternalChartText,
-    resolveLazerMapMedia,
-    importMapHitsounds,
-    copyBackgroundIntoMapDir,
-} from "./platform/tauriFs";
 import { RateCreatorModal } from "./ui/RateCreatorModal";
 import { MissingAudioModal } from "./ui/MissingAudioModal";
 import { TopBar } from "./ui/TopBar";
@@ -191,8 +152,6 @@ import {
 export default function App() {
     const [view, setView] = useState<AppView>("home");
 
-    const [mapSampleFiles, setMapSampleFiles] = useState<string[]>([]);
-
     const [time, setTime] = useState(0); // ms
     const [divisor, setDivisor] = useState(4);
     const [settings, setSettings] = useState<Settings>(loadSavedSettings);
@@ -207,11 +166,6 @@ export default function App() {
     const [mapAudioOffsets, setMapAudioOffsets] = useState<
         Record<string, number>
     >(loadSavedMapAudioOffsets);
-
-    const [background, setBackground] = useState<LoadedImage | null>(null);
-    const loadedBgPathRef = useRef<string | null>(null);
-    const [videoPath, setVideoPath] = useState<string | null>(null);
-    const [videoAvailable, setVideoAvailable] = useState(false);
 
     const [mode, setMode] = useState<ToolMode>("rice");
     const [inspectorOpen, setInspectorOpen] = useState(true);
@@ -236,36 +190,29 @@ export default function App() {
     } | null>(null);
     const autosaveToastTimerRef = useRef<number | null>(null);
 
-    const [sideMode, setSideMode] = useState<EditorSideMode>("none");
-    const sideModeRef = useRef<EditorSideMode>(sideMode);
-    sideModeRef.current = sideMode;
-    const [playtestRun, setPlaytestRun] = useState<{
-        startTimeMs: number;
-        runId: number;
-    }>({ startTimeMs: 0, runId: 0 });
-    const [playtestAuto, setPlaytestAuto] = useState(false);
-    const [refMap, setRefMap] = useState<LoadedReferenceMap | null>(null);
-    const refMapRef = useRef<LoadedReferenceMap | null>(refMap);
-    refMapRef.current = refMap;
-    const [refSync, setRefSync] = useState<ReferenceSyncState>(() =>
-        createReferenceSyncState(0),
-    );
-    const [refSelectedIds, setRefSelectedIds] = useState<ReadonlySet<number>>(
-        () => new Set(),
-    );
-    const refSelectedIdsRef = useRef<ReadonlySet<number>>(refSelectedIds);
-    refSelectedIdsRef.current = refSelectedIds;
-    const [refLoading, setRefLoading] = useState(false);
-    const [refPickerOpen, setRefPickerOpen] = useState(false);
-    const refPickerOpenRef = useRef(refPickerOpen);
-    refPickerOpenRef.current = refPickerOpen;
-    const [refSeekVersion, setRefSeekVersion] = useState(0);
-    const refSyncRef = useRef(refSync);
-    refSyncRef.current = refSync;
-
-    const [pendingRefFile, setPendingRefFile] =
-        useState<ExternalRefFileChoices | null>(null);
-
+    const referenceState = useReferencePlaytestState();
+    const {
+        sideMode,
+        sideModeRef,
+        playtestRun,
+        setPlaytestRun,
+        playtestAuto,
+        setPlaytestAuto,
+        refMap,
+        refMapRef,
+        refSync,
+        setRefSync,
+        refSelectedIds,
+        setRefSelectedIds,
+        refSelectedIdsRef,
+        refLoading,
+        setRefPickerOpen,
+        refPickerOpenRef,
+        refSeekVersion,
+        clearSideMode,
+        resetReferenceForOpen,
+        resetReferenceForClose,
+    } = referenceState;
     const [svPreview, setSvPreview] = useState(false);
     const [playing, setPlaying] = useState(false);
     const [duration, setDuration] = useState(0);
@@ -304,41 +251,19 @@ export default function App() {
             setPlaying(false);
             setDuration(player.durationMs);
             setAudioVersion((v) => v + 1);
-            setBackground(loadedBg);
-            loadedBgPathRef.current = loadedBg
-                ? (backgroundPath ?? null)
-                : null;
-            setVideoPath(videoPath ?? null);
-            setVideoAvailable(false);
+            resetStageMediaForOpen({ loadedBg, backgroundPath, videoPath });
             setNotesHidden(false);
             setPlayfieldHidden(false);
             setAutosaveToast(null);
-            setPlaytestAuto(false);
             setSelectAnchor(null);
-            setSideMode("none");
-            setRefSelectedIds(new Set());
-            if (refMapRef.current && refMapRef.current.entryKey === entryKey) {
-                setRefMap(null);
-                setRefSync(createReferenceSyncState(0));
-            }
+            resetReferenceForOpen(entryKey);
         },
         onMapOpened: (mapPath, openedChart, lazerFileMap) => {
-            setMapSampleFiles([]);
-            void clicker
-                .loadMapHitsounds(mapPath, openedChart, lazerFileMap)
-                .then(() => {
-                    setMapSampleFiles(
-                        clicker.listMapSampleFiles(openedChart.audioFile),
-                    );
-                });
+            loadHitsoundsForOpenedMap(mapPath, openedChart, lazerFileMap);
             setTime(0);
         },
         onMapReloaded: (mapPath, reloaded) => {
-            void clicker.loadMapHitsounds(mapPath, reloaded).then(() => {
-                setMapSampleFiles(
-                    clicker.listMapSampleFiles(reloaded.audioFile),
-                );
-            });
+            reloadHitsoundsForMap(mapPath, reloaded);
             setSelectAnchor(null);
         },
         clearSelectAnchor: () => setSelectAnchor(null),
@@ -346,28 +271,18 @@ export default function App() {
             player.unload();
             clicker.reset(0);
             metronome.reset();
-            setSideMode("none");
             clearHeldLanes();
             setPlaying(false);
             setDuration(0);
             setAudioVersion((v) => v + 1);
-            setBackground(null);
-            loadedBgPathRef.current = null;
-            setVideoPath(null);
-            setVideoAvailable(false);
+            resetStageMediaForClose();
             clearAudioVisuals();
             setNotesHidden(false);
             setPlayfieldHidden(false);
-            clicker.clearMapHitsounds();
-            setMapSampleFiles([]);
+            resetHitsoundsForClose();
             setAutosaveToast(null);
             setSelectAnchor(null);
-            setRefMap(null);
-            setPlaytestAuto(false);
-            setRefPickerOpen(false);
-            setPendingRefFile(null);
-            setRefSelectedIds(new Set());
-            setRefSync(createReferenceSyncState(0));
+            resetReferenceForClose();
             setTime(0);
         },
     };
@@ -589,10 +504,8 @@ export default function App() {
     selectedIdsRef.current = validSelectedIds;
     function navigateTo(nextView: AppView) {
         if (nextView !== "editor") {
-            sideModeRef.current = "none";
-            setSideMode("none");
+            clearSideMode();
             setPlayfieldHidden(false);
-            setPlaytestAuto(false);
             if (player.playing) {
                 player.pause();
                 setTime(player.timeMs());
@@ -869,7 +782,6 @@ export default function App() {
             selectAnchorRef,
         },
     });
-    // Returns true if the map is safely on disk
     function showStageToast(text: string, kind: "ok" | "warn" = "ok") {
         setAutosaveToast({ text, kind });
         if (autosaveToastTimerRef.current !== null) {
@@ -883,234 +795,36 @@ export default function App() {
 
     saveRef.current = save;
 
-    function startPlaytest(fromMs: number) {
-        if (player.playing) {
-            player.pause();
-            setPlaying(false);
-        }
-        setNotesHidden(false);
-        setPlayfieldHidden(false);
-        clicker.reset(0);
-        metronome.reset();
-        clearHeldLanes();
-        setPlaytestRun((prev) => ({
-            startTimeMs: Math.max(0, fromMs),
-            runId: prev.runId + 1,
-        }));
-        setSideMode("playtest");
-    }
-
-    function exitPlaytest(finalTimeMs?: number) {
-        player.pause();
-        clicker.reset(0);
-        metronome.reset();
-        setPlaying(false);
-        setPlaytestAuto(false);
-        sideModeRef.current = "none";
-        setSideMode("none");
-        if (finalTimeMs !== undefined && Number.isFinite(finalTimeMs)) {
-            const clamped = Math.min(Math.max(finalTimeMs, 0), maxTime);
-            seek(clamped);
-        }
-    }
-
-    function toggleReferenceMode() {
-        if (sideModeRef.current === "reference") {
-            sideModeRef.current = "none";
-            setSideMode("none");
-            setRefSelectedIds(new Set());
-            return;
-        }
-        if (sideModeRef.current === "playtest") {
-            const stoppedAt = player.playing
-                ? player.timeMs()
-                : timeRef.current;
-            player.pause();
-            clicker.reset(0);
-            metronome.reset();
-            setPlaying(false);
-            setPlaytestAuto(false);
-            setTime(stoppedAt);
-            sideModeRef.current = "none";
-            setSideMode("none");
-        }
-        if (refMapRef.current === null) {
-            setRefPickerOpen(true);
-            return;
-        }
-        sideModeRef.current = "reference";
-        setPlayfieldHidden(false);
-        setSideMode("reference");
-    }
-
-    function seekReference(targetRefMs: number) {
-        const loaded = refMapRef.current;
-        if (!loaded) return;
-        if (refSyncRef.current.synced) {
-            const editorMs = Math.min(
-                maxTime,
-                Math.max(0, targetRefMs - refSyncRef.current.offsetMs),
-            );
-            seek(editorMs);
-            return;
-        }
-        setRefSync((prev) =>
-            setIndependentReferenceTime(prev, targetRefMs, loaded.maxTimeMs),
-        );
-        setRefSeekVersion((v) => v + 1);
-    }
-
-    async function loadReferenceSiblings(): Promise<ReferenceSiblingInfo[]> {
-        if (!session) return [];
-        if (session.libraryKind === "osu-lazer") {
-            const media = await resolveLazerMapMedia(session.mapPath);
-            const siblings: ReferenceSiblingInfo[] = [];
-            for (const item of media.siblingOsuFiles) {
-                const entryKey = mapEntryKey({ mapPath: item.mapPath });
-                if (entryKey === session.entryKey) continue;
-                try {
-                    const text = await tauriFs.readText(item.mapPath);
-                    const loaded = loadReferenceChartFromText(
-                        item.mapPath,
-                        text,
-                    );
-                    siblings.push({
-                        mapPath: item.mapPath,
-                        fileName: item.fileName,
-                        format: "osu",
-                        entryKey,
-                        diffName:
-                            loaded.chart.metadata.diffName || item.fileName,
-                        keyCount: loaded.chart.keyCount,
-                        title: loaded.chart.metadata.title,
-                        artist: loaded.chart.metadata.artist,
-                        mapper: loaded.chart.metadata.mapper,
-                    });
-                } catch {
-                    // Skip non-mania difficulties in the same set
-                }
-            }
-            siblings.sort(
-                (a, b) =>
-                    a.keyCount - b.keyCount ||
-                    a.diffName.localeCompare(b.diffName, undefined, {
-                        numeric: true,
-                        sensitivity: "base",
-                    }),
-            );
-            return siblings;
-        }
-        return listSiblingReferenceMaps(
-            tauriFs,
-            session.mapPath,
-            session.chartIndex,
-        );
-    }
-
-    async function loadReferenceTarget(target: ReferenceLoadTarget) {
-        setRefLoading(true);
-        try {
-            const parseOpts = {
-                chartIndex: target.chartIndex,
-                keyCount: target.keyCount,
-                diffName: target.diffName,
-            };
-            const loaded =
-                target.rawText !== undefined
-                    ? loadReferenceChartFromText(
-                          target.mapPath,
-                          target.rawText,
-                          parseOpts,
-                      )
-                    : findLibraryForPath(libraries, target.mapPath)
-                      ? await loadReferenceChart(
-                            tauriFs,
-                            target.mapPath,
-                            parseOpts,
-                        )
-                      : loadReferenceChartFromText(
-                            target.mapPath,
-                            await readExternalChartText(target.mapPath),
-                            parseOpts,
-                        );
-            setRefMap(loaded);
-            setRefSelectedIds(new Set());
-            setRefSync(createReferenceSyncState(0));
-            setRefSeekVersion((v) => v + 1);
-            setPendingRefFile(null);
-            setRefPickerOpen(false);
-            sideModeRef.current = "reference";
-            setSideMode("reference");
-        } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
-        } finally {
-            setRefLoading(false);
-        }
-    }
-
-    function toggleReferenceSync() {
-        if (!refMapRef.current) return;
-        const now = playingRef.current ? player.timeMs() : timeRef.current;
-        setRefSync((prev) => toggleReferenceSyncState(prev, now));
-    }
-
-    async function browseReferenceFile() {
-        const defaultRoot =
-            libraries.find((l) => l.id === session?.libraryId)?.rootPath ??
-            libraries.find((l) => l.kind === "osu-stable")?.rootPath ??
-            libraries[0]?.rootPath;
-        const picked = await open({
-            ...(defaultRoot ? { defaultPath: defaultRoot } : {}),
-            filters: [
-                {
-                    name: "VSRG Charts",
-                    extensions: ["osu", "qua", "sm", "ssc"],
-                },
-                { name: "osu! beatmap", extensions: ["osu"] },
-                { name: "Quaver chart", extensions: ["qua"] },
-                { name: "StepMania / Etterna", extensions: ["sm", "ssc"] },
-            ],
-        });
-        if (picked === null) return;
-
-        setRefLoading(true);
-        try {
-            const text = await readExternalChartText(picked);
-            const charts = listExternalFileCharts(picked, text);
-            if (charts.length === 0) {
-                throw new Error(
-                    "No playable difficulties were found in the selected file.",
-                );
-            }
-            if (charts.length === 1) {
-                const only = charts[0];
-                await loadReferenceTarget({
-                    mapPath: only.mapPath,
-                    chartIndex: only.chartIndex,
-                    keyCount: only.keyCount,
-                    diffName: only.diffName,
-                    rawText: text,
-                });
-                return;
-            }
-            setPendingRefFile({
-                fileName: folderBaseName(picked),
-                charts,
-                rawText: text,
-            });
-        } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
-        } finally {
-            setRefLoading(false);
-        }
-    }
-
+    const {
+        startPlaytest,
+        exitPlaytest,
+        toggleReferenceMode,
+        seekReference,
+        loadReferenceTarget,
+        toggleReferenceSync,
+        alignReferenceRedLine,
+        stepReferenceIndependent,
+        referencePickerModalProps,
+    } = useReferencePlaytest({
+        state: referenceState,
+        player,
+        clicker,
+        metronome,
+        session,
+        chart,
+        libraries,
+        libraryMaps,
+        maxTime,
+        divisor,
+        invertScroll: settings.invertScroll,
+        setTime,
+        setPlaying,
+        setNotesHidden,
+        setPlayfieldHidden,
+        seek: (ms) => seek(ms),
+        clearHeldLanes: () => clearHeldLanes(),
+        refs: { timeRef, playingRef },
+    });
     // Persist user settings whenever any preference changes
     useEffect(() => saveSettingsToStorage(settings), [settings]);
 
@@ -1127,46 +841,25 @@ export default function App() {
         };
     }, []);
 
-    // Release the previous background's object URL when replaced or unmounted
-    useEffect(() => {
-        return () => background?.dispose();
-    }, [background]);
-
-    // Keep rendered background synced with chart.backgroundFile (edits, Undo/Redo, restore)
-    useEffect(() => {
-        if (!session || session.libraryKind === "osu-lazer") return;
-        const rawBg = chart.backgroundFile?.trim() ?? "";
-        const targetPath = rawBg
-            ? joinPath(dirName(session.mapPath), rawBg)
-            : null;
-        if (targetPath === loadedBgPathRef.current) return;
-
-        if (!targetPath) {
-            loadedBgPathRef.current = null;
-            setBackground(null);
-            return;
-        }
-
-        let cancelled = false;
-        void loadBackgroundImage(targetPath)
-            .then((loaded) => {
-                if (cancelled) {
-                    loaded.dispose();
-                    return;
-                }
-                loadedBgPathRef.current = targetPath;
-                setBackground(loaded);
-            })
-            .catch(() => {
-                if (cancelled) return;
-                loadedBgPathRef.current = targetPath;
-                setBackground(null);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [session?.mapPath, session?.libraryKind, chart.backgroundFile]);
-
+    const {
+        background,
+        videoPath,
+        videoAvailable,
+        setVideoAvailable,
+        handleAssignBackgroundFromPath,
+        handlePickBackground,
+        handleRemoveBackground,
+        handleApplyBackgroundToSiblings,
+        resetStageMediaForOpen,
+        resetStageMediaForClose,
+    } = useStageMedia({
+        session,
+        chart,
+        libraries,
+        edit,
+        showStageToast,
+        refs: { sessionRef, chartRef },
+    });
     const {
         togglePlay,
         seek,
@@ -1395,184 +1088,24 @@ export default function App() {
         },
     });
 
-    function handleUpdateNotesHitsound(patch: NoteHitsoundPatch) {
-        if (selectedIds.size === 0) return;
-        const next = updateNotesHitsound(chart, selectedIds, patch, sections);
-        if (next !== chart) {
-            edit((c) => updateNotesHitsound(c, selectedIds, patch, sections));
-            void clicker.ensureChartHitsounds(next);
-        }
-        // Instant audible feedback when toggling additions
-        if (patch.whistle === true) clicker.previewAddition("whistle");
-        else if (patch.finish === true) clicker.previewAddition("finish");
-        else if (patch.clap === true) clicker.previewAddition("clap");
-    }
-
-    function handleClearNotesHitsound() {
-        if (selectedIds.size === 0) return;
-        const next = clearNotesHitsound(chart, selectedIds, sections);
-        if (next !== chart)
-            edit((c) => clearNotesHitsound(c, selectedIds, sections));
-    }
-
-    function handlePreviewSelectedHitsound() {
-        if (selectedIds.size === 0) return;
-        const first = chart.notes.find((n) => selectedIds.has(n.id));
-        if (!first) return;
-        clicker.playNoteNow(chart, first, settings.mapHitsoundsOn);
-    }
-
-    async function handleImportHitsounds() {
-        if (!session || session.readOnly) return;
-        const picked = await open({
-            multiple: true,
-            title: "Import Hitsound Audio Files",
-            filters: [
-                {
-                    name: "Audio files",
-                    extensions: ["wav", "ogg", "mp3", "flac", "m4a"],
-                },
-            ],
-        });
-        if (!picked) return;
-        const paths = Array.isArray(picked) ? picked : [picked];
-        if (paths.length === 0) return;
-
-        try {
-            const imported = await importMapHitsounds(session.mapPath, paths);
-            for (const item of imported) {
-                clicker.registerMapSampleFile(item.relPath, item.fullPath);
-            }
-            setMapSampleFiles(clicker.listMapSampleFiles(chart.audioFile));
-
-            // If 1 file was imported while notes are selected, assign and preview it directly
-            if (imported.length === 1 && selectedIds.size > 0) {
-                handleUpdateNotesHitsound({ filename: imported[0].relPath });
-                void clicker.previewSampleFile(imported[0].relPath);
-            } else if (imported.length > 0) {
-                void clicker.previewSampleFile(imported[0].relPath);
-            }
-        } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Import Hitsounds",
-                kind: "error",
-            });
-        }
-    }
-
-    async function handleAssignBackgroundFromPath(sourceBgPath: string) {
-        const activeSession = sessionRef.current;
-        if (!activeSession) return;
-        if (activeSession.readOnly) {
-            showStageToast(
-                "Read-only map — copy to an editable library to change background",
-                "warn",
-            );
-            return;
-        }
-        try {
-            const res = await copyBackgroundIntoMapDir(
-                activeSession.mapPath,
-                sourceBgPath,
-            );
-            edit((c) => setChartBackground(c, res.fileName));
-            showStageToast(
-                res.copied
-                    ? `Background set: ${res.fileName} (copied to map folder)`
-                    : `Background set: ${res.fileName}`,
-                "ok",
-            );
-        } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Background",
-                kind: "error",
-            });
-        }
-    }
-    async function handlePickBackground() {
-        const activeSession = sessionRef.current;
-        if (!activeSession || activeSession.readOnly) return;
-        const picked = await open({
-            title: "Select Background Image",
-            defaultPath: dirName(activeSession.mapPath),
-            filters: [
-                {
-                    name: "Images",
-                    extensions: ["jpg", "jpeg", "png", "webp", "bmp"],
-                },
-            ],
-        });
-        if (!picked || Array.isArray(picked)) return;
-        await handleAssignBackgroundFromPath(picked);
-    }
-
-    function handleRemoveBackground() {
-        const activeSession = sessionRef.current;
-        if (!activeSession || activeSession.readOnly) return;
-        if (!chartRef.current.backgroundFile) return;
-        edit((c) => setChartBackground(c, undefined));
-        showStageToast("Background removed — Ctrl+Z to undo", "ok");
-    }
-
-    async function handleApplyBackgroundToSiblings() {
-        const activeSession = sessionRef.current;
-        if (!activeSession || activeSession.readOnly) return;
-        if (activeSession.format !== "osu" && activeSession.format !== "qua") {
-            return;
-        }
-        const library = libraries.find((l) => l.id === activeSession.libraryId);
-        if (!library) return;
-
-        const siblingPaths = await listSiblingBackgroundMaps(
-            tauriFs,
-            activeSession.mapPath,
-            activeSession.format,
-        );
-        if (siblingPaths.length === 0) {
-            showStageToast(
-                "No sibling difficulties found in this folder",
-                "ok",
-            );
-            return;
-        }
-
-        const currentBg = chartRef.current.backgroundFile?.trim() || undefined;
-        const confirmed = await ask(
-            currentBg
-                ? `Set "${currentBg}" as the background for ${siblingPaths.length} sibling ${siblingPaths.length === 1 ? "difficulty" : "difficulties"} in this folder?`
-                : `Remove the background from ${siblingPaths.length} sibling ${siblingPaths.length === 1 ? "difficulty" : "difficulties"} in this folder? (Image files on disk will not be deleted.)`,
-            { title: "Hiro — Apply Background to Set", kind: "info" },
-        );
-        if (!confirmed) return;
-
-        const targets = [];
-        for (const p of siblingPaths) {
-            const rel = relativePathInside(library.rootPath, p);
-            if (rel === null) continue;
-            const backupDir = await backupDirFor(library.id, rel);
-            targets.push({ mapPath: p, backupDir });
-        }
-
-        const summary = await applyBackgroundToSiblings(
-            tauriFs,
-            targets,
-            currentBg,
-            new Date(),
-        );
-        if (summary.errors.length > 0) {
-            await message(summary.errors.join("\n"), {
-                title: "Hiro — Apply Background",
-                kind: "warning",
-            });
-        }
-        showStageToast(
-            summary.updatedPaths.length > 0
-                ? `Updated background on ${summary.updatedPaths.length} sibling ${summary.updatedPaths.length === 1 ? "difficulty" : "difficulties"}`
-                : "All sibling difficulties already match",
-            "ok",
-        );
-    }
-
+    const {
+        mapSampleFiles,
+        handleUpdateNotesHitsound,
+        handleClearNotesHitsound,
+        handlePreviewSelectedHitsound,
+        handleImportHitsounds,
+        loadHitsoundsForOpenedMap,
+        reloadHitsoundsForMap,
+        resetHitsoundsForClose,
+    } = useHitsoundEditing({
+        clicker,
+        session,
+        chart,
+        selectedIds: validSelectedIds,
+        sections,
+        settings,
+        edit,
+    });
     const activeSessionSummary = session
         ? {
               mapPath: session.mapPath,
@@ -1655,14 +1188,7 @@ export default function App() {
                 toggleReferenceMode,
                 openReferencePicker: () => setRefPickerOpen(true),
                 toggleReferenceSync,
-                alignReferenceRedLine: () => {
-                    if (!refMap) return;
-                    const offset = computeRedLineAlignOffset(
-                        chart,
-                        refMap.chart,
-                    );
-                    setRefSync((prev) => setReferenceOffset(prev, offset));
-                },
+                alignReferenceRedLine,
                 toggleBookmarkAtCursor: () => toggleBookmarkAt(),
                 jumpBookmark,
                 seekToStart: () => seek(0),
@@ -1922,23 +1448,8 @@ export default function App() {
         />
     );
 
-    const referencePickerModal = refPickerOpen && (
-        <ReferencePickerModal
-            activeTitle={chart.metadata.title}
-            activeEntryKey={session?.entryKey ?? null}
-            currentRefEntryKey={refMap?.entryKey ?? null}
-            loading={refLoading}
-            libraryMaps={libraryMaps}
-            externalFile={pendingRefFile}
-            onClearExternalFile={() => setPendingRefFile(null)}
-            onLoadSiblings={loadReferenceSiblings}
-            onSelectTarget={(target) => void loadReferenceTarget(target)}
-            onBrowseFile={() => void browseReferenceFile()}
-            onClose={() => {
-                setPendingRefFile(null);
-                setRefPickerOpen(false);
-            }}
-        />
+    const referencePickerModal = referencePickerModalProps !== null && (
+        <ReferencePickerModal {...referencePickerModalProps} />
     );
 
     const skinsModal = skinsOpen && <SkinsModal {...skinsModalProps} />;
@@ -2119,43 +1630,22 @@ export default function App() {
                 />
 
                 <div className="stage">
-                    {background && (
-                        <img
-                            className="stage-bg"
-                            src={background.image.src}
-                            alt=""
-                            draggable={false}
-                        />
-                    )}
-                    {videoPath && settings.videoEnabled && (
-                        <StageVideo
-                            videoPath={videoPath}
-                            videoOffsetMs={chart.videoOffsetMs ?? 0}
-                            player={player}
-                            timeMs={time}
-                            playing={playing}
-                            playtestActive={sideMode === "playtest"}
-                            playbackRate={settings.playbackRate}
-                            seekVersion={seekVersion}
-                            onAvailabilityChange={setVideoAvailable}
-                        />
-                    )}
-                    {(background ||
-                        (videoPath &&
-                            settings.videoEnabled &&
-                            videoAvailable)) &&
-                        settings.backgroundDim > 0 &&
-                        !playfieldHidden && (
-                            <div
-                                className="stage-bg-dim"
-                                style={{
-                                    opacity: Math.min(
-                                        1,
-                                        Math.max(0, settings.backgroundDim),
-                                    ),
-                                }}
-                            />
-                        )}
+                    <StageBackdrop
+                        background={background}
+                        videoPath={videoPath}
+                        videoEnabled={settings.videoEnabled}
+                        videoAvailable={videoAvailable}
+                        videoOffsetMs={chart.videoOffsetMs ?? 0}
+                        backgroundDim={settings.backgroundDim}
+                        playfieldHidden={playfieldHidden}
+                        player={player}
+                        time={time}
+                        playing={playing}
+                        playtestActive={sideMode === "playtest"}
+                        playbackRate={settings.playbackRate}
+                        seekVersion={seekVersion}
+                        onVideoAvailabilityChange={setVideoAvailable}
+                    />
                     {sideMode === "playtest" && (
                         <PlaytestBar
                             playbackRate={settings.playbackRate}
@@ -2205,16 +1695,7 @@ export default function App() {
                                     setReferenceOffset(prev, ms),
                                 )
                             }
-                            onAlignRedLine={() => {
-                                if (!refMap) return;
-                                const offset = computeRedLineAlignOffset(
-                                    chart,
-                                    refMap.chart,
-                                );
-                                setRefSync((prev) =>
-                                    setReferenceOffset(prev, offset),
-                                );
-                            }}
+                            onAlignRedLine={alignReferenceRedLine}
                             onToggleSv={(on) => setSetting("referenceSvOn", on)}
                             onChangeOpacity={(v) =>
                                 setSetting("referenceOpacity", v)
@@ -2551,25 +2032,7 @@ export default function App() {
                                     onSeek={seekReference}
                                     onEditorScroll={wheelScroll}
                                     fieldOpacity={settings.fieldOpacity}
-                                    onStepIndependent={(dir) => {
-                                        if (!refMap) return;
-                                        const stepDir: 1 | -1 =
-                                            settings.invertScroll
-                                                ? dir === 1
-                                                    ? -1
-                                                    : 1
-                                                : dir;
-                                        setRefSync((prev) =>
-                                            stepIndependentReferenceTime(
-                                                prev,
-                                                refMap.chart,
-                                                divisor,
-                                                stepDir,
-                                                refMap.maxTimeMs,
-                                            ),
-                                        );
-                                        setRefSeekVersion((v) => v + 1);
-                                    }}
+                                    onStepIndependent={stepReferenceIndependent}
                                     onZoom={zoomStep}
                                     onOpenPicker={() => setRefPickerOpen(true)}
                                 />
