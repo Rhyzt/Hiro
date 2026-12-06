@@ -1059,8 +1059,9 @@ function buildEditorCommands(
         },
         {
             id: "view.inspector",
-            title: "Toggle Right Inspector Panel",
+            title: "Toggle Dock Panels",
             category: "View",
+            keywords: ["inspector", "panels", "dock", "sidebar"],
             badge: inspectorOpen ? "Open" : "Closed",
             run: actions.toggleInspector,
         },

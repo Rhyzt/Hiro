@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
     BACKUP_AGE_OPTIONS,
     backupCleanupCutoff,
@@ -40,9 +40,20 @@ import {
 } from "../core/settings";
 import { INHERIT_SKIN_ID, type HiroSkin } from "../core/skin";
 import type { LibrarySource } from "../core/library";
+import { KeybindsPanel } from "./KeybindsPanel";
 import { NumberField } from "./NumberField";
 
-type OptionsTab = "library" | "audio" | "editor";
+export type OptionsTab =
+    "general" | "library" | "audio" | "editor" | "appearance" | "controls";
+
+const OPTIONS_TABS: readonly { id: OptionsTab; label: string }[] = [
+    { id: "general", label: "General" },
+    { id: "library", label: "Library" },
+    { id: "audio", label: "Audio" },
+    { id: "editor", label: "Editor" },
+    { id: "appearance", label: "Appearance" },
+    { id: "controls", label: "Controls" },
+];
 
 interface OptionsModalProps {
     settings: Settings;
@@ -52,6 +63,8 @@ interface OptionsModalProps {
     skins: readonly HiroSkin[];
     scanning: boolean;
     initialTab?: OptionsTab;
+    // Keymode preselected in Controls → Lane Keys (the open chart's keymode)
+    activeKeyCount: number;
     onChange: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
     onToggleClicks: (enabled: boolean) => void;
     onToggleMetronome: (enabled: boolean) => void;
@@ -61,7 +74,6 @@ interface OptionsModalProps {
     onAddLibrary: () => void;
     onRescanLibraries: () => void;
     onOpenSkins: () => void;
-    onOpenKeybinds: () => void;
     onClose: () => void;
 }
 
@@ -72,7 +84,8 @@ export function OptionsModal({
     defaultTargetLibraryId,
     skins,
     scanning,
-    initialTab = "library",
+    initialTab = "general",
+    activeKeyCount,
     onChange,
     onToggleClicks,
     onToggleMetronome,
@@ -82,10 +95,14 @@ export function OptionsModal({
     onAddLibrary,
     onRescanLibraries,
     onOpenSkins,
-    onOpenKeybinds,
     onClose,
 }: OptionsModalProps) {
     const [tab, setTab] = useState<OptionsTab>(initialTab);
+    // True while Controls is capturing a key, so Escape cancels the capture instead
+    const keyCapturingRef = useRef(false);
+    const handleKeyCapturingChange = useCallback((capturing: boolean) => {
+        keyCapturingRef.current = capturing;
+    }, []);
     const hasLazerLibrary = libraries.some((l) => l.kind === "osu-lazer");
     const [customSnapInput, setCustomSnapInput] = useState("");
     const [customSnapColor, setCustomSnapColor] = useState("#70c49a");
@@ -179,7 +196,7 @@ export function OptionsModal({
 
     useEffect(() => {
         function onKeyDown(e: KeyboardEvent) {
-            if (e.code === "Escape") {
+            if (e.code === "Escape" && !keyCapturingRef.current) {
                 e.preventDefault();
                 e.stopPropagation();
                 onClose();
@@ -208,144 +225,21 @@ export function OptionsModal({
                     </button>
                 </div>
 
-                <div className="sub-tabs three">
-                    <button
-                        className={`sub-tab accent${tab === "library" ? " active" : ""}`}
-                        onClick={() => setTab("library")}
-                    >
-                        Library &amp; Workspace
-                    </button>
-                    <button
-                        className={`sub-tab accent${tab === "audio" ? " active" : ""}`}
-                        onClick={() => setTab("audio")}
-                    >
-                        Audio &amp; Offsets
-                    </button>
-                    <button
-                        className={`sub-tab accent${tab === "editor" ? " active" : ""}`}
-                        onClick={() => setTab("editor")}
-                    >
-                        Editor &amp; Skins
-                    </button>
+                <div className="sub-tabs six">
+                    {OPTIONS_TABS.map((t) => (
+                        <button
+                            key={t.id}
+                            className={`sub-tab accent${tab === t.id ? " active" : ""}`}
+                            onClick={() => setTab(t.id)}
+                        >
+                            {t.label}
+                        </button>
+                    ))}
                 </div>
 
                 <div className="options-body">
-                    {tab === "library" && (
+                    {tab === "general" && (
                         <>
-                            <section className="options-section">
-                                <h4 className="section-title">
-                                    Library Explorer Previews
-                                </h4>
-                                <label
-                                    className="check-row"
-                                    title="Automatically play audio preview when selecting a beatmapset in the Library Explorer"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.libraryAutoPreviewSet}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "libraryAutoPreviewSet",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Auto-preview on set select</span>
-                                </label>
-
-                                <label
-                                    className="check-row"
-                                    title="Automatically play each difficulty's own audio preview on single-click in the Library Explorer"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={
-                                            settings.libraryAutoPreviewDiff
-                                        }
-                                        onChange={(e) =>
-                                            onChange(
-                                                "libraryAutoPreviewDiff",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>
-                                        Auto-preview on difficulty click
-                                    </span>
-                                </label>
-
-                                {hasLazerLibrary && (
-                                    <label
-                                        className="check-row"
-                                        title="Hide osu!lazer charts hard-linked from osu!stable"
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={
-                                                settings.hideLazerStableLinks
-                                            }
-                                            disabled={scanning}
-                                            onChange={(e) =>
-                                                onToggleHideLazerStableLinks(
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>
-                                            Hide osu!lazer stable hard-links
-                                        </span>
-                                    </label>
-                                )}
-                            </section>
-
-                            <section className="options-section">
-                                <h4 className="section-title">
-                                    Libraries &amp; Workspace
-                                </h4>
-                                <label className="field-row">
-                                    <span className="field-label">
-                                        Default destination for new &amp;
-                                        imported maps
-                                    </span>
-                                    <select
-                                        value={defaultTargetLibraryId ?? ""}
-                                        onChange={(e) =>
-                                            onChangeDefaultTargetLibrary(
-                                                e.target.value || null,
-                                            )
-                                        }
-                                    >
-                                        <option value="">Always ask</option>
-                                        {editableLibraries.map((lib) => (
-                                            <option key={lib.id} value={lib.id}>
-                                                {lib.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
-
-                                <div className="options-btn-row">
-                                    <button
-                                        onClick={() => {
-                                            onClose();
-                                            onAddLibrary();
-                                        }}
-                                    >
-                                        + Add Library Folder…
-                                    </button>
-                                    <button
-                                        disabled={
-                                            scanning || libraries.length === 0
-                                        }
-                                        onClick={onRescanLibraries}
-                                    >
-                                        {scanning
-                                            ? "Scanning…"
-                                            : "Rescan All Libraries"}
-                                    </button>
-                                </div>
-                            </section>
-
                             <section className="options-section">
                                 <h4 className="section-title">
                                     Saving &amp; Clipboard
@@ -416,6 +310,125 @@ export function OptionsModal({
                                         </select>
                                     </div>
                                 )}
+                            </section>
+
+                            <section className="options-section">
+                                <h4 className="section-title">New Maps</h4>
+                                <label className="field-row">
+                                    <span className="field-label">
+                                        Default destination for new &amp;
+                                        imported maps
+                                    </span>
+                                    <select
+                                        value={defaultTargetLibraryId ?? ""}
+                                        onChange={(e) =>
+                                            onChangeDefaultTargetLibrary(
+                                                e.target.value || null,
+                                            )
+                                        }
+                                    >
+                                        <option value="">Always ask</option>
+                                        {editableLibraries.map((lib) => (
+                                            <option key={lib.id} value={lib.id}>
+                                                {lib.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            </section>
+                        </>
+                    )}
+
+                    {tab === "library" && (
+                        <>
+                            <section className="options-section">
+                                <h4 className="section-title">
+                                    Library Explorer Previews
+                                </h4>
+                                <label
+                                    className="check-row"
+                                    title="Automatically play audio preview when selecting a beatmapset in the Library Explorer"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.libraryAutoPreviewSet}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "libraryAutoPreviewSet",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Auto-preview on set select</span>
+                                </label>
+
+                                <label
+                                    className="check-row"
+                                    title="Automatically play each difficulty's own audio preview on single-click in the Library Explorer"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={
+                                            settings.libraryAutoPreviewDiff
+                                        }
+                                        onChange={(e) =>
+                                            onChange(
+                                                "libraryAutoPreviewDiff",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>
+                                        Auto-preview on difficulty click
+                                    </span>
+                                </label>
+
+                                {hasLazerLibrary && (
+                                    <label
+                                        className="check-row"
+                                        title="Hide osu!lazer charts hard-linked from osu!stable"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked={
+                                                settings.hideLazerStableLinks
+                                            }
+                                            disabled={scanning}
+                                            onChange={(e) =>
+                                                onToggleHideLazerStableLinks(
+                                                    e.target.checked,
+                                                )
+                                            }
+                                        />
+                                        <span>
+                                            Hide osu!lazer stable hard-links
+                                        </span>
+                                    </label>
+                                )}
+                            </section>
+
+                            <section className="options-section">
+                                <h4 className="section-title">Libraries</h4>
+                                <div className="options-btn-row">
+                                    <button
+                                        onClick={() => {
+                                            onClose();
+                                            onAddLibrary();
+                                        }}
+                                    >
+                                        + Add Library Folder…
+                                    </button>
+                                    <button
+                                        disabled={
+                                            scanning || libraries.length === 0
+                                        }
+                                        onClick={onRescanLibraries}
+                                    >
+                                        {scanning
+                                            ? "Scanning…"
+                                            : "Rescan All Libraries"}
+                                    </button>
+                                </div>
                             </section>
 
                             <section className="options-section">
@@ -1251,7 +1264,11 @@ export function OptionsModal({
                                     </span>
                                 )}
                             </section>
+                        </>
+                    )}
 
+                    {tab === "appearance" && (
+                        <>
                             <section className="options-section">
                                 <h4 className="section-title">
                                     Performance &amp; FPS
@@ -1359,20 +1376,22 @@ export function OptionsModal({
                                     </label>
                                 </div>
                             </section>
-
-                            <section className="options-section">
-                                <h4 className="section-title">Controls</h4>
-                                <button
-                                    className="full-btn"
-                                    onClick={() => {
-                                        onClose();
-                                        onOpenKeybinds();
-                                    }}
-                                >
-                                    Keybinds &amp; Shortcuts…
-                                </button>
-                            </section>
                         </>
+                    )}
+
+                    {tab === "controls" && (
+                        <KeybindsPanel
+                            initialKeyCount={activeKeyCount}
+                            laneKeybinds={settings.laneKeybinds}
+                            shortcuts={settings.shortcuts}
+                            onChangeLaneKeybinds={(next) =>
+                                onChange("laneKeybinds", next)
+                            }
+                            onChangeShortcuts={(next) =>
+                                onChange("shortcuts", next)
+                            }
+                            onCapturingChange={handleKeyCapturingChange}
+                        />
                     )}
                 </div>
             </div>

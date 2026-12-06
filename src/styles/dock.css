@@ -1,0 +1,111 @@
+/* Shared layer for every floating window (dock blocks & plugins) */
+.floating-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    pointer-events: none;
+}
+
+.floating-layer > * {
+    pointer-events: auto;
+}
+
+/* Editor Dock Strips (left: editing blocks, right: map blocks) */
+.dock-strip {
+    width: var(--dock-strip-w);
+    background: var(--bg-surface);
+    padding: 8px 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.dock-strip.left {
+    border-right: 1px solid var(--border-subtle);
+}
+
+.dock-strip.right {
+    border-left: 1px solid var(--border-subtle);
+}
+
+.dock-btn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 7px 0;
+    background: transparent;
+    border-color: transparent;
+    border-radius: 6px;
+}
+
+.dock-btn:hover:not(:disabled) {
+    background: var(--bg-elevated);
+    border-color: var(--border-subtle);
+}
+
+.dock-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+}
+
+.dock-icon {
+    font-size: 15px;
+    line-height: 1;
+}
+
+.dock-label {
+    font-size: 9.5px;
+    color: var(--text-muted);
+}
+
+.dock-btn.active .dock-label {
+    color: var(--text-primary);
+}
+
+.dock-badge {
+    position: absolute;
+    top: 4px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+}
+
+.dock-badge.error {
+    background: var(--danger);
+}
+
+.dock-badge.warn {
+    background: var(--selection);
+}
+
+/* Dock block floating windows */
+.dock-float-win {
+    width: 300px;
+    min-width: 260px;
+}
+
+.dock-float-body {
+    gap: 16px;
+}
+
+.dock-win-icon {
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
+
+.pill.warn-pill {
+    background: rgba(255, 209, 102, 0.14);
+    color: var(--selection);
+}
+
+/* Plugins catalog hosted in a floating window */
+.plugins-catalog-body .plugins-picker-list.full {
+    flex: none;
+    max-height: calc(100vh - 260px);
+}

@@ -24,14 +24,10 @@ interface HomeViewProps {
     openingPath: string | null;
     activeSession: OpenSessionSummary | null;
     optionsShortcut?: string;
-    masterVolume: number;
-    masterMuted: boolean;
-    onStepVolume: (direction: 1 | -1, fine?: boolean) => void;
     onOpenOptions: () => void;
     onOpenLibraryFolder: (rootPath: string) => void;
     onSaveAndCloseSession: () => void;
     onNewChart: () => void;
-    onShowVolume: () => void;
     onOpenExplorer: (libraryId?: string | "all") => void;
     onAddLibrary: () => void;
     onRemoveLibrary: (id: string) => void;
@@ -50,13 +46,9 @@ export function HomeView({
     openingPath,
     activeSession,
     optionsShortcut,
-    masterVolume,
-    masterMuted,
-    onStepVolume,
     onOpenOptions,
     onOpenLibraryFolder,
     onNewChart,
-    onShowVolume,
     onOpenExplorer,
     onAddLibrary,
     onRemoveLibrary,
@@ -110,23 +102,6 @@ export function HomeView({
                         onClick={onOpenOptions}
                     >
                         Options
-                    </button>
-
-                    <button
-                        className="hub-btn"
-                        title="Master volume (click or scroll, Shift for 1%, or Alt + Wheel anywhere)"
-                        onClick={onShowVolume}
-                        onWheel={(e) => {
-                            if (e.altKey) return;
-                            const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
-                            if (delta === 0) return;
-                            e.preventDefault();
-                            onStepVolume(delta < 0 ? 1 : -1, e.shiftKey);
-                        }}
-                    >
-                        {masterMuted
-                            ? "Vol Muted"
-                            : `Vol ${Math.round(masterVolume * 100)}%`}
                     </button>
                 </div>
             </header>

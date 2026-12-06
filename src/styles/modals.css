@@ -240,13 +240,16 @@
     text-overflow: ellipsis;
 }
 
-/* Keybinds & Shortcuts Modal */
-.keybinds-modal {
-    width: min(680px, 94vw);
-    max-height: 86vh;
+/* Keybinds & Shortcuts (Options → Controls) */
+.keybinds-panel {
     display: flex;
     flex-direction: column;
     gap: 12px;
+}
+
+.keybinds-panel .kb-shortcuts-scroll {
+    max-height: none;
+    overflow-y: visible;
 }
 
 .kb-body {
@@ -856,7 +859,7 @@
 
 /* Global Options Modal */
 .options-modal {
-    width: min(560px, 94vw);
+    width: min(680px, 94vw);
     max-height: 86vh;
     display: flex;
     flex-direction: column;

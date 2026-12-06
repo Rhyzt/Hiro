@@ -60,7 +60,7 @@ export interface UseEditorShortcutsOptions {
     mode: ToolMode;
     // Values watched by the held-lanes reset effect
     playing: boolean;
-    keybindsOpen: boolean;
+    optionsOpen: boolean;
     keybinds: string[];
 
     refs: {
@@ -81,7 +81,6 @@ export interface UseEditorShortcutsOptions {
         notesHiddenRef: RefObject<boolean>;
         playfieldHiddenRef: RefObject<boolean>;
         getFieldPointerRef: RefObject<(() => FieldPointer | null) | null>;
-        keybindsOpenRef: RefObject<boolean>;
         optionsOpenRef: RefObject<boolean>;
         commandPaletteOpenRef: RefObject<boolean>;
         refPickerOpenRef: RefObject<boolean>;
@@ -158,7 +157,7 @@ export function useEditorShortcuts(
         divisor,
         mode,
         playing,
-        keybindsOpen,
+        optionsOpen,
         keybinds,
     } = options;
     const {
@@ -179,7 +178,6 @@ export function useEditorShortcuts(
         notesHiddenRef,
         playfieldHiddenRef,
         getFieldPointerRef,
-        keybindsOpenRef,
         optionsOpenRef,
         commandPaletteOpenRef,
         refPickerOpenRef,
@@ -290,7 +288,7 @@ export function useEditorShortcuts(
     // Cancel pending keyboard holds if mode changes, playback starts, modal opens, or keybinds change
     useEffect(() => {
         clearHeldLanes();
-    }, [keyboardMode, playing, chart.keyCount, keybindsOpen, keybinds]);
+    }, [keyboardMode, playing, chart.keyCount, optionsOpen, keybinds]);
 
     // Shift + Wheel cycles common snaps (1/1..1/32) anywhere in the editor
     useEffect(() => {
@@ -346,7 +344,6 @@ export function useEditorShortcuts(
 
     function onKeyDown(e: KeyboardEvent) {
         const otherModalOpen =
-            keybindsOpenRef.current ||
             isSkinsOpen() ||
             isFlowModalOpen() ||
             isPluginsModalOpen() ||
@@ -820,7 +817,6 @@ export function useEditorShortcuts(
 
     function onKeyUp(e: KeyboardEvent) {
         if (
-            keybindsOpenRef.current ||
             refPickerOpenRef.current ||
             isFlowModalOpen() ||
             commandPaletteOpenRef.current ||

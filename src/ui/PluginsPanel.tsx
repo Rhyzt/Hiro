@@ -11,11 +11,18 @@ import type {
     PluginResult,
 } from "../core/plugins/types";
 import { AnalysisView } from "./AnalysisView";
+import {
+    clampWindowPos,
+    currentFloatingZ,
+    DEFAULT_WIN_WIDTH,
+    FloatingWindow,
+    nextFloatingZ,
+} from "./FloatingWindow";
 import { NumberField } from "./NumberField";
 
 const COMMON_SNAP_DIVISORS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
-const DEFAULT_WIN_WIDTH = 344;
-const BASE_WIN_Z = 34;
+const CATALOG_WIN_WIDTH = 300;
+const DOCK_STRIP_GAP = 60;
 
 export interface PluginRunOutcome {
     result: PluginResult;
@@ -79,24 +86,6 @@ function runButtonLabel(kind: PluginKind, running: boolean): string {
     }
 }
 
-function clampWindowPos(
-    x: number,
-    y: number,
-    width: number = DEFAULT_WIN_WIDTH,
-    height: number = 120,
-): { x: number; y: number } {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const minX = 8;
-    const minY = 42;
-    const maxX = Math.max(minX, vw - Math.min(width, vw - 16) - 8);
-    const maxY = Math.max(minY, vh - Math.min(height, 72) - 8);
-    return {
-        x: Math.round(Math.min(maxX, Math.max(minX, x))),
-        y: Math.round(Math.min(maxY, Math.max(minY, y))),
-    };
-}
-
 function initialWindowPos(existingCount: number): { x: number; y: number } {
     const cascade = (existingCount % 7) * 26;
     const preferredX = window.innerWidth - DEFAULT_WIN_WIDTH - 340 - cascade;
@@ -147,20 +136,6 @@ function PluginFloatingWindow({
     onLoadCreatedInReference,
     onClose,
 }: PluginFloatingWindowProps) {
-    const winRef = useRef<HTMLDivElement>(null);
-    const dragRef = useRef<{
-        pointerId: number;
-        startClientX: number;
-        startClientY: number;
-        origX: number;
-        origY: number;
-        width: number;
-        height: number;
-        curX: number;
-        curY: number;
-    } | null>(null);
-    const [dragging, setDragging] = useState(false);
-
     const visibleParams = useMemo(
         () => entry.meta.params.filter((def) => isParamVisible(def, params)),
         [entry.meta.params, params],
@@ -172,53 +147,6 @@ function PluginFloatingWindow({
     const needsSession = Boolean(
         entry.meta.kind === "new-difficulty" && !hasSession,
     );
-
-    function handleHeaderPointerDown(e: React.PointerEvent<HTMLDivElement>) {
-        if (e.button !== 0) return;
-        if ((e.target as HTMLElement).closest("button")) return;
-        const el = winRef.current;
-        if (!el) return;
-        onFocus();
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        const rect = el.getBoundingClientRect();
-        dragRef.current = {
-            pointerId: e.pointerId,
-            startClientX: e.clientX,
-            startClientY: e.clientY,
-            origX: win.x,
-            origY: win.y,
-            width: rect.width,
-            height: rect.height,
-            curX: win.x,
-            curY: win.y,
-        };
-        setDragging(true);
-    }
-
-    function handleHeaderPointerMove(e: React.PointerEvent<HTMLDivElement>) {
-        const d = dragRef.current;
-        const el = winRef.current;
-        if (!d || e.pointerId !== d.pointerId || !el) return;
-        const next = clampWindowPos(
-            d.origX + (e.clientX - d.startClientX),
-            d.origY + (e.clientY - d.startClientY),
-            d.width,
-            d.height,
-        );
-        d.curX = next.x;
-        d.curY = next.y;
-        el.style.left = `${next.x}px`;
-        el.style.top = `${next.y}px`;
-    }
-
-    function finishDrag(e: React.PointerEvent<HTMLDivElement>) {
-        const d = dragRef.current;
-        if (!d || e.pointerId !== d.pointerId) return;
-        dragRef.current = null;
-        setDragging(false);
-        onMove(d.curX, d.curY);
-    }
 
     function renderParam(def: PluginParamDef) {
         const val = params[def.key];
@@ -364,25 +292,9 @@ function PluginFloatingWindow({
     }
 
     return (
-        <section
-            ref={winRef}
-            className={`plugin-float-win${dragging ? " dragging" : ""}${
-                win.collapsed ? " collapsed" : ""
-            }`}
-            style={{ left: win.x, top: win.y, zIndex: win.z }}
-            role="dialog"
-            aria-label={entry.meta.name}
-            onMouseDown={onFocus}
-        >
-            <div
-                className="plugin-float-header"
-                title="Drag to move window"
-                onPointerDown={handleHeaderPointerDown}
-                onPointerMove={handleHeaderPointerMove}
-                onPointerUp={finishDrag}
-                onPointerCancel={finishDrag}
-            >
-                <div className="plugin-float-title">
+        <FloatingWindow
+            title={
+                <>
                     <span
                         className={`plugin-kind-tag ${entry.meta.kind}`}
                         style={{ flexShrink: 0 }}
@@ -392,152 +304,133 @@ function PluginFloatingWindow({
                     <strong className="plugin-float-name">
                         {entry.meta.name}
                     </strong>
-                </div>
-                <div className="plugin-float-actions">
-                    <button
-                        className="btn-step"
-                        title={
-                            win.collapsed ? "Expand window" : "Collapse window"
-                        }
-                        onClick={(e) => {
-                            e.currentTarget.blur();
-                            onToggleCollapse();
-                        }}
-                    >
-                        {win.collapsed ? "+" : "−"}
-                    </button>
-                    <button
-                        className="btn-step"
-                        title="Close plugin window"
-                        onClick={(e) => {
-                            e.currentTarget.blur();
-                            onClose();
-                        }}
-                    >
-                        ✕
-                    </button>
-                </div>
-            </div>
-
-            {!win.collapsed && (
-                <div className="plugin-float-body">
-                    <div className="plugin-meta-head">
-                        <div className="plugin-meta-sub">
-                            <span>by {entry.meta.author}</span>
-                            <span className="inline-row">
-                                <span className="pill muted">
-                                    v{entry.meta.version}
-                                </span>
-                                <span className="pill muted">
-                                    {entry.meta.source === "builtin"
-                                        ? "Built-in"
-                                        : "User"}
-                                </span>
+                </>
+            }
+            ariaLabel={entry.meta.name}
+            x={win.x}
+            y={win.y}
+            z={win.z}
+            collapsed={win.collapsed}
+            closeTitle="Close plugin window"
+            onFocus={onFocus}
+            onMove={onMove}
+            onToggleCollapse={onToggleCollapse}
+            onClose={onClose}
+        >
+            <>
+                <div className="plugin-meta-head">
+                    <div className="plugin-meta-sub">
+                        <span>by {entry.meta.author}</span>
+                        <span className="inline-row">
+                            <span className="pill muted">
+                                v{entry.meta.version}
                             </span>
-                        </div>
-                        {entry.meta.description && (
-                            <p className="plugin-meta-desc">
-                                {entry.meta.description}
-                            </p>
+                            <span className="pill muted">
+                                {entry.meta.source === "builtin"
+                                    ? "Built-in"
+                                    : "User"}
+                            </span>
+                        </span>
+                    </div>
+                    {entry.meta.description && (
+                        <p className="plugin-meta-desc">
+                            {entry.meta.description}
+                        </p>
+                    )}
+                </div>
+
+                {visibleParams.length > 0 && (
+                    <div className="plugin-params">
+                        {visibleParams.map(renderParam)}
+                    </div>
+                )}
+
+                {needsSelection && (
+                    <div className="panel-hint active">
+                        Select notes in the editor to run this plugin.
+                    </div>
+                )}
+                {needsSession && (
+                    <div className="panel-hint active">
+                        Open a saved map first to create a new difficulty in its
+                        beatmapset folder.
+                    </div>
+                )}
+
+                <button
+                    className="btn-primary full-btn"
+                    disabled={running || needsSelection || needsSession}
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onRun();
+                    }}
+                >
+                    {runButtonLabel(entry.meta.kind, running)}
+                </button>
+
+                {outcome && (
+                    <div className="plugin-output">
+                        {outcome.result.type === "error" ? (
+                            <div className="panel-hint danger-hint">
+                                {outcome.result.message}
+                            </div>
+                        ) : (
+                            <>
+                                <div className="panel-hint ok-hint">
+                                    {outcome.result.summary}
+                                </div>
+
+                                {outcome.result.warnings?.map((w, i) => (
+                                    <div key={i} className="panel-hint active">
+                                        {w}
+                                    </div>
+                                ))}
+
+                                {outcome.result.type === "new-difficulty" &&
+                                    outcome.createdMapPath && (
+                                        <div className="plugin-diff-actions">
+                                            <button
+                                                className="btn-compact btn-primary"
+                                                onClick={() =>
+                                                    onOpenCreatedDiff(
+                                                        outcome.createdMapPath!,
+                                                    )
+                                                }
+                                            >
+                                                Open [
+                                                {outcome.createdDiffName ??
+                                                    "Diff"}
+                                                ]
+                                            </button>
+                                            <button
+                                                className="btn-compact"
+                                                onClick={() =>
+                                                    onLoadCreatedInReference(
+                                                        outcome.createdMapPath!,
+                                                    )
+                                                }
+                                            >
+                                                Load in Reference
+                                            </button>
+                                        </div>
+                                    )}
+
+                                {"blocks" in outcome.result &&
+                                    outcome.result.blocks &&
+                                    outcome.result.blocks.length > 0 && (
+                                        <AnalysisView
+                                            blocks={outcome.result.blocks}
+                                            currentTime={currentTime}
+                                            onSeek={onSeek}
+                                            onSelectNotes={onSelectNotes}
+                                        />
+                                    )}
+                            </>
                         )}
                     </div>
-
-                    {visibleParams.length > 0 && (
-                        <div className="plugin-params">
-                            {visibleParams.map(renderParam)}
-                        </div>
-                    )}
-
-                    {needsSelection && (
-                        <div className="panel-hint active">
-                            Select notes in the editor to run this plugin.
-                        </div>
-                    )}
-                    {needsSession && (
-                        <div className="panel-hint active">
-                            Open a saved map first to create a new difficulty in
-                            its beatmapset folder.
-                        </div>
-                    )}
-
-                    <button
-                        className="btn-primary full-btn"
-                        disabled={running || needsSelection || needsSession}
-                        onClick={(e) => {
-                            e.currentTarget.blur();
-                            onRun();
-                        }}
-                    >
-                        {runButtonLabel(entry.meta.kind, running)}
-                    </button>
-
-                    {outcome && (
-                        <div className="plugin-output">
-                            {outcome.result.type === "error" ? (
-                                <div className="panel-hint danger-hint">
-                                    {outcome.result.message}
-                                </div>
-                            ) : (
-                                <>
-                                    <div className="panel-hint ok-hint">
-                                        {outcome.result.summary}
-                                    </div>
-
-                                    {outcome.result.warnings?.map((w, i) => (
-                                        <div
-                                            key={i}
-                                            className="panel-hint active"
-                                        >
-                                            {w}
-                                        </div>
-                                    ))}
-
-                                    {outcome.result.type === "new-difficulty" &&
-                                        outcome.createdMapPath && (
-                                            <div className="plugin-diff-actions">
-                                                <button
-                                                    className="btn-compact btn-primary"
-                                                    onClick={() =>
-                                                        onOpenCreatedDiff(
-                                                            outcome.createdMapPath!,
-                                                        )
-                                                    }
-                                                >
-                                                    Open [
-                                                    {outcome.createdDiffName ??
-                                                        "Diff"}
-                                                    ]
-                                                </button>
-                                                <button
-                                                    className="btn-compact"
-                                                    onClick={() =>
-                                                        onLoadCreatedInReference(
-                                                            outcome.createdMapPath!,
-                                                        )
-                                                    }
-                                                >
-                                                    Load in Reference
-                                                </button>
-                                            </div>
-                                        )}
-
-                                    {"blocks" in outcome.result &&
-                                        outcome.result.blocks &&
-                                        outcome.result.blocks.length > 0 && (
-                                            <AnalysisView
-                                                blocks={outcome.result.blocks}
-                                                currentTime={currentTime}
-                                                onSeek={onSeek}
-                                                onSelectNotes={onSelectNotes}
-                                            />
-                                        )}
-                                </>
-                            )}
-                        </div>
-                    )}
-                </div>
-            )}
-        </section>
+                )}
+            </>
+        </FloatingWindow>
     );
 }
 
@@ -561,7 +454,10 @@ export function PluginsPanel({
     const [filter, setFilter] = useState<PluginListFilter>("all");
     const [highlightedIdx, setHighlightedIdx] = useState(0);
     const [openWindows, setOpenWindows] = useState<FloatingWindowState[]>([]);
-    const nextZRef = useRef(BASE_WIN_Z);
+    const [catalogWin, setCatalogWin] = useState<Omit<
+        FloatingWindowState,
+        "id"
+    > | null>(null);
     const [paramStore, setParamStore] = useState<
         Record<string, Record<string, unknown>>
     >({});
@@ -624,8 +520,23 @@ export function PluginsPanel({
         return () => window.removeEventListener("resize", onResize);
     }, [openWindows.length > 0]);
 
+    // Place the catalog window next to the right dock strip the first time it opens
+    useEffect(() => {
+        if (!drawerOpen) return;
+        setCatalogWin((prev) => {
+            if (prev) return { ...prev, z: nextFloatingZ() };
+            const pos = clampWindowPos(
+                window.innerWidth - CATALOG_WIN_WIDTH - DOCK_STRIP_GAP,
+                54,
+                CATALOG_WIN_WIDTH,
+                320,
+            );
+            return { ...pos, z: nextFloatingZ(), collapsed: false };
+        });
+    }, [drawerOpen]);
+
     function openOrFocusPlugin(pluginId: string) {
-        const z = ++nextZRef.current;
+        const z = nextFloatingZ();
         setOpenWindows((prev) => {
             const exists = prev.find((w) => w.id === pluginId);
             if (exists) {
@@ -642,12 +553,20 @@ export function PluginsPanel({
     }
 
     function focusWindow(pluginId: string) {
-        const z = ++nextZRef.current;
         setOpenWindows((prev) => {
             const target = prev.find((w) => w.id === pluginId);
-            if (!target || target.z === z - 1) return prev;
+            if (!target || target.z === currentFloatingZ()) return prev;
+            const z = nextFloatingZ();
             return prev.map((w) => (w.id === pluginId ? { ...w, z } : w));
         });
+    }
+
+    function focusCatalogWindow() {
+        setCatalogWin((prev) =>
+            !prev || prev.z === currentFloatingZ()
+                ? prev
+                : { ...prev, z: nextFloatingZ() },
+        );
     }
 
     function moveWindow(pluginId: string, x: number, y: number) {
@@ -732,26 +651,45 @@ export function PluginsPanel({
 
     return (
         <>
-            {drawerOpen && (
-                <aside className="plugins-drawer" aria-label="Plugins">
+            {drawerOpen && catalogWin && (
+                <FloatingWindow
+                    title={
+                        <strong className="plugin-float-name">Plugins</strong>
+                    }
+                    ariaLabel="Plugins"
+                    x={catalogWin.x}
+                    y={catalogWin.y}
+                    z={catalogWin.z}
+                    collapsed={catalogWin.collapsed}
+                    className="dock-float-win"
+                    bodyClassName="plugins-catalog-body"
+                    closeTitle="Close plugins panel"
+                    onFocus={focusCatalogWindow}
+                    onMove={(x, y) =>
+                        setCatalogWin((prev) =>
+                            prev ? { ...prev, x, y } : prev,
+                        )
+                    }
+                    onToggleCollapse={() =>
+                        setCatalogWin((prev) =>
+                            prev
+                                ? { ...prev, collapsed: !prev.collapsed }
+                                : prev,
+                        )
+                    }
+                    onClose={onClose}
+                >
                     <div className="plugins-drawer-header">
-                        <h3 className="section-title">Plugins</h3>
-                        <div className="seg-inline">
-                            <button
-                                className="btn-compact"
-                                onClick={onOpenManager}
-                                title="Import, enable/disable, or create custom plugins"
-                            >
-                                Manage…
-                            </button>
-                            <button
-                                className="btn-step"
-                                title="Close plugins panel"
-                                onClick={onClose}
-                            >
-                                ✕
-                            </button>
-                        </div>
+                        <span className="panel-hint">
+                            Click a plugin to open its window.
+                        </span>
+                        <button
+                            className="btn-compact"
+                            onClick={onOpenManager}
+                            title="Import, enable/disable, or create custom plugins"
+                        >
+                            Manage…
+                        </button>
                     </div>
 
                     <div className="plugins-search-block">
@@ -860,7 +798,7 @@ export function PluginsPanel({
                             })}
                         </div>
                     )}
-                </aside>
+                </FloatingWindow>
             )}
 
             {openWindows.map((win) => {

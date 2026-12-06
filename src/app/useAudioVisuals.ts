@@ -58,11 +58,6 @@ export interface UseAudioVisualsResult {
     spectrogramState: SpectrogramRenderState | undefined;
     effectiveMusicVolume: number;
     showVolumeHud: (channel: VolumeChannel) => void;
-    stepVolume: (
-        channel: VolumeChannel,
-        direction: 1 | -1,
-        fine?: boolean,
-    ) => void;
     isVolumeHudHovered: () => boolean;
     clearAudioVisuals: () => void;
     getPluginWaveformData: () => Promise<PluginWaveformData | undefined>;
@@ -490,7 +485,6 @@ export function useAudioVisuals({
         spectrogramState,
         effectiveMusicVolume,
         showVolumeHud,
-        stepVolume,
         isVolumeHudHovered,
         clearAudioVisuals,
         getPluginWaveformData,

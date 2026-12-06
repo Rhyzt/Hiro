@@ -71,16 +71,29 @@
     white-space: nowrap;
 }
 
-/* File Menu Dropdown */
+/* Editor Menu Bar */
+.menu-bar {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+}
+
+.menu-title {
+    padding: 4px 9px;
+}
+
 .menu-anchor {
     position: relative;
 }
 
+/* Above the floating window layer (40), below modals (50) */
 .menu-dropdown {
     position: absolute;
     top: calc(100% + 4px);
     left: 0;
-    min-width: 185px;
+    min-width: 220px;
+    max-height: calc(100vh - 60px);
+    overflow-y: auto;
     padding: 4px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
@@ -89,7 +102,27 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    z-index: 30;
+    z-index: 45;
+}
+
+.menu-item-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: 16px;
+}
+
+.menu-badge {
+    font-size: 10px;
+    color: var(--text-muted);
+    padding: 0 5px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+}
+
+.menu-empty {
+    padding: 6px 8px;
+    color: var(--text-muted);
 }
 
 .menu-dropdown button {

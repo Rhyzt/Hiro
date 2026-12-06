@@ -33,7 +33,7 @@ import {
 } from "./app/storage";
 import { buildPaletteCommands } from "./app/buildPaletteCommands";
 import { NewDifficultyModal } from "./ui/NewDifficultyModal";
-import { OptionsModal } from "./ui/OptionsModal";
+import { OptionsModal, type OptionsTab } from "./ui/OptionsModal";
 import { StageBackdrop } from "./ui/StageBackdrop";
 import { FpsOverlay } from "./ui/FpsOverlay";
 import {
@@ -45,7 +45,20 @@ import { ImportTargetModal } from "./ui/ImportTargetModal";
 import { UnsavedChangesModal } from "./ui/UnsavedChangesModal";
 import { LazerCopyModal } from "./ui/LazerCopyModal";
 import { PluginsPanel } from "./ui/PluginsPanel";
-import { recordRecentCommand } from "./core/commandPalette";
+import {
+    recordRecentCommand,
+    type PaletteCommand,
+} from "./core/commandPalette";
+import { MENU_COMMAND_PALETTE_ID, MENU_OPEN_IMPORT_ID } from "./core/menuBar";
+import {
+    closeDockWindow,
+    patchDockWindow,
+    toggleDockWindow,
+    type DockBlockId,
+    type DockWindowState,
+} from "./core/dockLayout";
+import { DockStrip, type DockBadgeTone } from "./ui/DockStrip";
+import { currentFloatingZ, nextFloatingZ } from "./ui/FloatingWindow";
 import { CommandPalette } from "./ui/CommandPalette";
 import { PluginsModal } from "./ui/PluginsModal";
 import { SkinsModal } from "./ui/SkinsModal";
@@ -109,7 +122,6 @@ import {
     resolveShortcuts,
     formatShortcut,
 } from "./core/keybinds";
-import { KeybindsModal } from "./ui/KeybindsModal";
 import { ClickScheduler } from "./platform/clicks";
 import { Player } from "./platform/player";
 import { RateCreatorModal } from "./ui/RateCreatorModal";
@@ -172,14 +184,24 @@ export default function App() {
     >(loadSavedMapAudioOffsets);
 
     const [mode, setMode] = useState<ToolMode>("rice");
+    // "Docks" toggle: shows/hides both dock strips and their floating windows
     const [inspectorOpen, setInspectorOpen] = useState(true);
-    const [keybindsOpen, setKeybindsOpen] = useState(false);
-    const keybindsOpenRef = useRef(keybindsOpen);
-    keybindsOpenRef.current = keybindsOpen;
+    const [dockWindows, setDockWindows] = useState<DockWindowState[]>([]);
+    const [menuBarOpen, setMenuBarOpen] = useState(false);
 
     const [optionsOpen, setOptionsOpen] = useState(false);
     const optionsOpenRef = useRef(optionsOpen);
     optionsOpenRef.current = optionsOpen;
+    const [optionsInitialTab, setOptionsInitialTab] =
+        useState<OptionsTab>("general");
+    function openOptions(tab: OptionsTab = "general") {
+        setOptionsInitialTab(tab);
+        setOptionsOpen(true);
+    }
+    // Ctrl+O and other plain openings always start on General
+    useEffect(() => {
+        if (!optionsOpen) setOptionsInitialTab("general");
+    }, [optionsOpen]);
 
     const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
     const commandPaletteOpenRef = useRef(commandPaletteOpen);
@@ -380,7 +402,6 @@ export default function App() {
         spectrogramState,
         effectiveMusicVolume,
         showVolumeHud,
-        stepVolume,
         isVolumeHudHovered,
         clearAudioVisuals,
         getPluginWaveformData,
@@ -587,7 +608,6 @@ export default function App() {
         dropOverlayMessage,
         homeViewFlowProps,
         libraryViewFlowProps,
-        topBarFlowProps,
         importModalProps,
         newChartModalProps,
         newDifficultyModalProps,
@@ -1019,7 +1039,7 @@ export default function App() {
         divisor,
         mode,
         playing,
-        keybindsOpen,
+        optionsOpen,
         keybinds,
         refs: {
             viewRef,
@@ -1039,7 +1059,6 @@ export default function App() {
             notesHiddenRef,
             playfieldHiddenRef,
             getFieldPointerRef,
-            keybindsOpenRef,
             optionsOpenRef,
             commandPaletteOpenRef,
             refPickerOpenRef,
@@ -1123,8 +1142,9 @@ export default function App() {
           }
         : null;
 
+    // Built for the Command Palette and for the editor menu bar
     const paletteCommands = useMemo(() => {
-        if (!commandPaletteOpen) return [];
+        if (!commandPaletteOpen && !menuBarOpen) return [];
         return buildPaletteCommands({
             view,
             shortcuts,
@@ -1164,9 +1184,9 @@ export default function App() {
                 rescanLibraries: () => void rescanLibraries(),
                 saveAndExitMap: (returnToHub) =>
                     void saveAndExitMap(returnToHub),
-                openOptions: () => setOptionsOpen(true),
+                openOptions: () => openOptions(),
                 openSkins: () => setSkinsOpen(true),
-                openKeybinds: () => setKeybindsOpen(true),
+                openKeybinds: () => openOptions("controls"),
                 showVolumeHud: () => showVolumeHud("master"),
                 setSetting,
                 shuffleLibraryOrder: () => {
@@ -1330,6 +1350,7 @@ export default function App() {
         });
     }, [
         commandPaletteOpen,
+        menuBarOpen,
         view,
         shortcuts,
         scanning,
@@ -1361,6 +1382,67 @@ export default function App() {
         pluginsOpen,
         pluginCatalog,
     ]);
+
+    // Dock strips: the plugins block maps to the plugins catalog window
+    const openDockIds = useMemo(() => {
+        const ids = new Set<DockBlockId>(dockWindows.map((w) => w.id));
+        if (pluginsOpen) ids.add("plugins");
+        return ids;
+    }, [dockWindows, pluginsOpen]);
+
+    const dockBadges = useMemo<Partial<Record<DockBlockId, DockBadgeTone>>>(
+        () =>
+            chartIssues.some((i) => i.severity === "error")
+                ? { checks: "error" }
+                : chartIssues.length > 0
+                  ? { checks: "warn" }
+                  : {},
+        [chartIssues],
+    );
+
+    function toggleDockBlock(id: DockBlockId) {
+        if (id === "plugins") {
+            setPluginsOpen((o) => !o);
+            return;
+        }
+        const topZ = currentFloatingZ();
+        const z = nextFloatingZ();
+        setDockWindows((prev) =>
+            toggleDockWindow(prev, id, topZ, z, {
+                width: window.innerWidth,
+                height: window.innerHeight,
+            }),
+        );
+    }
+
+    function focusDockWindow(id: DockBlockId) {
+        setDockWindows((prev) => {
+            const win = prev.find((w) => w.id === id);
+            if (!win || win.z === currentFloatingZ()) return prev;
+            return patchDockWindow(prev, id, { z: nextFloatingZ() });
+        });
+    }
+
+    // Menu-only entries that are not palette commands
+    const menuCommands = useMemo<PaletteCommand[]>(() => {
+        if (!menuBarOpen) return [];
+        return [
+            ...paletteCommands,
+            {
+                id: MENU_OPEN_IMPORT_ID,
+                title: "Open / Import…",
+                category: "File",
+                run: () => void openFromFileDialog(),
+            },
+            {
+                id: MENU_COMMAND_PALETTE_ID,
+                title: "Command Palette…",
+                category: "Tools",
+                shortcut: formatShortcut(shortcuts.commandPalette) || undefined,
+                run: () => setCommandPaletteOpen(true),
+            },
+        ];
+    }, [menuBarOpen, paletteCommands, shortcuts]);
 
     const commandPaletteModal = commandPaletteOpen && (
         <CommandPalette
@@ -1421,22 +1503,13 @@ export default function App() {
         <NewDifficultyModal {...newDifficultyModalProps} />
     );
 
-    const keybindsModal = keybindsOpen && (
-        <KeybindsModal
-            initialKeyCount={chart.keyCount}
-            laneKeybinds={settings.laneKeybinds}
-            shortcuts={settings.shortcuts}
-            onChangeLaneKeybinds={(next) => setSetting("laneKeybinds", next)}
-            onChangeShortcuts={(next) => setSetting("shortcuts", next)}
-            onClose={() => setKeybindsOpen(false)}
-        />
-    );
-
     const optionsModal = optionsOpen && (
         <OptionsModal
             {...optionsLibraryProps}
             settings={settings}
             skins={allSkins}
+            initialTab={optionsInitialTab}
+            activeKeyCount={chart.keyCount}
             onChange={setSetting}
             onToggleClicks={(enabled) => {
                 setSetting("clicksOn", enabled);
@@ -1448,7 +1521,6 @@ export default function App() {
             }}
             onChangeLibraryAudioOffset={handleChangeLibraryAudioOffset}
             onOpenSkins={() => setSkinsOpen(true)}
-            onOpenKeybinds={() => setKeybindsOpen(true)}
             onClose={() => setOptionsOpen(false)}
         />
     );
@@ -1485,14 +1557,8 @@ export default function App() {
                     {...homeViewFlowProps}
                     openingPath={openingPath}
                     activeSession={activeSessionSummary}
-                    masterVolume={settings.masterVolume}
-                    masterMuted={settings.masterMuted}
-                    onShowVolume={() => showVolumeHud("master")}
-                    onStepVolume={(dir, fine) =>
-                        stepVolume("master", dir, fine)
-                    }
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
-                    onOpenOptions={() => setOptionsOpen(true)}
+                    onOpenOptions={() => openOptions()}
                     onSaveAndCloseSession={() => void saveAndExitMap(false)}
                     onResumeEditor={() => setView("editor")}
                 />
@@ -1505,7 +1571,6 @@ export default function App() {
                 {addLibraryModal}
                 {lazerOpenModal}
                 {optionsModal}
-                {keybindsModal}
                 {skinsModal}
                 {fpsOverlay}
                 {commandPaletteModal}
@@ -1523,13 +1588,7 @@ export default function App() {
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
                     previewVolume={effectiveMusicVolume}
-                    masterVolume={settings.masterVolume}
-                    masterMuted={settings.masterMuted}
-                    onShowVolume={() => showVolumeHud("master")}
-                    onStepVolume={(dir, fine) =>
-                        stepVolume("master", dir, fine)
-                    }
-                    onOpenOptions={() => setOptionsOpen(true)}
+                    onOpenOptions={() => openOptions()}
                     onSaveAndCloseSession={() => void saveAndExitMap(false)}
                     onGoHome={() => navigateTo("home")}
                     onResumeEditor={() => setView("editor")}
@@ -1544,7 +1603,6 @@ export default function App() {
                 {exportModal}
                 {lazerOpenModal}
                 {optionsModal}
-                {keybindsModal}
                 {skinsModal}
                 {fpsOverlay}
                 {batchLibraryModal}
@@ -1576,35 +1634,22 @@ export default function App() {
                 selectedCount={validSelectedIds.size}
                 canUndo={history.past.length > 0}
                 canRedo={history.future.length > 0}
-                inspectorOpen={inspectorOpen}
+                docksOpen={inspectorOpen}
                 shortcuts={shortcuts}
                 playtestActive={sideMode === "playtest"}
-                pluginsOpen={pluginsOpen}
-                canOpenMapFolder={
-                    session !== null && session.libraryKind !== "osu-lazer"
-                }
-                {...topBarFlowProps}
-                onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-                onOpenMapFolder={() => {
-                    if (session) void handleOpenFolder(session.mapPath, true);
-                }}
-                onTogglePlugins={() => setPluginsOpen((o) => !o)}
-                onOpenVersionHistory={openVersionHistory}
+                menuCommands={menuCommands}
+                onMenuOpenChange={setMenuBarOpen}
                 onTogglePlaytest={() => {
                     if (sideMode === "playtest") exitPlaytest(timeRef.current);
                     else startPlaytest(timeRef.current);
                 }}
                 referenceActive={sideMode === "reference"}
                 onToggleReference={toggleReferenceMode}
-                onSaveAndExit={() => void saveAndExitMap(true)}
-                onCloseMap={() => requestCloseMap(true)}
                 onGoHome={() => navigateTo("home")}
-                onOpenLibrary={() => navigateTo("library")}
-                onOpenOptions={() => setOptionsOpen(true)}
                 onSave={() => void save()}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
-                onToggleInspector={() => setInspectorOpen((o) => !o)}
+                onToggleDocks={() => setInspectorOpen((o) => !o)}
             />
 
             <div className="workspace">
@@ -1633,6 +1678,14 @@ export default function App() {
                     onMirror={mirrorSelected}
                     onDelete={deleteSelected}
                 />
+
+                {inspectorOpen && (
+                    <DockStrip
+                        side="left"
+                        openIds={openDockIds}
+                        onToggle={toggleDockBlock}
+                    />
+                )}
 
                 <div className="stage">
                     <StageBackdrop
@@ -2049,6 +2102,15 @@ export default function App() {
                     )}
                 </div>
 
+                {inspectorOpen && (
+                    <DockStrip
+                        side="right"
+                        openIds={openDockIds}
+                        badges={dockBadges}
+                        onToggle={toggleDockBlock}
+                    />
+                )}
+
                 <PluginsPanel
                     drawerOpen={pluginsOpen}
                     catalog={pluginCatalog}
@@ -2076,6 +2138,27 @@ export default function App() {
 
                 {inspectorOpen && (
                     <Inspector
+                        windows={{
+                            open: dockWindows,
+                            onFocus: focusDockWindow,
+                            onMove: (id, x, y) =>
+                                setDockWindows((prev) =>
+                                    patchDockWindow(prev, id, { x, y }),
+                                ),
+                            onToggleCollapse: (id) =>
+                                setDockWindows((prev) => {
+                                    const win = prev.find((w) => w.id === id);
+                                    return win
+                                        ? patchDockWindow(prev, id, {
+                                              collapsed: !win.collapsed,
+                                          })
+                                        : prev;
+                                }),
+                            onClose: (id) =>
+                                setDockWindows((prev) =>
+                                    closeDockWindow(prev, id),
+                                ),
+                        }}
                         editor={{
                             chart,
                             chartFormat: activeFormat,
@@ -2471,7 +2554,6 @@ export default function App() {
             {importModal}
             {dropOverlay}
             {newChartModal}
-            {keybindsModal}
             {referencePickerModal}
             {skinsModal}
             {versionHistoryModal}

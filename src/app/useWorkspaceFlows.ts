@@ -82,7 +82,6 @@ import type {
     RateGenerationProgress,
     RateGenerationSummary,
 } from "../ui/RateCreatorModal";
-import type { TopBar } from "../ui/TopBar";
 import type { AppView, Session } from "./storage";
 import type { UseLibraryResult } from "./useLibrary";
 
@@ -158,17 +157,6 @@ export interface UseWorkspaceFlowsResult {
         | "onOpenMap"
         | "onCloneLazerSet"
     >;
-    topBarFlowProps: Pick<
-        ComponentProps<typeof TopBar>,
-        | "canCreateDifficulty"
-        | "canCreateRates"
-        | "onCreateRates"
-        | "onNewDifficulty"
-        | "onExport"
-        | "onNewChart"
-        | "onOpenMapFile"
-    >;
-
     importModalProps: ComponentProps<typeof ImportTargetModal> | null;
     newChartModalProps: ComponentProps<typeof NewChartModal> | null;
     newDifficultyModalProps: ComponentProps<typeof NewDifficultyModal> | null;
@@ -1410,16 +1398,6 @@ export function useWorkspaceFlows(
             onCloneLazerSet: handleCloneLazerSet,
         };
 
-    const topBarFlowProps: UseWorkspaceFlowsResult["topBarFlowProps"] = {
-        canCreateDifficulty,
-        canCreateRates,
-        onCreateRates: openRateCreatorForActive,
-        onNewDifficulty: requestNewDifficulty,
-        onExport: () => void openExportForActiveSession(),
-        onNewChart: requestNewChart,
-        onOpenMapFile: () => void openFromFileDialog(),
-    };
-
     return {
         promptLazerAction,
         requestNewChart,
@@ -1433,7 +1411,6 @@ export function useWorkspaceFlows(
         dropOverlayMessage,
         homeViewFlowProps,
         libraryViewFlowProps,
-        topBarFlowProps,
         importModalProps,
         newChartModalProps,
         newDifficultyModalProps,

@@ -1,16 +1,4 @@
-/* Plugins Docked Drawer */
-.plugins-drawer {
-    width: 300px;
-    background: var(--bg-surface);
-    border-left: 1px solid var(--border-subtle);
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow: hidden;
-    flex-shrink: 0;
-}
-
+/* Plugins Catalog Window */
 .plugins-drawer-header {
     display: flex;
     align-items: center;

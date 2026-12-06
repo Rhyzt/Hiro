@@ -9,7 +9,11 @@ import { HitsoundsSection } from "./HitsoundsSection";
 const JACK_DIVISORS = [2, 3, 4, 6, 8];
 const LN_DIVISORS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
 
+export type PatternsPanelView = "transform" | "hitsounds";
+
 interface PatternsPanelProps {
+    // Compose dock block shows "transform", Hitsounds dock block shows "hitsounds"
+    view: PatternsPanelView;
     keyCount: number;
     selectedCount: number;
     notes: readonly Note[];
@@ -32,6 +36,7 @@ interface PatternsPanelProps {
 }
 
 export function PatternsPanel({
+    view,
     keyCount,
     selectedCount,
     notes,
@@ -57,9 +62,7 @@ export function PatternsPanel({
     const [avoidMinijacks, setAvoidMinijacks] = useState(true);
     const [minJackDivisor, setMinJackDivisor] = useState(4);
     const [lnDivisor, setLnDivisor] = useState(4);
-    const [subTab, setSubTab] = useState<"transform" | "hitsounds">(
-        "transform",
-    );
+    const subTab = view;
     const hitsoundSummary = useMemo(
         () => summarizeNotesHitsound(notes, selectedIds),
         [notes, selectedIds],
@@ -76,21 +79,6 @@ export function PatternsPanel({
 
     return (
         <>
-            <div className="sub-tabs">
-                <button
-                    className={`sub-tab accent${subTab === "transform" ? " active" : ""}`}
-                    onClick={() => setSubTab("transform")}
-                >
-                    Transform
-                </button>
-                <button
-                    className={`sub-tab accent${subTab === "hitsounds" ? " active" : ""}`}
-                    onClick={() => setSubTab("hitsounds")}
-                >
-                    Hitsounds
-                </button>
-            </div>
-
             <div className={`panel-hint${disabled ? "" : " active"}`}>
                 {disabled
                     ? subTab === "hitsounds"

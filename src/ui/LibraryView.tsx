@@ -402,15 +402,12 @@ interface LibraryViewProps {
     refreshNotice?: string | null;
     optionsShortcut?: string;
     previewVolume: number;
-    masterVolume: number;
-    masterMuted: boolean;
     sortBy?: LibrarySortBy;
     randomSeed?: number;
     onCreateRatesForDiff: (diff: LibraryMapEntry) => void;
     onBatchEditSets: (sets: BeatmapSetGroup[]) => void;
     onChangeSortBy?: (sortBy: LibrarySortBy) => void;
     onReshuffleRandom?: () => void;
-    onStepVolume: (direction: 1 | -1, fine?: boolean) => void;
     onOpenOptions?: () => void;
     onDismissRefreshNotice?: () => void;
     onChangeAutoPreviewSet?: (enabled: boolean) => void;
@@ -424,7 +421,6 @@ interface LibraryViewProps {
     onDeleteDifficulty: (diff: LibraryMapEntry, set: BeatmapSetGroup) => void;
     onSaveAndCloseSession: () => void;
     onNewChart: () => void;
-    onShowVolume: () => void;
     onGoHome: () => void;
     onResumeEditor: () => void;
     onAddLibrary: () => void;
@@ -449,15 +445,12 @@ export function LibraryView({
     refreshNotice,
     optionsShortcut,
     previewVolume,
-    masterVolume,
-    masterMuted,
     sortBy,
     randomSeed,
     onCreateRatesForDiff,
     onBatchEditSets,
     onChangeSortBy,
     onReshuffleRandom,
-    onStepVolume,
     onOpenOptions,
     onDismissRefreshNotice,
     onChangeAutoPreviewSet,
@@ -471,7 +464,6 @@ export function LibraryView({
     onDeleteDifficulty,
     onSaveAndCloseSession,
     onNewChart,
-    onShowVolume,
     onGoHome,
     onResumeEditor,
     onAddLibrary,
@@ -1215,23 +1207,6 @@ export function LibraryView({
                             Options
                         </button>
                     )}
-
-                    <button
-                        className="hub-btn"
-                        title="Master volume (click or scroll, Shift for 1%, or Alt + Wheel anywhere)"
-                        onClick={onShowVolume}
-                        onWheel={(e) => {
-                            if (e.altKey) return;
-                            const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
-                            if (delta === 0) return;
-                            e.preventDefault();
-                            onStepVolume(delta < 0 ? 1 : -1, e.shiftKey);
-                        }}
-                    >
-                        {masterMuted
-                            ? "Vol Muted"
-                            : `Vol ${Math.round(masterVolume * 100)}%`}
-                    </button>
                 </div>
             </header>
 
