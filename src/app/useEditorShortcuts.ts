@@ -1,18 +1,22 @@
 import {
     useEffect,
+    useMemo,
     useRef,
+    useState,
     type Dispatch,
     type RefObject,
     type SetStateAction,
 } from "react";
 import {
     addNote,
+    isRangeOccupied,
     noteAt,
     removeNote,
     toggleNote,
     type ClipboardNote,
 } from "../core/edit";
 import {
+    keyLabel,
     laneForKey,
     matchesShortcut,
     sameCombo,
@@ -20,7 +24,12 @@ import {
     type ShortcutCombo,
 } from "../core/keybinds";
 import type { Chart, NoteType } from "../core/model";
-import { isNoteLocked, isTimeLocked } from "../core/sections";
+import {
+    isNoteLocked,
+    isRangeLocked,
+    isTimeLocked,
+    type ChartSection,
+} from "../core/sections";
 import type { Settings } from "../core/settings";
 import { cycleCommonSnap, directSnapForKeyCode } from "../core/snaps";
 import { snapTime } from "../core/timing";
@@ -31,18 +40,26 @@ import {
 } from "../core/timelineOverview";
 import { installBrowserGuard } from "../platform/browserGuard";
 import type { Player } from "../platform/player";
-import type { SelectionAnchor } from "../render/field";
+import type { FieldGhost, SelectionAnchor } from "../render/field";
 import type { FieldPointer, ToolMode } from "../ui/Field";
-import type { AppView, EditorSideMode } from "./storage";
+import {
+    EMPTY_GHOSTS,
+    EMPTY_LANES,
+    type AppView,
+    type EditorSideMode,
+} from "./storage";
 import type { UseChartSessionResult } from "./useChartSession";
 
 export interface UseEditorShortcutsOptions {
     player: Player;
     settings: Settings;
+    chart: Chart;
+    sections: readonly ChartSection[];
+    time: number;
+    divisor: number;
+    mode: ToolMode;
     // Values watched by the held-lanes reset effect
-    keyboardMode: boolean;
     playing: boolean;
-    keyCount: number;
     keybindsOpen: boolean;
     keybinds: string[];
 
@@ -51,7 +68,6 @@ export interface UseEditorShortcutsOptions {
         sideModeRef: RefObject<EditorSideMode>;
         shortcutsRef: RefObject<Record<ShortcutAction, ShortcutCombo | null>>;
         keybindsRef: RefObject<string[]>;
-        keyboardModeRef: RefObject<boolean>;
         playingRef: RefObject<boolean>;
         timeRef: RefObject<number>;
         chartRef: RefObject<Chart>;
@@ -61,7 +77,6 @@ export interface UseEditorShortcutsOptions {
         selectedIdsRef: RefObject<ReadonlySet<number>>;
         refSelectedIdsRef: RefObject<ReadonlySet<number>>;
         clipboardRef: RefObject<ClipboardNote[]>;
-        heldLanesRef: RefObject<Record<number, number>>;
         selectAnchorRef: RefObject<SelectionAnchor | null>;
         notesHiddenRef: RefObject<boolean>;
         playfieldHiddenRef: RefObject<boolean>;
@@ -70,16 +85,7 @@ export interface UseEditorShortcutsOptions {
         optionsOpenRef: RefObject<boolean>;
         commandPaletteOpenRef: RefObject<boolean>;
         refPickerOpenRef: RefObject<boolean>;
-        pendingLazerRef: RefObject<unknown>;
-        togglePlayRef: RefObject<() => void>;
-        scrollStepRef: RefObject<(direction: 1 | -1) => void>;
-        startPlaytestRef: RefObject<(fromMs: number) => void>;
-        toggleReferenceSyncRef: RefObject<() => void>;
-        toggleReferenceModeRef: RefObject<() => void>;
         saveRef: RefObject<() => Promise<boolean>>;
-        requestCloseMapRef: RefObject<() => void>;
-        navigateToRef: RefObject<(next: AppView) => void>;
-        seekRef: RefObject<(ms: number) => void>;
     };
 
     modals: {
@@ -97,15 +103,12 @@ export interface UseEditorShortcutsOptions {
     actions: {
         setOptionsOpen: Dispatch<SetStateAction<boolean>>;
         setCommandPaletteOpen: Dispatch<SetStateAction<boolean>>;
-        setKeyboardMode: Dispatch<SetStateAction<boolean>>;
         setPlayfieldHidden: Dispatch<SetStateAction<boolean>>;
         setNotesHidden: Dispatch<SetStateAction<boolean>>;
         setSelectAnchor: Dispatch<SetStateAction<SelectionAnchor | null>>;
         setMode: Dispatch<SetStateAction<ToolMode>>;
         setDivisor: Dispatch<SetStateAction<number>>;
         setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
-        setHeldLanes: Dispatch<SetStateAction<Record<number, number>>>;
-        clearHeldLanes: () => void;
         isEditingLocked: () => boolean;
         requestNewChart: () => void;
         edit: UseChartSessionResult["edit"];
@@ -123,16 +126,38 @@ export interface UseEditorShortcutsOptions {
         toggleSelectedFake: () => void;
         handleUndo: () => void;
         handleRedo: () => void;
+        togglePlay: () => void;
+        scrollStep: (direction: 1 | -1) => void;
+        seek: (ms: number) => void;
+        startPlaytest: (fromMs: number) => void;
+        toggleReferenceMode: () => void;
+        toggleReferenceSync: () => void;
+        requestCloseMap: () => void;
+        navigateTo: (next: AppView) => void;
     };
 }
 
-export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
+export interface UseEditorShortcutsResult {
+    keyboardMode: boolean;
+    setKeyboardMode: Dispatch<SetStateAction<boolean>>;
+    clearHeldLanes: () => void;
+    keyboardKeyLabels: string[] | undefined;
+    keyboardGhosts: FieldGhost[];
+    activeLanes: number[];
+}
+
+export function useEditorShortcuts(
+    options: UseEditorShortcutsOptions,
+): UseEditorShortcutsResult {
     const {
         player,
         settings,
-        keyboardMode,
+        chart,
+        sections,
+        time,
+        divisor,
+        mode,
         playing,
-        keyCount,
         keybindsOpen,
         keybinds,
     } = options;
@@ -141,7 +166,6 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         sideModeRef,
         shortcutsRef,
         keybindsRef,
-        keyboardModeRef,
         playingRef,
         timeRef,
         chartRef,
@@ -151,7 +175,6 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         selectedIdsRef,
         refSelectedIdsRef,
         clipboardRef,
-        heldLanesRef,
         selectAnchorRef,
         notesHiddenRef,
         playfieldHiddenRef,
@@ -160,16 +183,7 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         optionsOpenRef,
         commandPaletteOpenRef,
         refPickerOpenRef,
-        pendingLazerRef,
-        togglePlayRef,
-        scrollStepRef,
-        startPlaytestRef,
-        toggleReferenceSyncRef,
-        toggleReferenceModeRef,
         saveRef,
-        requestCloseMapRef,
-        navigateToRef,
-        seekRef,
     } = options.refs;
     const {
         isSkinsOpen,
@@ -185,15 +199,12 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
     const {
         setOptionsOpen,
         setCommandPaletteOpen,
-        setKeyboardMode,
         setPlayfieldHidden,
         setNotesHidden,
         setSelectAnchor,
         setMode,
         setDivisor,
         setRefSelectedIds,
-        setHeldLanes,
-        clearHeldLanes,
         isEditingLocked,
         requestNewChart,
         edit,
@@ -211,12 +222,75 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         toggleSelectedFake,
         handleUndo,
         handleRedo,
+        togglePlay,
+        scrollStep,
+        seek,
+        startPlaytest,
+        toggleReferenceMode,
+        toggleReferenceSync,
+        requestCloseMap,
+        navigateTo,
     } = options.actions;
+
+    const [keyboardMode, setKeyboardMode] = useState(false);
+    const keyboardModeRef = useRef(keyboardMode);
+    keyboardModeRef.current = keyboardMode;
+
+    // Lanes currently held down while paused: lane -> start time (ms)
+    const [heldLanes, setHeldLanes] = useState<Record<number, number>>({});
+    const heldLanesRef = useRef<Record<number, number>>({});
+
+    function clearHeldLanes() {
+        if (Object.keys(heldLanesRef.current).length === 0) return;
+        heldLanesRef.current = {};
+        setHeldLanes({});
+    }
+
+    // Live preview for lanes currently held down in keyboard mode (stable refs when empty)
+    const keyboardKeyLabels = useMemo(
+        () => (keyboardMode ? keybinds.map(keyLabel) : undefined),
+        [keyboardMode, keybinds],
+    );
+    const heldLaneEntries = useMemo(
+        () => Object.entries(heldLanes),
+        [heldLanes],
+    );
+    const snappedNow =
+        heldLaneEntries.length > 0
+            ? snapTime(chart.timingPoints, time, divisor)
+            : 0;
+    const keyboardGhosts: FieldGhost[] = useMemo(() => {
+        if (heldLaneEntries.length === 0) return EMPTY_GHOSTS;
+        return heldLaneEntries.map(([laneKey, startTime]) => {
+            const lane = Number(laneKey);
+            const start = Math.min(startTime, snappedNow);
+            const end = Math.max(startTime, snappedNow);
+            const invalid =
+                start < 0 ||
+                isRangeLocked(sections, start, end) ||
+                isRangeOccupied(chart.notes, lane, start, end);
+            return {
+                lane,
+                time: start,
+                release: end - start < 1 ? undefined : end,
+                noteType:
+                    end - start < 1 ? "rice" : mode === "roll" ? "roll" : "ln",
+                invalid,
+            };
+        });
+    }, [heldLaneEntries, snappedNow, sections, chart.notes, mode]);
+    const activeLanes = useMemo(
+        () =>
+            heldLaneEntries.length === 0
+                ? EMPTY_LANES
+                : heldLaneEntries.map(([laneKey]) => Number(laneKey)),
+        [heldLaneEntries],
+    );
 
     // Cancel pending keyboard holds if mode changes, playback starts, modal opens, or keybinds change
     useEffect(() => {
         clearHeldLanes();
-    }, [keyboardMode, playing, keyCount, keybindsOpen, keybinds]);
+    }, [keyboardMode, playing, chart.keyCount, keybindsOpen, keybinds]);
 
     // Shift + Wheel cycles common snaps (1/1..1/32) anywhere in the editor
     useEffect(() => {
@@ -280,7 +354,6 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
             isBatchMetadataOpen() ||
             isVersionHistoryOpen() ||
             isUnsavedPromptOpen() ||
-            pendingLazerRef.current !== null ||
             refPickerOpenRef.current ||
             isMissingAudioOpen() ||
             sideModeRef.current === "playtest";
@@ -382,7 +455,7 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         ) {
             e.preventDefault();
             target.blur();
-            togglePlayRef.current();
+            togglePlay();
             return;
         }
 
@@ -394,7 +467,7 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
             } else if (selectAnchorRef.current !== null) {
                 setSelectAnchor(null);
             } else {
-                navigateToRef.current("library");
+                navigateTo("library");
             }
             return;
         }
@@ -414,7 +487,7 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         // Close active map
         if (match("closeMap", true)) {
             e.preventDefault();
-            requestCloseMapRef.current();
+            requestCloseMap();
             return;
         }
 
@@ -505,12 +578,12 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         if (target.tagName !== "SELECT" && target.tagName !== "INPUT") {
             if (match("stepForward")) {
                 e.preventDefault();
-                scrollStepRef.current(1);
+                scrollStep(1);
                 return;
             }
             if (match("stepBackward")) {
                 e.preventDefault();
-                scrollStepRef.current(-1);
+                scrollStep(-1);
                 return;
             }
         }
@@ -519,7 +592,7 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         if (target.tagName !== "SELECT" && match("playPause")) {
             e.preventDefault();
             target.blur();
-            togglePlayRef.current();
+            togglePlay();
             return;
         }
 
@@ -527,13 +600,13 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
         if (match("playtestFromStart")) {
             e.preventDefault();
             target.blur();
-            startPlaytestRef.current(0);
+            startPlaytest(0);
             return;
         }
         if (match("playtestFromCursor")) {
             e.preventDefault();
             target.blur();
-            startPlaytestRef.current(timeRef.current);
+            startPlaytest(timeRef.current);
             return;
         }
 
@@ -542,14 +615,14 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
             if (sideModeRef.current === "reference") {
                 e.preventDefault();
                 target.blur();
-                toggleReferenceSyncRef.current();
+                toggleReferenceSync();
             }
             return;
         }
         if (match("toggleReference")) {
             e.preventDefault();
             target.blur();
-            toggleReferenceModeRef.current();
+            toggleReferenceMode();
             return;
         }
 
@@ -625,14 +698,14 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
             e.preventDefault();
             const now = playingRef.current ? player.timeMs() : timeRef.current;
             const bm = prevBookmark(chartRef.current.bookmarks, now);
-            if (bm !== null) seekRef.current(bm);
+            if (bm !== null) seek(bm);
             return;
         }
         if (match("nextBookmark")) {
             e.preventDefault();
             const now = playingRef.current ? player.timeMs() : timeRef.current;
             const bm = nextBookmark(chartRef.current.bookmarks, now);
-            if (bm !== null) seekRef.current(bm);
+            if (bm !== null) seek(bm);
             return;
         }
 
@@ -752,7 +825,6 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
             isFlowModalOpen() ||
             commandPaletteOpenRef.current ||
             optionsOpenRef.current ||
-            pendingLazerRef.current !== null ||
             isSkinsOpen() ||
             isMissingAudioOpen() ||
             isPluginsModalOpen() ||
@@ -809,4 +881,13 @@ export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
     // Registered after the Hiro key handlers so it only sees the events they
     // left unhandled.
     useEffect(() => installBrowserGuard(), []);
+
+    return {
+        keyboardMode,
+        setKeyboardMode,
+        clearHeldLanes,
+        keyboardKeyLabels,
+        keyboardGhosts,
+        activeLanes,
+    };
 }

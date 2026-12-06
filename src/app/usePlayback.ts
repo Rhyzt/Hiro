@@ -1,0 +1,294 @@
+import {
+    useEffect,
+    type Dispatch,
+    type RefObject,
+    type SetStateAction,
+} from "react";
+import type { Chart } from "../core/model";
+import type { Settings } from "../core/settings";
+import { stepPlaybackBeats, stepSnap } from "../core/timing";
+import {
+    nextBookmark,
+    prevBookmark,
+    toggleBookmark,
+} from "../core/timelineOverview";
+import { clampZoom } from "../core/view";
+import type { ClickScheduler } from "../platform/clicks";
+import type { MetronomeScheduler } from "../platform/metronome";
+import type { Player } from "../platform/player";
+import type { EditorSideMode, Session } from "./storage";
+import type { UseChartSessionResult } from "./useChartSession";
+
+export interface UsePlaybackOptions {
+    player: Player;
+    clicker: ClickScheduler;
+    metronome: MetronomeScheduler;
+    session: Session | null;
+    chart: Chart;
+    settings: Settings;
+    setSettings: Dispatch<SetStateAction<Settings>>;
+    time: number;
+    setTime: Dispatch<SetStateAction<number>>;
+    playing: boolean;
+    setPlaying: Dispatch<SetStateAction<boolean>>;
+    duration: number;
+    divisor: number;
+    maxTime: number;
+    effectiveAudioOffset: number;
+    setSeekVersion: Dispatch<SetStateAction<number>>;
+    setPlaytestRun: Dispatch<
+        SetStateAction<{ startTimeMs: number; runId: number }>
+    >;
+    edit: UseChartSessionResult["edit"];
+    startPlaytest: (fromMs: number) => void;
+    refs: {
+        sideModeRef: RefObject<EditorSideMode>;
+        timeRef: RefObject<number>;
+        chartRef: RefObject<Chart>;
+        clicksOnRef: RefObject<boolean>;
+        mapHitsoundsOnRef: RefObject<boolean>;
+        metronomeOnRef: RefObject<boolean>;
+        clickOffsetRef: RefObject<number>;
+    };
+}
+
+export interface UsePlaybackResult {
+    togglePlay: () => void;
+    seek: (ms: number) => void;
+    toggleBookmarkAt: (ms?: number) => void;
+    jumpBookmark: (direction: -1 | 1) => void;
+    scrollStep: (direction: 1 | -1) => void;
+    wheelScroll: (direction: 1 | -1) => void;
+    zoomStep: (direction: 1 | -1) => void;
+}
+
+export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
+    const {
+        player,
+        clicker,
+        metronome,
+        session,
+        chart,
+        settings,
+        setSettings,
+        time,
+        setTime,
+        playing,
+        setPlaying,
+        duration,
+        divisor,
+        maxTime,
+        effectiveAudioOffset,
+        setSeekVersion,
+        setPlaytestRun,
+        edit,
+        startPlaytest,
+    } = options;
+    const {
+        sideModeRef,
+        timeRef,
+        chartRef,
+        clicksOnRef,
+        mapHitsoundsOnRef,
+        metronomeOnRef,
+        clickOffsetRef,
+    } = options.refs;
+
+    function togglePlay() {
+        if (session === null) return; // no map, no audio
+        if (sideModeRef.current === "playtest") {
+            if (player.playing) player.pause();
+            else startPlaytest(timeRef.current);
+            return;
+        }
+        if (playing) {
+            player.pause();
+            setTime(player.timeMs());
+            setPlaying(false);
+        } else {
+            // At the very end, play again from the start
+            const from = duration > 0 && time >= duration - 50 ? 0 : time;
+            player.play(from);
+            clicker.reset(from);
+            metronome.reset();
+            setTime(from);
+            setPlaying(true);
+        }
+    }
+
+    // Moves the editor and the sound to the same moment
+    function seek(ms: number) {
+        timeRef.current = ms;
+        setTime(ms);
+        setSeekVersion((v) => v + 1);
+        if (sideModeRef.current === "playtest") {
+            setPlaytestRun((prev) => ({
+                startTimeMs: Math.max(0, ms),
+                runId: prev.runId + 1,
+            }));
+            return;
+        }
+        player.seek(ms);
+        clicker.reset(ms);
+        metronome.reset();
+    }
+
+    function toggleBookmarkAt(ms?: number) {
+        const target =
+            ms !== undefined
+                ? ms
+                : player.playing
+                  ? player.timeMs()
+                  : timeRef.current;
+        edit((c) => toggleBookmark(c, target));
+    }
+
+    function jumpBookmark(direction: -1 | 1) {
+        const current = player.playing ? player.timeMs() : timeRef.current;
+        const target =
+            direction < 0
+                ? prevBookmark(chartRef.current.bookmarks, current)
+                : nextBookmark(chartRef.current.bookmarks, current);
+        if (target !== null) seek(target);
+    }
+
+    // Paused: steps one active snap line. Playing + Fast scroll: steps multiples of 1/1 beat.
+    function scrollStep(direction: 1 | -1) {
+        const current = player.playing ? player.timeMs() : timeRef.current;
+        const target =
+            player.playing && settings.fastScrollOnPlay
+                ? stepPlaybackBeats(
+                      chart.timingPoints,
+                      current,
+                      settings.fastScrollBeats,
+                      direction,
+                      settings.playbackRate,
+                  )
+                : stepSnap(chart.timingPoints, current, divisor, direction);
+        seek(Math.min(Math.max(target, 0), maxTime));
+    }
+
+    function wheelScroll(direction: 1 | -1) {
+        scrollStep(
+            settings.invertScroll ? (direction === 1 ? -1 : 1) : direction,
+        );
+    }
+
+    function zoomStep(direction: 1 | -1) {
+        setSettings((prev) => {
+            const factor = direction > 0 ? 1.1 : 1 / 1.1;
+            const pxPerMs = clampZoom(
+                Math.round(prev.pxPerMs * factor * 100) / 100,
+            );
+            return pxPerMs === prev.pxPerMs ? prev : { ...prev, pxPerMs };
+        });
+    }
+
+    // The song reached its end
+    useEffect(() => {
+        player.onEnded = () => {
+            setPlaying(false);
+            setTime(player.durationMs);
+        };
+    }, [player]);
+
+    useEffect(() => {
+        player.setRate(settings.playbackRate);
+        if (player.playing) {
+            clicker.reset(player.timeMs());
+            metronome.reset();
+        }
+    }, [player, clicker, settings.playbackRate]);
+
+    useEffect(() => {
+        player.setPreservePitch(settings.preservePitch);
+        if (player.playing) {
+            clicker.reset(player.timeMs());
+            metronome.reset();
+        }
+    }, [player, clicker, settings.preservePitch]);
+
+    useEffect(() => {
+        if (player.playing) {
+            clicker.reset(player.timeMs());
+            metronome.reset();
+        }
+    }, [player, clicker, settings.clickOffsetMs]);
+
+    useEffect(() => {
+        player.setAudioOffset(effectiveAudioOffset);
+        if (player.playing) {
+            clicker.reset(player.timeMs());
+            metronome.reset();
+        }
+    }, [player, clicker, metronome, effectiveAudioOffset]);
+
+    // If notes change while playing (edit, undo, redo), reschedule upcoming clicks
+    useEffect(() => {
+        if (!player.playing) return;
+        clicker.reset(player.timeMs());
+        metronome.reset();
+    }, [chart.notes, player, clicker]);
+
+    useEffect(() => {
+        if (session === null) return;
+        void clicker.ensureChartHitsounds(chart);
+    }, [
+        session?.mapPath,
+        chart.notes,
+        chart.timingPoints,
+        chart.svPoints,
+        clicker,
+    ]);
+
+    useEffect(() => {
+        if (!player.playing) return;
+        clicker.reset(player.timeMs());
+    }, [settings.mapHitsoundsOn, player, clicker]);
+
+    // While playing, keep hitsounds & metronome scheduled via a lightweight timer
+    // (off the rAF compositor) and refresh React UI chrome at ~12 Hz.
+    // Field drives its own canvas directly at full maxFps from `player`.
+    useEffect(() => {
+        if (!playing) return;
+        let lastUiSync = performance.now();
+        const id = window.setInterval(() => {
+            if (!player.playing) return;
+            const songMs = player.timeMs();
+            timeRef.current = songMs;
+            if (clicksOnRef.current) {
+                clicker.tick(
+                    chartRef.current,
+                    clickOffsetRef.current,
+                    mapHitsoundsOnRef.current,
+                );
+            }
+            if (metronomeOnRef.current) {
+                metronome.tick(
+                    chartRef.current.timingPoints,
+                    clickOffsetRef.current,
+                );
+            }
+            const now = performance.now();
+            if (now - lastUiSync >= 85) {
+                lastUiSync = now;
+                setTime(songMs);
+            }
+        }, 16);
+        return () => {
+            window.clearInterval(id);
+            clicker.reset(0);
+            metronome.reset();
+        };
+    }, [playing, player, clicker, metronome]);
+
+    return {
+        togglePlay,
+        seek,
+        toggleBookmarkAt,
+        jumpBookmark,
+        scrollStep,
+        wheelScroll,
+        zoomStep,
+    };
+}

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import {
+    useEffect,
+    useRef,
+    useState,
+    type ComponentProps,
+    type Dispatch,
+    type SetStateAction,
+} from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { message, open } from "@tauri-apps/plugin-dialog";
 import {
@@ -25,6 +32,7 @@ import {
     type BeatmapSetGroup,
     type LibraryMapEntry,
     type LibrarySource,
+    type RecentMapEntry,
 } from "../core/library";
 import { chartFormat, type Chart } from "../core/model";
 import {
@@ -46,6 +54,7 @@ import {
     scaleOsuChartForRate,
 } from "../core/rateChart";
 import {
+    cloneLazerBeatmapset,
     createNewOsuMap,
     createRateAudiosMp3,
     createSiblingOsuDifficulty,
@@ -58,6 +67,7 @@ import type { ExportModalProps } from "../ui/ExportModal";
 import type { HomeView } from "../ui/HomeView";
 import { ImportTargetModal } from "../ui/ImportTargetModal";
 import type { LibraryView } from "../ui/LibraryView";
+import { LazerCopyModal } from "../ui/LazerCopyModal";
 import {
     type DroppedMediaPayload,
     type NewChartModal,
@@ -84,6 +94,7 @@ export type OpenMapByPath = (
 
 export interface UseWorkspaceFlowsOptions {
     view: AppView;
+    setView: Dispatch<SetStateAction<AppView>>;
     navigateTo: (next: AppView) => void;
     session: Session | null;
     chart: Chart;
@@ -112,6 +123,16 @@ export interface UseWorkspaceFlowsOptions {
 }
 
 export interface UseWorkspaceFlowsResult {
+    promptLazerAction: (
+        mode: "open" | "clone-only",
+        library: LibrarySource,
+        info: {
+            mapPath: string;
+            title: string;
+            diffName: string;
+            keyCount: number;
+        },
+    ) => void;
     requestNewChart: () => void;
     openFromFileDialog: () => Promise<void>;
     requestNewDifficulty: () => void;
@@ -128,7 +149,7 @@ export interface UseWorkspaceFlowsResult {
 
     homeViewFlowProps: Pick<
         ComponentProps<typeof HomeView>,
-        "onNewChart" | "onOpenFileDialog"
+        "onNewChart" | "onOpenFileDialog" | "onOpenRecent"
     >;
     libraryViewFlowProps: Pick<
         ComponentProps<typeof LibraryView>,
@@ -136,6 +157,8 @@ export interface UseWorkspaceFlowsResult {
         | "onOpenFileDialog"
         | "onCreateRatesForDiff"
         | "onExportSet"
+        | "onOpenMap"
+        | "onCloneLazerSet"
     >;
     topBarFlowProps: Pick<
         ComponentProps<typeof TopBar>,
@@ -153,6 +176,7 @@ export interface UseWorkspaceFlowsResult {
     newDifficultyModalProps: ComponentProps<typeof NewDifficultyModal> | null;
     rateCreatorModalProps: ComponentProps<typeof RateCreatorModal> | null;
     exportModalProps: ExportModalProps | null;
+    lazerCopyModalProps: ComponentProps<typeof LazerCopyModal> | null;
 }
 
 export function useWorkspaceFlows(
@@ -162,6 +186,7 @@ export function useWorkspaceFlows(
     optionsRef.current = options;
     const {
         view,
+        setView,
         navigateTo,
         session,
         chart,
@@ -222,6 +247,20 @@ export function useWorkspaceFlows(
     const exportOpenRef = useRef(false);
     exportOpenRef.current = exportState !== null;
 
+    const [pendingLazerAction, setPendingLazerAction] = useState<{
+        mode: "open" | "clone-only";
+        library: LibrarySource;
+        mapPath: string;
+        title: string;
+        diffName: string;
+        keyCount: number;
+    } | null>(null);
+    const pendingLazerRef = useRef(pendingLazerAction);
+    pendingLazerRef.current = pendingLazerAction;
+    const [lazerTargetLibId, setLazerTargetLibId] =
+        useState<string>(HIRO_LIBRARY_ID);
+    const [cloningLazer, setCloningLazer] = useState(false);
+
     // Event handlers registered once would see old values; these refs keep
     // them pointing at the latest ones.
     const viewRef = useRef<AppView>(view);
@@ -241,7 +280,8 @@ export function useWorkspaceFlows(
             newChartOpenRef.current ||
             pendingImportOpenRef.current ||
             newDiffOpenRef.current ||
-            exportOpenRef.current
+            exportOpenRef.current ||
+            pendingLazerRef.current !== null
         );
     }
 
@@ -1078,6 +1118,165 @@ export function useWorkspaceFlows(
         return { createdPaths, reusedAudioCount, errors };
     }
 
+    function defaultEditableLibraryId(): string {
+        if (
+            defaultTargetLibraryId &&
+            editableLibraries.some((l) => l.id === defaultTargetLibraryId)
+        ) {
+            return defaultTargetLibraryId;
+        }
+        return (
+            editableLibraries.find((l) => l.id === HIRO_LIBRARY_ID)?.id ??
+            editableLibraries[0]?.id ??
+            HIRO_LIBRARY_ID
+        );
+    }
+
+    function promptLazerAction(
+        mode: "open" | "clone-only",
+        library: LibrarySource,
+        info: {
+            mapPath: string;
+            title: string;
+            diffName: string;
+            keyCount: number;
+        },
+    ) {
+        setLazerTargetLibId(defaultEditableLibraryId());
+        setPendingLazerAction({ mode, library, ...info });
+    }
+
+    async function handleCloneLazerAndMaybeOpen(openAfterClone: boolean) {
+        const action = pendingLazerRef.current;
+        if (!action) return;
+        const targetLibrary = editableLibraries.find(
+            (l) => l.id === lazerTargetLibId,
+        );
+        if (!targetLibrary) return;
+
+        setCloningLazer(true);
+        try {
+            const cloned = await cloneLazerBeatmapset(
+                action.mapPath,
+                targetLibrary.rootPath,
+            );
+            const addedEntries: LibraryMapEntry[] = [];
+            for (const osuPath of cloned.osuPaths) {
+                try {
+                    const text = await tauriFs.readText(osuPath);
+                    const parsed = parseOsu(text);
+                    addedEntries.push(
+                        chartToLibraryEntry(
+                            targetLibrary,
+                            osuPath,
+                            cloned.folderName,
+                            parsed,
+                        ),
+                    );
+                } catch {
+                    // Skip non-mania diffs
+                }
+            }
+            if (addedEntries.length > 0) {
+                upsertLibraryEntries(addedEntries);
+            }
+
+            setPendingLazerAction(null);
+
+            if (openAfterClone) {
+                await onOpenMap(targetLibrary, cloned.openedMapPath);
+                showStageToast(
+                    `Copied to ${targetLibrary.name} — ready to edit`,
+                    "ok",
+                );
+            } else {
+                revealSetInExplorer(targetLibrary.id, cloned.folderName);
+                setView("library");
+            }
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro — Copy from osu!lazer",
+                kind: "error",
+            });
+        } finally {
+            setCloningLazer(false);
+        }
+    }
+
+    function handleCloneLazerSet(set: BeatmapSetGroup) {
+        const lib = libraries.find((l) => l.id === set.libraryId);
+        const first = set.difficulties[0];
+        if (!lib || !first) return;
+        promptLazerAction("clone-only", lib, {
+            mapPath: first.mapPath,
+            title: set.title,
+            diffName: first.diffName,
+            keyCount: first.keyCount,
+        });
+    }
+
+    function openFromExplorer(entry: LibraryMapEntry) {
+        const library = libraries.find((l) => l.id === entry.libraryId);
+        if (!library) return;
+
+        const targetKey = mapEntryKey(entry);
+        if (session && session.entryKey === targetKey) {
+            setView("editor");
+            return;
+        }
+
+        if (library.kind === "osu-lazer") {
+            guardUnsaved(() =>
+                promptLazerAction("open", library, {
+                    mapPath: entry.mapPath,
+                    title: entry.title,
+                    diffName: entry.diffName,
+                    keyCount: entry.keyCount,
+                }),
+            );
+            return;
+        }
+
+        guardUnsaved(
+            () =>
+                void onOpenMap(library, entry.mapPath, {
+                    chartIndex: entry.chartIndex,
+                    keyCount: entry.keyCount,
+                    diffName: entry.diffName,
+                    entryKey: targetKey,
+                }),
+        );
+    }
+
+    function openFromRecent(entry: RecentMapEntry) {
+        const library =
+            libraries.find((l) => l.id === entry.libraryId) ??
+            findLibraryForPath(libraries, entry.mapPath)?.library;
+        if (!library) {
+            void message(
+                "The library for this map is no longer configured. Add its folder again to open it.",
+                { title: "Hiro", kind: "info" },
+            );
+            return;
+        }
+
+        const targetKey = mapEntryKey(entry);
+        if (session && session.entryKey === targetKey) {
+            setView("editor");
+            return;
+        }
+
+        guardUnsaved(
+            () =>
+                void onOpenMap(library, entry.mapPath, {
+                    chartIndex: entry.chartIndex,
+                    keyCount: entry.keyCount,
+                    diffName: entry.diffName,
+                    entryKey: targetKey,
+                }),
+        );
+    }
+
     const canCreateDifficulty = session !== null && !session.readOnly;
     const canCreateRates =
         session !== null && !session.readOnly && activeFormat === "osu";
@@ -1172,9 +1371,34 @@ export function useWorkspaceFlows(
               }
             : null;
 
+    const lazerCopyModalProps: UseWorkspaceFlowsResult["lazerCopyModalProps"] =
+        pendingLazerAction !== null
+            ? {
+                  mode: pendingLazerAction.mode,
+                  title: pendingLazerAction.title,
+                  diffName: pendingLazerAction.diffName,
+                  keyCount: pendingLazerAction.keyCount,
+                  libraries: editableLibraries,
+                  targetLibraryId: lazerTargetLibId,
+                  cloning: cloningLazer,
+                  onChangeTargetLibraryId: setLazerTargetLibId,
+                  onCancel: () => setPendingLazerAction(null),
+                  onOpenReadOnly: () => {
+                      const act = pendingLazerAction;
+                      setPendingLazerAction(null);
+                      void onOpenMap(act.library, act.mapPath);
+                  },
+                  onCopy: () =>
+                      void handleCloneLazerAndMaybeOpen(
+                          pendingLazerAction.mode === "open",
+                      ),
+              }
+            : null;
+
     const homeViewFlowProps: UseWorkspaceFlowsResult["homeViewFlowProps"] = {
         onNewChart: requestNewChart,
         onOpenFileDialog: () => void openFromFileDialog(),
+        onOpenRecent: openFromRecent,
     };
 
     const libraryViewFlowProps: UseWorkspaceFlowsResult["libraryViewFlowProps"] =
@@ -1184,6 +1408,8 @@ export function useWorkspaceFlows(
             onCreateRatesForDiff: (diff) =>
                 void openRateCreatorForLibraryDiff(diff),
             onExportSet: (set) => void openExportForLibrarySet(set),
+            onOpenMap: openFromExplorer,
+            onCloneLazerSet: handleCloneLazerSet,
         };
 
     const topBarFlowProps: UseWorkspaceFlowsResult["topBarFlowProps"] = {
@@ -1197,6 +1423,7 @@ export function useWorkspaceFlows(
     };
 
     return {
+        promptLazerAction,
         requestNewChart,
         openFromFileDialog,
         requestNewDifficulty,
@@ -1216,5 +1443,6 @@ export function useWorkspaceFlows(
         newDifficultyModalProps,
         rateCreatorModalProps,
         exportModalProps,
+        lazerCopyModalProps,
     };
 }

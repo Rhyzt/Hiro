@@ -1,0 +1,263 @@
+import {
+    useRef,
+    useState,
+    type Dispatch,
+    type RefObject,
+    type SetStateAction,
+} from "react";
+import {
+    copyNotes,
+    mirrorNotes,
+    notesInBox,
+    nudgeNotesBySnap,
+    pasteNotes,
+    removeNotes,
+    toggleFakeNotes,
+    toggleHoldType,
+    type ClipboardNote,
+} from "../core/edit";
+import { chartFormat, isNoteTypeSupported, type Chart } from "../core/model";
+import {
+    copyReferenceSelection,
+    type LoadedReferenceMap,
+} from "../core/reference";
+import type { Settings } from "../core/settings";
+import { snapTime } from "../core/timing";
+import type { Player } from "../platform/player";
+import type { SelectionAnchor } from "../render/field";
+import type { FieldPointer } from "../ui/Field";
+import type { UseChartSessionResult } from "./useChartSession";
+
+export interface UseEditorActionsOptions {
+    player: Player;
+    settings: Settings;
+    isEditingLocked: () => boolean;
+    edit: UseChartSessionResult["edit"];
+    changeSelection: (nextIds: ReadonlySet<number>) => void;
+    undoHistory: () => void;
+    redoHistory: () => void;
+    commitChartWithSelection: UseChartSessionResult["commitChartWithSelection"];
+    recordActiveSnapIfCustom: (d?: number) => void;
+    setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
+    setSelectAnchor: Dispatch<SetStateAction<SelectionAnchor | null>>;
+    refs: {
+        chartRef: RefObject<Chart>;
+        selectedIdsRef: RefObject<ReadonlySet<number>>;
+        divisorRef: RefObject<number>;
+        playingRef: RefObject<boolean>;
+        timeRef: RefObject<number>;
+        refMapRef: RefObject<LoadedReferenceMap | null>;
+        refSelectedIdsRef: RefObject<ReadonlySet<number>>;
+        selectAnchorRef: RefObject<SelectionAnchor | null>;
+    };
+}
+
+export interface UseEditorActionsResult {
+    clipboard: ClipboardNote[];
+    clipboardRef: RefObject<ClipboardNote[]>;
+    handleUndo: () => void;
+    handleRedo: () => void;
+    deleteSelected: () => void;
+    mirrorSelected: () => void;
+    nudgeSelectedBySnap: (direction: 1 | -1) => void;
+    toggleSelectedHoldType: () => void;
+    toggleSelectedFake: () => void;
+    copySelected: () => void;
+    selectEditorNotes: (ids: ReadonlySet<number>) => void;
+    selectReferenceNotes: (ids: ReadonlySet<number>) => void;
+    copyReferenceNotes: () => void;
+    cutSelected: () => void;
+    pasteAtCurrent: () => void;
+    completeAnchorSelect: (point: FieldPointer) => void;
+}
+
+export function useEditorActions(
+    options: UseEditorActionsOptions,
+): UseEditorActionsResult {
+    const {
+        player,
+        settings,
+        isEditingLocked,
+        edit,
+        changeSelection,
+        undoHistory,
+        redoHistory,
+        commitChartWithSelection,
+        recordActiveSnapIfCustom,
+        setRefSelectedIds,
+        setSelectAnchor,
+    } = options;
+    const {
+        chartRef,
+        selectedIdsRef,
+        divisorRef,
+        playingRef,
+        timeRef,
+        refMapRef,
+        refSelectedIdsRef,
+        selectAnchorRef,
+    } = options.refs;
+
+    const [clipboard, setClipboard] = useState<ClipboardNote[]>([]);
+    const clipboardRef = useRef(clipboard);
+    clipboardRef.current = clipboard;
+
+    function handleUndo() {
+        undoHistory();
+        if (refSelectedIdsRef.current.size > 0) setRefSelectedIds(new Set());
+    }
+
+    function handleRedo() {
+        redoHistory();
+        if (refSelectedIdsRef.current.size > 0) setRefSelectedIds(new Set());
+    }
+
+    function deleteSelected() {
+        if (isEditingLocked()) return;
+        const ids = selectedIdsRef.current;
+        if (ids.size === 0) return;
+        edit((c) => removeNotes(c, ids, c.sections), undefined, new Set());
+    }
+
+    function mirrorSelected() {
+        if (isEditingLocked()) return;
+        const ids = selectedIdsRef.current;
+        if (ids.size === 0) return;
+        edit((c) => mirrorNotes(c, ids, c.sections));
+    }
+
+    function nudgeSelectedBySnap(direction: 1 | -1) {
+        if (isEditingLocked()) return;
+        const ids = selectedIdsRef.current;
+        if (ids.size === 0) return;
+        const d = divisorRef.current;
+        if (
+            nudgeNotesBySnap(
+                chartRef.current,
+                ids,
+                d,
+                direction,
+                chartRef.current.sections,
+            ) === chartRef.current
+        ) {
+            return;
+        }
+        recordActiveSnapIfCustom(d);
+        edit((c) => nudgeNotesBySnap(c, ids, d, direction, c.sections));
+    }
+
+    function toggleSelectedHoldType() {
+        if (isEditingLocked()) return;
+        const ids = selectedIdsRef.current;
+        if (ids.size === 0) return;
+        if (!isNoteTypeSupported(chartFormat(chartRef.current), "roll")) return;
+        edit((c) => toggleHoldType(c, ids, c.sections));
+    }
+
+    function toggleSelectedFake() {
+        if (isEditingLocked()) return;
+        const ids = selectedIdsRef.current;
+        if (ids.size === 0) return;
+        const fmt = chartFormat(chartRef.current);
+        if (fmt !== "sm" && fmt !== "ssc") return;
+        edit((c) => toggleFakeNotes(c, ids, c.sections));
+    }
+
+    function copySelected() {
+        const ids = selectedIdsRef.current;
+        if (ids.size === 0) return;
+        setClipboard(copyNotes(chartRef.current.notes, ids));
+    }
+
+    function selectEditorNotes(ids: ReadonlySet<number>) {
+        changeSelection(ids);
+        if (ids.size > 0 && refSelectedIdsRef.current.size > 0) {
+            setRefSelectedIds(new Set());
+        }
+    }
+
+    function selectReferenceNotes(ids: ReadonlySet<number>) {
+        setRefSelectedIds(ids);
+        if (ids.size > 0) {
+            if (selectedIdsRef.current.size > 0) changeSelection(new Set());
+            if (selectAnchorRef.current !== null) setSelectAnchor(null);
+        }
+    }
+
+    function copyReferenceNotes() {
+        const loaded = refMapRef.current;
+        const ids = refSelectedIdsRef.current;
+        if (!loaded || ids.size === 0) return;
+        const clip = copyReferenceSelection(loaded.chart, ids);
+        if (clip.length > 0) setClipboard(clip);
+    }
+
+    function cutSelected() {
+        if (isEditingLocked()) return;
+        const ids = selectedIdsRef.current;
+        if (ids.size === 0) return;
+        setClipboard(copyNotes(chartRef.current.notes, ids));
+        edit((c) => removeNotes(c, ids, c.sections), undefined, new Set());
+    }
+
+    function pasteAtCurrent() {
+        if (isEditingLocked()) return;
+        const items = clipboardRef.current;
+        if (items.length === 0) return;
+        const current = playingRef.current ? player.timeMs() : timeRef.current;
+        const target = snapTime(
+            chartRef.current.timingPoints,
+            current,
+            divisorRef.current,
+        );
+        if (target < 0) return;
+        const { chart: nextChart, pastedIds } = pasteNotes(
+            chartRef.current,
+            items,
+            target,
+            chartRef.current.sections,
+            { smartAdapt: settings.smartPasteAdapt },
+        );
+        if (pastedIds.length === 0) return;
+        recordActiveSnapIfCustom();
+        commitChartWithSelection(nextChart, new Set(pastedIds));
+    }
+
+    function completeAnchorSelect(point: FieldPointer) {
+        const anchor = selectAnchorRef.current;
+        if (anchor === null) return;
+        const minLane = Math.min(anchor.lane, point.lane);
+        const maxLane = Math.max(anchor.lane, point.lane);
+        const minTime = Math.min(anchor.time, point.time);
+        const maxTime = Math.max(anchor.time, point.time);
+        const inside = notesInBox(
+            chartRef.current.notes,
+            minLane,
+            maxLane,
+            minTime - point.halfMs,
+            maxTime - point.halfMs,
+            point.halfMs,
+        );
+        changeSelection(new Set(inside.map((n) => n.id)));
+        setSelectAnchor(null);
+    }
+
+    return {
+        clipboard,
+        clipboardRef,
+        handleUndo,
+        handleRedo,
+        deleteSelected,
+        mirrorSelected,
+        nudgeSelectedBySnap,
+        toggleSelectedHoldType,
+        toggleSelectedFake,
+        copySelected,
+        selectEditorNotes,
+        selectReferenceNotes,
+        copyReferenceNotes,
+        cutSelected,
+        pasteAtCurrent,
+        completeAnchorSelect,
+    };
+}

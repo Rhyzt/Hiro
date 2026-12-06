@@ -7,12 +7,12 @@ import {
     useChartSession,
     type ChartSessionEditorBridge,
 } from "./app/useChartSession";
+import { useEditorActions } from "./app/useEditorActions";
+import { usePlayback } from "./app/usePlayback";
 import { useEditorShortcuts } from "./app/useEditorShortcuts";
 import { useWorkspaceFlows } from "./app/useWorkspaceFlows";
 import {
     EMPTY_CHECK_PREFS,
-    EMPTY_GHOSTS,
-    EMPTY_LANES,
     loadSavedCheckPrefsStore,
     loadSavedMapAudioOffsets,
     loadSavedRecentCommands,
@@ -49,6 +49,7 @@ import {
 import { ExportModal } from "./ui/ExportModal";
 import { ImportTargetModal } from "./ui/ImportTargetModal";
 import { UnsavedChangesModal } from "./ui/UnsavedChangesModal";
+import { LazerCopyModal } from "./ui/LazerCopyModal";
 import { PluginsPanel } from "./ui/PluginsPanel";
 import { recordRecentCommand } from "./core/commandPalette";
 import { CommandPalette } from "./ui/CommandPalette";
@@ -56,10 +57,9 @@ import { PluginsModal } from "./ui/PluginsModal";
 import { SkinsModal } from "./ui/SkinsModal";
 import "./App.css";
 import { Field, type FieldPointer, type ToolMode } from "./ui/Field";
-import type { FieldGhost, SelectionAnchor } from "./render/field";
+import type { SelectionAnchor } from "./render/field";
 import {
     computeRedLineAlignOffset,
-    copyReferenceSelection,
     createReferenceSyncState,
     effectiveReferenceTime,
     listExternalFileCharts,
@@ -84,13 +84,11 @@ import {
 import {
     chartFormat,
     isHoldNote,
-    isNoteTypeSupported,
     noteEnd,
     supportedNoteTypes,
     type NoteType,
 } from "./core/model";
 import { PlaytestBar, PlaytestPane } from "./ui/PlaytestPane";
-import { parseOsu } from "./core/formats/osu";
 import { VersionHistoryModal } from "./ui/VersionHistoryModal";
 import { NewChartModal } from "./ui/NewChartModal";
 import { Minimap } from "./ui/Minimap";
@@ -108,7 +106,6 @@ import {
 } from "./core/breakEdit";
 import {
     addSection,
-    isRangeLocked,
     removeSection,
     setAllSectionsLocked,
     suggestSectionRange,
@@ -117,34 +114,17 @@ import {
     type SectionPatch,
 } from "./core/sections";
 import {
-    nextBookmark,
-    prevBookmark,
-    toggleBookmark,
-} from "./core/timelineOverview";
-import {
     addNote,
     addRices,
-    copyNotes,
-    isRangeOccupied,
-    mirrorNotes,
     moveNotes,
     noteAt,
-    pasteNotes,
     removeNote,
-    removeNotes,
     resizeNote,
-    toggleHoldType,
-    type ClipboardNote,
-    notesInBox,
-    toggleFakeNotes,
-    nudgeNotesBySnap,
 } from "./core/edit";
 import { addSvPoint, removeSvPoint, updateSvPoint } from "./core/svEdit";
 import { addSmRangeFromSelection } from "./core/smTimingEdit";
 import { dirName, relativePathInside, joinPath } from "./core/openMap";
-import { snapTime, stepPlaybackBeats, stepSnap } from "./core/timing";
 import {
-    keyLabel,
     resolveLaneKeybinds,
     resolveShortcuts,
     formatShortcut,
@@ -152,13 +132,7 @@ import {
 import { KeybindsModal } from "./ui/KeybindsModal";
 import {
     findLibraryForPath,
-    type LibraryMapEntry,
-    type LibrarySource,
-    type RecentMapEntry,
-    chartToLibraryEntry,
     folderBaseName,
-    HIRO_LIBRARY_ID,
-    type BeatmapSetGroup,
     mapEntryKey,
 } from "./core/library";
 import { ClickScheduler } from "./platform/clicks";
@@ -170,7 +144,6 @@ import {
     tauriFs,
     readExternalChartText,
     resolveLazerMapMedia,
-    cloneLazerBeatmapset,
     importMapHitsounds,
     copyBackgroundIntoMapDir,
 } from "./platform/tauriFs";
@@ -182,7 +155,6 @@ import { Inspector } from "./ui/Inspector";
 import { TransportBar } from "./ui/TransportBar";
 import { HomeView } from "./ui/HomeView";
 import { LibraryView } from "./ui/LibraryView";
-import { clampZoom } from "./core/view";
 import {
     detectChartSnapDivisors,
     isStandardSnapDivisor,
@@ -220,20 +192,6 @@ export default function App() {
     const [view, setView] = useState<AppView>("home");
 
     const [mapSampleFiles, setMapSampleFiles] = useState<string[]>([]);
-
-    const [pendingLazerAction, setPendingLazerAction] = useState<{
-        mode: "open" | "clone-only";
-        library: LibrarySource;
-        mapPath: string;
-        title: string;
-        diffName: string;
-        keyCount: number;
-    } | null>(null);
-    const pendingLazerRef = useRef(pendingLazerAction);
-    pendingLazerRef.current = pendingLazerAction;
-    const [lazerTargetLibId, setLazerTargetLibId] =
-        useState<string>(HIRO_LIBRARY_ID);
-    const [cloningLazer, setCloningLazer] = useState(false);
 
     const [time, setTime] = useState(0); // ms
     const [divisor, setDivisor] = useState(4);
@@ -313,7 +271,6 @@ export default function App() {
     const [duration, setDuration] = useState(0);
     const [audioVersion, setAudioVersion] = useState(0);
 
-    const [keyboardMode, setKeyboardMode] = useState(false);
     const [notesHidden, setNotesHidden] = useState(false);
     const notesHiddenRef = useRef(notesHidden);
     notesHiddenRef.current = notesHidden;
@@ -323,8 +280,6 @@ export default function App() {
     const isEditingLocked = () =>
         notesHiddenRef.current || playfieldHiddenRef.current;
 
-    // Lanes currently held down while paused: lane -> start time (ms)
-    const [heldLanes, setHeldLanes] = useState<Record<number, number>>({});
     const [selectAnchor, setSelectAnchor] = useState<SelectionAnchor | null>(
         null,
     );
@@ -333,8 +288,6 @@ export default function App() {
     const getFieldPointerRef = useRef<(() => FieldPointer | null) | null>(null);
     const [fieldDragging, setFieldDragging] = useState(false);
     const [seekVersion, setSeekVersion] = useState(0);
-
-    const [clipboard, setClipboard] = useState<ClipboardNote[]>([]);
 
     // Sound: the player is the master clock; the editor follows its time
     const [player] = useState(() => new Player());
@@ -598,13 +551,7 @@ export default function App() {
     // them pointing at the latest ones.
     const viewRef = useRef<AppView>(view);
     viewRef.current = view;
-    const requestCloseMapRef = useRef<() => void>(() => {});
-    const navigateToRef = useRef<(next: AppView) => void>(() => {});
     const saveRef = useRef<() => Promise<boolean>>(async () => false);
-    const togglePlayRef = useRef<() => void>(() => {});
-    const scrollStepRef = useRef<(direction: 1 | -1) => void>(() => {});
-    const seekRef = useRef<(ms: number) => void>(() => {});
-    seekRef.current = seek;
 
     const sessionRef = useRef(session);
     sessionRef.current = session;
@@ -630,8 +577,6 @@ export default function App() {
     divisorRef.current = divisor;
     const playingRef = useRef(playing);
     playingRef.current = playing;
-    const keyboardModeRef = useRef(keyboardMode);
-    keyboardModeRef.current = keyboardMode;
     const modeRef = useRef<ToolMode>(mode);
     modeRef.current = mode;
     const allowedNoteTypesRef = useRef<readonly NoteType[]>(allowedNoteTypes);
@@ -642,16 +587,6 @@ export default function App() {
     shortcutsRef.current = shortcuts;
     const selectedIdsRef = useRef(validSelectedIds);
     selectedIdsRef.current = validSelectedIds;
-    const clipboardRef = useRef(clipboard);
-    clipboardRef.current = clipboard;
-    const heldLanesRef = useRef<Record<number, number>>({});
-
-    function clearHeldLanes() {
-        if (Object.keys(heldLanesRef.current).length === 0) return;
-        heldLanesRef.current = {};
-        setHeldLanes({});
-    }
-
     function navigateTo(nextView: AppView) {
         if (nextView !== "editor") {
             sideModeRef.current = "none";
@@ -666,8 +601,6 @@ export default function App() {
         }
         setView(nextView);
     }
-
-    navigateToRef.current = navigateTo;
 
     const {
         libraries,
@@ -724,6 +657,7 @@ export default function App() {
     }
 
     const {
+        promptLazerAction,
         requestNewChart,
         openFromFileDialog,
         requestNewDifficulty,
@@ -741,8 +675,10 @@ export default function App() {
         newDifficultyModalProps,
         rateCreatorModalProps,
         exportModalProps,
+        lazerCopyModalProps,
     } = useWorkspaceFlows({
         view,
+        setView,
         navigateTo,
         session,
         chart,
@@ -798,7 +734,7 @@ export default function App() {
         getPluginWaveformData,
         commitPluginChart,
         onAddLibraryEntry: addLibraryEntry,
-        seek,
+        seek: (ms) => seek(ms),
         showStageToast,
     });
 
@@ -893,187 +829,46 @@ export default function App() {
         ],
     );
 
-    // Live preview for lanes currently held down in keyboard mode (stable refs when empty)
-    const keyboardKeyLabels = useMemo(
-        () => (keyboardMode ? keybinds.map(keyLabel) : undefined),
-        [keyboardMode, keybinds],
-    );
-    const heldLaneEntries = useMemo(
-        () => Object.entries(heldLanes),
-        [heldLanes],
-    );
-    const snappedNow =
-        heldLaneEntries.length > 0
-            ? snapTime(chart.timingPoints, time, divisor)
-            : 0;
-    const keyboardGhosts: FieldGhost[] = useMemo(() => {
-        if (heldLaneEntries.length === 0) return EMPTY_GHOSTS;
-        return heldLaneEntries.map(([laneKey, startTime]) => {
-            const lane = Number(laneKey);
-            const start = Math.min(startTime, snappedNow);
-            const end = Math.max(startTime, snappedNow);
-            const invalid =
-                start < 0 ||
-                isRangeLocked(sections, start, end) ||
-                isRangeOccupied(chart.notes, lane, start, end);
-            return {
-                lane,
-                time: start,
-                release: end - start < 1 ? undefined : end,
-                noteType:
-                    end - start < 1 ? "rice" : mode === "roll" ? "roll" : "ln",
-                invalid,
-            };
-        });
-    }, [heldLaneEntries, snappedNow, sections, chart.notes, mode]);
-    const activeLanes = useMemo(
-        () =>
-            heldLaneEntries.length === 0
-                ? EMPTY_LANES
-                : heldLaneEntries.map(([laneKey]) => Number(laneKey)),
-        [heldLaneEntries],
-    );
-
-    function handleUndo() {
-        undoHistory();
-        if (refSelectedIdsRef.current.size > 0) setRefSelectedIds(new Set());
-    }
-
-    function handleRedo() {
-        redoHistory();
-        if (refSelectedIdsRef.current.size > 0) setRefSelectedIds(new Set());
-    }
-
-    function deleteSelected() {
-        if (isEditingLocked()) return;
-        const ids = selectedIdsRef.current;
-        if (ids.size === 0) return;
-        edit((c) => removeNotes(c, ids, c.sections), undefined, new Set());
-    }
-
-    function mirrorSelected() {
-        if (isEditingLocked()) return;
-        const ids = selectedIdsRef.current;
-        if (ids.size === 0) return;
-        edit((c) => mirrorNotes(c, ids, c.sections));
-    }
-
-    function nudgeSelectedBySnap(direction: 1 | -1) {
-        if (isEditingLocked()) return;
-        const ids = selectedIdsRef.current;
-        if (ids.size === 0) return;
-        const d = divisorRef.current;
-        if (
-            nudgeNotesBySnap(
-                chartRef.current,
-                ids,
-                d,
-                direction,
-                chartRef.current.sections,
-            ) === chartRef.current
-        ) {
-            return;
-        }
-        recordActiveSnapIfCustom(d);
-        edit((c) => nudgeNotesBySnap(c, ids, d, direction, c.sections));
-    }
-
-    function toggleSelectedHoldType() {
-        if (isEditingLocked()) return;
-        const ids = selectedIdsRef.current;
-        if (ids.size === 0) return;
-        if (!isNoteTypeSupported(chartFormat(chartRef.current), "roll")) return;
-        edit((c) => toggleHoldType(c, ids, c.sections));
-    }
-
-    function toggleSelectedFake() {
-        if (isEditingLocked()) return;
-        const ids = selectedIdsRef.current;
-        if (ids.size === 0) return;
-        const fmt = chartFormat(chartRef.current);
-        if (fmt !== "sm" && fmt !== "ssc") return;
-        edit((c) => toggleFakeNotes(c, ids, c.sections));
-    }
-
-    function copySelected() {
-        const ids = selectedIdsRef.current;
-        if (ids.size === 0) return;
-        setClipboard(copyNotes(chartRef.current.notes, ids));
-    }
-
-    function selectEditorNotes(ids: ReadonlySet<number>) {
-        changeSelection(ids);
-        if (ids.size > 0 && refSelectedIdsRef.current.size > 0) {
-            setRefSelectedIds(new Set());
-        }
-    }
-
-    function selectReferenceNotes(ids: ReadonlySet<number>) {
-        setRefSelectedIds(ids);
-        if (ids.size > 0) {
-            if (selectedIdsRef.current.size > 0) changeSelection(new Set());
-            if (selectAnchorRef.current !== null) setSelectAnchor(null);
-        }
-    }
-
-    function copyReferenceNotes() {
-        const loaded = refMapRef.current;
-        const ids = refSelectedIdsRef.current;
-        if (!loaded || ids.size === 0) return;
-        const clip = copyReferenceSelection(loaded.chart, ids);
-        if (clip.length > 0) setClipboard(clip);
-    }
-
-    function cutSelected() {
-        if (isEditingLocked()) return;
-        const ids = selectedIdsRef.current;
-        if (ids.size === 0) return;
-        setClipboard(copyNotes(chartRef.current.notes, ids));
-        edit((c) => removeNotes(c, ids, c.sections), undefined, new Set());
-    }
-
-    function pasteAtCurrent() {
-        if (isEditingLocked()) return;
-        const items = clipboardRef.current;
-        if (items.length === 0) return;
-        const current = playingRef.current ? player.timeMs() : timeRef.current;
-        const target = snapTime(
-            chartRef.current.timingPoints,
-            current,
-            divisorRef.current,
-        );
-        if (target < 0) return;
-        const { chart: nextChart, pastedIds } = pasteNotes(
-            chartRef.current,
-            items,
-            target,
-            chartRef.current.sections,
-            { smartAdapt: settings.smartPasteAdapt },
-        );
-        if (pastedIds.length === 0) return;
-        recordActiveSnapIfCustom();
-        commitChartWithSelection(nextChart, new Set(pastedIds));
-    }
-
-    function completeAnchorSelect(point: FieldPointer) {
-        const anchor = selectAnchorRef.current;
-        if (anchor === null) return;
-        const minLane = Math.min(anchor.lane, point.lane);
-        const maxLane = Math.max(anchor.lane, point.lane);
-        const minTime = Math.min(anchor.time, point.time);
-        const maxTime = Math.max(anchor.time, point.time);
-        const inside = notesInBox(
-            chartRef.current.notes,
-            minLane,
-            maxLane,
-            minTime - point.halfMs,
-            maxTime - point.halfMs,
-            point.halfMs,
-        );
-        changeSelection(new Set(inside.map((n) => n.id)));
-        setSelectAnchor(null);
-    }
-
+    const {
+        clipboard,
+        clipboardRef,
+        handleUndo,
+        handleRedo,
+        deleteSelected,
+        mirrorSelected,
+        nudgeSelectedBySnap,
+        toggleSelectedHoldType,
+        toggleSelectedFake,
+        copySelected,
+        selectEditorNotes,
+        selectReferenceNotes,
+        copyReferenceNotes,
+        cutSelected,
+        pasteAtCurrent,
+        completeAnchorSelect,
+    } = useEditorActions({
+        player,
+        settings,
+        isEditingLocked,
+        edit,
+        changeSelection,
+        undoHistory,
+        redoHistory,
+        commitChartWithSelection,
+        recordActiveSnapIfCustom,
+        setRefSelectedIds,
+        setSelectAnchor,
+        refs: {
+            chartRef,
+            selectedIdsRef,
+            divisorRef,
+            playingRef,
+            timeRef,
+            refMapRef,
+            refSelectedIdsRef,
+            selectAnchorRef,
+        },
+    });
     // Returns true if the map is safely on disk
     function showStageToast(text: string, kind: "ok" | "warn" = "ok") {
         setAutosaveToast({ text, kind });
@@ -1087,8 +882,6 @@ export default function App() {
     }
 
     saveRef.current = save;
-
-    requestCloseMapRef.current = () => requestCloseMap(true);
 
     function startPlaytest(fromMs: number) {
         if (player.playing) {
@@ -1120,9 +913,6 @@ export default function App() {
             seek(clamped);
         }
     }
-
-    const startPlaytestRef = useRef(startPlaytest);
-    startPlaytestRef.current = startPlaytest;
 
     function toggleReferenceMode() {
         if (sideModeRef.current === "reference") {
@@ -1321,104 +1111,6 @@ export default function App() {
         }
     }
 
-    const toggleReferenceModeRef = useRef(toggleReferenceMode);
-    toggleReferenceModeRef.current = toggleReferenceMode;
-    const toggleReferenceSyncRef = useRef(toggleReferenceSync);
-    toggleReferenceSyncRef.current = toggleReferenceSync;
-
-    function togglePlay() {
-        if (session === null) return; // no map, no audio
-        if (sideModeRef.current === "playtest") {
-            if (player.playing) player.pause();
-            else startPlaytest(timeRef.current);
-            return;
-        }
-        if (playing) {
-            player.pause();
-            setTime(player.timeMs());
-            setPlaying(false);
-        } else {
-            // At the very end, play again from the start
-            const from = duration > 0 && time >= duration - 50 ? 0 : time;
-            player.play(from);
-            clicker.reset(from);
-            metronome.reset();
-            setTime(from);
-            setPlaying(true);
-        }
-    }
-    togglePlayRef.current = togglePlay;
-
-    // Moves the editor and the sound to the same moment
-    function seek(ms: number) {
-        timeRef.current = ms;
-        setTime(ms);
-        setSeekVersion((v) => v + 1);
-        if (sideModeRef.current === "playtest") {
-            setPlaytestRun((prev) => ({
-                startTimeMs: Math.max(0, ms),
-                runId: prev.runId + 1,
-            }));
-            return;
-        }
-        player.seek(ms);
-        clicker.reset(ms);
-        metronome.reset();
-    }
-
-    function toggleBookmarkAt(ms?: number) {
-        const target =
-            ms !== undefined
-                ? ms
-                : player.playing
-                  ? player.timeMs()
-                  : timeRef.current;
-        edit((c) => toggleBookmark(c, target));
-    }
-
-    function jumpBookmark(direction: -1 | 1) {
-        const current = player.playing ? player.timeMs() : timeRef.current;
-        const target =
-            direction < 0
-                ? prevBookmark(chartRef.current.bookmarks, current)
-                : nextBookmark(chartRef.current.bookmarks, current);
-        if (target !== null) seekRef.current(target);
-    }
-
-    // Paused: steps one active snap line. Playing + Fast scroll: steps multiples of 1/1 beat.
-    function scrollStep(direction: 1 | -1) {
-        const current = player.playing ? player.timeMs() : timeRef.current;
-        const target =
-            player.playing && settings.fastScrollOnPlay
-                ? stepPlaybackBeats(
-                      chart.timingPoints,
-                      current,
-                      settings.fastScrollBeats,
-                      direction,
-                      settings.playbackRate,
-                  )
-                : stepSnap(chart.timingPoints, current, divisor, direction);
-        seek(Math.min(Math.max(target, 0), maxTime));
-    }
-
-    scrollStepRef.current = scrollStep;
-
-    function wheelScroll(direction: 1 | -1) {
-        scrollStep(
-            settings.invertScroll ? (direction === 1 ? -1 : 1) : direction,
-        );
-    }
-
-    function zoomStep(direction: 1 | -1) {
-        setSettings((prev) => {
-            const factor = direction > 0 ? 1.1 : 1 / 1.1;
-            const pxPerMs = clampZoom(
-                Math.round(prev.pxPerMs * factor * 100) / 100,
-            );
-            return pxPerMs === prev.pxPerMs ? prev : { ...prev, pxPerMs };
-        });
-    }
-
     // Persist user settings whenever any preference changes
     useEffect(() => saveSettingsToStorage(settings), [settings]);
 
@@ -1475,37 +1167,44 @@ export default function App() {
         };
     }, [session?.mapPath, session?.libraryKind, chart.backgroundFile]);
 
-    // The song reached its end
-    useEffect(() => {
-        player.onEnded = () => {
-            setPlaying(false);
-            setTime(player.durationMs);
-        };
-    }, [player]);
-
-    useEffect(() => {
-        player.setRate(settings.playbackRate);
-        if (player.playing) {
-            clicker.reset(player.timeMs());
-            metronome.reset();
-        }
-    }, [player, clicker, settings.playbackRate]);
-
-    useEffect(() => {
-        player.setPreservePitch(settings.preservePitch);
-        if (player.playing) {
-            clicker.reset(player.timeMs());
-            metronome.reset();
-        }
-    }, [player, clicker, settings.preservePitch]);
-
-    useEffect(() => {
-        if (player.playing) {
-            clicker.reset(player.timeMs());
-            metronome.reset();
-        }
-    }, [player, clicker, settings.clickOffsetMs]);
-
+    const {
+        togglePlay,
+        seek,
+        toggleBookmarkAt,
+        jumpBookmark,
+        scrollStep,
+        wheelScroll,
+        zoomStep,
+    } = usePlayback({
+        player,
+        clicker,
+        metronome,
+        session,
+        chart,
+        settings,
+        setSettings,
+        time,
+        setTime,
+        playing,
+        setPlaying,
+        duration,
+        divisor,
+        maxTime,
+        effectiveAudioOffset,
+        setSeekVersion,
+        setPlaytestRun,
+        edit,
+        startPlaytest,
+        refs: {
+            sideModeRef,
+            timeRef,
+            chartRef,
+            clicksOnRef,
+            mapHitsoundsOnRef,
+            metronomeOnRef,
+            clickOffsetRef,
+        },
+    });
     const selectionRangeMs = useMemo(() => {
         if (validSelectedIds.size === 0) return null;
         let startMs = Infinity;
@@ -1606,79 +1305,22 @@ export default function App() {
         });
     }
 
-    useEffect(() => {
-        player.setAudioOffset(effectiveAudioOffset);
-        if (player.playing) {
-            clicker.reset(player.timeMs());
-            metronome.reset();
-        }
-    }, [player, clicker, metronome, effectiveAudioOffset]);
-
-    // If notes change while playing (edit, undo, redo), reschedule upcoming clicks
-    useEffect(() => {
-        if (!player.playing) return;
-        clicker.reset(player.timeMs());
-        metronome.reset();
-    }, [chart.notes, player, clicker]);
-
-    useEffect(() => {
-        if (session === null) return;
-        void clicker.ensureChartHitsounds(chart);
-    }, [
-        session?.mapPath,
-        chart.notes,
-        chart.timingPoints,
-        chart.svPoints,
-        clicker,
-    ]);
-
-    useEffect(() => {
-        if (!player.playing) return;
-        clicker.reset(player.timeMs());
-    }, [settings.mapHitsoundsOn, player, clicker]);
-
-    // While playing, keep hitsounds & metronome scheduled via a lightweight timer
-    // (off the rAF compositor) and refresh React UI chrome at ~12 Hz.
-    // Field drives its own canvas directly at full maxFps from `player`.
-    useEffect(() => {
-        if (!playing) return;
-        let lastUiSync = performance.now();
-        const id = window.setInterval(() => {
-            if (!player.playing) return;
-            const songMs = player.timeMs();
-            timeRef.current = songMs;
-            if (clicksOnRef.current) {
-                clicker.tick(
-                    chartRef.current,
-                    clickOffsetRef.current,
-                    mapHitsoundsOnRef.current,
-                );
-            }
-            if (metronomeOnRef.current) {
-                metronome.tick(
-                    chartRef.current.timingPoints,
-                    clickOffsetRef.current,
-                );
-            }
-            const now = performance.now();
-            if (now - lastUiSync >= 85) {
-                lastUiSync = now;
-                setTime(songMs);
-            }
-        }, 16);
-        return () => {
-            window.clearInterval(id);
-            clicker.reset(0);
-            metronome.reset();
-        };
-    }, [playing, player, clicker, metronome]);
-
-    useEditorShortcuts({
+    const {
+        keyboardMode,
+        setKeyboardMode,
+        clearHeldLanes,
+        keyboardKeyLabels,
+        keyboardGhosts,
+        activeLanes,
+    } = useEditorShortcuts({
         player,
         settings,
-        keyboardMode,
+        chart,
+        sections,
+        time,
+        divisor,
+        mode,
         playing,
-        keyCount: chart.keyCount,
         keybindsOpen,
         keybinds,
         refs: {
@@ -1686,7 +1328,6 @@ export default function App() {
             sideModeRef,
             shortcutsRef,
             keybindsRef,
-            keyboardModeRef,
             playingRef,
             timeRef,
             chartRef,
@@ -1696,7 +1337,6 @@ export default function App() {
             selectedIdsRef,
             refSelectedIdsRef,
             clipboardRef,
-            heldLanesRef,
             selectAnchorRef,
             notesHiddenRef,
             playfieldHiddenRef,
@@ -1705,16 +1345,7 @@ export default function App() {
             optionsOpenRef,
             commandPaletteOpenRef,
             refPickerOpenRef,
-            pendingLazerRef,
-            togglePlayRef,
-            scrollStepRef,
-            startPlaytestRef,
-            toggleReferenceSyncRef,
-            toggleReferenceModeRef,
             saveRef,
-            requestCloseMapRef,
-            navigateToRef,
-            seekRef,
         },
         modals: {
             isSkinsOpen,
@@ -1730,15 +1361,12 @@ export default function App() {
         actions: {
             setOptionsOpen,
             setCommandPaletteOpen,
-            setKeyboardMode,
             setPlayfieldHidden,
             setNotesHidden,
             setSelectAnchor,
             setMode,
             setDivisor,
             setRefSelectedIds,
-            setHeldLanes,
-            clearHeldLanes,
             isEditingLocked,
             requestNewChart,
             edit,
@@ -1756,105 +1384,16 @@ export default function App() {
             toggleSelectedFake,
             handleUndo,
             handleRedo,
+            togglePlay,
+            scrollStep,
+            seek,
+            startPlaytest,
+            toggleReferenceMode,
+            toggleReferenceSync,
+            requestCloseMap: () => requestCloseMap(true),
+            navigateTo,
         },
     });
-
-    function defaultEditableLibraryId(): string {
-        if (
-            defaultTargetLibraryId &&
-            editableLibraries.some((l) => l.id === defaultTargetLibraryId)
-        ) {
-            return defaultTargetLibraryId;
-        }
-        return (
-            editableLibraries.find((l) => l.id === HIRO_LIBRARY_ID)?.id ??
-            editableLibraries[0]?.id ??
-            HIRO_LIBRARY_ID
-        );
-    }
-
-    function promptLazerAction(
-        mode: "open" | "clone-only",
-        library: LibrarySource,
-        info: {
-            mapPath: string;
-            title: string;
-            diffName: string;
-            keyCount: number;
-        },
-    ) {
-        setLazerTargetLibId(defaultEditableLibraryId());
-        setPendingLazerAction({ mode, library, ...info });
-    }
-
-    async function handleCloneLazerAndMaybeOpen(openAfterClone: boolean) {
-        const action = pendingLazerRef.current;
-        if (!action) return;
-        const targetLibrary = editableLibraries.find(
-            (l) => l.id === lazerTargetLibId,
-        );
-        if (!targetLibrary) return;
-
-        setCloningLazer(true);
-        try {
-            const cloned = await cloneLazerBeatmapset(
-                action.mapPath,
-                targetLibrary.rootPath,
-            );
-            const addedEntries: LibraryMapEntry[] = [];
-            for (const osuPath of cloned.osuPaths) {
-                try {
-                    const text = await tauriFs.readText(osuPath);
-                    const parsed = parseOsu(text);
-                    addedEntries.push(
-                        chartToLibraryEntry(
-                            targetLibrary,
-                            osuPath,
-                            cloned.folderName,
-                            parsed,
-                        ),
-                    );
-                } catch {
-                    // Skip non-mania diffs
-                }
-            }
-            if (addedEntries.length > 0) {
-                upsertLibraryEntries(addedEntries);
-            }
-
-            setPendingLazerAction(null);
-
-            if (openAfterClone) {
-                await openMapByPath(targetLibrary, cloned.openedMapPath);
-                showStageToast(
-                    `Copied to ${targetLibrary.name} — ready to edit`,
-                    "ok",
-                );
-            } else {
-                revealSetInExplorer(targetLibrary.id, cloned.folderName);
-                setView("library");
-            }
-        } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Copy from osu!lazer",
-                kind: "error",
-            });
-        } finally {
-            setCloningLazer(false);
-        }
-    }
-
-    function handleCloneLazerSet(set: BeatmapSetGroup) {
-        const lib = libraries.find((l) => l.id === set.libraryId);
-        const first = set.difficulties[0];
-        if (!lib || !first) return;
-        promptLazerAction("clone-only", lib, {
-            mapPath: first.mapPath,
-            title: set.title,
-            diffName: first.diffName,
-            keyCount: first.keyCount,
-        });
-    }
 
     function handleUpdateNotesHitsound(patch: NoteHitsoundPatch) {
         if (selectedIds.size === 0) return;
@@ -2031,68 +1570,6 @@ export default function App() {
                 ? `Updated background on ${summary.updatedPaths.length} sibling ${summary.updatedPaths.length === 1 ? "difficulty" : "difficulties"}`
                 : "All sibling difficulties already match",
             "ok",
-        );
-    }
-
-    function openFromExplorer(entry: LibraryMapEntry) {
-        const library = libraries.find((l) => l.id === entry.libraryId);
-        if (!library) return;
-
-        const targetKey = mapEntryKey(entry);
-        if (session && session.entryKey === targetKey) {
-            setView("editor");
-            return;
-        }
-
-        if (library.kind === "osu-lazer") {
-            guardUnsaved(() =>
-                promptLazerAction("open", library, {
-                    mapPath: entry.mapPath,
-                    title: entry.title,
-                    diffName: entry.diffName,
-                    keyCount: entry.keyCount,
-                }),
-            );
-            return;
-        }
-
-        guardUnsaved(
-            () =>
-                void openMapByPath(library, entry.mapPath, {
-                    chartIndex: entry.chartIndex,
-                    keyCount: entry.keyCount,
-                    diffName: entry.diffName,
-                    entryKey: targetKey,
-                }),
-        );
-    }
-
-    function openFromRecent(entry: RecentMapEntry) {
-        const library =
-            libraries.find((l) => l.id === entry.libraryId) ??
-            findLibraryForPath(libraries, entry.mapPath)?.library;
-        if (!library) {
-            void message(
-                "The library for this map is no longer configured. Add its folder again to open it.",
-                { title: "Hiro", kind: "info" },
-            );
-            return;
-        }
-
-        const targetKey = mapEntryKey(entry);
-        if (session && session.entryKey === targetKey) {
-            setView("editor");
-            return;
-        }
-
-        guardUnsaved(
-            () =>
-                void openMapByPath(library, entry.mapPath, {
-                    chartIndex: entry.chartIndex,
-                    keyCount: entry.keyCount,
-                    diffName: entry.diffName,
-                    entryKey: targetKey,
-                }),
         );
     }
 
@@ -2397,85 +1874,8 @@ export default function App() {
         <AddLibraryModal {...addLibraryModalProps} />
     );
 
-    const lazerOpenModal = pendingLazerAction !== null && (
-        <div
-            className="modal-backdrop"
-            onMouseDown={(e) => {
-                if (e.target === e.currentTarget && !cloningLazer) {
-                    setPendingLazerAction(null);
-                }
-            }}
-        >
-            <div className="modal-card batch-modal">
-                <h3 className="batch-modal-title">
-                    {pendingLazerAction.mode === "clone-only"
-                        ? "Copy osu!lazer Beatmapset"
-                        : "Open osu!lazer Map"}
-                </h3>
-                <p className="batch-modal-sub">
-                    <strong>{pendingLazerAction.title}</strong> [
-                    {pendingLazerAction.diffName}] (
-                    {pendingLazerAction.keyCount}K). Editing files directly
-                    inside osu!lazer&apos;s hash store would corrupt{" "}
-                    <code>client.realm</code>.
-                </p>
-
-                <label className="field-row">
-                    <span className="field-label">
-                        Copy destination library
-                    </span>
-                    <select
-                        value={lazerTargetLibId}
-                        disabled={cloningLazer}
-                        onChange={(e) => setLazerTargetLibId(e.target.value)}
-                    >
-                        {editableLibraries.map((lib) => (
-                            <option key={lib.id} value={lib.id}>
-                                {lib.name}
-                            </option>
-                        ))}
-                    </select>
-                </label>
-
-                <div className="modal-actions">
-                    <button
-                        disabled={cloningLazer}
-                        onClick={() => setPendingLazerAction(null)}
-                    >
-                        Cancel
-                    </button>
-                    {pendingLazerAction.mode === "open" && (
-                        <button
-                            disabled={cloningLazer}
-                            onClick={() => {
-                                const act = pendingLazerAction;
-                                setPendingLazerAction(null);
-                                void openMapByPath(act.library, act.mapPath);
-                            }}
-                        >
-                            Open Read-Only
-                        </button>
-                    )}
-                    <button
-                        className="btn-primary"
-                        disabled={
-                            cloningLazer || editableLibraries.length === 0
-                        }
-                        onClick={() =>
-                            void handleCloneLazerAndMaybeOpen(
-                                pendingLazerAction.mode === "open",
-                            )
-                        }
-                    >
-                        {cloningLazer
-                            ? "Copying…"
-                            : pendingLazerAction.mode === "open"
-                              ? "Copy & Edit"
-                              : "Copy Set"}
-                    </button>
-                </div>
-            </div>
-        </div>
+    const lazerOpenModal = lazerCopyModalProps !== null && (
+        <LazerCopyModal {...lazerCopyModalProps} />
     );
 
     const missingAudioModal = missingAudioModalProps !== null && (
@@ -2578,7 +1978,6 @@ export default function App() {
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
                     onOpenOptions={() => setOptionsOpen(true)}
                     onSaveAndCloseSession={() => void saveAndExitMap(false)}
-                    onOpenRecent={openFromRecent}
                     onResumeEditor={() => setView("editor")}
                 />
                 {volumeOverlay}
@@ -2615,11 +2014,9 @@ export default function App() {
                         stepVolume("master", dir, fine)
                     }
                     onOpenOptions={() => setOptionsOpen(true)}
-                    onCloneLazerSet={handleCloneLazerSet}
                     onSaveAndCloseSession={() => void saveAndExitMap(false)}
                     onGoHome={() => navigateTo("home")}
                     onResumeEditor={() => setView("editor")}
-                    onOpenMap={openFromExplorer}
                 />
                 {volumeOverlay}
                 {unsavedModal}
