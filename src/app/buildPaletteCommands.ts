@@ -50,6 +50,7 @@ export interface PaletteCommandActions {
     undo: () => void;
     redo: () => void;
     selectAllNotes: () => void;
+    armRangeSelect: () => void;
     clearSelection: () => void;
     copySelected: () => void;
     cutSelected: () => void;
@@ -740,6 +741,17 @@ function buildEditorCommands(
             shortcut: sc("selectAll"),
             disabled: !canEditNotes || chart.notes.length === 0,
             run: actions.selectAllNotes,
+        },
+        {
+            id: "edit.select-range",
+            title: "Two-Point Range Select",
+            category: "Edit",
+            keywords: ["box", "area", "marquee"],
+            subtitle: "Then click the first and second point on the field",
+            shortcut: sc("selectRange"),
+            disabled: !canEditNotes,
+            disabledReason: "Notes or playfield are hidden",
+            run: actions.armRangeSelect,
         },
         {
             id: "edit.deselect",

@@ -7,7 +7,7 @@ import {
     type ChartSection,
     type SectionPatch,
 } from "../core/sections";
-import { NumberField } from "./NumberField";
+import { TimeRangeEditor } from "./TimeRangeEditor";
 
 interface SectionsPanelProps {
     sections: readonly ChartSection[];
@@ -249,109 +249,14 @@ export function SectionsPanel({
                         </div>
                     </div>
 
-                    <div className="inline-row">
-                        <span>Start</span>
-                        <div className="unit-input">
-                            <NumberField
-                                value={Math.round(selected.start)}
-                                min={0}
-                                max={limitMs}
-                                step={10}
-                                width={76}
-                                onChange={(v) =>
-                                    onUpdate(selected.id, { start: v })
-                                }
-                            />
-                            <span className="unit">ms</span>
-                        </div>
-                    </div>
-
-                    <div className="nudge-row">
-                        {[-100, -10, 10, 100].map((delta) => (
-                            <button
-                                key={delta}
-                                className="btn-compact"
-                                onClick={() =>
-                                    onUpdate(selected.id, {
-                                        start: selected.start + delta,
-                                    })
-                                }
-                            >
-                                {delta > 0 ? `+${delta}` : delta}
-                            </button>
-                        ))}
-                        <button
-                            className="btn-compact"
-                            disabled={Math.round(currentTime) >= selected.end}
-                            title="Set start to current playback time"
-                            onClick={() =>
-                                onUpdate(selected.id, {
-                                    start: Math.round(currentTime),
-                                })
-                            }
-                        >
-                            Here
-                        </button>
-                    </div>
-
-                    <div className="inline-row">
-                        <span>End</span>
-                        <div className="unit-input">
-                            <NumberField
-                                value={Math.round(selected.end)}
-                                min={0}
-                                max={limitMs}
-                                step={10}
-                                width={76}
-                                onChange={(v) =>
-                                    onUpdate(selected.id, { end: v })
-                                }
-                            />
-                            <span className="unit">ms</span>
-                        </div>
-                    </div>
-
-                    <div className="nudge-row">
-                        {[-100, -10, 10, 100].map((delta) => (
-                            <button
-                                key={delta}
-                                className="btn-compact"
-                                onClick={() =>
-                                    onUpdate(selected.id, {
-                                        end: selected.end + delta,
-                                    })
-                                }
-                            >
-                                {delta > 0 ? `+${delta}` : delta}
-                            </button>
-                        ))}
-                        <button
-                            className="btn-compact"
-                            disabled={Math.round(currentTime) <= selected.start}
-                            title="Set end to current playback time"
-                            onClick={() =>
-                                onUpdate(selected.id, {
-                                    end: Math.round(currentTime),
-                                })
-                            }
-                        >
-                            Here
-                        </button>
-                    </div>
-
-                    <div className="nudge-row">
-                        <button
-                            className="btn-compact"
-                            onClick={() => onSeek(selected.start)}
-                        >
-                            Go Start
-                        </button>
-                        <button
-                            className="btn-compact"
-                            onClick={() => onSeek(selected.end)}
-                        >
-                            Go End
-                        </button>
+                    <TimeRangeEditor
+                        start={selected.start}
+                        end={selected.end}
+                        maxMs={limitMs}
+                        currentTime={currentTime}
+                        onChange={(patch) => onUpdate(selected.id, patch)}
+                        onSeek={onSeek}
+                    >
                         <button
                             className="btn-compact"
                             title="Select all notes overlapping this section (useful for copying)"
@@ -361,7 +266,7 @@ export function SectionsPanel({
                         >
                             Select
                         </button>
-                    </div>
+                    </TimeRangeEditor>
                 </section>
             )}
         </>

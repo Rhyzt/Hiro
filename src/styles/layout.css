@@ -197,11 +197,6 @@
     border-color: var(--accent);
 }
 
-.rail-btn.danger:hover:not(:disabled) {
-    border-color: var(--danger);
-    color: var(--danger);
-}
-
 .rail-key {
     font-size: 12px;
     font-weight: 700;
@@ -927,7 +922,12 @@
     box-shadow: 0 0 6px rgba(76, 217, 100, 0.7);
 }
 
+.stage-toast.range-hint {
+    border-color: rgba(255, 209, 102, 0.55);
+}
+
 .stage-toast.warn .stage-toast-dot,
+.stage-toast.range-hint .stage-toast-dot,
 .stage-alert-dot {
     background: #ffd166;
     box-shadow: 0 0 6px rgba(255, 209, 102, 0.7);

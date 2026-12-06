@@ -39,6 +39,7 @@ import { snapTime } from "../core/timing";
 import { snapTimesInRange } from "../core/grid";
 import { canMoveNotes, isRangeOccupied, notesInBox } from "../core/edit";
 import { svTimeToY, svYToTime, type SvScrollTrack } from "../core/svEdit";
+import { selectionContextAction } from "../core/selectionMenu";
 
 const EPS = 1;
 
@@ -122,7 +123,8 @@ interface FieldProps {
     skin?: SkinRenderContext;
     waveform?: WaveformRenderState;
     selectionAnchor?: SelectionAnchor;
-    pointerGetterRef?: React.RefObject<(() => FieldPointer | null) | null>;
+    // Ctrl+A range select armed: the next left click sets the first point
+    rangeSelectArmed?: boolean;
     transparentBackdrop?: boolean;
     onSelect: (ids: Set<number>) => void;
     onPlace: (
@@ -149,7 +151,10 @@ interface FieldProps {
     onRemove: (lane: number, time: number, halfMs: number) => void;
     onScroll: (direction: 1 | -1) => void;
     onZoom: (direction: 1 | -1) => void;
+    onBeginAnchorSelect?: (point: FieldPointer) => void;
     onCompleteAnchorSelect?: (point: FieldPointer) => void;
+    // Right-click with an active selection (viewport coordinates)
+    onOpenSelectionToolbar?: (clientX: number, clientY: number) => void;
     onDraggingChange?: (dragging: boolean) => void;
 }
 
@@ -187,7 +192,7 @@ export function Field({
     activeLanes,
     svTrack,
     selectionAnchor,
-    pointerGetterRef,
+    rangeSelectArmed = false,
     waveform,
     upscroll = false,
     sections,
@@ -209,7 +214,9 @@ export function Field({
     onRemove,
     onScroll,
     onZoom,
+    onBeginAnchorSelect,
     onCompleteAnchorSelect,
+    onOpenSelectionToolbar,
     onDraggingChange,
 }: FieldProps) {
     const containerRef = useRef<HTMLDivElement>(null);
@@ -281,11 +288,6 @@ export function Field({
         );
         const time = mapYToTime(px.y);
         return { lane, time, halfMs };
-    }
-
-    if (pointerGetterRef) {
-        pointerGetterRef.current = () =>
-            pointerRef.current ? pointerAtPx(pointerRef.current) : null;
     }
 
     useEffect(() => {
@@ -907,7 +909,19 @@ export function Field({
         if (e.button !== 0) return; // left button only
         if (hideNotes) return;
 
-        // Complete a pending Ctrl+A two-point selection with a simple left click
+        // Armed Ctrl+A range select: the first click only sets the first point
+        if (rangeSelectArmed && !selectionAnchor && onBeginAnchorSelect) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const px = {
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top,
+            };
+            pointerRef.current = px;
+            onBeginAnchorSelect(pointerAtPx(px));
+            return;
+        }
+
+        // The second click completes the two-point selection
         if (selectionAnchor && onCompleteAnchorSelect) {
             const rect = e.currentTarget.getBoundingClientRect();
             onCompleteAnchorSelect(
@@ -1256,10 +1270,18 @@ export function Field({
         if (hideNotes) return;
         e.preventDefault(); // hide the browser's own right-click menu
         const lane = laneAt(e);
-        if (lane === -1) return;
-        const existing = hitTestNote(lane, mouseYAt(e));
-        if (!existing) return;
-        onRemove(lane, existing.time, 1);
+        const existing =
+            lane === -1 ? undefined : hitTestNote(lane, mouseYAt(e));
+        const action = selectionContextAction({
+            ctrlKey: e.ctrlKey || e.metaKey,
+            overNote: existing !== undefined,
+            selectedCount: selectedIds.size,
+        });
+        if (action === "delete-note" && existing) {
+            onRemove(lane, existing.time, 1);
+        } else if (action === "open-toolbar") {
+            onOpenSelectionToolbar?.(e.clientX, e.clientY);
+        }
     }
 
     return (
@@ -1279,7 +1301,10 @@ export function Field({
                     display: "block",
                     width: size.width,
                     height: size.height,
-                    cursor,
+                    cursor:
+                        rangeSelectArmed || selectionAnchor
+                            ? "crosshair"
+                            : cursor,
                 }}
                 onMouseDown={handleMouseDown}
                 onMouseMove={handleMouseMove}

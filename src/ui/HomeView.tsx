@@ -24,9 +24,9 @@ interface HomeViewProps {
     openingPath: string | null;
     activeSession: OpenSessionSummary | null;
     optionsShortcut?: string;
+    newChartShortcut?: string;
     onOpenOptions: () => void;
     onOpenLibraryFolder: (rootPath: string) => void;
-    onSaveAndCloseSession: () => void;
     onNewChart: () => void;
     onOpenExplorer: (libraryId?: string | "all") => void;
     onAddLibrary: () => void;
@@ -46,6 +46,7 @@ export function HomeView({
     openingPath,
     activeSession,
     optionsShortcut,
+    newChartShortcut,
     onOpenOptions,
     onOpenLibraryFolder,
     onNewChart,
@@ -174,8 +175,8 @@ export function HomeView({
                     <button className="home-action-card" onClick={onNewChart}>
                         <span className="home-action-title">+ New Chart</span>
                         <span className="home-action-desc">
-                            Create a new osu!mania chart from an audio file
-                            (Ctrl+N)
+                            Create a new chart from an audio file
+                            {newChartShortcut ? ` (${newChartShortcut})` : ""}
                         </span>
                     </button>
 

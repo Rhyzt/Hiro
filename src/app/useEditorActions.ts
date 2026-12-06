@@ -40,6 +40,8 @@ export interface UseEditorActionsOptions {
     recordActiveSnapIfCustom: (d?: number) => void;
     setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
     setSelectAnchor: Dispatch<SetStateAction<SelectionAnchor | null>>;
+    // Clears both the armed range-select mode and its first point
+    cancelRangeSelect: () => void;
     refs: {
         chartRef: RefObject<Chart>;
         selectedIdsRef: RefObject<ReadonlySet<number>>;
@@ -68,6 +70,7 @@ export interface UseEditorActionsResult {
     copyReferenceNotes: () => void;
     cutSelected: () => void;
     pasteAtCurrent: () => void;
+    beginAnchorSelect: (point: FieldPointer) => void;
     completeAnchorSelect: (point: FieldPointer) => void;
 }
 
@@ -86,6 +89,7 @@ export function useEditorActions(
         recordActiveSnapIfCustom,
         setRefSelectedIds,
         setSelectAnchor,
+        cancelRangeSelect,
     } = options;
     const {
         chartRef,
@@ -180,7 +184,7 @@ export function useEditorActions(
         setRefSelectedIds(ids);
         if (ids.size > 0) {
             if (selectedIdsRef.current.size > 0) changeSelection(new Set());
-            if (selectAnchorRef.current !== null) setSelectAnchor(null);
+            cancelRangeSelect();
         }
     }
 
@@ -239,7 +243,12 @@ export function useEditorActions(
             point.halfMs,
         );
         changeSelection(new Set(inside.map((n) => n.id)));
-        setSelectAnchor(null);
+        cancelRangeSelect();
+    }
+
+    // First click of an armed two-click range select
+    function beginAnchorSelect(point: FieldPointer) {
+        setSelectAnchor({ lane: point.lane, time: point.time });
     }
 
     return {
@@ -258,6 +267,7 @@ export function useEditorActions(
         copyReferenceNotes,
         cutSelected,
         pasteAtCurrent,
+        beginAnchorSelect,
         completeAnchorSelect,
     };
 }

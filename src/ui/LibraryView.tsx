@@ -364,6 +364,9 @@ function SetRow({
 
 const KEYMODE_OPTIONS: readonly { value: KeymodeFilter; label: string }[] = [
     { value: "all", label: "All Keys" },
+    { value: 1, label: "1K" },
+    { value: 2, label: "2K" },
+    { value: 3, label: "3K" },
     { value: 4, label: "4K" },
     { value: 5, label: "5K" },
     { value: 6, label: "6K" },
@@ -401,6 +404,7 @@ interface LibraryViewProps {
     autoPreviewDiff?: boolean;
     refreshNotice?: string | null;
     optionsShortcut?: string;
+    newChartShortcut?: string;
     previewVolume: number;
     sortBy?: LibrarySortBy;
     randomSeed?: number;
@@ -444,6 +448,7 @@ export function LibraryView({
     autoPreviewDiff,
     refreshNotice,
     optionsShortcut,
+    newChartShortcut,
     previewVolume,
     sortBy,
     randomSeed,
@@ -1172,7 +1177,11 @@ export function LibraryView({
 
                     <button
                         className="hub-btn"
-                        title="Create a new chart (Ctrl+N)"
+                        title={
+                            newChartShortcut
+                                ? `Create a new chart (${newChartShortcut})`
+                                : "Create a new chart"
+                        }
                         onClick={onNewChart}
                     >
                         + New Chart
@@ -2037,6 +2046,20 @@ export function LibraryView({
                                 Batch Edit Pack Metadata…
                             </button>
                         </>
+                    ) : contextMenu.kind === "diff" &&
+                      contextMenu.set.libraryKind === "osu-lazer" ? (
+                        // osu!lazer sets are read-only: mirror the set menu
+                        <button
+                            disabled={openingPath !== null}
+                            onClick={() => {
+                                const s = contextMenu.set;
+                                setContextMenu(null);
+                                stopPreview();
+                                onCloneLazerSet(s);
+                            }}
+                        >
+                            Copy Set to Workspace…
+                        </button>
                     ) : contextMenu.kind === "diff" ? (
                         <>
                             <button

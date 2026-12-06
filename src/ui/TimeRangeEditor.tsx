@@ -1,0 +1,117 @@
+import type { ReactNode } from "react";
+import { NumberField } from "./NumberField";
+
+const NUDGE_STEPS = [-100, -10, 10, 100];
+
+export interface TimeRangePatch {
+    start?: number;
+    end?: number;
+}
+
+interface TimeRangeEditorProps {
+    start: number;
+    end: number;
+    maxMs: number;
+    currentTime: number;
+    onChange: (patch: TimeRangePatch) => void;
+    onSeek: (ms: number) => void;
+    // Extra buttons appended to the "Go Start / Go End" row
+    children?: ReactNode;
+}
+
+// Start / End editor shared by breaks and sections: ms field, nudges, Here and Go
+export function TimeRangeEditor({
+    start,
+    end,
+    maxMs,
+    currentTime,
+    onChange,
+    onSeek,
+    children,
+}: TimeRangeEditorProps) {
+    const now = Math.round(currentTime);
+
+    return (
+        <>
+            <div className="inline-row">
+                <span>Start</span>
+                <div className="unit-input">
+                    <NumberField
+                        value={Math.round(start)}
+                        min={0}
+                        max={maxMs}
+                        step={10}
+                        width={76}
+                        onChange={(v) => onChange({ start: v })}
+                    />
+                    <span className="unit">ms</span>
+                </div>
+            </div>
+
+            <div className="nudge-row">
+                {NUDGE_STEPS.map((delta) => (
+                    <button
+                        key={delta}
+                        className="btn-compact"
+                        onClick={() => onChange({ start: start + delta })}
+                    >
+                        {delta > 0 ? `+${delta}` : delta}
+                    </button>
+                ))}
+                <button
+                    className="btn-compact"
+                    disabled={now >= end}
+                    title="Set start to current playback time"
+                    onClick={() => onChange({ start: now })}
+                >
+                    Here
+                </button>
+            </div>
+
+            <div className="inline-row">
+                <span>End</span>
+                <div className="unit-input">
+                    <NumberField
+                        value={Math.round(end)}
+                        min={0}
+                        max={maxMs}
+                        step={10}
+                        width={76}
+                        onChange={(v) => onChange({ end: v })}
+                    />
+                    <span className="unit">ms</span>
+                </div>
+            </div>
+
+            <div className="nudge-row">
+                {NUDGE_STEPS.map((delta) => (
+                    <button
+                        key={delta}
+                        className="btn-compact"
+                        onClick={() => onChange({ end: end + delta })}
+                    >
+                        {delta > 0 ? `+${delta}` : delta}
+                    </button>
+                ))}
+                <button
+                    className="btn-compact"
+                    disabled={now <= start}
+                    title="Set end to current playback time"
+                    onClick={() => onChange({ end: now })}
+                >
+                    Here
+                </button>
+            </div>
+
+            <div className="nudge-row">
+                <button className="btn-compact" onClick={() => onSeek(start)}>
+                    Go Start
+                </button>
+                <button className="btn-compact" onClick={() => onSeek(end)}>
+                    Go End
+                </button>
+                {children}
+            </div>
+        </>
+    );
+}

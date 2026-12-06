@@ -257,19 +257,19 @@ export function TimingPanel({
                     className={`sub-tab red${subTab === "red" ? " active" : ""}`}
                     onClick={() => setSubTab("red")}
                 >
-                    Red ({timingPoints.length})
+                    BPM ({timingPoints.length})
                 </button>
                 <button
                     className={`sub-tab green${subTab === "green" ? " active" : ""}`}
                     onClick={() => setSubTab("green")}
                 >
-                    Green ({svPoints.length})
+                    Scroll ({svPoints.length})
                 </button>
                 <button
                     className={`sub-tab accent${subTab === "resnap" ? " active" : ""}`}
                     onClick={() => setSubTab("resnap")}
                 >
-                    Resnap
+                    Tools
                 </button>
             </div>
 
@@ -328,7 +328,7 @@ export function TimingPanel({
                         <section className="panel-section">
                             <div className="section-header-row">
                                 <h3 className="section-title">
-                                    Selected Section
+                                    Selected Timing Point
                                 </h3>
                                 <button
                                     className="btn-compact danger-text"

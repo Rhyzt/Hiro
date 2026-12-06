@@ -10,6 +10,11 @@ import type {
     PluginParamDef,
     PluginResult,
 } from "../core/plugins/types";
+import type {
+    SavedPluginsCatalog,
+    SavedPluginWindow,
+} from "../core/dockLayout";
+import { sanitizePluginParams, type PluginParamStore } from "../core/settings";
 import { AnalysisView } from "./AnalysisView";
 import {
     clampWindowPos,
@@ -43,9 +48,26 @@ interface FloatingWindowState {
     collapsed: boolean;
 }
 
+export interface PluginsCatalogPos {
+    x: number;
+    y: number;
+    collapsed: boolean;
+}
+
 interface PluginsPanelProps {
     drawerOpen: boolean;
     catalog: readonly PluginCatalogEntry[];
+    // False until user plugins were listed; saved windows are kept until then
+    catalogReady: boolean;
+    // Restored once on mount (settings.dockLayout / settings.pluginParams)
+    savedCatalog: SavedPluginsCatalog;
+    savedWindows: readonly SavedPluginWindow[];
+    savedParams: PluginParamStore;
+    onLayoutChange: (
+        catalog: PluginsCatalogPos | null,
+        windows: SavedPluginWindow[],
+    ) => void;
+    onParamsChange: (store: PluginParamStore) => void;
     keyCount: number;
     selectedCount: number;
     hasSession: boolean;
@@ -437,6 +459,12 @@ function PluginFloatingWindow({
 export function PluginsPanel({
     drawerOpen,
     catalog,
+    catalogReady,
+    savedCatalog,
+    savedWindows,
+    savedParams,
+    onLayoutChange,
+    onParamsChange,
     keyCount,
     selectedCount,
     hasSession,
@@ -453,14 +481,41 @@ export function PluginsPanel({
     const [query, setQuery] = useState("");
     const [filter, setFilter] = useState<PluginListFilter>("all");
     const [highlightedIdx, setHighlightedIdx] = useState(0);
-    const [openWindows, setOpenWindows] = useState<FloatingWindowState[]>([]);
+    const [openWindows, setOpenWindows] = useState<FloatingWindowState[]>(() =>
+        savedWindows.map((w) => {
+            const pos = clampWindowPos(w.x, w.y);
+            return {
+                id: w.id,
+                ...pos,
+                z: nextFloatingZ(),
+                collapsed: w.collapsed,
+            };
+        }),
+    );
     const [catalogWin, setCatalogWin] = useState<Omit<
         FloatingWindowState,
         "id"
-    > | null>(null);
+    > | null>(() => {
+        if (savedCatalog.x === null || savedCatalog.y === null) return null;
+        const pos = clampWindowPos(
+            savedCatalog.x,
+            savedCatalog.y,
+            CATALOG_WIN_WIDTH,
+            320,
+        );
+        return {
+            ...pos,
+            z: nextFloatingZ(),
+            collapsed: savedCatalog.collapsed,
+        };
+    });
     const [paramStore, setParamStore] = useState<
         Record<string, Record<string, unknown>>
-    >({});
+    >(() => ({ ...savedParams }));
+    const onLayoutChangeRef = useRef(onLayoutChange);
+    onLayoutChangeRef.current = onLayoutChange;
+    const onParamsChangeRef = useRef(onParamsChange);
+    onParamsChangeRef.current = onParamsChange;
     const [runningId, setRunningId] = useState<string | null>(null);
     const [outcomes, setOutcomes] = useState<Record<string, PluginRunOutcome>>(
         {},
@@ -495,17 +550,19 @@ export function PluginsPanel({
         );
     }, [visible.length]);
 
-    // Close floating windows if their plugin is disabled or removed
+    // Close floating windows if their plugin is disabled or removed (only once
+    // user plugins are listed, so restored user plugin windows survive startup)
     useEffect(() => {
+        if (!catalogReady) return;
         setOpenWindows((prev) => {
             const filtered = prev.filter((w) => catalogById.has(w.id));
             return filtered.length === prev.length ? prev : filtered;
         });
-    }, [catalogById]);
+    }, [catalogById, catalogReady]);
 
     // Keep floating windows reachable when the viewport resizes
     useEffect(() => {
-        if (openWindows.length === 0) return;
+        if (openWindows.length === 0 && catalogWin === null) return;
         function onResize() {
             setOpenWindows((prev) =>
                 prev.map((w) => {
@@ -515,10 +572,46 @@ export function PluginsPanel({
                         : { ...w, x: clamped.x, y: clamped.y };
                 }),
             );
+            setCatalogWin((prev) => {
+                if (!prev) return prev;
+                const clamped = clampWindowPos(
+                    prev.x,
+                    prev.y,
+                    CATALOG_WIN_WIDTH,
+                    320,
+                );
+                return clamped.x === prev.x && clamped.y === prev.y
+                    ? prev
+                    : { ...prev, x: clamped.x, y: clamped.y };
+            });
         }
         window.addEventListener("resize", onResize);
         return () => window.removeEventListener("resize", onResize);
-    }, [openWindows.length > 0]);
+    }, [openWindows.length > 0 || catalogWin !== null]);
+
+    // Persist catalog + plugin window positions (stacking order is not saved)
+    useEffect(() => {
+        onLayoutChangeRef.current(
+            catalogWin
+                ? {
+                      x: catalogWin.x,
+                      y: catalogWin.y,
+                      collapsed: catalogWin.collapsed,
+                  }
+                : null,
+            openWindows.map((w) => ({
+                id: w.id,
+                x: w.x,
+                y: w.y,
+                collapsed: w.collapsed,
+            })),
+        );
+    }, [catalogWin, openWindows]);
+
+    // Persist last used parameters per plugin
+    useEffect(() => {
+        onParamsChangeRef.current(sanitizePluginParams(paramStore));
+    }, [paramStore]);
 
     // Place the catalog window next to the right dock strip the first time it opens
     useEffect(() => {

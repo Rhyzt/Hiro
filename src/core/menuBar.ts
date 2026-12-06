@@ -63,6 +63,7 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "edit.delete", label: "Delete" },
             "sep",
             { id: "edit.select-all", label: "Select all" },
+            { id: "edit.select-range", label: "Range select" },
             { id: "edit.deselect", label: "Clear selection" },
             "sep",
             { id: "patterns.mirror", label: "Mirror" },

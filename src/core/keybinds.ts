@@ -349,8 +349,9 @@ export interface ShortcutDefinition {
     defaultCombo: ShortcutCombo;
 }
 
+// Order matters inside each category (Options → Controls lists them in order)
 export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
-    // File & Navigation
+    // Playtest & Reference (category "playback")
     {
         action: "playtestFromStart",
         label: "Playtest from start",
@@ -369,6 +370,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         category: "playback",
         defaultCombo: { code: "F6", shift: true },
     },
+    // File & Navigation
     {
         action: "openOptions",
         label: "Open Options",

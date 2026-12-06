@@ -495,7 +495,7 @@ export function SmTimingPanel({
                     className={`sub-tab accent${subTab === "resnap" ? " active" : ""}`}
                     onClick={() => setSubTab("resnap")}
                 >
-                    Resnap
+                    Tools
                 </button>
             </div>
 
@@ -926,6 +926,30 @@ export function SmTimingPanel({
                                 }}
                             >
                                 Apply rounded
+                            </button>
+                            <button
+                                className="btn-compact"
+                                disabled={tappedBpm === null || !selectedBpm}
+                                onClick={() => {
+                                    if (tappedBpm !== null) {
+                                        onApply((c) =>
+                                            smEdit.updateSmBeatValue(
+                                                c,
+                                                "bpms",
+                                                safeBpmIdx,
+                                                {
+                                                    value:
+                                                        Math.round(
+                                                            tappedBpm * 10,
+                                                        ) / 10,
+                                                },
+                                                bpmOpts,
+                                            ),
+                                        );
+                                    }
+                                }}
+                            >
+                                Apply exact
                             </button>
                             <button
                                 className="btn-compact"

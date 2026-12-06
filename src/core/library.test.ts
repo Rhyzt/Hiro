@@ -142,6 +142,46 @@ describe("library core", () => {
         expect(byRecent.map((s) => s.title)).toEqual(["Freedom Dive", "Ghost"]);
     });
 
+    it("filters low keymodes (1K–3K) like any single keymode", () => {
+        const base = sampleEntries()[0];
+        const sets = groupBeatmapSets([
+            ...sampleEntries(),
+            {
+                ...base,
+                mapPath: "C:\\osu\\Songs\\3000 Low\\low_1k.osu",
+                folderName: "3000 Low",
+                title: "Low",
+                titleUnicode: "Low",
+                diffName: "1K",
+                keyCount: 1,
+            },
+            {
+                ...base,
+                mapPath: "C:\\osu\\Songs\\3000 Low\\low_3k.osu",
+                folderName: "3000 Low",
+                title: "Low",
+                titleUnicode: "Low",
+                diffName: "3K",
+                keyCount: 3,
+            },
+        ]);
+
+        for (const keymode of [1, 3]) {
+            const filtered = filterAndSortSets(sets, {
+                ...DEFAULT_LIBRARY_FILTER,
+                keymode,
+            });
+            expect(filtered.map((s) => s.title)).toEqual(["Low"]);
+            expect(filtered[0].difficulties.map((d) => d.keyCount)).toEqual([
+                keymode,
+            ]);
+        }
+
+        expect(
+            filterAndSortSets(sets, { ...DEFAULT_LIBRARY_FILTER, keymode: 2 }),
+        ).toEqual([]);
+    });
+
     it("records recent maps in MRU order without duplicates", () => {
         const a = {
             mapPath: "C:\\osu\\Songs\\A\\a.osu",

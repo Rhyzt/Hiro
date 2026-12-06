@@ -10,18 +10,11 @@ interface ToolRailProps {
     mode: ToolMode;
     supportedTypes: readonly NoteType[];
     keyboardMode: boolean;
-    selectedCount: number;
-    hasSelectedHolds?: boolean;
     shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
-    hasSelectedRices?: boolean;
     notesHidden: boolean;
     onToggleHideNotes: () => void;
-    onToggleFake?: () => void;
     onModeChange: (mode: ToolMode) => void;
     onToggleKeyboard: () => void;
-    onToggleHoldType?: () => void;
-    onMirror: () => void;
-    onDelete: () => void;
 }
 
 const MODES: readonly {
@@ -74,22 +67,16 @@ const MODES: readonly {
     },
 ];
 
+// Selection actions (LN/Roll, Fake, Mirror, Delete) live in SelectionToolbar
 export function ToolRail({
     mode,
     supportedTypes,
     keyboardMode,
-    selectedCount,
-    hasSelectedHolds = false,
     shortcuts,
-    hasSelectedRices = false,
     notesHidden,
     onToggleHideNotes,
-    onToggleFake,
     onModeChange,
     onToggleKeyboard,
-    onToggleHoldType,
-    onMirror,
-    onDelete,
 }: ToolRailProps) {
     function tip(label: string, action: ShortcutAction): string {
         const key = formatShortcut(shortcuts[action]);
@@ -99,7 +86,6 @@ export function ToolRail({
     const visibleModes = MODES.filter(
         (m) => m.noteType === undefined || supportedTypes.includes(m.noteType),
     );
-    const supportsRolls = supportedTypes.includes("roll");
 
     return (
         <aside className="tool-rail" aria-label="Editing tools">
@@ -153,61 +139,6 @@ export function ToolRail({
                 <span className="rail-label">
                     {notesHidden ? "Hidden" : "Notes"}
                 </span>
-            </button>
-
-            <div className="rail-sep" />
-
-            {supportsRolls && onToggleHoldType && (
-                <button
-                    className="rail-btn"
-                    disabled={!hasSelectedHolds}
-                    title={tip(
-                        "Toggle selected holds between LN and Roll",
-                        "toggleHoldType",
-                    )}
-                    onClick={onToggleHoldType}
-                >
-                    <span className="rail-key">
-                        {formatShortcut(shortcuts.toggleHoldType) || "⇄R"}
-                    </span>
-                    <span className="rail-label">LN/Roll</span>
-                </button>
-            )}
-
-            {supportsRolls && onToggleFake && (
-                <button
-                    className="rail-btn"
-                    disabled={!hasSelectedRices}
-                    title={tip(
-                        "Toggle selected rice notes as Fake taps (F)",
-                        "toggleFake",
-                    )}
-                    onClick={onToggleFake}
-                >
-                    <span className="rail-key">
-                        {formatShortcut(shortcuts.toggleFake) || "F"}
-                    </span>
-                    <span className="rail-label">Fake</span>
-                </button>
-            )}
-
-            <button
-                className="rail-btn"
-                disabled={selectedCount === 0}
-                title={tip("Mirror selected notes horizontally", "mirror")}
-                onClick={onMirror}
-            >
-                <span className="rail-key">⇄</span>
-                <span className="rail-label">Mirror</span>
-            </button>
-            <button
-                className="rail-btn danger"
-                disabled={selectedCount === 0}
-                title={tip("Delete selected notes", "deleteSelected")}
-                onClick={onDelete}
-            >
-                <span className="rail-key">✕</span>
-                <span className="rail-label">Del</span>
             </button>
         </aside>
     );

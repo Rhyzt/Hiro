@@ -29,6 +29,11 @@ import {
 } from "./spectrogram";
 import type { LibrarySortBy } from "./library";
 import {
+    cloneDefaultDockLayout,
+    sanitizeDockLayout,
+    type DockLayoutSettings,
+} from "./dockLayout";
+import {
     clampPlaytestSpeed,
     DEFAULT_PLAYTEST_SPEED,
     DEFAULT_PLAYTEST_WINDOWS,
@@ -169,7 +174,14 @@ export interface Settings {
     waveformColorMode: WaveformColorMode;
     disabledPluginIds: string[];
     audioDecoder: AudioDecoder;
+    // Editor dock strips, dock windows, plugins catalog and plugin windows
+    dockLayout: DockLayoutSettings;
+    // Last used parameters per plugin id
+    pluginParams: PluginParamStore;
 }
+
+export type PluginParamValue = string | number | boolean;
+export type PluginParamStore = Record<string, Record<string, PluginParamValue>>;
 
 export const DEFAULT_SETTINGS: Settings = {
     musicVolume: 1,
@@ -234,7 +246,43 @@ export const DEFAULT_SETTINGS: Settings = {
     shortcuts: {},
     disabledPluginIds: [],
     waveformColorMode: "rgb",
+    dockLayout: cloneDefaultDockLayout(),
+    pluginParams: {},
 };
+
+// Keeps only JSON-safe primitive values (booleans, finite numbers, strings)
+export function sanitizePluginParams(raw: unknown): PluginParamStore {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        return {};
+    }
+    const out: PluginParamStore = {};
+    for (const [pluginId, params] of Object.entries(
+        raw as Record<string, unknown>,
+    )) {
+        if (
+            !pluginId.trim() ||
+            typeof params !== "object" ||
+            params === null ||
+            Array.isArray(params)
+        ) {
+            continue;
+        }
+        const clean: Record<string, PluginParamValue> = {};
+        for (const [key, value] of Object.entries(
+            params as Record<string, unknown>,
+        )) {
+            if (
+                typeof value === "boolean" ||
+                typeof value === "string" ||
+                (typeof value === "number" && Number.isFinite(value))
+            ) {
+                clean[key] = value;
+            }
+        }
+        if (Object.keys(clean).length > 0) out[pluginId] = clean;
+    }
+    return out;
+}
 
 function clamp(n: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, n));
@@ -659,6 +707,8 @@ export function parseSettings(raw: string | null): Settings {
             ),
             spectrogramPalette: sanitizeSpecPalette(obj.spectrogramPalette),
             disabledPluginIds: sanitizeDisabledPluginIds(obj.disabledPluginIds),
+            dockLayout: sanitizeDockLayout(obj.dockLayout),
+            pluginParams: sanitizePluginParams(obj.pluginParams),
             editorSkinId: readString(
                 obj,
                 "editorSkinId",

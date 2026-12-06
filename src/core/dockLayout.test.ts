@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+    clampDockWindows,
+    clampFloatingPos,
     closeDockWindow,
+    DEFAULT_DOCK_LAYOUT,
     DOCK_BLOCKS,
     DOCK_WINDOW_WIDTH,
     dockBlocksForSide,
     initialDockWindowPos,
     patchDockWindow,
+    restoreDockWindows,
+    sanitizeDockLayout,
     toggleDockWindow,
+    toSavedDockWindows,
     type DockWindowState,
 } from "./dockLayout";
 
@@ -87,6 +93,97 @@ describe("toggleDockWindow", () => {
         const first = toggleDockWindow([], "compose", 1, 2, VIEWPORT);
         const second = toggleDockWindow(first, "timing", 2, 3, VIEWPORT);
         expect(second[1].x).toBeGreaterThan(second[0].x);
+    });
+});
+
+describe("dock layout persistence", () => {
+    it("falls back to defaults for missing or invalid data", () => {
+        expect(sanitizeDockLayout(undefined)).toEqual(DEFAULT_DOCK_LAYOUT);
+        expect(sanitizeDockLayout("nope")).toEqual(DEFAULT_DOCK_LAYOUT);
+        expect(sanitizeDockLayout([])).toEqual(DEFAULT_DOCK_LAYOUT);
+    });
+
+    it("drops unknown, duplicate and invalid windows", () => {
+        const layout = sanitizeDockLayout({
+            visible: false,
+            windows: [
+                { id: "timing", x: 10.4, y: 60, collapsed: true },
+                { id: "timing", x: 20, y: 70 },
+                { id: "plugins", x: 0, y: 0 },
+                { id: "bogus", x: 0, y: 0 },
+                { id: "setup", x: "a", y: 0 },
+                { id: "view", x: 900, y: 80 },
+            ],
+            plugins: { open: true, x: 5, y: null, collapsed: true },
+            pluginWindows: [
+                { id: " sv-normalizer ", x: 1, y: 2 },
+                { id: "sv-normalizer", x: 3, y: 4 },
+                { id: "", x: 1, y: 1 },
+                { id: "density", x: Number.NaN, y: 1 },
+            ],
+        });
+        expect(layout.visible).toBe(false);
+        expect(layout.windows).toEqual([
+            { id: "timing", x: 10, y: 60, collapsed: true },
+            { id: "view", x: 900, y: 80, collapsed: false },
+        ]);
+        expect(layout.plugins).toEqual({
+            open: true,
+            x: null,
+            y: null,
+            collapsed: true,
+        });
+        expect(layout.pluginWindows).toEqual([
+            { id: "sv-normalizer", x: 1, y: 2, collapsed: false },
+        ]);
+    });
+
+    it("restores windows clamped to the viewport in saved order", () => {
+        let z = 10;
+        const restored = restoreDockWindows(
+            [
+                { id: "compose", x: -50, y: 5, collapsed: false },
+                { id: "checks", x: 5000, y: 5000, collapsed: true },
+            ],
+            VIEWPORT,
+            () => ++z,
+        );
+        expect(restored[0]).toMatchObject({
+            id: "compose",
+            x: 8,
+            y: 42,
+            z: 11,
+        });
+        expect(restored[1].x + DOCK_WINDOW_WIDTH).toBeLessThanOrEqual(
+            VIEWPORT.width,
+        );
+        expect(restored[1].y).toBeLessThan(VIEWPORT.height);
+        expect(restored[1]).toMatchObject({ z: 12, collapsed: true });
+    });
+
+    it("round-trips live windows without stacking order", () => {
+        const saved = toSavedDockWindows([
+            { id: "setup", x: 900, y: 50, z: 9, collapsed: false },
+            { id: "timing", x: 112, y: 50, z: 3, collapsed: true },
+        ]);
+        expect(saved).toEqual([
+            { id: "setup", x: 900, y: 50, collapsed: false },
+            { id: "timing", x: 112, y: 50, collapsed: true },
+        ]);
+    });
+
+    it("re-clamps after a resize and keeps identity when nothing moves", () => {
+        const windows = [{ id: "a", x: 1200, y: 600 }];
+        const same = clampDockWindows(windows, VIEWPORT);
+        expect(same).toBe(windows);
+        const shrunk = clampDockWindows(windows, { width: 800, height: 500 });
+        expect(shrunk).not.toBe(windows);
+        expect(shrunk[0].x + DOCK_WINDOW_WIDTH).toBeLessThanOrEqual(800);
+        expect(shrunk[0].y).toBeLessThanOrEqual(500 - 72);
+    });
+
+    it("clamps positions so the header stays reachable", () => {
+        expect(clampFloatingPos(-10, 0, VIEWPORT)).toEqual({ x: 8, y: 42 });
     });
 });
 

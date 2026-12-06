@@ -61,13 +61,19 @@ export function usePlugins(options: UsePluginsOptions) {
     optionsRef.current = options;
 
     const pluginsPanelRef = useRef<PluginsPanelHandle | null>(null);
-    const [pluginsOpen, setPluginsOpen] = useState(false);
+    // Plugins catalog window, restored from settings.dockLayout
+    const [pluginsOpen, setPluginsOpen] = useState(
+        () => options.settings.dockLayout.plugins.open,
+    );
     const [pluginsModalOpen, setPluginsModalOpen] = useState(false);
     const pluginsModalOpenRef = useRef(pluginsModalOpen);
     pluginsModalOpenRef.current = pluginsModalOpen;
 
     const [userPlugins, setUserPlugins] = useState<LoadedUserPlugin[]>([]);
     const [pluginsLoading, setPluginsLoading] = useState(false);
+    // True once user plugins were listed at least once (saved plugin windows
+    // are only pruned after that, so user plugin windows survive startup)
+    const [pluginsHydrated, setPluginsHydrated] = useState(false);
 
     const pluginCatalog = useMemo(
         () =>
@@ -105,12 +111,30 @@ export function usePlugins(options: UsePluginsOptions) {
             // Keep existing plugin list on transient read failure
         } finally {
             setPluginsLoading(false);
+            setPluginsHydrated(true);
         }
     }
 
     useEffect(() => {
         void hydrateUserPlugins();
     }, []);
+
+    useEffect(() => {
+        optionsRef.current.setSettings((prev) =>
+            prev.dockLayout.plugins.open === pluginsOpen
+                ? prev
+                : {
+                      ...prev,
+                      dockLayout: {
+                          ...prev.dockLayout,
+                          plugins: {
+                              ...prev.dockLayout.plugins,
+                              open: pluginsOpen,
+                          },
+                      },
+                  },
+        );
+    }, [pluginsOpen]);
 
     function handleTogglePluginEnabled(pluginId: string, enabled: boolean) {
         optionsRef.current.setSettings((prev) => {
@@ -268,6 +292,7 @@ export function usePlugins(options: UsePluginsOptions) {
         setPluginsModalOpen,
         isPluginsModalOpen: () => pluginsModalOpenRef.current,
         pluginCatalog,
+        pluginsHydrated,
         handleRunPlugin,
         pluginsModalProps,
     };

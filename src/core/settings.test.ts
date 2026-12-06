@@ -26,6 +26,25 @@ describe("settings", () => {
         expect(parseSettings("[]")).toEqual(DEFAULT_SETTINGS);
     });
 
+    it("keeps only primitive plugin params", () => {
+        const parsed = parseSettings(
+            JSON.stringify({
+                pluginParams: {
+                    a: {
+                        n: 2,
+                        s: "x",
+                        b: false,
+                        bad: { nested: 1 },
+                        inf: null,
+                    },
+                    b: "not an object",
+                    c: { onlyBad: [1] },
+                },
+            }),
+        );
+        expect(parsed.pluginParams).toEqual({ a: { n: 2, s: "x", b: false } });
+    });
+
     it("round-trips valid settings", () => {
         const custom: Settings = {
             musicVolume: 0.45,
@@ -113,6 +132,17 @@ describe("settings", () => {
                 mirror: null,
             },
             waveformColorMode: "solid",
+            dockLayout: {
+                visible: false,
+                windows: [{ id: "timing", x: 112, y: 50, collapsed: true }],
+                plugins: { open: true, x: 1200, y: 54, collapsed: false },
+                pluginWindows: [
+                    { id: "sv-normalizer", x: 600, y: 80, collapsed: false },
+                ],
+            },
+            pluginParams: {
+                "sv-normalizer": { mode: "average", keepKiai: true, bpm: 180 },
+            },
             waveformPresets: [
                 {
                     id: "wf-quiet-hats",
@@ -162,10 +192,12 @@ describe("settings", () => {
         expect(DEFAULT_SETTINGS.audioDecoder).toBe("chromium");
         expect(parseSettings("{}").audioDecoder).toBe("chromium");
         expect(
-            parseSettings(JSON.stringify({ audioDecoder: "rust" })).audioDecoder,
+            parseSettings(JSON.stringify({ audioDecoder: "rust" }))
+                .audioDecoder,
         ).toBe("rust");
         expect(
-            parseSettings(JSON.stringify({ audioDecoder: "libmad" })).audioDecoder,
+            parseSettings(JSON.stringify({ audioDecoder: "libmad" }))
+                .audioDecoder,
         ).toBe("chromium");
     });
 });

@@ -454,6 +454,8 @@
 }
 
 .set-card {
+    position: relative;
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -529,14 +531,6 @@
     flex-direction: column;
     gap: 14px;
     background: #14141b;
-}
-
-.detail-header {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--border-subtle, #2b2b38);
 }
 
 .detail-title {
@@ -646,21 +640,6 @@
     color: #ff9aaa;
 }
 
-.load-more-btn {
-    margin-top: 6px;
-    padding: 8px 12px;
-    border-radius: 6px;
-    border: 1px solid var(--border-subtle, #38384a);
-    background: var(--bg-surface, #181820);
-    color: var(--text-primary, #e8e8f0);
-    font-size: 12px;
-    cursor: pointer;
-}
-
-.load-more-btn:hover {
-    border-color: #5a7bd8;
-}
-
 .scan-banner {
     display: flex;
     align-items: center;
@@ -712,11 +691,6 @@
 
 .scan-counts strong {
     color: #ffffff;
-}
-
-.set-card {
-    position: relative;
-    overflow: hidden;
 }
 
 .set-card-bg {

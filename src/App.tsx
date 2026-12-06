@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAudioVisuals } from "./app/useAudioVisuals";
 import { useLibrary } from "./app/useLibrary";
 import { useSkins } from "./app/useSkins";
@@ -51,19 +51,25 @@ import {
 } from "./core/commandPalette";
 import { MENU_COMMAND_PALETTE_ID, MENU_OPEN_IMPORT_ID } from "./core/menuBar";
 import {
+    clampDockWindows,
     closeDockWindow,
     patchDockWindow,
+    restoreDockWindows,
+    sameDockLayout,
     toggleDockWindow,
+    toSavedDockWindows,
     type DockBlockId,
+    type DockLayoutSettings,
     type DockWindowState,
 } from "./core/dockLayout";
 import { DockStrip, type DockBadgeTone } from "./ui/DockStrip";
+import { SelectionToolbar } from "./ui/SelectionToolbar";
 import { currentFloatingZ, nextFloatingZ } from "./ui/FloatingWindow";
 import { CommandPalette } from "./ui/CommandPalette";
 import { PluginsModal } from "./ui/PluginsModal";
 import { SkinsModal } from "./ui/SkinsModal";
 import "./App.css";
-import { Field, type FieldPointer, type ToolMode } from "./ui/Field";
+import { Field, type ToolMode } from "./ui/Field";
 import type { SelectionAnchor } from "./render/field";
 import {
     effectiveReferenceTime,
@@ -184,9 +190,51 @@ export default function App() {
     >(loadSavedMapAudioOffsets);
 
     const [mode, setMode] = useState<ToolMode>("rice");
-    // "Docks" toggle: shows/hides both dock strips and their floating windows
-    const [inspectorOpen, setInspectorOpen] = useState(true);
-    const [dockWindows, setDockWindows] = useState<DockWindowState[]>([]);
+    // "Docks" toggle: shows/hides both dock strips and their floating windows.
+    // Both are restored from settings.dockLayout and persisted on change.
+    const [inspectorOpen, setInspectorOpen] = useState(
+        () => settings.dockLayout.visible,
+    );
+    const [dockWindows, setDockWindows] = useState<DockWindowState[]>(() =>
+        restoreDockWindows(
+            settings.dockLayout.windows,
+            { width: window.innerWidth, height: window.innerHeight },
+            nextFloatingZ,
+        ),
+    );
+    const updateDockLayout = useCallback(
+        (updater: (prev: DockLayoutSettings) => DockLayoutSettings) =>
+            setSettings((prev) => {
+                const next = updater(prev.dockLayout);
+                return sameDockLayout(prev.dockLayout, next)
+                    ? prev
+                    : { ...prev, dockLayout: next };
+            }),
+        [],
+    );
+
+    useEffect(() => {
+        updateDockLayout((prev) => ({
+            ...prev,
+            visible: inspectorOpen,
+            windows: toSavedDockWindows(dockWindows),
+        }));
+    }, [inspectorOpen, dockWindows, updateDockLayout]);
+
+    // Keep dock windows reachable when the viewport shrinks
+    useEffect(() => {
+        function onResize() {
+            setDockWindows((prev) => {
+                const next = clampDockWindows(prev, {
+                    width: window.innerWidth,
+                    height: window.innerHeight,
+                });
+                return next === prev ? prev : [...next];
+            });
+        }
+        window.addEventListener("resize", onResize);
+        return () => window.removeEventListener("resize", onResize);
+    }, []);
     const [menuBarOpen, setMenuBarOpen] = useState(false);
 
     const [optionsOpen, setOptionsOpen] = useState(false);
@@ -258,7 +306,29 @@ export default function App() {
     );
     const selectAnchorRef = useRef(selectAnchor);
     selectAnchorRef.current = selectAnchor;
-    const getFieldPointerRef = useRef<(() => FieldPointer | null) | null>(null);
+    // Ctrl+A arms two-click range select; the first click sets selectAnchor
+    const [rangeSelectArmed, setRangeSelectArmed] = useState(false);
+    const rangeSelectArmedRef = useRef(rangeSelectArmed);
+    rangeSelectArmedRef.current = rangeSelectArmed;
+    function cancelRangeSelect() {
+        setSelectAnchor(null);
+        setRangeSelectArmed(false);
+    }
+    function armRangeSelect() {
+        setSelectAnchor(null);
+        setRangeSelectArmed(true);
+    }
+    // Floating selection toolbar position (viewport px), null when closed
+    const [selectionToolbar, setSelectionToolbar] = useState<{
+        x: number;
+        y: number;
+    } | null>(null);
+    const selectionToolbarOpenRef = useRef(false);
+    selectionToolbarOpenRef.current = selectionToolbar !== null;
+    const closeSelectionToolbar = useCallback(
+        () => setSelectionToolbar(null),
+        [],
+    );
     const [fieldDragging, setFieldDragging] = useState(false);
     const [seekVersion, setSeekVersion] = useState(0);
 
@@ -281,7 +351,7 @@ export default function App() {
             setNotesHidden(false);
             setPlayfieldHidden(false);
             setAutosaveToast(null);
-            setSelectAnchor(null);
+            cancelRangeSelect();
             resetReferenceForOpen(entryKey);
         },
         onMapOpened: (mapPath, openedChart, lazerFileMap) => {
@@ -290,9 +360,9 @@ export default function App() {
         },
         onMapReloaded: (mapPath, reloaded) => {
             reloadHitsoundsForMap(mapPath, reloaded);
-            setSelectAnchor(null);
+            cancelRangeSelect();
         },
-        clearSelectAnchor: () => setSelectAnchor(null),
+        clearSelectAnchor: cancelRangeSelect,
         resetForClose: () => {
             player.unload();
             clicker.reset(0);
@@ -307,7 +377,7 @@ export default function App() {
             setPlayfieldHidden(false);
             resetHitsoundsForClose();
             setAutosaveToast(null);
-            setSelectAnchor(null);
+            cancelRangeSelect();
             resetReferenceForClose();
             setTime(0);
         },
@@ -655,6 +725,7 @@ export default function App() {
         setPluginsModalOpen,
         isPluginsModalOpen,
         pluginCatalog,
+        pluginsHydrated,
         handleRunPlugin,
         pluginsModalProps,
     } = usePlugins({
@@ -783,6 +854,7 @@ export default function App() {
         copyReferenceNotes,
         cutSelected,
         pasteAtCurrent,
+        beginAnchorSelect,
         completeAnchorSelect,
     } = useEditorActions({
         player,
@@ -796,6 +868,7 @@ export default function App() {
         recordActiveSnapIfCustom,
         setRefSelectedIds,
         setSelectAnchor,
+        cancelRangeSelect,
         refs: {
             chartRef,
             selectedIdsRef,
@@ -1058,7 +1131,8 @@ export default function App() {
             selectAnchorRef,
             notesHiddenRef,
             playfieldHiddenRef,
-            getFieldPointerRef,
+            rangeSelectArmedRef,
+            selectionToolbarOpenRef,
             optionsOpenRef,
             commandPaletteOpenRef,
             refPickerOpenRef,
@@ -1080,7 +1154,9 @@ export default function App() {
             setCommandPaletteOpen,
             setPlayfieldHidden,
             setNotesHidden,
-            setSelectAnchor,
+            armRangeSelect,
+            cancelRangeSelect,
+            closeSelectionToolbar,
             setMode,
             setDivisor,
             setRefSelectedIds,
@@ -1088,7 +1164,6 @@ export default function App() {
             requestNewChart,
             edit,
             changeSelection,
-            completeAnchorSelect,
             recordActiveSnapIfCustom,
             deleteSelected,
             copySelected,
@@ -1223,8 +1298,9 @@ export default function App() {
                 redo: handleRedo,
                 selectAllNotes: () =>
                     changeSelection(new Set(chart.notes.map((n) => n.id))),
+                armRangeSelect,
                 clearSelection: () => {
-                    setSelectAnchor(null);
+                    cancelRangeSelect();
                     changeSelection(new Set());
                 },
                 copySelected,
@@ -1325,7 +1401,7 @@ export default function App() {
                         const next = !h;
                         if (next) {
                             clearHeldLanes();
-                            setSelectAnchor(null);
+                            cancelRangeSelect();
                         }
                         return next;
                     }),
@@ -1382,6 +1458,17 @@ export default function App() {
         pluginsOpen,
         pluginCatalog,
     ]);
+
+    // The selection toolbar only lives while notes are selectable in the editor
+    const selectionToolbarBlocked =
+        validSelectedIds.size === 0 ||
+        notesHidden ||
+        playfieldHidden ||
+        sideMode === "playtest" ||
+        view !== "editor";
+    useEffect(() => {
+        if (selectionToolbarBlocked) setSelectionToolbar(null);
+    }, [selectionToolbarBlocked]);
 
     // Dock strips: the plugins block maps to the plugins catalog window
     const openDockIds = useMemo(() => {
@@ -1558,8 +1645,8 @@ export default function App() {
                     openingPath={openingPath}
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
+                    newChartShortcut={formatShortcut(shortcuts.newChart)}
                     onOpenOptions={() => openOptions()}
-                    onSaveAndCloseSession={() => void saveAndExitMap(false)}
                     onResumeEditor={() => setView("editor")}
                 />
                 {volumeOverlay}
@@ -1587,6 +1674,7 @@ export default function App() {
                     openingPath={openingPath}
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
+                    newChartShortcut={formatShortcut(shortcuts.newChart)}
                     previewVolume={effectiveMusicVolume}
                     onOpenOptions={() => openOptions()}
                     onSaveAndCloseSession={() => void saveAndExitMap(false)}
@@ -1657,26 +1745,11 @@ export default function App() {
                     mode={mode}
                     supportedTypes={allowedNoteTypes}
                     keyboardMode={keyboardMode}
-                    selectedCount={
-                        notesHidden || playfieldHidden
-                            ? 0
-                            : validSelectedIds.size
-                    }
-                    hasSelectedHolds={
-                        notesHidden || playfieldHidden ? false : selectedHasHold
-                    }
-                    hasSelectedRices={
-                        notesHidden || playfieldHidden ? false : selectedHasRice
-                    }
                     shortcuts={shortcuts}
                     notesHidden={notesHidden}
                     onToggleHideNotes={() => setNotesHidden((h) => !h)}
-                    onToggleFake={toggleSelectedFake}
                     onModeChange={setMode}
                     onToggleKeyboard={() => setKeyboardMode((on) => !on)}
-                    onToggleHoldType={toggleSelectedHoldType}
-                    onMirror={mirrorSelected}
-                    onDelete={deleteSelected}
                 />
 
                 {inspectorOpen && (
@@ -1839,7 +1912,7 @@ export default function App() {
                                     upscroll={settings.upscroll}
                                     selectedIds={validSelectedIds}
                                     selectionAnchor={selectAnchor ?? undefined}
-                                    pointerGetterRef={getFieldPointerRef}
+                                    rangeSelectArmed={rangeSelectArmed}
                                     background={background?.image}
                                     svTrack={svTrack}
                                     preferredLaneWidth={editorLaneWidth}
@@ -1930,8 +2003,12 @@ export default function App() {
                                                 : c;
                                         })
                                     }
+                                    onBeginAnchorSelect={beginAnchorSelect}
                                     onCompleteAnchorSelect={
                                         completeAnchorSelect
+                                    }
+                                    onOpenSelectionToolbar={(x, y) =>
+                                        setSelectionToolbar({ x, y })
                                     }
                                     onDraggingChange={setFieldDragging}
                                     keyLabels={keyboardKeyLabels}
@@ -1963,8 +2040,24 @@ export default function App() {
                                 />
 
                                 {(autosaveToast !== null ||
-                                    externalChange !== null) && (
+                                    externalChange !== null ||
+                                    rangeSelectArmed ||
+                                    selectAnchor !== null) && (
                                     <div className="stage-notices">
+                                        {(rangeSelectArmed ||
+                                            selectAnchor !== null) && (
+                                            <div
+                                                className="stage-toast range-hint"
+                                                role="status"
+                                            >
+                                                <span className="stage-toast-dot" />
+                                                <span>
+                                                    {selectAnchor === null
+                                                        ? "Range select: click the first point · Esc to cancel"
+                                                        : "Range select: click the second point · Esc to cancel"}
+                                                </span>
+                                            </div>
+                                        )}
                                         {externalChange !== null && (
                                             <div
                                                 className="stage-alert"
@@ -2114,6 +2207,27 @@ export default function App() {
                 <PluginsPanel
                     drawerOpen={pluginsOpen}
                     catalog={pluginCatalog}
+                    catalogReady={pluginsHydrated}
+                    savedCatalog={settings.dockLayout.plugins}
+                    savedWindows={settings.dockLayout.pluginWindows}
+                    savedParams={settings.pluginParams}
+                    onLayoutChange={(catalogPos, windows) =>
+                        updateDockLayout((prev) => ({
+                            ...prev,
+                            plugins: catalogPos
+                                ? { ...prev.plugins, ...catalogPos }
+                                : prev.plugins,
+                            pluginWindows: windows,
+                        }))
+                    }
+                    onParamsChange={(store) =>
+                        setSettings((prev) =>
+                            JSON.stringify(prev.pluginParams) ===
+                            JSON.stringify(store)
+                                ? prev
+                                : { ...prev, pluginParams: store },
+                        )
+                    }
                     currentTime={time}
                     keyCount={chart.keyCount}
                     selectedCount={validSelectedIds.size}
@@ -2188,7 +2302,7 @@ export default function App() {
                                     const next = !h;
                                     if (next) {
                                         clearHeldLanes();
-                                        setSelectAnchor(null);
+                                        cancelRangeSelect();
                                     }
                                     return next;
                                 }),
@@ -2549,6 +2663,22 @@ export default function App() {
                     setSetting("preservePitch", preserve)
                 }
             />
+            {selectionToolbar !== null && validSelectedIds.size > 0 && (
+                <SelectionToolbar
+                    x={selectionToolbar.x}
+                    y={selectionToolbar.y}
+                    selectedCount={validSelectedIds.size}
+                    supportsRolls={allowedNoteTypes.includes("roll")}
+                    hasSelectedHolds={selectedHasHold}
+                    hasSelectedRices={selectedHasRice}
+                    shortcuts={shortcuts}
+                    onToggleHoldType={toggleSelectedHoldType}
+                    onToggleFake={toggleSelectedFake}
+                    onMirror={mirrorSelected}
+                    onDelete={deleteSelected}
+                    onClose={closeSelectionToolbar}
+                />
+            )}
             {volumeOverlay}
             {unsavedModal}
             {importModal}

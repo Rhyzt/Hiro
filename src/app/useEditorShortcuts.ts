@@ -41,7 +41,7 @@ import {
 import { installBrowserGuard } from "../platform/browserGuard";
 import type { Player } from "../platform/player";
 import type { FieldGhost, SelectionAnchor } from "../render/field";
-import type { FieldPointer, ToolMode } from "../ui/Field";
+import type { ToolMode } from "../ui/Field";
 import {
     EMPTY_GHOSTS,
     EMPTY_LANES,
@@ -80,7 +80,8 @@ export interface UseEditorShortcutsOptions {
         selectAnchorRef: RefObject<SelectionAnchor | null>;
         notesHiddenRef: RefObject<boolean>;
         playfieldHiddenRef: RefObject<boolean>;
-        getFieldPointerRef: RefObject<(() => FieldPointer | null) | null>;
+        rangeSelectArmedRef: RefObject<boolean>;
+        selectionToolbarOpenRef: RefObject<boolean>;
         optionsOpenRef: RefObject<boolean>;
         commandPaletteOpenRef: RefObject<boolean>;
         refPickerOpenRef: RefObject<boolean>;
@@ -104,7 +105,9 @@ export interface UseEditorShortcutsOptions {
         setCommandPaletteOpen: Dispatch<SetStateAction<boolean>>;
         setPlayfieldHidden: Dispatch<SetStateAction<boolean>>;
         setNotesHidden: Dispatch<SetStateAction<boolean>>;
-        setSelectAnchor: Dispatch<SetStateAction<SelectionAnchor | null>>;
+        armRangeSelect: () => void;
+        cancelRangeSelect: () => void;
+        closeSelectionToolbar: () => void;
         setMode: Dispatch<SetStateAction<ToolMode>>;
         setDivisor: Dispatch<SetStateAction<number>>;
         setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
@@ -112,7 +115,6 @@ export interface UseEditorShortcutsOptions {
         requestNewChart: () => void;
         edit: UseChartSessionResult["edit"];
         changeSelection: (nextIds: ReadonlySet<number>) => void;
-        completeAnchorSelect: (point: FieldPointer) => void;
         recordActiveSnapIfCustom: (d?: number) => void;
         deleteSelected: () => void;
         copySelected: () => void;
@@ -177,7 +179,8 @@ export function useEditorShortcuts(
         selectAnchorRef,
         notesHiddenRef,
         playfieldHiddenRef,
-        getFieldPointerRef,
+        rangeSelectArmedRef,
+        selectionToolbarOpenRef,
         optionsOpenRef,
         commandPaletteOpenRef,
         refPickerOpenRef,
@@ -199,7 +202,9 @@ export function useEditorShortcuts(
         setCommandPaletteOpen,
         setPlayfieldHidden,
         setNotesHidden,
-        setSelectAnchor,
+        armRangeSelect,
+        cancelRangeSelect,
+        closeSelectionToolbar,
         setMode,
         setDivisor,
         setRefSelectedIds,
@@ -207,7 +212,6 @@ export function useEditorShortcuts(
         requestNewChart,
         edit,
         changeSelection,
-        completeAnchorSelect,
         recordActiveSnapIfCustom,
         deleteSelected,
         copySelected,
@@ -426,7 +430,7 @@ export function useEditorShortcuts(
                 const next = !hidden;
                 if (next) {
                     clearHeldLanes();
-                    setSelectAnchor(null);
+                    cancelRangeSelect();
                 }
                 return next;
             });
@@ -456,13 +460,19 @@ export function useEditorShortcuts(
             return;
         }
 
-        // Escape cancels a pending Ctrl+A mark first; otherwise returns to Library Explorer
+        // Escape closes the selection toolbar, then reveals the playfield, then
+        // cancels a pending range select; otherwise returns to Library Explorer
         if (e.code === "Escape" && !inText) {
             e.preventDefault();
-            if (playfieldHiddenRef.current) {
+            if (selectionToolbarOpenRef.current) {
+                closeSelectionToolbar();
+            } else if (playfieldHiddenRef.current) {
                 setPlayfieldHidden(false);
-            } else if (selectAnchorRef.current !== null) {
-                setSelectAnchor(null);
+            } else if (
+                rangeSelectArmedRef.current ||
+                selectAnchorRef.current !== null
+            ) {
+                cancelRangeSelect();
             } else {
                 navigateTo("library");
             }
@@ -709,28 +719,29 @@ export function useEditorShortcuts(
         // Selection & batch editing
         if (match("selectAll") && !isEditingLocked()) {
             e.preventDefault();
-            setSelectAnchor(null);
+            cancelRangeSelect();
             changeSelection(new Set(chartRef.current.notes.map((n) => n.id)));
             return;
         }
 
         if (match("deselect")) {
             e.preventDefault();
-            setSelectAnchor(null);
+            cancelRangeSelect();
             changeSelection(new Set());
             setRefSelectedIds(new Set());
             return;
         }
 
+        // Arms two-click range select; pressing it again cancels
         if (match("selectRange") && !isEditingLocked()) {
             e.preventDefault();
-            const point = getFieldPointerRef.current?.();
-            if (!point) return;
-            const anchor = selectAnchorRef.current;
-            if (anchor === null) {
-                setSelectAnchor({ lane: point.lane, time: point.time });
+            if (
+                rangeSelectArmedRef.current ||
+                selectAnchorRef.current !== null
+            ) {
+                cancelRangeSelect();
             } else {
-                completeAnchorSelect(point);
+                armRangeSelect();
             }
             return;
         }

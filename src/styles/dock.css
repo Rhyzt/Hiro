@@ -104,6 +104,28 @@
     color: var(--selection);
 }
 
+/* Floating selection toolbar: above floating windows (40), below menus (45) */
+.selection-toolbar {
+    position: fixed;
+    z-index: 44;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    background: rgba(22, 23, 31, 0.97);
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+}
+
+.selection-toolbar-count {
+    padding: 0 6px 0 2px;
+    font-size: 11px;
+    color: var(--selection);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
 /* Plugins catalog hosted in a floating window */
 .plugins-catalog-body .plugins-picker-list.full {
     flex: none;

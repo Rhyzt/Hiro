@@ -194,7 +194,14 @@ export function MapPanel({
     const [structureTab, setStructureTab] = useState<"sections" | "breaks">(
         "sections",
     );
-    const subTab: MapSubTab = view === "structure" ? structureTab : view;
+    // Breaks are native to osu! only; other formats show Sections alone
+    const supportsBreaks = chartFormat === "osu";
+    const subTab: MapSubTab =
+        view === "structure"
+            ? supportsBreaks
+                ? structureTab
+                : "sections"
+            : view;
     const lockedSectionsCount = sections.filter((s) => s.locked).length;
 
     const [selectedPaths, setSelectedPaths] = useState<Set<string>>(
@@ -283,7 +290,7 @@ export function MapPanel({
 
     return (
         <>
-            {view === "structure" && (
+            {view === "structure" && supportsBreaks && (
                 <div className="sub-tabs">
                     <button
                         className={`sub-tab section${subTab === "sections" ? " active" : ""}`}
