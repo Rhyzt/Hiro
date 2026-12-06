@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Chart } from "../core/model";
-import { noteEnd, isHoldNote } from "../core/model";
+import { noteEnd, isHoldNote, type Chart } from "../core/model";
 import { resolveSmGimmickMarkers } from "../core/smTiming";
 import { type ChartSection } from "../core/sections";
 import {

@@ -137,9 +137,7 @@ export interface UseWorkspaceFlowsResult {
     openFromFileDialog: () => Promise<void>;
     requestNewDifficulty: () => void;
     openRateCreatorForActive: () => void;
-    openRateCreatorForLibraryDiff: (diff: LibraryMapEntry) => Promise<void>;
     openExportForActiveSession: () => Promise<void>;
-    openExportForLibrarySet: (set: BeatmapSetGroup) => Promise<void>;
     canCreateDifficulty: boolean;
     canCreateRates: boolean;
 
@@ -1428,9 +1426,7 @@ export function useWorkspaceFlows(
         openFromFileDialog,
         requestNewDifficulty,
         openRateCreatorForActive,
-        openRateCreatorForLibraryDiff,
         openExportForActiveSession,
-        openExportForLibrarySet,
         canCreateDifficulty,
         canCreateRates,
         isFlowModalOpen,

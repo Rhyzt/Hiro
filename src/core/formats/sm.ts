@@ -21,7 +21,7 @@ import {
     type SmBeatClock,
 } from "../smTiming";
 
-export const DEFAULT_SM_OFFSET_MS = 0;
+const DEFAULT_SM_OFFSET_MS = 0;
 
 export interface SmParseOptions {
     offsetMs?: number;
@@ -1807,7 +1807,7 @@ export function writeSsc(chart: Chart, baseTextOverride?: string): string {
 
 // Converts a raw .sm file text into an equivalent .ssc file text, turning every
 // #NOTES block into a #NOTEDATA block while keeping comments and unknown tags.
-export function convertSmTextToSsc(smText: string): string {
+function convertSmTextToSsc(smText: string): string {
     const eol = smText.includes("\r\n") ? "\r\n" : "\n";
     const spans = findSmTagSpans(smText);
     const edits: RangeEdit[] = [];

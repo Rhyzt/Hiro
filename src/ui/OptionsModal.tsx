@@ -32,6 +32,7 @@ import {
     MAX_CLICK_OFFSET,
     MIN_AUDIO_OFFSET,
     MIN_CLICK_OFFSET,
+    type AudioDecoder,
     type Settings,
     clampFastScrollBeats,
     MAX_FAST_SCROLL_BEATS,
@@ -872,6 +873,37 @@ export function OptionsModal({
                                         </div>
                                     ))}
                                 </div>
+                            </section>
+
+                            <section className="options-section">
+                                <h4 className="section-title">Audio Decoder</h4>
+                                <p className="batch-modal-sub">
+                                    Chromium decodes songs with the browser
+                                    engine. Rust (experimental) decodes them
+                                    natively and plays StepMania MP3s on
+                                    StepMania&apos;s own timeline, so they need
+                                    no automatic compensation. Applies the next
+                                    time a map is opened.
+                                </p>
+                                <label className="field-row">
+                                    <span className="field-label">Decoder</span>
+                                    <select
+                                        value={settings.audioDecoder}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "audioDecoder",
+                                                e.target.value as AudioDecoder,
+                                            )
+                                        }
+                                    >
+                                        <option value="chromium">
+                                            Chromium (default)
+                                        </option>
+                                        <option value="rust">
+                                            Rust (experimental)
+                                        </option>
+                                    </select>
+                                </label>
                             </section>
                         </>
                     )}

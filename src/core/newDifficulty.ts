@@ -41,7 +41,7 @@ export interface NewDifficultyOptions {
     initialMeter: number;
 }
 
-export function clampSmMeter(meter: number): number {
+function clampSmMeter(meter: number): number {
     if (!Number.isFinite(meter)) return 1;
     return Math.min(99, Math.max(1, Math.round(meter)));
 }

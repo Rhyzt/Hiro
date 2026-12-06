@@ -69,6 +69,10 @@ export interface InspectorAudioProps {
     effectiveAudioOffset: number;
     libraryDefaultAudioOffset: number;
     mapAudioOffsetOverridden: boolean;
+    // Read-only MP3 compensation applied on top of the map offset (null = not applicable)
+    autoAudioOffsetMs: number | null;
+    // True when the Rust decoder already applied that compensation to the audio
+    autoAudioOffsetInDecoder: boolean;
     onChangeWaveformFilter: (next: WaveformFilterConfig) => void;
     onToggleAuditionFilter: (enabled: boolean) => void;
     onChangeMapAudioOffset: (offsetMs: number) => void;
@@ -379,6 +383,26 @@ export function Inspector({
                                             )
                                         }
                                     />
+                                    <span className="unit">ms</span>
+                                </div>
+                            </div>
+                        )}
+
+                        {editor.hasSession && audio.autoAudioOffsetMs !== null && (
+                            <div
+                                className="inline-row"
+                                title={`Automatic MP3 compensation. StepMania skips or keeps different parts of the MP3 start than this app, so Hiro measures the difference from the file header (Info/Xing/VBRI). ${
+                                    audio.autoAudioOffsetInDecoder
+                                        ? "Already applied by the Rust decoder."
+                                        : "Added on top of the map offset."
+                                } Read-only.`}
+                            >
+                                <span>Auto MP3 comp.</span>
+                                <div className="unit-input">
+                                    <span className="field-value">
+                                        {audio.autoAudioOffsetMs > 0 ? "+" : ""}
+                                        {audio.autoAudioOffsetMs}
+                                    </span>
                                     <span className="unit">ms</span>
                                 </div>
                             </div>

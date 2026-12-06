@@ -1,4 +1,4 @@
-import { parseOsu, writeOsu } from "./formats/osu";
+import { parseOsu } from "./formats/osu";
 import { parseSmCharts, peekSmMusicFile } from "./formats/sm";
 import { parseHitSample } from "./hitsounds";
 import {
@@ -7,7 +7,7 @@ import {
     type LibrarySource,
 } from "./library";
 import type { Chart } from "./model";
-import { buildOsuFileName, buildSetFolderName } from "./newChart";
+import { buildSetFolderName } from "./newChart";
 import { parseQuaWithReport } from "./formats/qua";
 import type { FileOps } from "./saveMap";
 
@@ -20,7 +20,6 @@ export interface ExtractedChartPackage {
     quaPaths: string[];
     smPaths: string[];
     audioFiles: string[];
-    audioTrimMs?: Record<string, number>;
 }
 
 export interface ConvertedOsuFile {
@@ -28,21 +27,10 @@ export interface ConvertedOsuFile {
     content: string;
 }
 
-export interface PreparedLooseConversion {
-    folderBaseName: string;
-    charts: Chart[];
-    osuFiles: ConvertedOsuFile[];
-    assetFiles: string[];
-    skippedMines: number;
-    skippedLifts: number;
-}
-
 export interface FinalizedImportResult {
     folderName: string;
     entries: LibraryMapEntry[];
     skippedNonMania: number;
-    skippedMines: number;
-    skippedLifts: number;
     quaMapPaths: string[];
 }
 
@@ -64,27 +52,6 @@ export function classifyImportPath(path: string): ImportFileKind | null {
 function baseName(path: string): string {
     const idx = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     return idx === -1 ? path : path.slice(idx + 1);
-}
-
-function allocateUniqueOsuFileName(
-    chart: Chart,
-    usedLowerNames: Set<string>,
-): string {
-    const base = buildOsuFileName(
-        chart.metadata.artist,
-        chart.metadata.title,
-        chart.metadata.mapper,
-        chart.metadata.diffName,
-    );
-    const stem = base.replace(/\.osu$/i, "");
-    let candidate = `${stem}.osu`;
-    let suffix = 2;
-    while (usedLowerNames.has(candidate.toLowerCase())) {
-        candidate = `${stem} (${suffix}).osu`;
-        suffix++;
-    }
-    usedLowerNames.add(candidate.toLowerCase());
-    return candidate;
 }
 
 function collectReferencedAssets(charts: readonly Chart[]): string[] {
@@ -113,77 +80,6 @@ function collectReferencedAssets(charts: readonly Chart[]): string[] {
     }
 
     return assets;
-}
-
-function countOsuOmittedNotes(chart: Chart): { mines: number; lifts: number } {
-    let mines = 0;
-    let lifts = 0;
-    for (const note of chart.notes) {
-        if (note.type === "mine") mines++;
-        else if (note.type === "lift") lifts++;
-    }
-    return { mines, lifts };
-}
-
-// Parses a loose .qua, .sm, or .ssc file into converted .osu payloads plus
-// the exact relative asset paths (audio, background, custom keysounds) to copy.
-export function prepareLooseChartConversion(
-    sourcePath: string,
-    text: string,
-    audioOffsetMs?: number,
-): PreparedLooseConversion {
-    const kind = classifyImportPath(sourcePath);
-    const charts: Chart[] = [];
-    let skippedMines = 0;
-    let skippedLifts = 0;
-
-    if (kind === "qua") {
-        const res = parseQuaWithReport(text);
-        const omitted = countOsuOmittedNotes(res.chart);
-        charts.push(res.chart);
-        skippedMines += res.skippedMines + omitted.mines;
-        skippedLifts += omitted.lifts;
-    } else if (kind === "sm") {
-        const parsed = parseSmCharts(
-            text,
-            audioOffsetMs !== undefined
-                ? { offsetMs: audioOffsetMs }
-                : undefined,
-        );
-        for (const item of parsed) {
-            const omitted = countOsuOmittedNotes(item.chart);
-            charts.push(item.chart);
-            skippedMines += item.skippedMines + omitted.mines;
-            skippedLifts += item.skippedLifts + omitted.lifts;
-        }
-    } else {
-        throw new Error(`Unsupported chart format: ${baseName(sourcePath)}`);
-    }
-
-    if (charts.length === 0) {
-        throw new Error("No playable charts were found in the selected file.");
-    }
-
-    const usedLowerNames = new Set<string>();
-    const osuFiles: ConvertedOsuFile[] = charts.map((chart) => ({
-        fileName: allocateUniqueOsuFileName(chart, usedLowerNames),
-        content: writeOsu(chart),
-    }));
-
-    const first = charts[0];
-    const folderBaseName = buildSetFolderName(
-        first.metadata.artist,
-        first.metadata.title,
-    );
-
-    return {
-        folderBaseName,
-        charts,
-        osuFiles,
-        assetFiles: collectReferencedAssets(charts),
-        skippedMines,
-        skippedLifts,
-    };
 }
 
 function patchEmptySmMusic(text: string, audioFile: string): string {
@@ -324,8 +220,6 @@ export async function finalizeExtractedPackage(
         folderName: extracted.folderName,
         entries,
         skippedNonMania,
-        skippedMines: 0,
-        skippedLifts: 0,
         quaMapPaths,
     };
 }

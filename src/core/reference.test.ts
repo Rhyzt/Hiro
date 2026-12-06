@@ -21,6 +21,7 @@ import {
     setReferenceOffset,
     stepIndependentReferenceTime,
     toggleReferenceSyncState,
+    referenceAutoOffsetMs,
     referenceChartMaxTime,
 } from "./reference";
 
@@ -73,6 +74,28 @@ describe("reference sync and independent scrolling", () => {
 
         const state = createReferenceSyncState(offset);
         expect(effectiveReferenceTime(state, 1000)).toBe(2450);
+    });
+
+    it("adds the automatic audio offset to synced time and to the frozen unsync time", () => {
+        let state = createReferenceSyncState(250);
+        expect(effectiveReferenceTime(state, 1000, 26)).toBe(1276);
+
+        state = toggleReferenceSyncState(state, 1000, 26);
+        expect(state.independentTimeMs).toBe(1276);
+        expect(effectiveReferenceTime(state, 3000, 26)).toBe(1276);
+
+        state = toggleReferenceSyncState(state, 3000, 26);
+        expect(effectiveReferenceTime(state, 3000, 26)).toBe(3276);
+    });
+
+    it("derives the reference auto offset from the active chart and the reference's own compensation", () => {
+        // .sm main (-51) with an .sm reference of the same MP3 (-51): they cancel out
+        expect(referenceAutoOffsetMs(-51, { autoAudioOffsetMs: -51 })).toBe(0);
+        // .osu main (0) with an .sm reference (-25): reference moves by +25
+        expect(referenceAutoOffsetMs(0, { autoAudioOffsetMs: -25 })).toBe(25);
+        // .sm main (-25) with an .osu reference (none): reference moves by -25
+        expect(referenceAutoOffsetMs(-25, {})).toBe(-25);
+        expect(referenceAutoOffsetMs(-25, null)).toBe(-25);
     });
 });
 

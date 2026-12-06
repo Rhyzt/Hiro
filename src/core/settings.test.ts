@@ -16,8 +16,8 @@ import {
     parseMapAudioOffsetStore,
     resolveMapAudioOffset,
     serializeMapAudioOffsetStore,
+    type Settings,
 } from "./settings";
-import { type Settings } from "./settings";
 
 describe("settings", () => {
     it("falls back to defaults on null or invalid JSON", () => {
@@ -39,6 +39,7 @@ describe("settings", () => {
             backgroundDim: 0.5,
             fieldOpacity: 0.5,
             librarySortBy: "bpm",
+            audioDecoder: "rust",
             invertScroll: true,
             playbackRate: 0.75,
             referenceSvOn: true,
@@ -155,6 +156,17 @@ describe("settings", () => {
         expect(low.playbackRate).toBe(MIN_RATE);
         expect(low.clickOffsetMs).toBe(MIN_CLICK_OFFSET);
         expect(low.stableAudioOffsetMs).toBe(MIN_AUDIO_OFFSET);
+    });
+
+    it("defaults the audio decoder to Chromium and rejects unknown values", () => {
+        expect(DEFAULT_SETTINGS.audioDecoder).toBe("chromium");
+        expect(parseSettings("{}").audioDecoder).toBe("chromium");
+        expect(
+            parseSettings(JSON.stringify({ audioDecoder: "rust" })).audioDecoder,
+        ).toBe("rust");
+        expect(
+            parseSettings(JSON.stringify({ audioDecoder: "libmad" })).audioDecoder,
+        ).toBe("chromium");
     });
 });
 

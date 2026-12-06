@@ -2,8 +2,6 @@ import type { Chart, SVPoint, TimingPoint } from "./model";
 import { mergeLineSound, type LineSoundPatch } from "./hitsounds";
 
 export const MAX_ABS_SV = 1e150;
-export const MIN_SV = -MAX_ABS_SV;
-export const MAX_SV = MAX_ABS_SV;
 
 const MAX_TRACK_SPEED = 1e150;
 const NORMAL_DELTA_LIMIT = 1e7;
@@ -721,7 +719,7 @@ export function svPosToTime(track: SvScrollTrack, pos: number): number {
 // Resolves the time corresponding to `targetDelta` scroll units from `anchorTime`.
 // Works both for monotonic charts (O(log S)) and non-monotonic charts with
 // negative or 0x SVs (picking the nearest matching branch to `anchorTime`).
-export function svDeltaPosToTime(
+function svDeltaPosToTime(
     track: SvScrollTrack,
     anchorTime: number,
     targetDelta: number,

@@ -1,4 +1,4 @@
-export const STRETCH_PROCESSOR_NAME = "hiro-wsola-stretch";
+const STRETCH_PROCESSOR_NAME = "hiro-wsola-stretch";
 
 // Self-contained AudioWorkletProcessor implementing WSOLA (Waveform Similarity
 // Overlap-Add) directly over the decoded PCM buffer. Anchoring every grain to

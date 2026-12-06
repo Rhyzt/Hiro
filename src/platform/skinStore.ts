@@ -48,7 +48,7 @@ export interface LoadedSkinAtlas {
     dispose: () => void;
 }
 
-export async function hiroSkinsDir(): Promise<string> {
+async function hiroSkinsDir(): Promise<string> {
     return join(await appDataDir(), "skins");
 }
 

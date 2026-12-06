@@ -26,7 +26,7 @@ export function splitSections(text: string): Map<string, string[]> {
     return sections;
 }
 
-export function parseHitObjects(lines: string[], keyCount: number): Note[] {
+function parseHitObjects(lines: string[], keyCount: number): Note[] {
     const notes: Note[] = [];
     let nextId = 1;
 
@@ -83,7 +83,7 @@ export function parseHitObjects(lines: string[], keyCount: number): Note[] {
     return notes;
 }
 
-export function parseKeyValues(lines: string[]): Map<string, string> {
+function parseKeyValues(lines: string[]): Map<string, string> {
     const map = new Map<string, string>();
     for (const line of lines) {
         const i = line.indexOf(":");
@@ -240,7 +240,7 @@ export function parseOsu(text: string): Chart {
 }
 
 // X position written for a lane: the center of its column.
-export function laneToX(lane: number, keyCount: number): number {
+function laneToX(lane: number, keyCount: number): number {
     return Math.floor(((lane + 0.5) * 512) / keyCount);
 }
 
@@ -274,7 +274,7 @@ function formatTimingTime(time: number): string {
 }
 
 // Red line: defines the BPM.
-export function formatTimingPoint(tp: TimingPoint): string {
+function formatTimingPoint(tp: TimingPoint): string {
     const s = tp.sound ?? DEFAULT_LINE_SOUND;
     const safeBpm = Number.isFinite(tp.bpm) && tp.bpm !== 0 ? tp.bpm : 120;
     const beatLength = 60000 / safeBpm;
@@ -282,7 +282,7 @@ export function formatTimingPoint(tp: TimingPoint): string {
 }
 
 // Green line: scroll speed. Negative beatLength = positive SV; positive = negative SV; 0 = 0x.
-export function formatSvPoint(sv: SVPoint): string {
+function formatSvPoint(sv: SVPoint): string {
     const s = sv.sound ?? DEFAULT_LINE_SOUND;
     const safeMult = Number.isFinite(sv.multiplier) ? sv.multiplier : 1;
     const beatLength = safeMult === 0 ? 0 : -100 / safeMult;
@@ -365,7 +365,7 @@ function mergeEventBackground(
 }
 
 // In [Events], a video is a line like: Video,-1000,"mv.mp4" or 1,0,"mv.mp4"
-export function parseVideo(
+function parseVideo(
     lines: string[],
 ): { file: string; offsetMs: number } | undefined {
     for (const line of lines) {
@@ -383,7 +383,7 @@ export function parseVideo(
     return undefined;
 }
 
-export function formatBreak(b: BreakPeriod): string {
+function formatBreak(b: BreakPeriod): string {
     return `2,${Math.round(b.start)},${Math.round(b.end)}`;
 }
 

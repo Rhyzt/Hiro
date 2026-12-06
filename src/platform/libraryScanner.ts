@@ -221,13 +221,6 @@ export async function loadLibraryCacheState(
     }
 }
 
-export async function loadLibraryCache(
-    libraries: readonly LibrarySource[],
-): Promise<LibraryMapEntry[] | null> {
-    const state = await loadLibraryCacheState(libraries);
-    return state ? state.maps : null;
-}
-
 let pendingCacheTimer: number | null = null;
 let pendingCacheMaps: readonly LibraryMapEntry[] | null = null;
 

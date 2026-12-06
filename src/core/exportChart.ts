@@ -348,7 +348,7 @@ export function shiftChartTiming(chart: Chart, offsetMs: number): Chart {
     };
 }
 
-export function adaptChartForFormat(
+function adaptChartForFormat(
     chart: Chart,
     targetFormat: ChartFormat,
     offsetMs: number = 0,

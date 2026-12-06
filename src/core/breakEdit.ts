@@ -1,9 +1,8 @@
-import type { BreakPeriod, Chart, Note } from "./model";
-import { noteEnd } from "./model";
+import { noteEnd, type BreakPeriod, type Chart, type Note } from "./model";
 
-export const DEFAULT_AUTO_BREAK_GAP_MS = 5000;
-export const DEFAULT_BREAK_LEAD_OUT_MS = 200;
-export const DEFAULT_BREAK_LEAD_IN_MS = 650;
+const DEFAULT_AUTO_BREAK_GAP_MS = 5000;
+const DEFAULT_BREAK_LEAD_OUT_MS = 200;
+const DEFAULT_BREAK_LEAD_IN_MS = 650;
 const FALLBACK_BREAK_DURATION_MS = 2000;
 
 export interface BreakPatch {

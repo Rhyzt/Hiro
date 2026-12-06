@@ -1,5 +1,10 @@
-import type { Chart, Note, TimingPoint } from "./model";
-import { noteEnd, isHoldNote } from "./model";
+import {
+    noteEnd,
+    isHoldNote,
+    type Chart,
+    type Note,
+    type TimingPoint,
+} from "./model";
 import { timingPointAt } from "./timing";
 import { isRangeOccupied } from "./edit";
 import {

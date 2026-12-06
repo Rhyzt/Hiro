@@ -13,6 +13,7 @@ import {
     mapEntryKey,
 } from "../core/library";
 import type { Chart } from "../core/model";
+import { dirName, joinPath } from "../core/openMap";
 import {
     computeRedLineAlignOffset,
     createReferenceSyncState,
@@ -20,6 +21,7 @@ import {
     listSiblingReferenceMaps,
     loadReferenceChart,
     loadReferenceChartFromText,
+    referenceAutoOffsetMs,
     setIndependentReferenceTime,
     setReferenceOffset,
     stepIndependentReferenceTime,
@@ -32,6 +34,7 @@ import type { ClickScheduler } from "../platform/clicks";
 import type { MetronomeScheduler } from "../platform/metronome";
 import type { Player } from "../platform/player";
 import {
+    detectAudioPrimingMs,
     readExternalChartText,
     resolveLazerMapMedia,
     tauriFs,
@@ -230,6 +233,7 @@ export function useReferencePlaytest(
         clearHeldLanes,
     } = options;
     const { timeRef, playingRef } = options.refs;
+
     const {
         sideModeRef,
         setSideMode,
@@ -249,6 +253,14 @@ export function useReferencePlaytest(
         setPendingRefFile,
         clearSideMode,
     } = state;
+
+    // The reference is positioned by the difference between both charts' MP3 compensation
+    function currentRefAutoOffset(): number {
+        return referenceAutoOffsetMs(
+            session?.autoAudioOffsetMs ?? 0,
+            refMapRef.current,
+        );
+    }
 
     function startPlaytest(fromMs: number) {
         if (player.playing) {
@@ -312,7 +324,12 @@ export function useReferencePlaytest(
         if (refSyncRef.current.synced) {
             const editorMs = Math.min(
                 maxTime,
-                Math.max(0, targetRefMs - refSyncRef.current.offsetMs),
+                Math.max(
+                    0,
+                    targetRefMs -
+                        refSyncRef.current.offsetMs -
+                        currentRefAutoOffset(),
+                ),
             );
             seek(editorMs);
             return;
@@ -370,6 +387,23 @@ export function useReferencePlaytest(
         );
     }
 
+    // Same rule as the active chart: only .sm/.ssc with an MP3 get compensated
+    async function detectReferenceAutoOffset(
+        loaded: LoadedReferenceMap,
+    ): Promise<number> {
+        const audioFile = loaded.chart.audioFile;
+        if (
+            (loaded.format !== "sm" && loaded.format !== "ssc") ||
+            !audioFile.toLowerCase().endsWith(".mp3")
+        ) {
+            return 0;
+        }
+        const primingMs = await detectAudioPrimingMs(
+            joinPath(dirName(loaded.mapPath), audioFile),
+        );
+        return primingMs > 0 ? -primingMs : 0;
+    }
+
     async function loadReferenceTarget(target: ReferenceLoadTarget) {
         setRefLoading(true);
         try {
@@ -396,7 +430,8 @@ export function useReferencePlaytest(
                             await readExternalChartText(target.mapPath),
                             parseOpts,
                         );
-            setRefMap(loaded);
+            const autoAudioOffsetMs = await detectReferenceAutoOffset(loaded);
+            setRefMap({ ...loaded, autoAudioOffsetMs });
             setRefSelectedIds(new Set());
             setRefSync(createReferenceSyncState(0));
             setRefSeekVersion((v) => v + 1);
@@ -417,7 +452,8 @@ export function useReferencePlaytest(
     function toggleReferenceSync() {
         if (!refMapRef.current) return;
         const now = playingRef.current ? player.timeMs() : timeRef.current;
-        setRefSync((prev) => toggleReferenceSyncState(prev, now));
+        const autoOffsetMs = currentRefAutoOffset();
+        setRefSync((prev) => toggleReferenceSyncState(prev, now, autoOffsetMs));
     }
 
     async function browseReferenceFile() {
@@ -476,7 +512,9 @@ export function useReferencePlaytest(
 
     function alignReferenceRedLine() {
         if (!refMap) return;
-        const offset = computeRedLineAlignOffset(chart, refMap.chart);
+        const offset =
+            computeRedLineAlignOffset(chart, refMap.chart) -
+            currentRefAutoOffset();
         setRefSync((prev) => setReferenceOffset(prev, offset));
     }
 

@@ -100,7 +100,7 @@ export function shouldBlockBrowserKey(e: GuardKeyEventLike): boolean {
     return false;
 }
 
-export function isEditableTextTarget(target: EventTarget | null): boolean {
+function isEditableTextTarget(target: EventTarget | null): boolean {
     if (!target || typeof target !== "object") return false;
     const el = target as {
         tagName?: string;

@@ -1,4 +1,3 @@
-export const SKIN_SCHEMA_VERSION = 1;
 export const DEFAULT_EDITOR_SKIN_ID = "hiro-default";
 export const DEFAULT_REFERENCE_SKIN_ID = "hiro-reference";
 export const INHERIT_SKIN_ID = "inherit";
@@ -168,7 +167,7 @@ export const BUILTIN_SKINS: readonly HiroSkin[] = [
     },
 ];
 
-export const BUILTIN_SKIN_MAP: ReadonlyMap<string, HiroSkin> = new Map(
+const BUILTIN_SKIN_MAP: ReadonlyMap<string, HiroSkin> = new Map(
     BUILTIN_SKINS.map((s) => [s.id, s]),
 );
 
@@ -254,7 +253,7 @@ function sanitizeSprites(raw: unknown): SkinLaneSprites {
     return out;
 }
 
-export function sanitizeSkinId(raw: string): string {
+function sanitizeSkinId(raw: string): string {
     const cleaned = raw
         .trim()
         .toLowerCase()

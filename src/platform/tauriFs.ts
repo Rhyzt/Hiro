@@ -60,17 +60,6 @@ export interface ImportedOsuMap {
     folderName: string;
 }
 
-// Copies a loose .osu file alongside its audio and optional background into
-// `targetLibraryRoot` via Rust (works for files dropped from Desktop/Downloads).
-export async function importLooseOsuMap(
-    sourceOsuPath: string,
-    targetLibraryRoot: string,
-): Promise<ImportedOsuMap> {
-    return invoke<ImportedOsuMap>("import_loose_osu_map", {
-        sourceOsuPath,
-        targetLibraryRoot,
-    });
-}
 export interface CreateNewOsuMapParams {
     targetLibraryRoot: string;
     folderBaseName: string;
@@ -164,12 +153,6 @@ export async function copyBackgroundIntoMapDir(
     });
 }
 
-export interface ImportedChartSet {
-    folderName: string;
-    folderPath: string;
-    mapPaths: string[];
-}
-
 export async function extractChartPackage(
     sourceArchivePath: string,
     targetLibraryRoot: string,
@@ -186,16 +169,6 @@ export async function readExternalChartText(
     return invoke<string>("read_external_chart_text", { sourcePath });
 }
 
-export async function importConvertedChartSet(args: {
-    targetLibraryRoot: string;
-    folderBaseName: string;
-    sourceDir: string;
-    osuFiles: ConvertedOsuFile[];
-    assetFiles: string[];
-}): Promise<ImportedChartSet> {
-    return invoke<ImportedChartSet>("import_converted_chart_set", args);
-}
-
 export async function importChartSource(args: {
     sourceChartPath: string;
     targetLibraryRoot: string;
@@ -205,13 +178,32 @@ export async function importChartSource(args: {
     return invoke<ImportedChartSource>("import_chart_source", args);
 }
 
-// Detects MP3 encoder/header priming trimmed by Chromium/FFmpeg (ms), or 0 for OGG/WAV/raw CBR MP3.
+// Detects MP3 priming trimmed by Chromium/FFmpeg but not by StepMania (ms), or 0 for
+// OGG/WAV/raw CBR MP3. A "Xing" VBR header frame is skipped by both, so only the
+// encoder delay counts there; "Info"/"VBRI" frames also add one frame of silence.
 export async function detectAudioPrimingMs(audioPath: string): Promise<number> {
     try {
         return await invoke<number>("detect_audio_priming_ms", { audioPath });
     } catch {
         return 0;
     }
+}
+
+// Decodes a song in Rust and returns raw PCM: [sampleRate, channels, frames] as u32 LE
+// followed by the left and right f32 planes. "stepmania" aligns MP3s with the timeline
+// StepMania plays them on; "chromium" matches decodeAudioData.
+export type AudioDecodeProfile = "chromium" | "stepmania";
+
+export async function decodeAudioPcm(
+    audioPath: string,
+    targetSampleRate: number,
+    profile: AudioDecodeProfile,
+): Promise<ArrayBuffer> {
+    return invoke<ArrayBuffer>("decode_audio_pcm", {
+        audioPath,
+        targetSampleRate,
+        profile,
+    });
 }
 
 // Opens a folder (or selects a file inside its folder) in the OS file manager.
@@ -361,28 +353,6 @@ export async function purgeOldBackups(
     return invoke<BackupPurgeResult>("purge_old_backups", {
         cutoffStamp,
         cutoffEpochMs,
-    });
-}
-
-export interface CreatedRateAudio {
-    fileName: string;
-    outputPath: string;
-    reused: boolean;
-}
-
-export async function createRateAudioMp3(args: {
-    sourceAudioPath: string;
-    destDir: string;
-    outputFileName: string;
-    rate: number;
-    keepPitch: boolean;
-}): Promise<CreatedRateAudio> {
-    return invoke<CreatedRateAudio>("create_rate_audio_mp3", {
-        sourceAudioPath: args.sourceAudioPath,
-        destDir: args.destDir,
-        outputFileName: args.outputFileName,
-        rate: args.rate,
-        keepPitch: args.keepPitch,
     });
 }
 

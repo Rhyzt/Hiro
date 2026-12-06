@@ -30,7 +30,7 @@ const TARGET_DS_RATE = 11025;
 const ENV_HOP_SEC = 0.005; // ~200 Hz onset envelope
 const MIN_AUDIO_MS = 1500;
 
-export function mixAudioBufferToMono(
+function mixAudioBufferToMono(
     buffer: AudioBuffer,
     startSample: number = 0,
     endSample: number = buffer.length,

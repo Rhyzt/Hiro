@@ -244,7 +244,7 @@ export function applySharedMetadata(
     return next;
 }
 
-export function applyLibraryMetadataPatch(
+function applyLibraryMetadataPatch(
     target: Chart,
     batchPatch: LibraryMetadataBatchPatch,
 ): Chart {

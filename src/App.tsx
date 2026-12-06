@@ -52,7 +52,11 @@ import { SkinsModal } from "./ui/SkinsModal";
 import "./App.css";
 import { Field, type FieldPointer, type ToolMode } from "./ui/Field";
 import type { SelectionAnchor } from "./render/field";
-import { effectiveReferenceTime, setReferenceOffset } from "./core/reference";
+import {
+    effectiveReferenceTime,
+    referenceAutoOffsetMs,
+    setReferenceOffset,
+} from "./core/reference";
 import {
     ReferenceBar,
     ReferencePane,
@@ -357,8 +361,14 @@ export default function App() {
         settings.libraryAudioOffsets,
         mapAudioOffsetOverride,
     );
+    // The Rust decoder bakes the MP3 compensation into the audio, so it is not added again
     const effectiveAudioOffset =
-        mapAudioOffset + (session?.autoAudioOffsetMs ?? 0);
+        mapAudioOffset +
+        (session?.audioAlignedByRust ? 0 : (session?.autoAudioOffsetMs ?? 0));
+    const refAutoOffset = referenceAutoOffsetMs(
+        session?.autoAudioOffsetMs ?? 0,
+        refMap,
+    );
 
     const {
         waveformFilter,
@@ -456,12 +466,6 @@ export default function App() {
         }
     }, [mode, allowedNoteTypes]);
 
-    function setSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
-        setSettings((prev) =>
-            prev[key] === value ? prev : { ...prev, [key]: value },
-        );
-    }
-
     // Event handlers registered once would see old values; these refs keep
     // them pointing at the latest ones.
     const viewRef = useRef<AppView>(view);
@@ -522,6 +526,7 @@ export default function App() {
         scanning,
         defaultTargetLibraryId,
         setDefaultTargetLibraryId,
+        setSetting,
         addLibraryEntry,
         upsertLibraryEntries,
         syncLibraryFingerprint,
@@ -1682,7 +1687,9 @@ export default function App() {
                             effectiveTimeMs={effectiveReferenceTime(
                                 refSync,
                                 time,
+                                refAutoOffset,
                             )}
+                            autoOffsetMs={refAutoOffset}
                             selectedCount={refSelectedIds.size}
                             svOn={settings.referenceSvOn}
                             opacity={settings.referenceOpacity}
@@ -2009,6 +2016,7 @@ export default function App() {
                                     currentTime={effectiveReferenceTime(
                                         refSync,
                                         time,
+                                        refAutoOffset,
                                     )}
                                     pxPerMs={settings.pxPerMs}
                                     snapDivisor={divisor}
@@ -2027,7 +2035,7 @@ export default function App() {
                                     }
                                     player={player}
                                     playing={playing}
-                                    offsetMs={refSync.offsetMs}
+                                    offsetMs={refSync.offsetMs + refAutoOffset}
                                     onSelect={selectReferenceNotes}
                                     onSeek={seekReference}
                                     onEditorScroll={wheelScroll}
@@ -2117,6 +2125,14 @@ export default function App() {
                             libraryDefaultAudioOffset,
                             mapAudioOffsetOverridden:
                                 mapAudioOffsetOverride !== null,
+                            autoAudioOffsetMs:
+                                session !== null &&
+                                (session.format === "sm" ||
+                                    session.format === "ssc")
+                                    ? (session.autoAudioOffsetMs ?? 0)
+                                    : null,
+                            autoAudioOffsetInDecoder:
+                                session?.audioAlignedByRust ?? false,
                             onChangeWaveformFilter: setWaveformFilter,
                             onToggleAuditionFilter: setAuditionFilter,
                             onChangeMapAudioOffset: handleChangeMapAudioOffset,

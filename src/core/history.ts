@@ -1,4 +1,4 @@
-export const DEFAULT_MERGE_WINDOW_MS = 600;
+const DEFAULT_MERGE_WINDOW_MS = 600;
 
 export interface History<T> {
     past: T[];
@@ -102,7 +102,7 @@ function cloneIdSet(ids: ReadonlySet<number>): ReadonlySet<number> {
     return ids.size === 0 ? EMPTY_ID_SET : new Set(ids);
 }
 
-export function sameIdSet(
+function sameIdSet(
     a: ReadonlySet<number>,
     b: ReadonlySet<number>,
 ): boolean {

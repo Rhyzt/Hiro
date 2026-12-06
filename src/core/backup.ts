@@ -1,4 +1,4 @@
-export const MAX_BACKUPS = 10;
+const MAX_BACKUPS = 10;
 export const ORIGINAL_TAG = "original";
 
 // Replaces characters Windows does not allow in file names.

@@ -7,6 +7,7 @@ mod osu_db;
 mod skins;
 mod workspace;
 mod plugins;
+mod audio_decode;
 mod audio_rate;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -25,7 +26,6 @@ pub fn run() {
             library::check_library_fingerprint,
             lazer_realm::resolve_lazer_map_media,
             lazer_realm::clone_lazer_beatmapset,
-            workspace::import_loose_osu_map,
             workspace::create_new_osu_map,
             workspace::import_map_hitsounds,
             workspace::scan_backup_cleanup,
@@ -36,8 +36,8 @@ pub fn run() {
             workspace::create_sibling_osu_difficulty,
             workspace::extract_chart_package,
             workspace::read_external_chart_text,
-            workspace::import_converted_chart_set,
-            workspace::detect_audio_priming_ms,
+            audio_decode::detect_audio_priming_ms,
+            audio_decode::decode_audio_pcm,
             workspace::open_in_file_manager,
             workspace::delete_beatmapset_folder,
             workspace::delete_osu_file,

@@ -2,6 +2,7 @@ import type { Chart, SVPoint, TimingPoint } from "../../model";
 import { clampSv, dominantBpm, roundSv } from "../../svEdit";
 import { timingPointAt } from "../../timing";
 import type { HiroPlugin } from "../types";
+import { OSU_MAX_SV, OSU_MIN_SV } from "./svHelpers";
 
 export type BaseBpmMode = "dominant" | "first" | "max" | "min" | "custom";
 export type ExistingSvMode = "preserve" | "replace";
@@ -23,12 +24,10 @@ export interface NormalizeSvReport {
     clampedCount: number;
 }
 
-const OSU_MIN_SV = 0.1;
-const OSU_MAX_SV = 10;
 const NEUTRAL_EPS = 0.0005;
 const SAME_TIME_EPS = 0.05;
 
-export function resolveTargetBpm(
+function resolveTargetBpm(
     timingPoints: readonly TimingPoint[],
     mode: BaseBpmMode,
     customBpm: number,
@@ -90,7 +89,7 @@ function clampMultiplier(
     return { value: bounded, clamped };
 }
 
-export function normalizeChartSvs(
+function normalizeChartSvs(
     chart: Chart,
     opts: NormalizeSvOptions,
 ): NormalizeSvReport {

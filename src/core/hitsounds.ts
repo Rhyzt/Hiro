@@ -2,7 +2,6 @@ import type { Chart, LineSound, Note, SVPoint, TimingPoint } from "./model";
 import { filterUnlockedIds, type ChartSection } from "./sections";
 
 export type SampleSetName = "normal" | "soft" | "drum";
-export const HITSOUND_NORMAL = 0;
 export const HITSOUND_WHISTLE = 2;
 export const HITSOUND_FINISH = 4;
 export const HITSOUND_CLAP = 8;
@@ -55,7 +54,7 @@ export function normalizeSampleKey(raw: string): string {
     return raw.trim().replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
 }
 
-export function sampleSetIdToName(
+function sampleSetIdToName(
     setId: number,
     fallback: SampleSetName = "normal",
 ): SampleSetName {
@@ -310,7 +309,7 @@ export interface NoteHitsoundPatch {
     filename?: string; // "" clears custom keysound
 }
 
-export function applyNoteHitsoundPatch(
+function applyNoteHitsoundPatch(
     note: Note,
     patch: NoteHitsoundPatch,
 ): Note {

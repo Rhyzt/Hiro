@@ -6,7 +6,6 @@ import {
     type Dispatch,
     type SetStateAction,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
@@ -34,6 +33,7 @@ import {
     type LibrarySource,
     type RecentMapEntry,
 } from "../core/library";
+import { estimateDecodeLagMs } from "../core/decodeParity";
 import { chartFormat, isHoldNote, type Chart } from "../core/model";
 import {
     dirName,
@@ -56,14 +56,20 @@ import {
     loadBackupVersion,
     type BackupVersionEntry,
 } from "../core/versionHistory";
-import { loadBackgroundImage, readAudioBytes } from "../platform/media";
-import type { LoadedImage } from "../platform/media";
+import {
+    loadBackgroundImage,
+    readAudioBytes,
+    type LoadedImage,
+} from "../platform/media";
 import type { Player } from "../platform/player";
 import {
     backupDirFor,
     copyAudioIntoMapDir,
+    decodeAudioPcm,
+    detectAudioPrimingMs,
     resolveLazerMapMedia,
     tauriFs,
+    type AudioDecodeProfile,
 } from "../platform/tauriFs";
 import type {
     MissingAudioModal,
@@ -85,6 +91,35 @@ import {
     type Session,
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
+
+// Dev-only: compares the song decoded by Rust with Chromium's decodeAudioData to check
+// that both decoders place it on the same timeline. The StepMania profile is expected
+// to lag Chromium by the MP3 priming.
+async function logDecoderParity(
+    player: Player,
+    audioPath: string,
+    profile: AudioDecodeProfile,
+): Promise<void> {
+    const rustBuffer = player.audioBuffer;
+    if (rustBuffer === null) return;
+    try {
+        const chromiumBuffer = await player.ctx.decodeAudioData(
+            await readAudioBytes(audioPath),
+        );
+        const lag = estimateDecodeLagMs(
+            chromiumBuffer.getChannelData(0),
+            rustBuffer.getChannelData(0),
+            chromiumBuffer.sampleRate,
+        );
+        const expectedMs =
+            profile === "stepmania" ? await detectAudioPrimingMs(audioPath) : 0;
+        console.info(
+            `[hiro] decoder parity (${profile}): Rust plays ${lag.lagMs.toFixed(2)} ms later than Chromium (score ${lag.score.toFixed(4)}), expected ~${expectedMs} ms`,
+        );
+    } catch (e) {
+        console.warn("[hiro] decoder parity check failed", e);
+    }
+}
 
 export interface LazerActionInfo {
     mapPath: string;
@@ -207,6 +242,8 @@ export function useChartSession(
     } = options;
 
     const [openingPath, setOpeningPath] = useState<string | null>(null);
+    const audioDecoderRef = useRef(settings.audioDecoder);
+    audioDecoderRef.current = settings.audioDecoder;
 
     const [missingAudio, setMissingAudio] = useState<{
         library: LibrarySource;
@@ -943,12 +980,41 @@ export function useChartSession(
                 await ensureOriginal(tauriFs, mapPath, backupDir, opened.chart);
             }
 
-            const bytes = await readAudioBytes(opened.audioPath);
-            try {
-                await player.load(bytes); // decodes the whole song
-            } catch {
-                throw new Error(
-                    "The audio could not be decoded. The format may not be supported.",
+            // The Rust decoder (optional) aligns .sm/.ssc MP3s with StepMania itself;
+            // if it fails for any reason the song is decoded by Chromium as usual.
+            const isStepMania =
+                opened.format === "sm" || opened.format === "ssc";
+            let audioAlignedByRust = false;
+            let loadedByRust = false;
+            if (audioDecoderRef.current === "rust") {
+                try {
+                    const profile = isStepMania ? "stepmania" : "chromium";
+                    const pcm = await decodeAudioPcm(
+                        opened.audioPath,
+                        player.ctx.sampleRate,
+                        profile,
+                    );
+                    await player.loadPcm(pcm);
+                    loadedByRust = true;
+                    audioAlignedByRust = isStepMania;
+                } catch {
+                    loadedByRust = false;
+                }
+            }
+            if (!loadedByRust) {
+                const bytes = await readAudioBytes(opened.audioPath);
+                try {
+                    await player.load(bytes); // decodes the whole song
+                } catch {
+                    throw new Error(
+                        "The audio could not be decoded. The format may not be supported.",
+                    );
+                }
+            } else if (import.meta.env.DEV) {
+                void logDecoderParity(
+                    player,
+                    opened.audioPath,
+                    isStepMania ? "stepmania" : "chromium",
                 );
             }
 
@@ -977,10 +1043,7 @@ export function useChartSession(
                 (opened.format === "sm" || opened.format === "ssc") &&
                 opened.audioPath.toLowerCase().endsWith(".mp3")
             ) {
-                const primingMs = await invoke<number>(
-                    "detect_audio_priming_ms",
-                    { audioPath: opened.audioPath },
-                ).catch(() => 0);
+                const primingMs = await detectAudioPrimingMs(opened.audioPath);
                 if (primingMs > 0) {
                     autoAudioOffsetMs = -primingMs;
                 }
@@ -997,6 +1060,7 @@ export function useChartSession(
                 chartIndex: resolvedIdx,
                 entryKey: effectiveEntryKey,
                 autoAudioOffsetMs,
+                audioAlignedByRust,
             });
             const savedSections =
                 sectionStoreRef.current[

@@ -5,10 +5,16 @@ import {
     isTimeLocked,
     type ChartSection,
 } from "./sections";
-import type { Chart, Note, NoteType } from "./model";
+import {
+    chartFormat,
+    isHoldNote,
+    isNoteTypeSupported,
+    noteEnd,
+    type Chart,
+    type Note,
+    type NoteType,
+} from "./model";
 import { snapStep, snapTime, stepSnap, timingPointAt } from "./timing";
-
-import { chartFormat, isHoldNote, isNoteTypeSupported, noteEnd } from "./model";
 
 const EPS = 1; // ms tolerance for time comparisons
 
@@ -29,18 +35,6 @@ export type ClipboardNote =
           hitSound?: number;
           sound?: string;
       };
-
-// True if some note in that lane covers the given time.
-export function isLaneOccupied(
-    notes: Note[],
-    lane: number,
-    time: number,
-): boolean {
-    return notes.some(
-        (n) =>
-            n.lane === lane && n.time - EPS <= time && time <= noteEnd(n) + EPS,
-    );
-}
 
 // Distance in ms from `time` to the note's interval [note.time, noteEnd(note)].
 // 0 means `time` is right on the note (or inside a long note's body).

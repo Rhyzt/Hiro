@@ -33,18 +33,18 @@ export const DEFAULT_SNAP_COLORS: SnapColorConfig = {
 };
 
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
-export const MIN_SNAP_COLOR_DIVISOR = 0.25;
-export const MAX_SNAP_COLOR_DIVISOR = 192;
+const MIN_SNAP_COLOR_DIVISOR = 0.25;
+const MAX_SNAP_COLOR_DIVISOR = 192;
 
 export function isValidHexColor(value: unknown): value is string {
     return typeof value === "string" && HEX_COLOR_RE.test(value.trim());
 }
 
-export function normalizeHexColor(value: unknown, fallback: string): string {
+function normalizeHexColor(value: unknown, fallback: string): string {
     return isValidHexColor(value) ? value.trim().toLowerCase() : fallback;
 }
 
-export function formatSnapDivisorKey(divisor: number): string {
+function formatSnapDivisorKey(divisor: number): string {
     const rounded = Math.round(divisor * 10000) / 10000;
     return String(rounded);
 }

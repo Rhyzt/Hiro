@@ -34,7 +34,7 @@ export interface SmBpmEditOptions {
 
 const TICKS_PER_BEAT = 48;
 
-export function ensureSmTiming(chart: Chart): SmTimingData {
+function ensureSmTiming(chart: Chart): SmTimingData {
     if (chart.smTiming) return chart.smTiming;
     const first = chart.timingPoints[0];
     const offsetSec = first ? -first.time / 1000 : 0;

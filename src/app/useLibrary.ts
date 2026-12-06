@@ -144,6 +144,7 @@ export interface UseLibraryResult {
     scanning: boolean;
     defaultTargetLibraryId: string | null;
     setDefaultTargetLibraryId: Dispatch<SetStateAction<string | null>>;
+    setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
 
     addLibraryEntry: (entry: LibraryMapEntry) => void;
     upsertLibraryEntries: (
@@ -1006,6 +1007,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         scanning,
         defaultTargetLibraryId,
         setDefaultTargetLibraryId,
+        setSetting,
         addLibraryEntry,
         upsertLibraryEntries,
         syncLibraryFingerprint,

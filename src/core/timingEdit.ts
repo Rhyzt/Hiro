@@ -3,10 +3,8 @@ import { timingPointAt } from "./timing";
 import { mergeLineSound, type LineSoundPatch } from "./hitsounds";
 
 // IEEE-754 safe envelope so both `bpm` and `beatLength = 60000 / bpm` stay finite and non-zero
-export const MIN_ABS_BPM = 1e-300;
-export const MAX_ABS_BPM = 1e300;
-export const MIN_BPM = -MAX_ABS_BPM;
-export const MAX_BPM = MAX_ABS_BPM;
+const MIN_ABS_BPM = 1e-300;
+const MAX_ABS_BPM = 1e300;
 export const MIN_METER = 1;
 export const MAX_METER = 16;
 

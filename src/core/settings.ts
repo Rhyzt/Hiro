@@ -63,15 +63,15 @@ export const MIN_CLICK_OFFSET = -1000;
 export const MAX_CLICK_OFFSET = 1000;
 export const MIN_AUDIO_OFFSET = -1000;
 export const MAX_AUDIO_OFFSET = 1000;
-export const MIN_AUTOSAVE_SEC = 30;
-export const MAX_AUTOSAVE_SEC = 1800;
-export const DEFAULT_AUTOSAVE_SEC = 120;
+const MIN_AUTOSAVE_SEC = 30;
+const MAX_AUTOSAVE_SEC = 1800;
+const DEFAULT_AUTOSAVE_SEC = 120;
 export const MIN_COLUMN_WIDTH = 16;
 export const MAX_COLUMN_WIDTH = 120;
 export const MIN_FAST_SCROLL_BEATS = 1;
 export const MAX_FAST_SCROLL_BEATS = 16;
-export const DEFAULT_FAST_SCROLL_BEATS = 1;
-export const DEFAULT_FIELD_OPACITY = 0.84;
+const DEFAULT_FAST_SCROLL_BEATS = 1;
+const DEFAULT_FIELD_OPACITY = 0.84;
 
 const VALID_LIBRARY_SORTS: ReadonlySet<string> = new Set<LibrarySortBy>([
     "title",
@@ -81,6 +81,9 @@ const VALID_LIBRARY_SORTS: ReadonlySet<string> = new Set<LibrarySortBy>([
     "bpm",
     "random",
 ]);
+
+// Who decodes the song: Chromium's decodeAudioData or Hiro's Rust decoder
+export type AudioDecoder = "chromium" | "rust";
 
 export type SkinColumnWidthMap = Record<string, Record<number, number>>;
 
@@ -165,6 +168,7 @@ export interface Settings {
     shortcuts: ShortcutOverrides;
     waveformColorMode: WaveformColorMode;
     disabledPluginIds: string[];
+    audioDecoder: AudioDecoder;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -212,6 +216,7 @@ export const DEFAULT_SETTINGS: Settings = {
     spectrogramPalette: DEFAULT_SPEC_PALETTE,
     fieldOpacity: DEFAULT_FIELD_OPACITY,
     librarySortBy: "title",
+    audioDecoder: "chromium",
     snapColors: cloneSnapColors(DEFAULT_SNAP_COLORS),
     fastScrollBeats: DEFAULT_FAST_SCROLL_BEATS,
     libraryAudioOffsets: { ...DEFAULT_LIBRARY_AUDIO_OFFSETS },
@@ -267,7 +272,7 @@ export function clampAutosaveInterval(sec: number): number {
     return Math.round(clamp(sec, MIN_AUTOSAVE_SEC, MAX_AUTOSAVE_SEC));
 }
 
-export function clampColumnWidth(widthPx: number): number {
+function clampColumnWidth(widthPx: number): number {
     if (!Number.isFinite(widthPx)) return MIN_COLUMN_WIDTH;
     return Math.round(clamp(widthPx, MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH));
 }
@@ -279,18 +284,18 @@ export function clampFastScrollBeats(beats: number): number {
     );
 }
 
-export function clampFieldOpacity(opacity: number): number {
+function clampFieldOpacity(opacity: number): number {
     if (!Number.isFinite(opacity)) return DEFAULT_FIELD_OPACITY;
     return Math.round(clamp(opacity, 0, 1) * 100) / 100;
 }
 
-export function sanitizeLibrarySortBy(raw: unknown): LibrarySortBy {
+function sanitizeLibrarySortBy(raw: unknown): LibrarySortBy {
     return typeof raw === "string" && VALID_LIBRARY_SORTS.has(raw)
         ? (raw as LibrarySortBy)
         : DEFAULT_SETTINGS.librarySortBy;
 }
 
-export function sanitizeSkinColumnWidths(raw: unknown): SkinColumnWidthMap {
+function sanitizeSkinColumnWidths(raw: unknown): SkinColumnWidthMap {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
         return {};
     }
@@ -374,7 +379,7 @@ export function audioOffsetForMap(
     return library === "osu-stable" ? stableAudioOffsetMs : 0;
 }
 
-export function sanitizeLibraryAudioOffsets(
+function sanitizeLibraryAudioOffsets(
     raw: unknown,
     legacyStableOffsetMs?: number,
 ): Record<string, number> {
@@ -724,6 +729,10 @@ export function parseSettings(raw: string | null): Settings {
                 readNumber(obj, "fieldOpacity", DEFAULT_SETTINGS.fieldOpacity),
             ),
             librarySortBy: sanitizeLibrarySortBy(obj.librarySortBy),
+            audioDecoder:
+                obj.audioDecoder === "rust" || obj.audioDecoder === "chromium"
+                    ? obj.audioDecoder
+                    : DEFAULT_SETTINGS.audioDecoder,
             clickOffsetMs: clampClickOffset(
                 readNumber(
                     obj,

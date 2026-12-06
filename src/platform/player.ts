@@ -83,6 +83,28 @@ export class Player {
     // Decodes the song. If it fails, nothing changes.
     async load(data: ArrayBuffer): Promise<void> {
         const buffer = await this.ctx.decodeAudioData(data);
+        await this.install(buffer);
+    }
+
+    // Loads a song already decoded by Rust (see decodeAudioPcm). The sample rate must match
+    // the AudioContext, so the buffer plays exactly like a decodeAudioData result.
+    async loadPcm(pcm: ArrayBuffer): Promise<void> {
+        const header = new Uint32Array(pcm, 0, 3);
+        const [sampleRate, channels, frames] = header;
+        if (channels !== 2 || sampleRate !== this.ctx.sampleRate) {
+            throw new Error("The decoded audio does not match the audio device.");
+        }
+        const planeBytes = frames * 4;
+        if (pcm.byteLength !== 12 + planeBytes * 2) {
+            throw new Error("The decoded audio is incomplete.");
+        }
+        const buffer = this.ctx.createBuffer(2, frames, sampleRate);
+        buffer.copyToChannel(new Float32Array(pcm, 12, frames), 0);
+        buffer.copyToChannel(new Float32Array(pcm, 12 + planeBytes, frames), 1);
+        await this.install(buffer);
+    }
+
+    private async install(buffer: AudioBuffer): Promise<void> {
         await this.workletReady;
 
         this.stop();

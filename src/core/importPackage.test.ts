@@ -4,7 +4,6 @@ import { writeOsu } from "./formats/osu";
 import {
     classifyImportPath,
     finalizeExtractedPackage,
-    prepareLooseChartConversion,
 } from "./importPackage";
 import { parseQua } from "./formats/qua";
 import { parseSmCharts } from "./formats/sm";
@@ -145,39 +144,5 @@ HitObjects:
         expect(parsedSm.metadata.title).toBe("SM Track");
         expect(parsedSm.audioFile).toBe("fallback.ogg");
         expect(parsedSm.notes).toHaveLength(4);
-    });
-
-    it("prepares loose .qua conversion with referenced audio, background, and custom keysounds", () => {
-        const prepared = prepareLooseChartConversion(
-            "C:\\Downloads\\chart.qua",
-            `AudioFile: track.mp3
-BackgroundFile: cover.jpg
-Mode: Keys7
-Title: Keys Demo
-Artist: Composer
-Creator: Mapper
-DifficultyName: 7K MX
-CustomAudioSamples:
-- Path: samples/kick.wav
-TimingPoints:
-- StartTime: 0
-  Bpm: 140
-HitObjects:
-- StartTime: 1000
-  Lane: 4
-  KeySounds:
-  - Sample: 1
-    Volume: 90
-`,
-        );
-
-        expect(prepared.folderBaseName).toBe("Composer - Keys Demo");
-        expect(prepared.osuFiles).toHaveLength(1);
-        expect(prepared.osuFiles[0].fileName.endsWith(".osu")).toBe(true);
-        expect(prepared.assetFiles).toEqual([
-            "track.mp3",
-            "cover.jpg",
-            "samples/kick.wav",
-        ]);
     });
 });

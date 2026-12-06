@@ -42,7 +42,10 @@ export interface Session {
     readOnly: boolean;
     chartIndex?: number;
     entryKey: string;
+    // MP3 compensation of this chart relative to the Chromium timeline (-priming ms)
     autoAudioOffsetMs?: number;
+    // True when the Rust decoder already applied autoAudioOffsetMs to the audio itself
+    audioAlignedByRust?: boolean;
     mapPath: string;
     backupDir: string;
     known: DiskState;

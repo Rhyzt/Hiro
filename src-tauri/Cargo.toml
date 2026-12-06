@@ -29,6 +29,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-persisted-scope = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+rubato = "5.1.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

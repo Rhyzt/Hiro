@@ -162,7 +162,7 @@ export function beatGrid(
     return out;
 }
 
-export function addTimingPointToChart(
+function addTimingPointToChart(
     chart: Chart,
     time: number,
     bpm: number,
@@ -222,7 +222,7 @@ export function setSvRangeOnChart(
     return { ...chart, svPoints };
 }
 
-export function addBookmarkToChart(chart: Chart, time: number): Chart {
+function addBookmarkToChart(chart: Chart, time: number): Chart {
     if (!Number.isFinite(time) || time < 0) return chart;
     const rounded = Math.round(time);
     const prev = chart.bookmarks ?? [];

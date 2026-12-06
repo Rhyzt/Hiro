@@ -31,6 +31,8 @@ export interface LoadedReferenceMap {
     entryKey: string;
     chart: Chart;
     maxTimeMs: number;
+    // Audio compensation of the reference's own MP3 (-priming ms), see detectAudioPrimingMs.
+    autoAudioOffsetMs?: number;
 }
 
 export interface ReferenceSiblingInfo {
@@ -70,13 +72,23 @@ export function clampRefOpacity(value: number): number {
     return Math.round(clamped * 100) / 100;
 }
 
+// Automatic offset (ms) between the active chart's audio and the reference's audio:
+// both are compensated against StepMania, so only the difference moves the reference.
+export function referenceAutoOffsetMs(
+    mainAutoOffsetMs: number,
+    refMap: Pick<LoadedReferenceMap, "autoAudioOffsetMs"> | null,
+): number {
+    return mainAutoOffsetMs - (refMap?.autoAudioOffsetMs ?? 0);
+}
+
 // Returns the timestamp (ms) that the reference playfield should render.
 export function effectiveReferenceTime(
     state: ReferenceSyncState,
     editorTimeMs: number,
+    autoOffsetMs: number = 0,
 ): number {
     if (state.synced) {
-        return editorTimeMs + state.offsetMs;
+        return editorTimeMs + state.offsetMs + autoOffsetMs;
     }
     return state.independentTimeMs;
 }
@@ -87,12 +99,16 @@ export function effectiveReferenceTime(
 export function toggleReferenceSyncState(
     state: ReferenceSyncState,
     editorTimeMs: number,
+    autoOffsetMs: number = 0,
 ): ReferenceSyncState {
     if (state.synced) {
         return {
             ...state,
             synced: false,
-            independentTimeMs: Math.max(0, editorTimeMs + state.offsetMs),
+            independentTimeMs: Math.max(
+                0,
+                editorTimeMs + state.offsetMs + autoOffsetMs,
+            ),
         };
     }
     return {
@@ -207,7 +223,7 @@ export function copyReferenceSelection(
     return copyNotes(refChart.notes, selectedIds);
 }
 
-export function isSupportedReferenceFile(fileName: string): boolean {
+function isSupportedReferenceFile(fileName: string): boolean {
     const lower = fileName.toLowerCase();
     return (
         lower.endsWith(".osu") ||

@@ -61,7 +61,7 @@ export interface QuaParseResult {
     skippedMines: number;
 }
 
-export const DEFAULT_QUA_OFFSET_MS = 0;
+const DEFAULT_QUA_OFFSET_MS = 0;
 
 export interface QuaParseOptions {
     offsetMs?: number;

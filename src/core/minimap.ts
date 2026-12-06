@@ -2,8 +2,8 @@ import { computeFieldLayout, fieldLeft, yToTime } from "./view";
 
 export const MINIMAP_PAD = 8; // px top/bottom margin
 export const DEFAULT_MINIMAP_PX_PER_MS = 0.025; // ~24 s visible on a 600 px canvas
-export const MIN_MINIMAP_PX_PER_MS = 0.004;
-export const MAX_MINIMAP_PX_PER_MS = 0.08;
+const MIN_MINIMAP_PX_PER_MS = 0.004;
+const MAX_MINIMAP_PX_PER_MS = 0.08;
 
 export function clampMinimapScale(pxPerMs: number): number {
     return Math.min(

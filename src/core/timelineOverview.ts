@@ -1,7 +1,7 @@
 import type { Chart, Note } from "./model";
 
 export const OVERVIEW_PAD_X = 6;
-export const BOOKMARK_MATCH_MS = 20;
+const BOOKMARK_MATCH_MS = 20;
 export const PREV_BOOKMARK_GRACE_MS = 500;
 
 export interface DensityPoint {

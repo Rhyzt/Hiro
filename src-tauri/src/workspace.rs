@@ -1,9 +1,9 @@
 use std::fs::{self, File};
-use std::path::{Component, Path, PathBuf};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::UNIX_EPOCH;
 use tauri::Manager;
 
@@ -12,130 +12,6 @@ use tauri::Manager;
 pub struct ImportedOsuMap {
     pub map_path: String,
     pub folder_name: String,
-}
-
-struct LooseOsuMeta {
-    mode: i32,
-    audio_file: Option<String>,
-    background_file: Option<String>,
-    artist: String,
-    title: String,
-}
-
-fn parse_loose_osu_meta(map_path: &Path) -> Result<LooseOsuMeta, String> {
-    let file = File::open(map_path).map_err(|e| format!("Could not open .osu file: {e}"))?;
-    let mut reader = BufReader::with_capacity(8192, file);
-    let mut buf: Vec<u8> = Vec::with_capacity(256);
-
-    let mut section = String::new();
-    let mut mode: i32 = 0;
-    let mut audio_file: Option<String> = None;
-    let mut background_file: Option<String> = None;
-    let mut artist = String::new();
-    let mut title = String::new();
-
-    loop {
-        buf.clear();
-        let n = reader
-            .read_until(b'\n', &mut buf)
-            .map_err(|e| format!("Could not read .osu file: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        let raw = String::from_utf8_lossy(&buf);
-        let line = raw.trim().trim_start_matches('\u{feff}');
-        if line.is_empty() || line.starts_with("//") {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].to_string();
-            if section == "TimingPoints" || section == "HitObjects" {
-                break;
-            }
-            continue;
-        }
-
-        match section.as_str() {
-            "General" => {
-                if let Some((k, v)) = line.split_once(':') {
-                    let val = v.trim();
-                    match k.trim() {
-                        "Mode" => {
-                            if let Ok(m) = val.parse::<i32>() {
-                                mode = m;
-                            }
-                        }
-                        "AudioFilename" if !val.is_empty() => {
-                            audio_file = Some(val.to_string());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            "Metadata" => {
-                if let Some((k, v)) = line.split_once(':') {
-                    let val = v.trim();
-                    match k.trim() {
-                        "Artist" => artist = val.to_string(),
-                        "Title" => title = val.to_string(),
-                        _ => {}
-                    }
-                }
-            }
-            "Events" if background_file.is_none() => {
-                let mut parts = line.splitn(4, ',');
-                let p0 = parts.next().map(str::trim);
-                let _p1 = parts.next();
-                let p2 = parts.next().map(str::trim);
-                if matches!(p0, Some("0") | Some("Background")) {
-                    if let Some(raw_bg) = p2 {
-                        let cleaned = raw_bg.trim_matches('"').trim();
-                        if !cleaned.is_empty() {
-                            background_file = Some(cleaned.to_string());
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Ok(LooseOsuMeta {
-        mode,
-        audio_file,
-        background_file,
-        artist,
-        title,
-    })
-}
-
-// Converts an .osu asset filename into a safe relative path (blocking ".." or absolute paths).
-fn safe_relative_asset(raw: &str) -> Option<PathBuf> {
-    let cleaned = raw.trim().trim_matches('"');
-    if cleaned.is_empty() {
-        return None;
-    }
-    let mut out = PathBuf::new();
-    for segment in cleaned.split(['/', '\\']) {
-        if segment.is_empty() || segment == "." {
-            continue;
-        }
-        if segment == ".." || segment.contains(':') {
-            return None;
-        }
-        let part = Path::new(segment);
-        for comp in part.components() {
-            match comp {
-                Component::Normal(os) => out.push(os),
-                _ => return None,
-            }
-        }
-    }
-    if out.as_os_str().is_empty() {
-        None
-    } else {
-        Some(out)
-    }
 }
 
 fn sanitize_folder_name(raw: &str) -> String {
@@ -171,129 +47,6 @@ fn unique_dest_folder(target_root: &Path, base_name: &str) -> Result<(String, Pa
         }
     }
     Err("Could not allocate a unique destination folder.".to_string())
-}
-
-fn copy_asset(src_dir: &Path, dest_dir: &Path, rel: &Path) -> Result<(), String> {
-    let src = src_dir.join(rel);
-    let dst = dest_dir.join(rel);
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create asset subfolder: {e}"))?;
-    }
-    fs::copy(&src, &dst).map_err(|e| format!("Could not copy \"{}\": {e}", rel.display()))?;
-    Ok(())
-}
-
-fn do_import_loose_osu(
-    source_osu_path: &Path,
-    target_library_root: &Path,
-) -> Result<ImportedOsuMap, String> {
-    if !source_osu_path.is_file() {
-        return Err("The selected .osu file does not exist.".to_string());
-    }
-    let ext_ok = source_osu_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("osu"));
-    if !ext_ok {
-        return Err("Only .osu beatmap files can be imported here.".to_string());
-    }
-
-    let source_dir = source_osu_path
-        .parent()
-        .ok_or_else(|| "Could not determine the source folder.".to_string())?;
-    let osu_file_name = source_osu_path
-        .file_name()
-        .ok_or_else(|| "Invalid .osu file name.".to_string())?;
-
-    let meta = parse_loose_osu_meta(source_osu_path)?;
-    if meta.mode != 3 {
-        return Err(format!("This map is not osu!mania (Mode: {}).", meta.mode));
-    }
-
-    let audio_raw = meta.audio_file.as_deref().unwrap_or("");
-    let audio_rel = safe_relative_asset(audio_raw).ok_or_else(|| {
-        format!(
-            "The audio file \"{audio_raw}\" was not found next to the map. A map cannot be edited without its audio."
-        )
-    })?;
-    if !source_dir.join(&audio_rel).is_file() {
-        return Err(format!(
-            "The audio file \"{audio_raw}\" was not found next to the map. A map cannot be edited without its audio."
-        ));
-    }
-
-    let bg_rel = meta
-        .background_file
-        .as_deref()
-        .and_then(safe_relative_asset)
-        .filter(|rel| source_dir.join(rel).is_file());
-
-    let raw_folder = if !meta.artist.is_empty() && !meta.title.is_empty() {
-        format!("{} - {}", meta.artist, meta.title)
-    } else if !meta.title.is_empty() {
-        meta.title.clone()
-    } else {
-        source_osu_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Imported Map")
-            .to_string()
-    };
-    let base_name = sanitize_folder_name(&raw_folder);
-
-    fs::create_dir_all(target_library_root)
-        .map_err(|e| format!("Could not prepare target library folder: {e}"))?;
-    let (folder_name, dest_dir) = unique_dest_folder(target_library_root, &base_name)?;
-    fs::create_dir_all(&dest_dir)
-        .map_err(|e| format!("Could not create map folder: {e}"))?;
-
-    let dest_osu_path = dest_dir.join(osu_file_name);
-    let copy_result = (|| -> Result<(), String> {
-        fs::copy(source_osu_path, &dest_osu_path)
-            .map_err(|e| format!("Could not copy .osu file: {e}"))?;
-        copy_asset(source_dir, &dest_dir, &audio_rel)?;
-        if let Some(bg) = &bg_rel {
-            // Avoid copying twice if audio and background somehow share a path
-            if bg != &audio_rel {
-                copy_asset(source_dir, &dest_dir, bg)?;
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = copy_result {
-        let _ = fs::remove_dir_all(&dest_dir);
-        return Err(err);
-    }
-
-    Ok(ImportedOsuMap {
-        map_path: dest_osu_path.to_string_lossy().to_string(),
-        folder_name,
-    })
-}
-
-#[tauri::command]
-pub async fn import_loose_osu_map(
-    source_osu_path: String,
-    target_library_root: String,
-) -> Result<ImportedOsuMap, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        do_import_loose_osu(Path::new(&source_osu_path), Path::new(&target_library_root))
-    })
-    .await
-    .map_err(|e| format!("Import task failed: {e}"))?
-}
-
-fn sanitize_osu_file_name(raw: &str) -> String {
-    let stripped = raw
-        .trim()
-        .trim_end_matches(|c| c == ' ' || c == '.')
-        .strip_suffix(".osu")
-        .or_else(|| raw.trim().strip_suffix(".OSU"))
-        .unwrap_or(raw.trim());
-    let clean = sanitize_folder_name(stripped);
-    format!("{clean}.osu")
 }
 
 fn sanitize_chart_file_name(raw: &str) -> String {
@@ -405,7 +158,7 @@ pub struct AudioFileMetadata {
     pub artist: Option<String>,
 }
 
-fn read_synchsafe_u32(b: &[u8]) -> u32 {
+pub(crate) fn read_synchsafe_u32(b: &[u8]) -> u32 {
     ((u32::from(b[0] & 0x7F)) << 21)
         | ((u32::from(b[1] & 0x7F)) << 14)
         | ((u32::from(b[2] & 0x7F)) << 7)
@@ -989,7 +742,6 @@ pub struct ExtractedChartPackage {
     pub qua_paths: Vec<String>,
     pub sm_paths: Vec<String>,
     pub audio_files: Vec<String>,
-    pub audio_trim_ms: HashMap<String, i32>,
 }
 
 #[derive(Deserialize)]
@@ -997,14 +749,6 @@ pub struct ExtractedChartPackage {
 pub struct ConvertedOsuFileInput {
     pub file_name: String,
     pub content: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportedChartSet {
-    pub folder_name: String,
-    pub folder_path: String,
-    pub map_paths: Vec<String>,
 }
 
 // Validates a relative archive or asset path against Zip Slip and traversal attacks.
@@ -1191,7 +935,6 @@ fn do_extract_chart_package(
         let mut qua_paths: Vec<String> = Vec::new();
         let mut sm_paths: Vec<String> = Vec::new();
         let mut audio_files: Vec<String> = Vec::new();
-        let mut audio_trim_ms: HashMap<String, i32> = HashMap::new();
         let mut remaining_bytes = MAX_PACKAGE_BYTES;
 
         for plan in &files_to_extract {
@@ -1240,17 +983,6 @@ fn do_extract_chart_package(
                     if rel_slice.len() == 1 {
                         audio_files.push(rel_joined.clone());
                     }
-                    if ext == "mp3" {
-                        let trim = detect_mp3_priming_ms(&out_path);
-                        if trim > 0 {
-                            audio_trim_ms.insert(rel_joined.to_ascii_lowercase(), trim);
-                            if let Some(name) = rel_slice.last() {
-                                audio_trim_ms
-                                    .entry(name.to_ascii_lowercase())
-                                    .or_insert(trim);
-                            }
-                        }
-                    }
                 }
                 _ => {}
             }
@@ -1264,7 +996,6 @@ fn do_extract_chart_package(
             qua_paths,
             sm_paths,
             audio_files,
-            audio_trim_ms,
         })
     })();
 
@@ -1313,125 +1044,6 @@ pub async fn read_external_chart_text(source_path: String) -> Result<String, Str
     })
     .await
     .map_err(|e| format!("Read chart task failed: {e}"))?
-}
-
-fn do_import_converted_chart_set(
-    target_library_root: &Path,
-    folder_base_name: &str,
-    source_dir: &Path,
-    osu_files: &[ConvertedOsuFileInput],
-    asset_files: &[String],
-) -> Result<ImportedChartSet, String> {
-    if osu_files.is_empty() {
-        return Err("No converted .osu charts to write.".to_string());
-    }
-
-    let base_folder = sanitize_folder_name(folder_base_name);
-    fs::create_dir_all(target_library_root)
-        .map_err(|e| format!("Could not prepare target library folder: {e}"))?;
-    let (folder_name, dest_dir) = unique_dest_folder(target_library_root, &base_folder)?;
-    fs::create_dir_all(&dest_dir)
-        .map_err(|e| format!("Could not create beatmapset folder: {e}"))?;
-
-    let write_res = (|| -> Result<ImportedChartSet, String> {
-        let canon_src_dir = fs::canonicalize(source_dir).ok();
-        let mut copied_assets: HashSet<String> = HashSet::new();
-
-        for raw_rel in asset_files {
-            let Some(segments) = sanitize_rel_segments(raw_rel) else {
-                continue;
-            };
-            if segments.is_empty() {
-                continue;
-            }
-            let dedup_key = segments.join("/").to_ascii_lowercase();
-            if !copied_assets.insert(dedup_key) {
-                continue;
-            }
-
-            let mut src_path = source_dir.to_path_buf();
-            let mut dst_path = dest_dir.clone();
-            for seg in &segments {
-                src_path.push(seg);
-                dst_path.push(seg);
-            }
-
-            if !src_path.is_file() {
-                continue;
-            }
-            if let (Some(base), Ok(canon_file)) =
-                (canon_src_dir.as_ref(), fs::canonicalize(&src_path))
-            {
-                if !canon_file.starts_with(base) {
-                    continue;
-                }
-            }
-
-            if let Some(parent) = dst_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Could not create asset subfolder: {e}"))?;
-            }
-            fs::copy(&src_path, &dst_path)
-                .map_err(|e| format!("Could not copy asset {}: {e}", segments.join("/")))?;
-        }
-
-        let mut map_paths: Vec<String> = Vec::with_capacity(osu_files.len());
-        let mut used_names: HashSet<String> = HashSet::new();
-
-        for item in osu_files {
-            let mut safe_name = sanitize_osu_file_name(&item.file_name);
-            let stem = safe_name
-                .strip_suffix(".osu")
-                .unwrap_or(&safe_name)
-                .to_string();
-            let mut idx = 2usize;
-            while !used_names.insert(safe_name.to_ascii_lowercase()) {
-                safe_name = format!("{stem} ({idx}).osu");
-                idx += 1;
-            }
-
-            let dest_osu = dest_dir.join(&safe_name);
-            fs::write(&dest_osu, item.content.as_bytes())
-                .map_err(|e| format!("Could not write {safe_name}: {e}"))?;
-            map_paths.push(dest_osu.to_string_lossy().to_string());
-        }
-
-        Ok(ImportedChartSet {
-            folder_name: folder_name.clone(),
-            folder_path: dest_dir.to_string_lossy().to_string(),
-            map_paths,
-        })
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_dir_all(&dest_dir);
-        return Err(err);
-    }
-
-    write_res
-}
-
-
-
-#[tauri::command]
-pub async fn import_converted_chart_set(
-    target_library_root: String,
-    folder_base_name: String,
-    source_dir: String,
-    osu_files: Vec<ConvertedOsuFileInput>,
-    asset_files: Vec<String>,
-) -> Result<ImportedChartSet, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        do_import_converted_chart_set(
-            Path::new(&target_library_root),
-            &folder_base_name,
-            Path::new(&source_dir),
-            &osu_files,
-            &asset_files,
-        )
-    })
-    .await
-    .map_err(|e| format!("Import chart set task failed: {e}"))?
 }
 
 #[derive(Serialize)]
@@ -1846,182 +1458,6 @@ pub async fn import_chart_source(
     })
     .await
     .map_err(|e| format!("Import chart source task failed: {e}"))?
-}
-
-// Computes how many ms Chromium/FFmpeg trims from the start of an MP3 compared
-// to StepMania/Etterna (Xing/Info metadata frame + LAME encoder delay + 529-sample
-// decoder delay, or VBRI metadata frame). Returns 0 for raw CBR MP3s and non-MP3s.
-fn detect_mp3_priming_from_mpeg_bytes(data: &[u8]) -> i32 {
-    let mut i = 0usize;
-    while i + 40 < data.len() {
-        if data[i] == 0xFF && (data[i + 1] & 0xE0) == 0xE0 {
-            let ver = (data[i + 1] >> 3) & 0x03;
-            let layer = (data[i + 1] >> 1) & 0x03;
-            let br_idx = (data[i + 2] >> 4) & 0x0F;
-            let sr_idx = (data[i + 2] >> 2) & 0x03;
-
-            if ver != 1 && layer == 1 && br_idx != 0 && br_idx != 15 && sr_idx != 3 {
-                let sample_rate: u32 = match ver {
-                    3 => [44100, 48000, 32000][sr_idx as usize],
-                    2 => [22050, 24000, 16000][sr_idx as usize],
-                    _ => [11025, 12000, 8000][sr_idx as usize],
-                };
-                let samples_per_frame: u32 = if ver == 3 { 1152 } else { 576 };
-                let mono = ((data[i + 3] >> 6) & 0x03) == 3;
-                let side_info: usize = if ver == 3 {
-                    if mono { 17 } else { 32 }
-                } else if mono {
-                    9
-                } else {
-                    17
-                };
-
-                let tag_pos = i + 4 + side_info;
-                if tag_pos + 8 <= data.len()
-                    && (&data[tag_pos..tag_pos + 4] == b"Xing"
-                        || &data[tag_pos..tag_pos + 4] == b"Info")
-                {
-                    let mut skipped = samples_per_frame;
-                    let flags = u32::from_be_bytes([
-                        data[tag_pos + 4],
-                        data[tag_pos + 5],
-                        data[tag_pos + 6],
-                        data[tag_pos + 7],
-                    ]);
-                    let mut p = tag_pos + 8;
-                    if (flags & 0x01) != 0 {
-                        p += 4;
-                    }
-                    if (flags & 0x02) != 0 {
-                        p += 4;
-                    }
-                    if (flags & 0x04) != 0 {
-                        p += 100;
-                    }
-                    if (flags & 0x08) != 0 {
-                        p += 4;
-                    }
-
-                    if p + 24 <= data.len() {
-                        let enc = &data[p..p + 4];
-                        let known_enc = enc == b"LAME"
-                            || enc == b"Lavc"
-                            || enc == b"Lavf"
-                            || enc == b"GOGO";
-                        let enc_delay =
-                            ((data[p + 21] as u32) << 4) | ((data[p + 22] as u32) >> 4);
-                        let enc_pad = (((data[p + 22] as u32) & 0x0F) << 8)
-                            | (data[p + 23] as u32);
-                        if known_enc || (enc_delay > 0 && enc_delay <= 2880 && enc_pad <= 2880) {
-                            // FFmpeg adds 529-sample MP3 decoder priming on top of enc_delay
-                            skipped += 529 + enc_delay;
-                        }
-                    }
-
-                    return ((skipped as f64) * 1000.0 / (sample_rate as f64)).round() as i32;
-                }
-
-                if i + 40 <= data.len() && &data[i + 36..i + 40] == b"VBRI" {
-                    return ((samples_per_frame as f64) * 1000.0 / (sample_rate as f64)).round()
-                        as i32;
-                }
-
-                return 0;
-            }
-        }
-        i += 1;
-    }
-    0
-}
-
-fn detect_mp3_priming_ms(path: &Path) -> i32 {
-    if !ext_lower(&path.to_string_lossy()).eq("mp3") {
-        return 0;
-    }
-    let Ok(mut file) = File::open(path) else {
-        return 0;
-    };
-
-    // Skip any stacked ID3v2 headers (may contain large cover art)
-    for _ in 0..8 {
-        let mut hdr = [0u8; 10];
-        let Ok(pos) = file.stream_position() else {
-            return 0;
-        };
-        if file.read_exact(&mut hdr).is_err() {
-            return 0;
-        }
-        if &hdr[0..3] != b"ID3" {
-            let _ = file.seek(SeekFrom::Start(pos));
-            break;
-        }
-        let size = u64::from(read_synchsafe_u32(&hdr[6..10]));
-        let footer = if (hdr[5] & 0x10) != 0 { 10 } else { 0 };
-        if file.seek(SeekFrom::Current((size + footer) as i64)).is_err() {
-            return 0;
-        }
-    }
-
-    let mut buf = vec![0u8; 16384];
-    let n = file.read(&mut buf).unwrap_or(0);
-    buf.truncate(n);
-    detect_mp3_priming_from_mpeg_bytes(&buf)
-}
-
-#[tauri::command]
-pub async fn detect_audio_priming_ms(audio_path: String) -> i32 {
-    tauri::async_runtime::spawn_blocking(move || detect_mp3_priming_ms(Path::new(&audio_path)))
-        .await
-        .unwrap_or(0)
-}
-
-#[cfg(test)]
-mod mp3_priming_tests {
-    use super::detect_mp3_priming_from_mpeg_bytes;
-
-    fn make_mpeg1_stereo_frame(sr_idx: u8) -> Vec<u8> {
-        let mut buf = vec![0u8; 256];
-        buf[0] = 0xFF;
-        buf[1] = 0xFB; // MPEG-1, Layer III, no CRC
-        buf[2] = 0x90 | (sr_idx << 2); // 128 kbps + sample rate index
-        buf[3] = 0x00; // stereo (side_info = 32 -> tag at offset 36)
-        buf
-    }
-
-    #[test]
-    fn detects_info_lame_delay_like_ns18() {
-        let mut frame = make_mpeg1_stereo_frame(0); // 44100 Hz
-        frame[36..40].copy_from_slice(b"Info");
-        frame[40..44].copy_from_slice(&0u32.to_be_bytes()); // flags = 0 -> LAME at 44
-        frame[44..53].copy_from_slice(b"LAME3.99r");
-        // enc_delay = 64 (0x040), enc_pad = 752 (0x2F0)
-        frame[44 + 21] = 0x04;
-        frame[44 + 22] = 0x02;
-        frame[44 + 23] = 0xF0;
-        // (1152 + 529 + 64) / 44.1 = 39.57 -> 40 ms
-        assert_eq!(detect_mp3_priming_from_mpeg_bytes(&frame), 40);
-    }
-
-    #[test]
-    fn detects_standard_lame_xing_576_delay() {
-        let mut frame = make_mpeg1_stereo_frame(0); // 44100 Hz
-        frame[36..40].copy_from_slice(b"Xing");
-        frame[40..44].copy_from_slice(&0x0Fu32.to_be_bytes()); // all fields (+112) -> LAME at 156
-        frame[156..165].copy_from_slice(b"LAME3.100");
-        // enc_delay = 576 (0x240), enc_pad = 1000 (0x3E8)
-        frame[156 + 21] = 0x24;
-        frame[156 + 22] = 0x03;
-        frame[156 + 23] = 0xE8;
-        // (1152 + 529 + 576) / 44.1 = 51.18 -> 51 ms
-        assert_eq!(detect_mp3_priming_from_mpeg_bytes(&frame), 51);
-    }
-
-    #[test]
-    fn returns_zero_for_raw_cbr_mp3_like_ip5() {
-        let mut frame = make_mpeg1_stereo_frame(1); // 48000 Hz
-        frame[36..40].copy_from_slice(b"LAME"); // padding string, NOT Xing/Info/VBRI
-        assert_eq!(detect_mp3_priming_from_mpeg_bytes(&frame), 0);
-    }
 }
 
 #[tauri::command]

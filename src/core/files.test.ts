@@ -3,8 +3,7 @@ import { demoChart } from "../demo";
 import { writeOsu } from "./formats/osu";
 import { MemoryFs } from "./memoryFs";
 import { MissingAudioError, openMap, relativePathInside } from "./openMap";
-import { ensureOriginal, saveMap } from "./saveMap";
-import type { DiskState } from "./saveMap";
+import { ensureOriginal, saveMap, type DiskState } from "./saveMap";
 
 const mapPath = "songs/set/diff.osu";
 const backupDir = "backups/map1";

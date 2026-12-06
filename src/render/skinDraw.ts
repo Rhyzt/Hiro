@@ -8,7 +8,6 @@ import {
 } from "../core/skin";
 import type { NoteType } from "../core/model";
 import type { LoadedSkinSprite } from "../platform/skinStore";
-import { MINIMAP_PAD } from "../core/minimap";
 
 export interface SkinRenderContext {
     skin: HiroSkin;
@@ -1670,92 +1669,5 @@ export function drawSkinPreview(
             upscroll,
             viewportHeight: height,
         });
-    }
-}
-
-export function drawMinimapFieldBodies(
-    ctx: CanvasRenderingContext2D,
-    notes: readonly {
-        id: number;
-        type: string;
-        lane: number;
-        time: number;
-        release?: number;
-    }[],
-    viewStart: number,
-    viewEnd: number,
-    padLeft: number,
-    colW: number,
-    noteW: number,
-    noteInset: number,
-    height: number,
-    selectedIds: ReadonlySet<number>,
-    laneStyles: readonly (MinimapLaneStyle | undefined)[],
-    upscroll: boolean,
-    toY: (t: number) => number,
-): void {
-    for (const note of notes) {
-        if (note.time > viewEnd) break;
-        if (note.type !== "ln" || (note.release ?? 0) < viewStart) continue;
-        const selected = selectedIds.has(note.id);
-        const x = padLeft + note.lane * colW + noteInset;
-        const rawHead = toY(note.time);
-        const rawTail = toY(note.release ?? note.time);
-        const yTop = Math.max(MINIMAP_PAD, Math.min(rawHead, rawTail));
-        const yBot = Math.min(height - MINIMAP_PAD, Math.max(rawHead, rawTail));
-        const bodyH = Math.max(1, yBot - yTop);
-
-        drawMinimapLnBody(
-            ctx,
-            laneStyles[note.lane],
-            x,
-            yTop,
-            noteW,
-            bodyH,
-            upscroll,
-            selected,
-        );
-    }
-}
-
-export function drawMinimapFieldHeads(
-    ctx: CanvasRenderingContext2D,
-    notes: readonly {
-        id: number;
-        type: string;
-        lane: number;
-        time: number;
-        release?: number;
-    }[],
-    viewStart: number,
-    viewEnd: number,
-    padLeft: number,
-    colW: number,
-    noteW: number,
-    noteInset: number,
-    selectedIds: ReadonlySet<number>,
-    laneStyles: readonly (MinimapLaneStyle | undefined)[],
-    upscroll: boolean,
-    toY: (t: number) => number,
-): void {
-    for (const note of notes) {
-        if (note.time > viewEnd) break;
-        if ((note.release ?? note.time) < viewStart && note.type === "ln")
-            continue;
-        if (note.time < viewStart) continue;
-        const selected = selectedIds.has(note.id);
-        const x = padLeft + note.lane * colW + noteInset;
-        const yHead = toY(note.time);
-
-        drawMinimapNoteHead(
-            ctx,
-            laneStyles[note.lane],
-            x,
-            yHead,
-            noteW,
-            note.type === "ln",
-            upscroll,
-            selected,
-        );
     }
 }

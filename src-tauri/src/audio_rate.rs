@@ -1,15 +1,10 @@
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use mp3lame_encoder::{Bitrate, Builder, DualPcm, FlushNoGap, Quality};
 use serde::{Deserialize, Serialize};
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
-use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
+
+use crate::audio_decode::decode_audio_to_stereo_f32;
 
 pub const MIN_AUDIO_RATE: f64 = 0.25;
 pub const MAX_AUDIO_RATE: f64 = 3.0;
@@ -83,121 +78,6 @@ fn supported_mp3_sample_rate(src_sr: u32) -> u32 {
         sr if sr > 46000 => 48000,
         _ => 44100,
     }
-}
-
-fn decode_audio_to_stereo_f32(path: &Path) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
-    if !path.is_file() {
-        return Err(format!(
-            "Source audio file not found: {}",
-            path.display()
-        ));
-    }
-
-    let file = File::open(path).map_err(|e| format!("Could not open audio file: {e}"))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    let fmt_opts = FormatOptions {
-        enable_gapless: true,
-        ..Default::default()
-    };
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &fmt_opts, &MetadataOptions::default())
-        .map_err(|e| format!("Unsupported or unreadable audio format: {e}"))?;
-
-    let mut format = probed.format;
-    let track = format
-        .default_track()
-        .filter(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .or_else(|| {
-            format
-                .tracks()
-                .iter()
-                .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        })
-        .ok_or_else(|| "No playable audio track found in source file.".to_string())?;
-
-    let track_id = track.id;
-    let mut sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| format!("Could not initialize audio decoder: {e}"))?;
-
-    let mut left: Vec<f32> = Vec::new();
-    let mut right: Vec<f32> = Vec::new();
-    let mut sample_buf: Option<SampleBuffer<f32>> = None;
-
-    loop {
-        let packet = match format.next_packet() {
-            Ok(p) => p,
-            Err(SymphoniaError::IoError(err))
-                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
-            }
-            Err(SymphoniaError::ResetRequired) => {
-                decoder.reset();
-                continue;
-            }
-            Err(_) => break,
-        };
-
-        if packet.track_id() != track_id {
-            continue;
-        }
-
-        let decoded = match decoder.decode(&packet) {
-            Ok(d) => d,
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(SymphoniaError::IoError(err))
-                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
-            }
-            Err(e) => return Err(format!("Audio decode error: {e}")),
-        };
-
-        let spec = *decoded.spec();
-        if spec.rate > 0 {
-            sample_rate = spec.rate;
-        }
-        let channels = spec.channels.count().max(1);
-
-        let buf = sample_buf.get_or_insert_with(|| {
-            SampleBuffer::<f32>::new(decoded.capacity() as u64, spec)
-        });
-        if buf.capacity() < decoded.capacity() * channels {
-            *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-        }
-        buf.copy_interleaved_ref(decoded);
-
-        let interleaved = buf.samples();
-        let frames = interleaved.len() / channels;
-        left.reserve(frames);
-        right.reserve(frames);
-
-        if channels == 1 {
-            for &s in interleaved {
-                left.push(s);
-                right.push(s);
-            }
-        } else {
-            for frame in interleaved.chunks_exact(channels) {
-                left.push(frame[0]);
-                right.push(frame[1]);
-            }
-        }
-    }
-
-    if left.is_empty() {
-        return Err("Decoded audio stream is empty.".to_string());
-    }
-
-    Ok((left, right, sample_rate))
 }
 
 #[inline]

@@ -588,7 +588,7 @@ const SHORTCUT_DEF_MAP = new Map<ShortcutAction, ShortcutDefinition>(
     SHORTCUT_DEFINITIONS.map((d) => [d.action, d]),
 );
 
-export function normalizeCombo(combo: ShortcutCombo): ShortcutCombo {
+function normalizeCombo(combo: ShortcutCombo): ShortcutCombo {
     return {
         code: combo.code,
         ...(combo.ctrl ? { ctrl: true } : {}),

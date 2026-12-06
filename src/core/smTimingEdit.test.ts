@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { parseSmCharts } from "./formats/sm";
-import { writeSm, writeSsc } from "./formats/sm";
+import {
+    convertSmChartToSsc,
+    parseSmCharts,
+    replaceSmExtensionWithSsc,
+    writeSm,
+    writeSsc,
+} from "./formats/sm";
 import { MemoryFs } from "./memoryFs";
-import { copyNotes, pasteNotes, toggleFakeNotes } from "./edit";
+import { addNote, copyNotes, pasteNotes, toggleFakeNotes } from "./edit";
 import { addSection } from "./sections";
 import { buildSmBeatClock } from "./smTiming";
 import { openMap } from "./openMap";
 import { ensureOriginal, saveMap } from "./saveMap";
 import { parseChartText, serializeChartText } from "./formats/chartFormat";
-import { convertSmChartToSsc, replaceSmExtensionWithSsc } from "./formats/sm";
 import { createNewChart } from "./newChart";
-import { addNote } from "./edit";
 import {
     advancePlaytest,
     createPlaytestState,

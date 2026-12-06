@@ -537,7 +537,7 @@ export function renderChartTemplate(
     return { output, errors };
 }
 
-export function sanitizeTemplateExtension(raw: string): string {
+function sanitizeTemplateExtension(raw: string): string {
     const cleaned = raw
         .trim()
         .replace(/^\.+/, "")
@@ -545,7 +545,7 @@ export function sanitizeTemplateExtension(raw: string): string {
     return cleaned.slice(0, 16) || "txt";
 }
 
-export function buildTemplateFileName(chart: Chart, extension: string): string {
+function buildTemplateFileName(chart: Chart, extension: string): string {
     const ext = sanitizeTemplateExtension(extension);
     const a = sanitizeNamePart(chart.metadata.artist, "Unknown Artist");
     const t = sanitizeNamePart(chart.metadata.title, "Untitled");

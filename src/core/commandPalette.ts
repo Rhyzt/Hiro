@@ -122,7 +122,7 @@ function scoreTokenInText(token: string, haystack: string): number {
     return Math.min(55, score);
 }
 
-export function scorePaletteCommand(
+function scorePaletteCommand(
     cmd: PaletteCommand,
     tokens: readonly string[],
     recentRank: number,

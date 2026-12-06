@@ -46,7 +46,7 @@ function resolveRate(
     }
 }
 
-export function getDifficultyCalculator(
+function getDifficultyCalculator(
     id: string,
 ): DifficultyCalculator | undefined {
     return DIFFICULTY_CALCULATORS.find((c) => c.id === id);

@@ -79,15 +79,6 @@ export const BUILTIN_WAVEFORM_PRESETS: readonly WaveformPreset[] = [
     },
 ];
 
-export const WAVEFORM_FILTER_PRESETS: Record<
-    "kicks" | "mid" | "hats",
-    WaveformFilterConfig
-> = {
-    kicks: BUILTIN_WAVEFORM_PRESETS[1].filter,
-    mid: BUILTIN_WAVEFORM_PRESETS[2].filter,
-    hats: BUILTIN_WAVEFORM_PRESETS[3].filter,
-};
-
 function clamp(n: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, n));
 }
@@ -282,7 +273,7 @@ function isFilterMode(v: unknown): v is WaveformFilterMode {
     return v === "off" || v === "lpf" || v === "hpf" || v === "bpf";
 }
 
-export function sanitizeFilterConfig(
+function sanitizeFilterConfig(
     raw: Partial<WaveformFilterConfig> | null | undefined,
 ): WaveformFilterConfig {
     const mode: WaveformFilterMode = isFilterMode(raw?.mode)

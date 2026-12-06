@@ -168,8 +168,8 @@ export function stepSnap(
     return t + direction * 100;
 }
 
-export const PLAYBACK_SCROLL_BACK_GRACE_MS = 180;
-export const PLAYBACK_SCROLL_FWD_GRACE_MS = 60;
+const PLAYBACK_SCROLL_BACK_GRACE_MS = 180;
+const PLAYBACK_SCROLL_FWD_GRACE_MS = 60;
 
 // Steps forward or backward by `beats` whole beats (multiples of 1/1) during
 // active playback. Bounded grace windows prevent getting trapped on a beat

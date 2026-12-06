@@ -1,8 +1,8 @@
 import { isHoldNote, type Chart, type Note } from "./model";
 import { isChartNoteUnjudgeable } from "./smTiming";
 
-export const MIN_PLAYTEST_SPEED = 0.2;
-export const MAX_PLAYTEST_SPEED = 3.5;
+const MIN_PLAYTEST_SPEED = 0.2;
+const MAX_PLAYTEST_SPEED = 3.5;
 export const DEFAULT_PLAYTEST_SPEED = 0.9;
 export type PlaytestJudgmentMode = "default" | "mapOd" | "custom";
 
@@ -157,7 +157,7 @@ export function resolvePlaytestWindows(
     return { ...DEFAULT_PLAYTEST_WINDOWS };
 }
 
-export function judgeDelta(
+function judgeDelta(
     absDeltaMs: number,
     windows: JudgmentWindows,
     scale: number = 1,
@@ -171,7 +171,7 @@ export function judgeDelta(
     return null;
 }
 
-export function emptyJudgmentCounts(): JudgmentCounts {
+function emptyJudgmentCounts(): JudgmentCounts {
     return {
         MAX: 0,
         "300": 0,

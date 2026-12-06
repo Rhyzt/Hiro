@@ -1,9 +1,8 @@
-import type { Chart, Note } from "./model";
-import { noteEnd } from "./model";
+import { noteEnd, type Chart, type Note } from "./model";
 import { timingPointAt } from "./timing";
 
-export const SECTION_EPS = 0.5; // ms tolerance for float/int boundary checks
-export const MIN_SECTION_LENGTH_MS = 10;
+const SECTION_EPS = 0.5; // ms tolerance for float/int boundary checks
+const MIN_SECTION_LENGTH_MS = 10;
 
 export const SECTION_COLORS = [
     "#f0a85a", // amber
@@ -59,7 +58,7 @@ function nextSectionId(sections: readonly ChartSection[]): string {
     return `sec-${max + 1}`;
 }
 
-export function normalizeSectionRange(
+function normalizeSectionRange(
     start: number,
     end: number,
 ): { start: number; end: number } {
@@ -71,7 +70,7 @@ export function normalizeSectionRange(
 
 // --- Lock queries ---
 
-export function hasLockedSections(
+function hasLockedSections(
     sections: readonly ChartSection[] | undefined,
 ): boolean {
     if (!sections || sections.length === 0) return false;

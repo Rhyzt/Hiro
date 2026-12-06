@@ -26,12 +26,12 @@ export interface SpectrogramFreqPreset {
     maxHz: number;
 }
 
-export const SPEC_STORAGE_MIN_DB = -100;
-export const SPEC_STORAGE_MAX_DB = 0;
+const SPEC_STORAGE_MIN_DB = -100;
+const SPEC_STORAGE_MAX_DB = 0;
 
-export const DEFAULT_SPEC_FFT_SIZE = 2048;
-export const DEFAULT_SPEC_HOP_MS = 8;
-export const MAX_SPEC_FRAMES = 45000;
+const DEFAULT_SPEC_FFT_SIZE = 2048;
+const DEFAULT_SPEC_HOP_MS = 8;
+const MAX_SPEC_FRAMES = 45000;
 
 export const MIN_SPEC_OPACITY = 0.1;
 export const MAX_SPEC_OPACITY = 1;

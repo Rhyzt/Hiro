@@ -1,5 +1,8 @@
-import { EXTERNAL_LIBRARY_KINDS, libraryKindLabel } from "../core/library";
-import type { LibraryKind } from "../core/library";
+import {
+    EXTERNAL_LIBRARY_KINDS,
+    libraryKindLabel,
+    type LibraryKind,
+} from "../core/library";
 
 interface AddLibraryModalProps {
     kind: Exclude<LibraryKind, "hiro">;

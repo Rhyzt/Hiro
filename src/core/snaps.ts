@@ -1,11 +1,11 @@
 export const COMMON_SNAP_DIVISORS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32] as const;
 
-export const MIN_SNAP_DIVISOR = 0.25;
-export const MAX_SNAP_DIVISOR = 192;
+const MIN_SNAP_DIVISOR = 0.25;
+const MAX_SNAP_DIVISOR = 192;
 const MAX_CUSTOM_SNAPS = 24;
 const SNAP_EPS = 1e-4;
 
-export function clampSnapDivisor(value: number): number {
+function clampSnapDivisor(value: number): number {
     if (!Number.isFinite(value) || value <= 0) return 4;
     const clamped = Math.min(
         MAX_SNAP_DIVISOR,

@@ -391,6 +391,7 @@ export interface ReferenceBarProps {
     refMap: LoadedReferenceMap | null;
     sync: ReferenceSyncState;
     effectiveTimeMs: number;
+    autoOffsetMs: number;
     selectedCount: number;
     svOn: boolean;
     opacity: number;
@@ -410,6 +411,7 @@ export function ReferenceBar({
     refMap,
     sync,
     effectiveTimeMs,
+    autoOffsetMs,
     selectedCount,
     svOn,
     opacity,
@@ -535,6 +537,16 @@ export function ReferenceBar({
                     />
                     <span className="unit">ms</span>
                 </div>
+
+                {autoOffsetMs !== 0 && (
+                    <span
+                        className="side-pane-meta"
+                        title="Automatic MP3 compensation between the active chart and the reference (added to Off). Read-only."
+                    >
+                        Auto {autoOffsetMs > 0 ? "+" : ""}
+                        {autoOffsetMs} ms
+                    </span>
+                )}
 
                 <button
                     className="btn-compact"
