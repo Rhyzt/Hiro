@@ -23,6 +23,7 @@ export interface PaletteCommandActions {
     openOptions: () => void;
     openSkins: () => void;
     openKeybinds: () => void;
+    exitApp: () => void;
     showVolumeHud: () => void;
     setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
     shuffleLibraryOrder: () => void;
@@ -224,6 +225,14 @@ function buildHomeCommands(
             run: () =>
                 actions.setSetting("showFpsCounter", !settings.showFpsCounter),
         },
+        {
+            id: "app.exit",
+            title: "Exit Hiro",
+            category: "File",
+            keywords: ["quit", "close", "app"],
+            shortcut: sc("exitApp"),
+            run: actions.exitApp,
+        },
     );
 
     return cmds;
@@ -401,6 +410,14 @@ function buildLibraryCommands(
             category: "Audio",
             run: actions.showVolumeHud,
         },
+        {
+            id: "app.exit",
+            title: "Exit Hiro",
+            category: "File",
+            keywords: ["quit", "close", "app"],
+            shortcut: sc("exitApp"),
+            run: actions.exitApp,
+        },
     );
 
     return cmds;
@@ -525,6 +542,14 @@ function buildEditorCommands(
             category: "File",
             shortcut: sc("closeMap"),
             run: actions.requestCloseMap,
+        },
+        {
+            id: "app.exit",
+            title: "Exit Hiro",
+            category: "File",
+            keywords: ["quit", "close", "app"],
+            shortcut: sc("exitApp"),
+            run: actions.exitApp,
         },
         {
             id: "nav.library",

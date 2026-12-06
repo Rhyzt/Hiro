@@ -146,7 +146,7 @@ export interface UseWorkspaceFlowsResult {
 
     homeViewFlowProps: Pick<
         ComponentProps<typeof HomeView>,
-        "onNewChart" | "onOpenFileDialog" | "onOpenRecent"
+        "onNewChart" | "onOpenRecent"
     >;
     libraryViewFlowProps: Pick<
         ComponentProps<typeof LibraryView>,
@@ -1383,7 +1383,6 @@ export function useWorkspaceFlows(
 
     const homeViewFlowProps: UseWorkspaceFlowsResult["homeViewFlowProps"] = {
         onNewChart: requestNewChart,
-        onOpenFileDialog: () => void openFromFileDialog(),
         onOpenRecent: openFromRecent,
     };
 

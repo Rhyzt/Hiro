@@ -22,11 +22,12 @@ import { AudioPreviewPlayer } from "../platform/audioPreview";
 import {
     getCachedThumbnail,
     loadBannerThumbnail,
-    loadCardThumbnail,
 } from "../platform/thumbnailCache";
+import { useCardThumbnail } from "./useCardThumbnail";
 import type { ScanProgress } from "../platform/libraryScanner";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { LibrarySidebar } from "./LibrarySidebar";
+import { NewChartIcon, OptionsIcon } from "./homeIcons";
 import "./LibraryView.css";
 
 const SET_ROW_HEIGHT = 62;
@@ -88,49 +89,6 @@ function findFirstRowIndexAtY(
         }
     }
     return lo;
-}
-
-function useCardThumbnail(
-    mapPath: string | null,
-    libraryRoot: string | undefined,
-    beatmapsetId: number | undefined,
-): string | null {
-    const [url, setUrl] = useState<string | null>(() =>
-        mapPath ? (getCachedThumbnail(mapPath, "card") ?? null) : null,
-    );
-
-    useEffect(() => {
-        if (!mapPath) {
-            setUrl(null);
-            return;
-        }
-        const cached = getCachedThumbnail(mapPath, "card");
-        if (cached !== undefined) {
-            setUrl(cached);
-            return;
-        }
-        setUrl(null);
-
-        const controller = new AbortController();
-        // Small debounce avoids loading thumbnails while flick-scrolling past rows
-        const timer = window.setTimeout(() => {
-            void loadCardThumbnail(
-                mapPath,
-                libraryRoot,
-                beatmapsetId,
-                controller.signal,
-            ).then((loaded) => {
-                if (!controller.signal.aborted) setUrl(loaded);
-            });
-        }, 60);
-
-        return () => {
-            window.clearTimeout(timer);
-            controller.abort();
-        };
-    }, [mapPath, libraryRoot, beatmapsetId]);
-
-    return url;
 }
 
 function useBannerThumbnail(mapPath: string | null): string | null {
@@ -1178,7 +1136,7 @@ export function LibraryView({
                     )}
 
                     <button
-                        className="hub-btn"
+                        className="hub-btn with-icon"
                         title={
                             newChartShortcut
                                 ? `Create a new chart (${newChartShortcut})`
@@ -1186,7 +1144,8 @@ export function LibraryView({
                         }
                         onClick={onNewChart}
                     >
-                        + New Chart
+                        <NewChartIcon size={14} />
+                        New Chart
                     </button>
 
                     <button className="hub-btn" onClick={onAddLibrary}>
@@ -1207,7 +1166,7 @@ export function LibraryView({
 
                     {onOpenOptions && (
                         <button
-                            className="hub-btn"
+                            className="hub-btn with-icon"
                             title={
                                 optionsShortcut
                                     ? `Options (${optionsShortcut})`
@@ -1215,6 +1174,7 @@ export function LibraryView({
                             }
                             onClick={onOpenOptions}
                         >
+                            <OptionsIcon size={14} />
                             Options
                         </button>
                     )}

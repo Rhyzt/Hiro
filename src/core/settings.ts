@@ -150,6 +150,8 @@ export interface Settings {
     masterVolume: number; // 0 to 1
     masterMuted: boolean;
     musicMuted: boolean;
+    // Random background music on Home while no map is open
+    homeMusicEnabled: boolean;
     showFpsCounter: boolean;
     showTimingLines: boolean;
     fieldOpacity: number; // 0 to 1
@@ -214,6 +216,7 @@ export const DEFAULT_SETTINGS: Settings = {
     masterVolume: 1,
     masterMuted: false,
     musicMuted: false,
+    homeMusicEnabled: true,
     skinColumnWidths: {},
     fastScrollOnPlay: true,
     showFpsCounter: false,
@@ -737,6 +740,11 @@ export function parseSettings(raw: string | null): Settings {
                 obj,
                 "musicMuted",
                 DEFAULT_SETTINGS.musicMuted,
+            ),
+            homeMusicEnabled: readBoolean(
+                obj,
+                "homeMusicEnabled",
+                DEFAULT_SETTINGS.homeMusicEnabled,
             ),
             referenceSkinId: readString(
                 obj,

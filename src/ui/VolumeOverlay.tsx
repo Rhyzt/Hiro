@@ -23,6 +23,11 @@ interface VolumeOverlayProps {
         direction: 1 | -1,
         fine?: boolean,
     ) => void;
+    // Only provided on Home, where random background music can play
+    homeMusic?: {
+        enabled: boolean;
+        onToggle: () => void;
+    };
 }
 
 const DIAL_RADIUS = 40;
@@ -248,6 +253,7 @@ export function VolumeOverlay({
     onToggleMute,
     onSetChannel,
     onStepChannel,
+    homeMusic,
 }: VolumeOverlayProps) {
     if (!visible) return null;
 
@@ -329,8 +335,22 @@ export function VolumeOverlay({
                 />
             </div>
 
-            <div className="volume-hud-hint">
-                Alt+Wheel 5% · +Shift 1% · Drag · Click mute
+            <div className="volume-hud-footer">
+                {homeMusic && (
+                    <button
+                        type="button"
+                        className={`volume-hud-toggle${
+                            homeMusic.enabled ? " on" : ""
+                        }`}
+                        title="Play random songs from your libraries on Home"
+                        onClick={homeMusic.onToggle}
+                    >
+                        Home music: {homeMusic.enabled ? "On" : "Off"}
+                    </button>
+                )}
+                <div className="volume-hud-hint">
+                    Alt+Wheel 5% · +Shift 1% · Drag · Click mute
+                </div>
             </div>
         </div>
     );

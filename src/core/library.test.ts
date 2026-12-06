@@ -6,9 +6,14 @@ import {
     findLibraryForPath,
     formatBpmRange,
     groupBeatmapSets,
+    groupRecentMaps,
+    mapEntryKey,
+    MAX_RECENT_MAPS,
     parseLibraries,
     recordRecentMap,
+    removeRecentMaps,
     type LibraryMapEntry,
+    type RecentMapEntry,
 } from "./library";
 
 function sampleEntries(): LibraryMapEntry[] {
@@ -209,4 +214,72 @@ describe("library core", () => {
         expect(list.map((r) => r.title)).toEqual(["A", "B"]);
         expect(list[0].openedAt).toBe(300);
     });
+
+    it("keeps up to MAX_RECENT_MAPS recent entries by default", () => {
+        let list: RecentMapEntry[] = [];
+        for (let i = 0; i < MAX_RECENT_MAPS + 5; i++) {
+            list = recordRecentMap(list, recent(`C:\\Songs\\S${i}\\x.osu`, i));
+        }
+        expect(list).toHaveLength(MAX_RECENT_MAPS);
+        expect(list[0].openedAt).toBe(MAX_RECENT_MAPS + 4);
+    });
+
+    it("removes recent entries by key", () => {
+        const a = recent("C:\\Songs\\A\\a.osu", 1);
+        const b = recent("C:\\Songs\\B\\b.osu", 2);
+        const c = { ...recent("C:\\Songs\\C\\c.sm", 3), chartIndex: 1 };
+        const list = [c, b, a];
+        expect(
+            removeRecentMaps(list, [mapEntryKey(b), mapEntryKey(c)]).map(
+                (r) => r.mapPath,
+            ),
+        ).toEqual([a.mapPath]);
+        expect(removeRecentMaps(list, [])).toEqual(list);
+    });
+
+    it("groups recent difficulties by beatmapset in MRU order", () => {
+        const a1 = recent("C:\\Songs\\A\\hard.osu", 5, "A");
+        const b1 = recent("C:\\Songs\\B\\b.osu", 4, "B");
+        const a2 = recent("c:/Songs/A/easy.osu", 3, "A");
+        const groups = groupRecentMaps([a1, b1, a2]);
+        expect(groups.map((g) => g.title)).toEqual(["A", "B"]);
+        expect(groups[0].entries.map((e) => e.openedAt)).toEqual([5, 3]);
+    });
+
+    it("groups indexed entries by folder name and lazer entries by metadata", () => {
+        const lazer = (path: string, openedAt: number): RecentMapEntry => ({
+            ...recent(path, openedAt, "Song"),
+            libraryId: "osu-lazer",
+            libraryKind: "osu-lazer",
+        });
+        const l1 = lazer("C:\\lazer\\files\\a\\ab\\abc1", 3);
+        const l2 = lazer("C:\\lazer\\files\\f\\fe\\fed2", 2);
+        const other = {
+            ...lazer("C:\\lazer\\files\\a\\ab\\abc9", 1),
+            title: "Other",
+        };
+        expect(groupRecentMaps([l1, l2, other])).toHaveLength(2);
+
+        const indexed = groupRecentMaps([l1, other], () => "Same Set");
+        expect(indexed).toHaveLength(1);
+    });
 });
+
+function recent(
+    mapPath: string,
+    openedAt: number,
+    title: string = "T",
+): RecentMapEntry {
+    return {
+        mapPath,
+        libraryId: "osu-stable",
+        libraryName: "osu! stable",
+        libraryKind: "osu-stable",
+        title,
+        artist: "Art",
+        mapper: "Map",
+        diffName: "4K",
+        keyCount: 4,
+        openedAt,
+    };
+}

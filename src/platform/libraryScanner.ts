@@ -29,6 +29,7 @@ interface RawScanProgress {
 }
 
 export interface ScanProgress {
+    libraryId: string;
     libraryName: string;
     foldersScanned: number;
     filesChecked: number;
@@ -121,6 +122,7 @@ export async function scanAllLibraries(
 
     for (const library of libraries) {
         onProgress?.({
+            libraryId: library.id,
             libraryName: library.name,
             foldersScanned: totalFolders,
             filesChecked: totalFiles,
@@ -132,6 +134,7 @@ export async function scanAllLibraries(
                 library,
                 (p) => {
                     onProgress?.({
+                        libraryId: library.id,
                         libraryName: library.name,
                         foldersScanned: totalFolders + p.foldersScanned,
                         filesChecked: totalFiles + p.filesChecked,

@@ -113,6 +113,7 @@ export interface UseEditorShortcutsOptions {
         setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
         isEditingLocked: () => boolean;
         requestNewChart: () => void;
+        requestExit: () => void;
         edit: UseChartSessionResult["edit"];
         changeSelection: (nextIds: ReadonlySet<number>) => void;
         recordActiveSnapIfCustom: (d?: number) => void;
@@ -210,6 +211,7 @@ export function useEditorShortcuts(
         setRefSelectedIds,
         isEditingLocked,
         requestNewChart,
+        requestExit,
         edit,
         changeSelection,
         recordActiveSnapIfCustom,
@@ -410,6 +412,12 @@ export function useEditorShortcuts(
         if (match("newChart", true)) {
             e.preventDefault();
             requestNewChart();
+            return;
+        }
+
+        if (match("exitApp", true)) {
+            e.preventDefault();
+            requestExit();
             return;
         }
 

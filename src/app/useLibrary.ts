@@ -14,6 +14,7 @@ import {
     ensureHiroLibrary,
     nextRandomSeed,
     recordRecentMap,
+    removeRecentMaps,
     removeLibraryMapByPath,
     removeLibrarySetMaps,
     removeRecentMapsByPaths,
@@ -121,21 +122,25 @@ type HomeViewOwnedKey =
     | "recentMaps"
     | "scanning"
     | "scanProgress"
-    | "onOpenLibraryFolder"
     | "onOpenExplorer"
-    | "onAddLibrary"
-    | "onRemoveLibrary"
-    | "onRescanLibraries";
+    | "onRemoveRecents";
 
 type OptionsLibraryKey =
     | "libraries"
+    | "libraryMaps"
     | "editableLibraries"
     | "defaultTargetLibraryId"
     | "scanning"
+    | "scanProgress"
+    | "scanError"
+    | "refreshNotice"
     | "onToggleHideLazerStableLinks"
     | "onChangeDefaultTargetLibrary"
     | "onAddLibrary"
-    | "onRescanLibraries";
+    | "onRescanLibraries"
+    | "onRescanLibrary"
+    | "onRemoveLibrary"
+    | "onOpenLibraryFolder";
 
 export interface UseLibraryResult {
     libraries: LibrarySource[];
@@ -198,7 +203,9 @@ function formatLibraryDeltaMessage(
         : "Libraries updated";
     if (added === 0 && removed === 0) {
         if (options?.automatic) return null;
-        return `Libraries are up to date (${totalCharts.toLocaleString()} ${totalCharts === 1 ? "chart" : "charts"})`;
+        return options?.scopeLabel
+            ? `${options.scopeLabel} is up to date (${totalCharts.toLocaleString()} ${totalCharts === 1 ? "chart" : "charts"} total)`
+            : `Libraries are up to date (${totalCharts.toLocaleString()} ${totalCharts === 1 ? "chart" : "charts"})`;
     }
     const parts: string[] = [];
     if (added > 0) parts.push(`+${added.toLocaleString()} added`);
@@ -368,11 +375,13 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     async function scanSingleLibraryAndMerge(
         target: LibrarySource,
         hideLazerLinks: boolean = settings.hideLazerStableLinks,
+        scanOptions?: { manual?: boolean },
     ) {
         const prevMaps = libraryMapsRef.current;
         setScanning(true);
         setScanError(null);
         setScanProgress({
+            libraryId: target.id,
             libraryName: target.name,
             foldersScanned: 0,
             filesChecked: 0,
@@ -384,6 +393,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                     target,
                     (p) =>
                         setScanProgress({
+                            libraryId: target.id,
                             libraryName: target.name,
                             foldersScanned: p.foldersScanned,
                             filesChecked: p.filesChecked,
@@ -414,7 +424,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 delta.added,
                 delta.removed,
                 nextMaps.length,
-                { automatic: true, scopeLabel: target.name },
+                { automatic: !scanOptions?.manual, scopeLabel: target.name },
             );
             if (notice) showLibraryRefreshNotice(notice);
         } catch (e) {
@@ -575,6 +585,17 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
 
     function recordRecent(entry: RecentMapEntry) {
         setRecentMaps((prev) => recordRecentMap(prev, entry));
+    }
+
+    function removeRecents(keys: readonly string[]) {
+        setRecentMaps((prev) => removeRecentMaps(prev, keys));
+    }
+
+    async function rescanSingleLibrary(id: string) {
+        if (scanningRef.current) return;
+        const target = librariesRef.current.find((l) => l.id === id);
+        if (!target) return;
+        await scanSingleLibraryAndMerge(target, undefined, { manual: true });
     }
 
     function revealSetInExplorer(libraryId: string, folderName: string | null) {
@@ -977,27 +998,31 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         recentMaps,
         scanning,
         scanProgress,
-        onOpenLibraryFolder: (rootPath) =>
-            void handleOpenFolder(rootPath, false),
         onOpenExplorer: (libId = "all") => {
             setExplorerLibraryId(libId);
             navigateTo("library");
         },
-        onAddLibrary: () => void addLibraryFolder(),
-        onRemoveLibrary: (id) => void removeLibrary(id),
-        onRescanLibraries: () => void rescanLibraries(libraries),
+        onRemoveRecents: removeRecents,
     };
 
     const optionsLibraryProps: UseLibraryResult["optionsLibraryProps"] = {
         libraries,
+        libraryMaps,
         editableLibraries,
         defaultTargetLibraryId,
         scanning,
+        scanProgress,
+        scanError,
+        refreshNotice: libraryRefreshNotice,
         onToggleHideLazerStableLinks: (hide) =>
             void handleToggleHideLazerStableLinks(hide),
         onChangeDefaultTargetLibrary: setDefaultTargetLibraryId,
         onAddLibrary: () => void addLibraryFolder(),
         onRescanLibraries: () => void rescanLibraries(libraries),
+        onRescanLibrary: (id) => void rescanSingleLibrary(id),
+        onRemoveLibrary: (id) => void removeLibrary(id),
+        onOpenLibraryFolder: (rootPath) =>
+            void handleOpenFolder(rootPath, false),
     };
 
     return {

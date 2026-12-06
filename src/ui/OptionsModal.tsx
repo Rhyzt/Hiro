@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     BACKUP_AGE_OPTIONS,
     backupCleanupCutoff,
@@ -39,7 +39,12 @@ import {
     MIN_FAST_SCROLL_BEATS,
 } from "../core/settings";
 import { INHERIT_SKIN_ID, type HiroSkin } from "../core/skin";
-import type { LibrarySource } from "../core/library";
+import {
+    libraryKindLabel,
+    type LibraryMapEntry,
+    type LibrarySource,
+} from "../core/library";
+import type { ScanProgress } from "../platform/libraryScanner";
 import { KeybindsPanel } from "./KeybindsPanel";
 import { NumberField } from "./NumberField";
 
@@ -58,10 +63,14 @@ const OPTIONS_TABS: readonly { id: OptionsTab; label: string }[] = [
 interface OptionsModalProps {
     settings: Settings;
     libraries: readonly LibrarySource[];
+    libraryMaps: readonly LibraryMapEntry[];
     editableLibraries: readonly LibrarySource[];
     defaultTargetLibraryId: string | null;
     skins: readonly HiroSkin[];
     scanning: boolean;
+    scanProgress: ScanProgress | null;
+    scanError: string | null;
+    refreshNotice: string | null;
     initialTab?: OptionsTab;
     // Keymode preselected in Controls → Lane Keys (the open chart's keymode)
     activeKeyCount: number;
@@ -73,6 +82,9 @@ interface OptionsModalProps {
     onChangeDefaultTargetLibrary: (id: string | null) => void;
     onAddLibrary: () => void;
     onRescanLibraries: () => void;
+    onRescanLibrary: (id: string) => void;
+    onRemoveLibrary: (id: string) => void;
+    onOpenLibraryFolder: (rootPath: string) => void;
     onOpenSkins: () => void;
     onClose: () => void;
 }
@@ -80,10 +92,14 @@ interface OptionsModalProps {
 export function OptionsModal({
     settings,
     libraries,
+    libraryMaps,
     editableLibraries,
     defaultTargetLibraryId,
     skins,
     scanning,
+    scanProgress,
+    scanError,
+    refreshNotice,
     initialTab = "general",
     activeKeyCount,
     onChange,
@@ -94,6 +110,9 @@ export function OptionsModal({
     onChangeDefaultTargetLibrary,
     onAddLibrary,
     onRescanLibraries,
+    onRescanLibrary,
+    onRemoveLibrary,
+    onOpenLibraryFolder,
     onOpenSkins,
     onClose,
 }: OptionsModalProps) {
@@ -104,6 +123,13 @@ export function OptionsModal({
         keyCapturingRef.current = capturing;
     }, []);
     const hasLazerLibrary = libraries.some((l) => l.kind === "osu-lazer");
+    const countsByLibrary = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const map of libraryMaps) {
+            counts.set(map.libraryId, (counts.get(map.libraryId) ?? 0) + 1);
+        }
+        return counts;
+    }, [libraryMaps]);
     const [customSnapInput, setCustomSnapInput] = useState("");
     const [customSnapColor, setCustomSnapColor] = useState("#70c49a");
     const [customSnapError, setCustomSnapError] = useState<string | null>(null);
@@ -429,6 +455,92 @@ export function OptionsModal({
                                             : "Rescan All Libraries"}
                                     </button>
                                 </div>
+
+                                {libraries.length > 0 && (
+                                    <div className="options-lib-list">
+                                        {libraries.map((lib) => {
+                                            const scanningThis =
+                                                scanning &&
+                                                scanProgress?.libraryId ===
+                                                    lib.id;
+                                            return (
+                                                <div
+                                                    key={lib.id}
+                                                    className="lib-card"
+                                                >
+                                                    <div className="lib-card-top">
+                                                        <span className="lib-card-name">
+                                                            {lib.name}
+                                                        </span>
+                                                        <span className="lib-badge">
+                                                            {libraryKindLabel(
+                                                                lib.kind,
+                                                            )}{" "}
+                                                            ·{" "}
+                                                            {(
+                                                                countsByLibrary.get(
+                                                                    lib.id,
+                                                                ) ?? 0
+                                                            ).toLocaleString()}{" "}
+                                                            maps
+                                                        </span>
+                                                    </div>
+                                                    <span className="lib-card-path">
+                                                        {lib.rootPath}
+                                                    </span>
+                                                    <div className="lib-card-actions">
+                                                        <button
+                                                            className="btn-compact"
+                                                            disabled={scanning}
+                                                            onClick={() =>
+                                                                onRescanLibrary(
+                                                                    lib.id,
+                                                                )
+                                                            }
+                                                        >
+                                                            {scanningThis
+                                                                ? `Scanning… ${(scanProgress?.maniaFound ?? 0).toLocaleString()} charts`
+                                                                : "Rescan"}
+                                                        </button>
+                                                        <button
+                                                            className="btn-compact"
+                                                            title="Open library folder in your file manager"
+                                                            onClick={() =>
+                                                                onOpenLibraryFolder(
+                                                                    lib.rootPath,
+                                                                )
+                                                            }
+                                                        >
+                                                            Open folder
+                                                        </button>
+                                                        <button
+                                                            className="btn-compact danger-text"
+                                                            disabled={scanning}
+                                                            onClick={() =>
+                                                                onRemoveLibrary(
+                                                                    lib.id,
+                                                                )
+                                                            }
+                                                        >
+                                                            Remove
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+
+                                {!scanning && refreshNotice && (
+                                    <div className="backup-cleanup-notice">
+                                        {refreshNotice}
+                                    </div>
+                                )}
+                                {scanError && (
+                                    <div className="snap-color-error">
+                                        {scanError}
+                                    </div>
+                                )}
                             </section>
 
                             <section className="options-section">
@@ -844,6 +956,22 @@ export function OptionsModal({
                                             }
                                         />
                                         <span>Metronome</span>
+                                    </label>
+                                    <label
+                                        className="check-row"
+                                        title="Play random songs from your libraries on Home while no map is open"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.homeMusicEnabled}
+                                            onChange={(e) =>
+                                                onChange(
+                                                    "homeMusicEnabled",
+                                                    e.target.checked,
+                                                )
+                                            }
+                                        />
+                                        <span>Home background music</span>
                                     </label>
                                 </div>
                             </section>

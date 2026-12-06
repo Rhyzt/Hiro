@@ -896,6 +896,46 @@
     padding: 5px 10px;
 }
 
+.options-lib-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.lib-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+}
+
+.lib-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.lib-card-name {
+    font-weight: 600;
+    font-size: 13px;
+}
+
+.lib-card-path {
+    font-size: 11px;
+    color: var(--text-muted);
+    word-break: break-all;
+}
+
+.lib-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
 .options-grid-2 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

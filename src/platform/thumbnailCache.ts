@@ -202,6 +202,25 @@ export async function loadCardThumbnail(
     }, signal);
 }
 
+// Home ambient background loader. The returned object URL is owned by the
+// caller (never stored in the LRU cache, so eviction cannot revoke it while
+// it is still on screen); call URL.revokeObjectURL when done with it.
+export async function loadAmbientBackground(
+    mapPath: string,
+    signal?: AbortSignal,
+): Promise<string | null> {
+    return enqueue(async () => {
+        const bgPath = await resolveBgPath(mapPath);
+        if (!bgPath || signal?.aborted) return null;
+        const url = await renderResizedUrl(bgPath, HD_THUMB_WIDTH);
+        if (signal?.aborted) {
+            if (url) URL.revokeObjectURL(url);
+            return null;
+        }
+        return url;
+    }, signal);
+}
+
 // Higher-resolution loader for the selected set's detail banner (reuses the
 // shared 640px thumbnail cache whenever the left card already decoded it).
 export async function loadBannerThumbnail(

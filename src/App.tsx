@@ -130,6 +130,7 @@ import {
 } from "./core/keybinds";
 import { ClickScheduler } from "./platform/clicks";
 import { Player } from "./platform/player";
+import { requestAppExit } from "./platform/appWindow";
 import { RateCreatorModal } from "./ui/RateCreatorModal";
 import { MissingAudioModal } from "./ui/MissingAudioModal";
 import { TopBar } from "./ui/TopBar";
@@ -1162,6 +1163,7 @@ export default function App() {
             setRefSelectedIds,
             isEditingLocked,
             requestNewChart,
+            requestExit: requestAppExit,
             edit,
             changeSelection,
             recordActiveSnapIfCustom,
@@ -1214,6 +1216,7 @@ export default function App() {
               dirty,
               chartIndex: session.chartIndex,
               entryKey: session.entryKey,
+              backgroundUrl: background?.image.src ?? null,
           }
         : null;
 
@@ -1262,6 +1265,7 @@ export default function App() {
                 openOptions: () => openOptions(),
                 openSkins: () => setSkinsOpen(true),
                 openKeybinds: () => openOptions("controls"),
+                exitApp: requestAppExit,
                 showVolumeHud: () => showVolumeHud("master"),
                 setSetting,
                 shuffleLibraryOrder: () => {
@@ -1646,10 +1650,37 @@ export default function App() {
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
                     newChartShortcut={formatShortcut(shortcuts.newChart)}
+                    exitShortcut={formatShortcut(shortcuts.exitApp)}
+                    keyboardNavEnabled={
+                        !optionsOpen &&
+                        !commandPaletteOpen &&
+                        !skinsOpen &&
+                        !isFlowModalOpen() &&
+                        !isAddLibraryOpen() &&
+                        !isUnsavedPromptOpen() &&
+                        !isMissingAudioOpen()
+                    }
+                    musicVolume={effectiveMusicVolume}
+                    musicMuted={settings.musicMuted}
+                    homeMusicEnabled={settings.homeMusicEnabled}
+                    onToggleMusicMute={() =>
+                        volumeOverlayProps.onToggleMute("music")
+                    }
                     onOpenOptions={() => openOptions()}
+                    onExit={requestAppExit}
                     onResumeEditor={() => setView("editor")}
                 />
-                {volumeOverlay}
+                <VolumeOverlay
+                    {...volumeOverlayProps}
+                    homeMusic={{
+                        enabled: settings.homeMusicEnabled,
+                        onToggle: () =>
+                            setSetting(
+                                "homeMusicEnabled",
+                                !settings.homeMusicEnabled,
+                            ),
+                    }}
+                />
                 {unsavedModal}
                 {importModal}
                 {dropOverlay}

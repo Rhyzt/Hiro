@@ -568,14 +568,80 @@ export function parseRecentMaps(raw: string | null): RecentMapEntry[] {
     }
 }
 
+export const MAX_RECENT_MAPS = 20;
+
 export function recordRecentMap(
     recents: readonly RecentMapEntry[],
     entry: RecentMapEntry,
-    maxItems: number = 10,
+    maxItems: number = MAX_RECENT_MAPS,
 ): RecentMapEntry[] {
     const key = mapEntryKey(entry);
     const rest = recents.filter((r) => mapEntryKey(r) !== key);
     return [entry, ...rest].slice(0, maxItems);
+}
+
+// Removes every recent entry whose mapEntryKey is in `keys`.
+export function removeRecentMaps(
+    recents: readonly RecentMapEntry[],
+    keys: Iterable<string>,
+): RecentMapEntry[] {
+    const drop = new Set(keys);
+    if (drop.size === 0) return [...recents];
+    return recents.filter((r) => !drop.has(mapEntryKey(r)));
+}
+
+export interface RecentMapGroup {
+    id: string;
+    libraryId: string;
+    libraryName: string;
+    libraryKind: LibraryKind;
+    title: string;
+    artist: string;
+    mapper: string;
+    // Most recently opened first
+    entries: RecentMapEntry[];
+}
+
+function parentDirForCompare(path: string): string {
+    const norm = normalizeRootForCompare(path);
+    const idx = norm.lastIndexOf("/");
+    return idx >= 0 ? norm.slice(0, idx) : norm;
+}
+
+// Groups recent difficulties by beatmapset, keeping MRU order for both groups
+// and their entries. `folderNameFor` resolves the indexed set folder when the
+// entry is known to the library index. osu!lazer files live in hashed folders,
+// so unindexed lazer entries fall back to title + artist.
+export function groupRecentMaps(
+    recents: readonly RecentMapEntry[],
+    folderNameFor?: (entry: RecentMapEntry) => string | undefined,
+): RecentMapGroup[] {
+    const groups = new Map<string, RecentMapGroup>();
+    for (const entry of recents) {
+        const folder = folderNameFor?.(entry);
+        const setKey = folder
+            ? `folder:${folder.toLowerCase()}`
+            : entry.libraryKind === "osu-lazer"
+              ? `meta:${entry.title.toLowerCase()}|${entry.artist.toLowerCase()}`
+              : `dir:${parentDirForCompare(entry.mapPath)}`;
+        const id = `${entry.libraryId}::${setKey}`;
+        const group = groups.get(id);
+        if (group) {
+            group.entries.push(entry);
+        } else {
+            groups.set(id, {
+                id,
+                libraryId: entry.libraryId,
+                libraryName: entry.libraryName,
+                libraryKind: entry.libraryKind,
+                title: entry.title,
+                artist: entry.artist,
+                mapper: entry.mapper,
+                entries: [entry],
+            });
+        }
+    }
+    return [...groups.values()];
 }
 
 // Ensures the built-in Hiro Workspace library is always present and points

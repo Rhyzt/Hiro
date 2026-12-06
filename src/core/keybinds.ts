@@ -294,6 +294,7 @@ export type ShortcutAction =
     | "commandPalette"
     | "openOptions"
     | "newChart"
+    | "exitApp"
     | "save"
     | "closeMap"
     | "playPause"

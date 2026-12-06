@@ -90,6 +90,7 @@ describe("settings", () => {
             },
             masterMuted: true,
             musicMuted: true,
+            homeMusicEnabled: false,
             disabledPluginIds: ["user.sample-note-stats"],
             metronomeVolume: 0.35,
             waveformOn: false,
