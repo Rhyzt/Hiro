@@ -7,6 +7,7 @@ import {
     useChartSession,
     type ChartSessionEditorBridge,
 } from "./app/useChartSession";
+import { useEditorShortcuts } from "./app/useEditorShortcuts";
 import { useWorkspaceFlows } from "./app/useWorkspaceFlows";
 import {
     EMPTY_CHECK_PREFS,
@@ -38,7 +39,6 @@ import {
     updateNotesHitsound,
     type NoteHitsoundPatch,
 } from "./core/hitsounds";
-import { installBrowserGuard } from "./platform/browserGuard";
 import { OptionsModal } from "./ui/OptionsModal";
 import { StageVideo } from "./ui/StageVideo";
 import { FpsOverlay } from "./ui/FpsOverlay";
@@ -94,12 +94,7 @@ import { parseOsu } from "./core/formats/osu";
 import { VersionHistoryModal } from "./ui/VersionHistoryModal";
 import { NewChartModal } from "./ui/NewChartModal";
 import { Minimap } from "./ui/Minimap";
-import {
-    addCustomSnap,
-    directSnapForKeyCode,
-    cycleCommonSnap,
-    removeCustomSnap,
-} from "./core/snaps";
+import { addCustomSnap, removeCustomSnap } from "./core/snaps";
 import { updateDifficulty, updateMetadata } from "./core/mapMeta";
 import { AddLibraryModal } from "./ui/AddLibraryModal";
 import { BatchMetadataModal } from "./ui/BatchMetadataModal";
@@ -113,9 +108,7 @@ import {
 } from "./core/breakEdit";
 import {
     addSection,
-    isNoteLocked,
     isRangeLocked,
-    isTimeLocked,
     removeSection,
     setAllSectionsLocked,
     suggestSectionRange,
@@ -141,7 +134,6 @@ import {
     removeNotes,
     resizeNote,
     toggleHoldType,
-    toggleNote,
     type ClipboardNote,
     notesInBox,
     toggleFakeNotes,
@@ -153,13 +145,8 @@ import { dirName, relativePathInside, joinPath } from "./core/openMap";
 import { snapTime, stepPlaybackBeats, stepSnap } from "./core/timing";
 import {
     keyLabel,
-    laneForKey,
-    matchesShortcut,
     resolveLaneKeybinds,
     resolveShortcuts,
-    sameCombo,
-    type ShortcutAction,
-    type ShortcutCombo,
     formatShortcut,
 } from "./core/keybinds";
 import { KeybindsModal } from "./ui/KeybindsModal";
@@ -1686,600 +1673,91 @@ export default function App() {
         };
     }, [playing, player, clicker, metronome]);
 
-    // Cancel pending keyboard holds if mode changes, playback starts, modal opens, or keybinds change
-    useEffect(() => {
-        clearHeldLanes();
-    }, [keyboardMode, playing, chart.keyCount, keybindsOpen, keybinds]);
-
-    // Shift + Wheel cycles common snaps (1/1..1/32) anywhere in the editor
-    useEffect(() => {
-        let accumulated = 0;
-        function onShiftWheel(e: WheelEvent) {
-            if (viewRef.current !== "editor") return;
-            if (!e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
-            if (
-                isVolumeHudHovered() ||
-                (e.target as HTMLElement | null)?.closest?.(".volume-hud")
-            ) {
-                return;
-            }
-            // Windows/Chromium often maps Shift+Wheel to deltaX
-            const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
-            if (delta === 0) return;
-
-            e.preventDefault();
-            e.stopPropagation();
-            accumulated += delta;
-            while (Math.abs(accumulated) >= 100) {
-                const dir: 1 | -1 = accumulated < 0 ? 1 : -1;
-                setDivisor((prev) => cycleCommonSnap(prev, dir));
-                accumulated -= Math.sign(accumulated) * 100;
-            }
-        }
-        window.addEventListener("wheel", onShiftWheel, {
-            passive: false,
-            capture: true,
-        });
-        return () =>
-            window.removeEventListener("wheel", onShiftWheel, {
-                capture: true,
-            });
-    }, []);
-
-    function isTextInput(target: HTMLElement): boolean {
-        if (target.tagName === "TEXTAREA") return true;
-        if (target.tagName !== "INPUT") return false;
-        const type = (target as HTMLInputElement).type;
-        return type !== "checkbox" && type !== "range" && type !== "button";
-    }
-
-    function isBoundToAny(
-        e: KeyboardEvent,
-        sc: Record<ShortcutAction, ShortcutCombo | null>,
-    ): boolean {
-        for (const combo of Object.values(sc)) {
-            if (matchesShortcut(e, combo)) return true;
-        }
-        return false;
-    }
-
-    function onKeyDown(e: KeyboardEvent) {
-        const otherModalOpen =
-            keybindsOpenRef.current ||
-            isSkinsOpen() ||
-            isFlowModalOpen() ||
-            isPluginsModalOpen() ||
-            isAddLibraryOpen() ||
-            isBatchMetadataOpen() ||
-            isVersionHistoryOpen() ||
-            isUnsavedPromptOpen() ||
-            pendingLazerRef.current !== null ||
-            refPickerOpenRef.current ||
-            isMissingAudioOpen() ||
-            sideModeRef.current === "playtest";
-
-        if (
-            !otherModalOpen &&
-            !commandPaletteOpenRef.current &&
-            !e.defaultPrevented &&
-            matchesShortcut(e, shortcutsRef.current.openOptions)
-        ) {
-            e.preventDefault();
-            setOptionsOpen((openNow) => !openNow);
-            return;
-        }
-
-        if (
-            !otherModalOpen &&
-            !optionsOpenRef.current &&
-            !e.defaultPrevented &&
-            matchesShortcut(e, shortcutsRef.current.commandPalette)
-        ) {
-            e.preventDefault();
-            setCommandPaletteOpen((openNow) => !openNow);
-            return;
-        }
-
-        if (
-            otherModalOpen ||
-            optionsOpenRef.current ||
-            commandPaletteOpenRef.current ||
-            e.defaultPrevented
-        ) {
-            return;
-        }
-
-        const target = e.target as HTMLElement;
-        const inText = isTextInput(target);
-        const sc = shortcutsRef.current;
-
-        const match = (
-            action: ShortcutAction,
-            allowModifiedInText = false,
-        ): boolean => {
-            const combo = sc[action];
-            if (!combo || !matchesShortcut(e, combo)) return false;
-            if (inText) {
-                return allowModifiedInText && Boolean(combo.ctrl || combo.alt);
-            }
-            return true;
-        };
-
-        // Global shortcuts (work from Home, Library Explorer, and Editor
-        if (match("newChart", true)) {
-            e.preventDefault();
-            requestNewChart();
-            return;
-        }
-
-        if (viewRef.current !== "editor") return;
-
-        // Toggle keyboard placement mode
-        if (match("toggleKeyboardMode")) {
-            e.preventDefault();
-            target.blur();
-            setKeyboardMode((on) => !on);
-            return;
-        }
-
-        if (match("toggleHidePlayfield")) {
-            e.preventDefault();
-            target.blur();
-            setPlayfieldHidden((hidden) => {
-                const next = !hidden;
-                if (next) {
-                    clearHeldLanes();
-                    setSelectAnchor(null);
-                }
-                return next;
-            });
-            return;
-        }
-
-        if (match("toggleHideNotes") && !playfieldHiddenRef.current) {
-            e.preventDefault();
-            target.blur();
-            setNotesHidden((hidden) => !hidden);
-            return;
-        }
-
-        // Shift+Space fallback for Play/Pause (handy when Space is a lane key, e.g. 7K)
-        if (
-            e.code === "Space" &&
-            e.shiftKey &&
-            !e.ctrlKey &&
-            !e.metaKey &&
-            !e.altKey &&
-            !inText &&
-            !isBoundToAny(e, sc)
-        ) {
-            e.preventDefault();
-            target.blur();
-            togglePlayRef.current();
-            return;
-        }
-
-        // Escape cancels a pending Ctrl+A mark first; otherwise returns to Library Explorer
-        if (e.code === "Escape" && !inText) {
-            e.preventDefault();
-            if (playfieldHiddenRef.current) {
-                setPlayfieldHidden(false);
-            } else if (selectAnchorRef.current !== null) {
-                setSelectAnchor(null);
-            } else {
-                navigateToRef.current("library");
-            }
-            return;
-        }
-
-        // Save (commits focused text field first if triggered with Ctrl/Alt)
-        if (match("save", true)) {
-            e.preventDefault();
-            if (inText) {
-                target.blur();
-                window.setTimeout(() => void saveRef.current(), 0);
-            } else {
-                void saveRef.current();
-            }
-            return;
-        }
-
-        // Close active map
-        if (match("closeMap", true)) {
-            e.preventDefault();
-            requestCloseMapRef.current();
-            return;
-        }
-
-        // Lane keys take precedence over plain keys when keyboard mode is ON
-        if (
-            keyboardModeRef.current &&
-            !e.ctrlKey &&
-            !e.metaKey &&
-            !e.altKey &&
-            !notesHiddenRef.current &&
-            !e.shiftKey &&
-            !inText
-        ) {
-            const lane = laneForKey(keybindsRef.current, e.code);
-            if (lane !== -1) {
-                e.preventDefault();
-                if (e.code === "Space") target.blur();
-                if (e.repeat) return;
-
-                const current = playingRef.current
-                    ? player.timeMs()
-                    : timeRef.current;
-                const t = snapTime(
-                    chartRef.current.timingPoints,
-                    current,
-                    divisorRef.current,
-                );
-                if (t < 0) return;
-
-                const activeMode = modeRef.current;
-                const singlePlaceType: "rice" | "mine" | "lift" =
-                    activeMode === "mine" || activeMode === "lift"
-                        ? activeMode
-                        : "rice";
-
-                if (playingRef.current) {
-                    recordActiveSnapIfCustom();
-                    edit((c) =>
-                        toggleNote(c, lane, t, c.sections, singlePlaceType),
-                    );
-                    return;
-                }
-
-                const existing = noteAt(chartRef.current.notes, lane, t, 1);
-                if (existing) {
-                    if (!isNoteLocked(chartRef.current.sections, existing)) {
-                        edit((c) => removeNote(c, existing.id, c.sections));
-                    }
-                    return;
-                }
-                if (isTimeLocked(chartRef.current.sections, t)) return;
-
-                if (activeMode === "mine" || activeMode === "lift") {
-                    recordActiveSnapIfCustom();
-                    edit((c) => addNote(c, lane, t, t, c.sections, activeMode));
-                    return;
-                }
-
-                const next = { ...heldLanesRef.current, [lane]: t };
-                heldLanesRef.current = next;
-                setHeldLanes(next);
-                return;
-            }
-        }
-
-        if (inText) return;
-
-        // Delete selected notes (+ Backspace fallback when Delete is default)
-        if (
-            !isEditingLocked() &&
-            (match("deleteSelected") ||
-                (e.code === "Backspace" &&
-                    !e.ctrlKey &&
-                    !e.metaKey &&
-                    !e.altKey &&
-                    !e.shiftKey &&
-                    sameCombo(sc.deleteSelected, { code: "Delete" }) &&
-                    !isBoundToAny(e, sc)))
-        ) {
-            if (selectedIdsRef.current.size > 0) {
-                e.preventDefault();
-                deleteSelected();
-            }
-            return;
-        }
-
-        // Step forward / backward 1 snap
-        if (target.tagName !== "SELECT" && target.tagName !== "INPUT") {
-            if (match("stepForward")) {
-                e.preventDefault();
-                scrollStepRef.current(1);
-                return;
-            }
-            if (match("stepBackward")) {
-                e.preventDefault();
-                scrollStepRef.current(-1);
-                return;
-            }
-        }
-
-        // Play / Pause
-        if (target.tagName !== "SELECT" && match("playPause")) {
-            e.preventDefault();
-            target.blur();
-            togglePlayRef.current();
-            return;
-        }
-
-        // Playtest shortcuts
-        if (match("playtestFromStart")) {
-            e.preventDefault();
-            target.blur();
-            startPlaytestRef.current(0);
-            return;
-        }
-        if (match("playtestFromCursor")) {
-            e.preventDefault();
-            target.blur();
-            startPlaytestRef.current(timeRef.current);
-            return;
-        }
-
-        // Reference map shortcuts
-        if (match("toggleReferenceSync")) {
-            if (sideModeRef.current === "reference") {
-                e.preventDefault();
-                target.blur();
-                toggleReferenceSyncRef.current();
-            }
-            return;
-        }
-        if (match("toggleReference")) {
-            e.preventDefault();
-            target.blur();
-            toggleReferenceModeRef.current();
-            return;
-        }
-
-        // Tool modes
-        if (target.tagName !== "SELECT") {
-            if (match("modeEdit")) {
-                e.preventDefault();
-                setMode("edit");
-                return;
-            }
-            if (match("modeRice")) {
-                e.preventDefault();
-                setMode("rice");
-                return;
-            }
-            if (match("modeLn")) {
-                e.preventDefault();
-                setMode("ln");
-                return;
-            }
-
-            if (match("modeRoll")) {
-                if (allowedNoteTypesRef.current.includes("roll")) {
-                    e.preventDefault();
-                    setMode("roll");
-                }
-                return;
-            }
-            if (match("modeMine")) {
-                if (allowedNoteTypesRef.current.includes("mine")) {
-                    e.preventDefault();
-                    setMode("mine");
-                }
-                return;
-            }
-            if (match("modeLift")) {
-                if (allowedNoteTypesRef.current.includes("lift")) {
-                    e.preventDefault();
-                    setMode("lift");
-                }
-                return;
-            }
-        }
-
-        // History
-        if (match("undo")) {
-            e.preventDefault();
-            handleUndo();
-            return;
-        }
-        if (
-            match("redo") ||
-            ((e.ctrlKey || e.metaKey) &&
-                e.shiftKey &&
-                !e.altKey &&
-                e.code === "KeyZ" &&
-                sameCombo(sc.redo, { code: "KeyY", ctrl: true }) &&
-                !isBoundToAny(e, sc))
-        ) {
-            e.preventDefault();
-            handleRedo();
-            return;
-        }
-
-        // Bookmarks
-        if (match("toggleBookmark")) {
-            e.preventDefault();
-            const now = playingRef.current ? player.timeMs() : timeRef.current;
-            edit((c) => toggleBookmark(c, now));
-            return;
-        }
-        if (match("prevBookmark")) {
-            e.preventDefault();
-            const now = playingRef.current ? player.timeMs() : timeRef.current;
-            const bm = prevBookmark(chartRef.current.bookmarks, now);
-            if (bm !== null) seekRef.current(bm);
-            return;
-        }
-        if (match("nextBookmark")) {
-            e.preventDefault();
-            const now = playingRef.current ? player.timeMs() : timeRef.current;
-            const bm = nextBookmark(chartRef.current.bookmarks, now);
-            if (bm !== null) seekRef.current(bm);
-            return;
-        }
-
-        // Selection & batch editing
-        if (match("selectAll") && !isEditingLocked()) {
-            e.preventDefault();
-            setSelectAnchor(null);
-            changeSelection(new Set(chartRef.current.notes.map((n) => n.id)));
-            return;
-        }
-
-        if (match("deselect")) {
-            e.preventDefault();
-            setSelectAnchor(null);
-            changeSelection(new Set());
-            setRefSelectedIds(new Set());
-            return;
-        }
-
-        if (match("selectRange") && !isEditingLocked()) {
-            e.preventDefault();
-            const point = getFieldPointerRef.current?.();
-            if (!point) return;
-            const anchor = selectAnchorRef.current;
-            if (anchor === null) {
-                setSelectAnchor({ lane: point.lane, time: point.time });
-            } else {
-                completeAnchorSelect(point);
-            }
-            return;
-        }
-
-        if (match("copy")) {
-            if (selectedIdsRef.current.size > 0) {
-                e.preventDefault();
-                copySelected();
-            } else if (
-                sideModeRef.current === "reference" &&
-                refSelectedIdsRef.current.size > 0
-            ) {
-                e.preventDefault();
-                copyReferenceNotes();
-            }
-            return;
-        }
-
-        if (match("cut") && !isEditingLocked()) {
-            if (selectedIdsRef.current.size > 0) {
-                e.preventDefault();
-                cutSelected();
-            }
-            return;
-        }
-        if (match("paste") && !isEditingLocked()) {
-            if (clipboardRef.current.length > 0) {
-                e.preventDefault();
-                pasteAtCurrent();
-            }
-            return;
-        }
-        if (match("mirror") && !isEditingLocked()) {
-            if (selectedIdsRef.current.size > 0) {
-                e.preventDefault();
-                mirrorSelected();
-            }
-            return;
-        }
-        if (match("nudgeNotesUp") && !isEditingLocked()) {
-            if (selectedIdsRef.current.size > 0) {
-                e.preventDefault();
-                nudgeSelectedBySnap(settings.upscroll ? -1 : 1);
-            }
-            return;
-        }
-        if (match("nudgeNotesDown") && !isEditingLocked()) {
-            if (selectedIdsRef.current.size > 0) {
-                e.preventDefault();
-                nudgeSelectedBySnap(settings.upscroll ? 1 : -1);
-            }
-            return;
-        }
-        if (match("toggleHoldType") && !isEditingLocked()) {
-            if (
-                selectedIdsRef.current.size > 0 &&
-                allowedNoteTypesRef.current.includes("roll")
-            ) {
-                e.preventDefault();
-                toggleSelectedHoldType();
-            }
-            return;
-        }
-        if (match("toggleFake") && !isEditingLocked()) {
-            if (
-                selectedIdsRef.current.size > 0 &&
-                allowedNoteTypesRef.current.includes("roll")
-            ) {
-                e.preventDefault();
-                toggleSelectedFake();
-            }
-            return;
-        }
-
-        // Direct snap shortcuts (Shift+1..9, Shift+0)
-        if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            const snapTarget = directSnapForKeyCode(e.code);
-            if (snapTarget !== null) {
-                e.preventDefault();
-                setDivisor(snapTarget);
-            }
-        }
-    }
-
-    function onKeyUp(e: KeyboardEvent) {
-        if (
-            keybindsOpenRef.current ||
-            refPickerOpenRef.current ||
-            isFlowModalOpen() ||
-            commandPaletteOpenRef.current ||
-            optionsOpenRef.current ||
-            pendingLazerRef.current !== null ||
-            isSkinsOpen() ||
-            isMissingAudioOpen() ||
-            isPluginsModalOpen() ||
-            playfieldHiddenRef.current ||
-            sideModeRef.current === "playtest" ||
-            viewRef.current !== "editor"
-        ) {
-            return;
-        }
-        const lane = laneForKey(keybindsRef.current, e.code);
-        if (lane === -1) return;
-
-        const startTime = heldLanesRef.current[lane];
-        if (startTime === undefined) return;
-
-        const next = { ...heldLanesRef.current };
-        delete next[lane];
-        heldLanesRef.current = next;
-        setHeldLanes(next);
-
-        const endTime = snapTime(
-            chartRef.current.timingPoints,
-            timeRef.current,
-            divisorRef.current,
-        );
-        const start = Math.min(startTime, endTime);
-        const end = Math.max(startTime, endTime);
-        if (start >= 0) {
-            const holdType = modeRef.current === "roll" ? "roll" : undefined;
-            recordActiveSnapIfCustom();
-            edit((c) => addNote(c, lane, start, end, c.sections, holdType));
-        }
-    }
-
-    const onKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
-    onKeyDownRef.current = onKeyDown;
-    const onKeyUpRef = useRef<(e: KeyboardEvent) => void>(() => {});
-    onKeyUpRef.current = onKeyUp;
-
-    useEffect(() => {
-        const handleKeyDown = (e: KeyboardEvent) => onKeyDownRef.current(e);
-        const handleKeyUp = (e: KeyboardEvent) => onKeyUpRef.current(e);
-        window.addEventListener("keydown", handleKeyDown);
-        window.addEventListener("keyup", handleKeyUp);
-        window.addEventListener("blur", clearHeldLanes);
-        return () => {
-            window.removeEventListener("keydown", handleKeyDown);
-            window.removeEventListener("keyup", handleKeyUp);
-            window.removeEventListener("blur", clearHeldLanes);
-        };
-    }, []);
-
-    // Suppress native browser shortcuts & context menus not handled by Hiro
-    useEffect(() => installBrowserGuard(), []);
+    useEditorShortcuts({
+        player,
+        settings,
+        keyboardMode,
+        playing,
+        keyCount: chart.keyCount,
+        keybindsOpen,
+        keybinds,
+        refs: {
+            viewRef,
+            sideModeRef,
+            shortcutsRef,
+            keybindsRef,
+            keyboardModeRef,
+            playingRef,
+            timeRef,
+            chartRef,
+            divisorRef,
+            modeRef,
+            allowedNoteTypesRef,
+            selectedIdsRef,
+            refSelectedIdsRef,
+            clipboardRef,
+            heldLanesRef,
+            selectAnchorRef,
+            notesHiddenRef,
+            playfieldHiddenRef,
+            getFieldPointerRef,
+            keybindsOpenRef,
+            optionsOpenRef,
+            commandPaletteOpenRef,
+            refPickerOpenRef,
+            pendingLazerRef,
+            togglePlayRef,
+            scrollStepRef,
+            startPlaytestRef,
+            toggleReferenceSyncRef,
+            toggleReferenceModeRef,
+            saveRef,
+            requestCloseMapRef,
+            navigateToRef,
+            seekRef,
+        },
+        modals: {
+            isSkinsOpen,
+            isFlowModalOpen,
+            isPluginsModalOpen,
+            isAddLibraryOpen,
+            isBatchMetadataOpen,
+            isVersionHistoryOpen,
+            isUnsavedPromptOpen,
+            isMissingAudioOpen,
+            isVolumeHudHovered,
+        },
+        actions: {
+            setOptionsOpen,
+            setCommandPaletteOpen,
+            setKeyboardMode,
+            setPlayfieldHidden,
+            setNotesHidden,
+            setSelectAnchor,
+            setMode,
+            setDivisor,
+            setRefSelectedIds,
+            setHeldLanes,
+            clearHeldLanes,
+            isEditingLocked,
+            requestNewChart,
+            edit,
+            changeSelection,
+            completeAnchorSelect,
+            recordActiveSnapIfCustom,
+            deleteSelected,
+            copySelected,
+            copyReferenceNotes,
+            cutSelected,
+            pasteAtCurrent,
+            mirrorSelected,
+            nudgeSelectedBySnap,
+            toggleSelectedHoldType,
+            toggleSelectedFake,
+            handleUndo,
+            handleRedo,
+        },
+    });
 
     function defaultEditableLibraryId(): string {
         if (

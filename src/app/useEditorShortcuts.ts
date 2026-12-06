@@ -1,0 +1,812 @@
+import {
+    useEffect,
+    useRef,
+    type Dispatch,
+    type RefObject,
+    type SetStateAction,
+} from "react";
+import {
+    addNote,
+    noteAt,
+    removeNote,
+    toggleNote,
+    type ClipboardNote,
+} from "../core/edit";
+import {
+    laneForKey,
+    matchesShortcut,
+    sameCombo,
+    type ShortcutAction,
+    type ShortcutCombo,
+} from "../core/keybinds";
+import type { Chart, NoteType } from "../core/model";
+import { isNoteLocked, isTimeLocked } from "../core/sections";
+import type { Settings } from "../core/settings";
+import { cycleCommonSnap, directSnapForKeyCode } from "../core/snaps";
+import { snapTime } from "../core/timing";
+import {
+    nextBookmark,
+    prevBookmark,
+    toggleBookmark,
+} from "../core/timelineOverview";
+import { installBrowserGuard } from "../platform/browserGuard";
+import type { Player } from "../platform/player";
+import type { SelectionAnchor } from "../render/field";
+import type { FieldPointer, ToolMode } from "../ui/Field";
+import type { AppView, EditorSideMode } from "./storage";
+import type { UseChartSessionResult } from "./useChartSession";
+
+export interface UseEditorShortcutsOptions {
+    player: Player;
+    settings: Settings;
+    // Values watched by the held-lanes reset effect
+    keyboardMode: boolean;
+    playing: boolean;
+    keyCount: number;
+    keybindsOpen: boolean;
+    keybinds: string[];
+
+    refs: {
+        viewRef: RefObject<AppView>;
+        sideModeRef: RefObject<EditorSideMode>;
+        shortcutsRef: RefObject<Record<ShortcutAction, ShortcutCombo | null>>;
+        keybindsRef: RefObject<string[]>;
+        keyboardModeRef: RefObject<boolean>;
+        playingRef: RefObject<boolean>;
+        timeRef: RefObject<number>;
+        chartRef: RefObject<Chart>;
+        divisorRef: RefObject<number>;
+        modeRef: RefObject<ToolMode>;
+        allowedNoteTypesRef: RefObject<readonly NoteType[]>;
+        selectedIdsRef: RefObject<ReadonlySet<number>>;
+        refSelectedIdsRef: RefObject<ReadonlySet<number>>;
+        clipboardRef: RefObject<ClipboardNote[]>;
+        heldLanesRef: RefObject<Record<number, number>>;
+        selectAnchorRef: RefObject<SelectionAnchor | null>;
+        notesHiddenRef: RefObject<boolean>;
+        playfieldHiddenRef: RefObject<boolean>;
+        getFieldPointerRef: RefObject<(() => FieldPointer | null) | null>;
+        keybindsOpenRef: RefObject<boolean>;
+        optionsOpenRef: RefObject<boolean>;
+        commandPaletteOpenRef: RefObject<boolean>;
+        refPickerOpenRef: RefObject<boolean>;
+        pendingLazerRef: RefObject<unknown>;
+        togglePlayRef: RefObject<() => void>;
+        scrollStepRef: RefObject<(direction: 1 | -1) => void>;
+        startPlaytestRef: RefObject<(fromMs: number) => void>;
+        toggleReferenceSyncRef: RefObject<() => void>;
+        toggleReferenceModeRef: RefObject<() => void>;
+        saveRef: RefObject<() => Promise<boolean>>;
+        requestCloseMapRef: RefObject<() => void>;
+        navigateToRef: RefObject<(next: AppView) => void>;
+        seekRef: RefObject<(ms: number) => void>;
+    };
+
+    modals: {
+        isSkinsOpen: () => boolean;
+        isFlowModalOpen: () => boolean;
+        isPluginsModalOpen: () => boolean;
+        isAddLibraryOpen: () => boolean;
+        isBatchMetadataOpen: () => boolean;
+        isVersionHistoryOpen: () => boolean;
+        isUnsavedPromptOpen: () => boolean;
+        isMissingAudioOpen: () => boolean;
+        isVolumeHudHovered: () => boolean;
+    };
+
+    actions: {
+        setOptionsOpen: Dispatch<SetStateAction<boolean>>;
+        setCommandPaletteOpen: Dispatch<SetStateAction<boolean>>;
+        setKeyboardMode: Dispatch<SetStateAction<boolean>>;
+        setPlayfieldHidden: Dispatch<SetStateAction<boolean>>;
+        setNotesHidden: Dispatch<SetStateAction<boolean>>;
+        setSelectAnchor: Dispatch<SetStateAction<SelectionAnchor | null>>;
+        setMode: Dispatch<SetStateAction<ToolMode>>;
+        setDivisor: Dispatch<SetStateAction<number>>;
+        setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
+        setHeldLanes: Dispatch<SetStateAction<Record<number, number>>>;
+        clearHeldLanes: () => void;
+        isEditingLocked: () => boolean;
+        requestNewChart: () => void;
+        edit: UseChartSessionResult["edit"];
+        changeSelection: (nextIds: ReadonlySet<number>) => void;
+        completeAnchorSelect: (point: FieldPointer) => void;
+        recordActiveSnapIfCustom: (d?: number) => void;
+        deleteSelected: () => void;
+        copySelected: () => void;
+        copyReferenceNotes: () => void;
+        cutSelected: () => void;
+        pasteAtCurrent: () => void;
+        mirrorSelected: () => void;
+        nudgeSelectedBySnap: (direction: 1 | -1) => void;
+        toggleSelectedHoldType: () => void;
+        toggleSelectedFake: () => void;
+        handleUndo: () => void;
+        handleRedo: () => void;
+    };
+}
+
+export function useEditorShortcuts(options: UseEditorShortcutsOptions): void {
+    const {
+        player,
+        settings,
+        keyboardMode,
+        playing,
+        keyCount,
+        keybindsOpen,
+        keybinds,
+    } = options;
+    const {
+        viewRef,
+        sideModeRef,
+        shortcutsRef,
+        keybindsRef,
+        keyboardModeRef,
+        playingRef,
+        timeRef,
+        chartRef,
+        divisorRef,
+        modeRef,
+        allowedNoteTypesRef,
+        selectedIdsRef,
+        refSelectedIdsRef,
+        clipboardRef,
+        heldLanesRef,
+        selectAnchorRef,
+        notesHiddenRef,
+        playfieldHiddenRef,
+        getFieldPointerRef,
+        keybindsOpenRef,
+        optionsOpenRef,
+        commandPaletteOpenRef,
+        refPickerOpenRef,
+        pendingLazerRef,
+        togglePlayRef,
+        scrollStepRef,
+        startPlaytestRef,
+        toggleReferenceSyncRef,
+        toggleReferenceModeRef,
+        saveRef,
+        requestCloseMapRef,
+        navigateToRef,
+        seekRef,
+    } = options.refs;
+    const {
+        isSkinsOpen,
+        isFlowModalOpen,
+        isPluginsModalOpen,
+        isAddLibraryOpen,
+        isBatchMetadataOpen,
+        isVersionHistoryOpen,
+        isUnsavedPromptOpen,
+        isMissingAudioOpen,
+        isVolumeHudHovered,
+    } = options.modals;
+    const {
+        setOptionsOpen,
+        setCommandPaletteOpen,
+        setKeyboardMode,
+        setPlayfieldHidden,
+        setNotesHidden,
+        setSelectAnchor,
+        setMode,
+        setDivisor,
+        setRefSelectedIds,
+        setHeldLanes,
+        clearHeldLanes,
+        isEditingLocked,
+        requestNewChart,
+        edit,
+        changeSelection,
+        completeAnchorSelect,
+        recordActiveSnapIfCustom,
+        deleteSelected,
+        copySelected,
+        copyReferenceNotes,
+        cutSelected,
+        pasteAtCurrent,
+        mirrorSelected,
+        nudgeSelectedBySnap,
+        toggleSelectedHoldType,
+        toggleSelectedFake,
+        handleUndo,
+        handleRedo,
+    } = options.actions;
+
+    // Cancel pending keyboard holds if mode changes, playback starts, modal opens, or keybinds change
+    useEffect(() => {
+        clearHeldLanes();
+    }, [keyboardMode, playing, keyCount, keybindsOpen, keybinds]);
+
+    // Shift + Wheel cycles common snaps (1/1..1/32) anywhere in the editor
+    useEffect(() => {
+        let accumulated = 0;
+        function onShiftWheel(e: WheelEvent) {
+            if (viewRef.current !== "editor") return;
+            if (!e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+            if (
+                isVolumeHudHovered() ||
+                (e.target as HTMLElement | null)?.closest?.(".volume-hud")
+            ) {
+                return;
+            }
+            // Windows/Chromium often maps Shift+Wheel to deltaX
+            const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+            if (delta === 0) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+            accumulated += delta;
+            while (Math.abs(accumulated) >= 100) {
+                const dir: 1 | -1 = accumulated < 0 ? 1 : -1;
+                setDivisor((prev) => cycleCommonSnap(prev, dir));
+                accumulated -= Math.sign(accumulated) * 100;
+            }
+        }
+        window.addEventListener("wheel", onShiftWheel, {
+            passive: false,
+            capture: true,
+        });
+        return () =>
+            window.removeEventListener("wheel", onShiftWheel, {
+                capture: true,
+            });
+    }, []);
+
+    function isTextInput(target: HTMLElement): boolean {
+        if (target.tagName === "TEXTAREA") return true;
+        if (target.tagName !== "INPUT") return false;
+        const type = (target as HTMLInputElement).type;
+        return type !== "checkbox" && type !== "range" && type !== "button";
+    }
+
+    function isBoundToAny(
+        e: KeyboardEvent,
+        sc: Record<ShortcutAction, ShortcutCombo | null>,
+    ): boolean {
+        for (const combo of Object.values(sc)) {
+            if (matchesShortcut(e, combo)) return true;
+        }
+        return false;
+    }
+
+    function onKeyDown(e: KeyboardEvent) {
+        const otherModalOpen =
+            keybindsOpenRef.current ||
+            isSkinsOpen() ||
+            isFlowModalOpen() ||
+            isPluginsModalOpen() ||
+            isAddLibraryOpen() ||
+            isBatchMetadataOpen() ||
+            isVersionHistoryOpen() ||
+            isUnsavedPromptOpen() ||
+            pendingLazerRef.current !== null ||
+            refPickerOpenRef.current ||
+            isMissingAudioOpen() ||
+            sideModeRef.current === "playtest";
+
+        if (
+            !otherModalOpen &&
+            !commandPaletteOpenRef.current &&
+            !e.defaultPrevented &&
+            matchesShortcut(e, shortcutsRef.current.openOptions)
+        ) {
+            e.preventDefault();
+            setOptionsOpen((openNow) => !openNow);
+            return;
+        }
+
+        if (
+            !otherModalOpen &&
+            !optionsOpenRef.current &&
+            !e.defaultPrevented &&
+            matchesShortcut(e, shortcutsRef.current.commandPalette)
+        ) {
+            e.preventDefault();
+            setCommandPaletteOpen((openNow) => !openNow);
+            return;
+        }
+
+        if (
+            otherModalOpen ||
+            optionsOpenRef.current ||
+            commandPaletteOpenRef.current ||
+            e.defaultPrevented
+        ) {
+            return;
+        }
+
+        const target = e.target as HTMLElement;
+        const inText = isTextInput(target);
+        const sc = shortcutsRef.current;
+
+        const match = (
+            action: ShortcutAction,
+            allowModifiedInText = false,
+        ): boolean => {
+            const combo = sc[action];
+            if (!combo || !matchesShortcut(e, combo)) return false;
+            if (inText) {
+                return allowModifiedInText && Boolean(combo.ctrl || combo.alt);
+            }
+            return true;
+        };
+
+        // Global shortcuts (work from Home, Library Explorer, and Editor
+        if (match("newChart", true)) {
+            e.preventDefault();
+            requestNewChart();
+            return;
+        }
+
+        if (viewRef.current !== "editor") return;
+
+        // Toggle keyboard placement mode
+        if (match("toggleKeyboardMode")) {
+            e.preventDefault();
+            target.blur();
+            setKeyboardMode((on) => !on);
+            return;
+        }
+
+        if (match("toggleHidePlayfield")) {
+            e.preventDefault();
+            target.blur();
+            setPlayfieldHidden((hidden) => {
+                const next = !hidden;
+                if (next) {
+                    clearHeldLanes();
+                    setSelectAnchor(null);
+                }
+                return next;
+            });
+            return;
+        }
+
+        if (match("toggleHideNotes") && !playfieldHiddenRef.current) {
+            e.preventDefault();
+            target.blur();
+            setNotesHidden((hidden) => !hidden);
+            return;
+        }
+
+        // Shift+Space fallback for Play/Pause (handy when Space is a lane key, e.g. 7K)
+        if (
+            e.code === "Space" &&
+            e.shiftKey &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            !inText &&
+            !isBoundToAny(e, sc)
+        ) {
+            e.preventDefault();
+            target.blur();
+            togglePlayRef.current();
+            return;
+        }
+
+        // Escape cancels a pending Ctrl+A mark first; otherwise returns to Library Explorer
+        if (e.code === "Escape" && !inText) {
+            e.preventDefault();
+            if (playfieldHiddenRef.current) {
+                setPlayfieldHidden(false);
+            } else if (selectAnchorRef.current !== null) {
+                setSelectAnchor(null);
+            } else {
+                navigateToRef.current("library");
+            }
+            return;
+        }
+
+        // Save (commits focused text field first if triggered with Ctrl/Alt)
+        if (match("save", true)) {
+            e.preventDefault();
+            if (inText) {
+                target.blur();
+                window.setTimeout(() => void saveRef.current(), 0);
+            } else {
+                void saveRef.current();
+            }
+            return;
+        }
+
+        // Close active map
+        if (match("closeMap", true)) {
+            e.preventDefault();
+            requestCloseMapRef.current();
+            return;
+        }
+
+        // Lane keys take precedence over plain keys when keyboard mode is ON
+        if (
+            keyboardModeRef.current &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            !notesHiddenRef.current &&
+            !e.shiftKey &&
+            !inText
+        ) {
+            const lane = laneForKey(keybindsRef.current, e.code);
+            if (lane !== -1) {
+                e.preventDefault();
+                if (e.code === "Space") target.blur();
+                if (e.repeat) return;
+
+                const current = playingRef.current
+                    ? player.timeMs()
+                    : timeRef.current;
+                const t = snapTime(
+                    chartRef.current.timingPoints,
+                    current,
+                    divisorRef.current,
+                );
+                if (t < 0) return;
+
+                const activeMode = modeRef.current;
+                const singlePlaceType: "rice" | "mine" | "lift" =
+                    activeMode === "mine" || activeMode === "lift"
+                        ? activeMode
+                        : "rice";
+
+                if (playingRef.current) {
+                    recordActiveSnapIfCustom();
+                    edit((c) =>
+                        toggleNote(c, lane, t, c.sections, singlePlaceType),
+                    );
+                    return;
+                }
+
+                const existing = noteAt(chartRef.current.notes, lane, t, 1);
+                if (existing) {
+                    if (!isNoteLocked(chartRef.current.sections, existing)) {
+                        edit((c) => removeNote(c, existing.id, c.sections));
+                    }
+                    return;
+                }
+                if (isTimeLocked(chartRef.current.sections, t)) return;
+
+                if (activeMode === "mine" || activeMode === "lift") {
+                    recordActiveSnapIfCustom();
+                    edit((c) => addNote(c, lane, t, t, c.sections, activeMode));
+                    return;
+                }
+
+                const next = { ...heldLanesRef.current, [lane]: t };
+                heldLanesRef.current = next;
+                setHeldLanes(next);
+                return;
+            }
+        }
+
+        if (inText) return;
+
+        // Delete selected notes (+ Backspace fallback when Delete is default)
+        if (
+            !isEditingLocked() &&
+            (match("deleteSelected") ||
+                (e.code === "Backspace" &&
+                    !e.ctrlKey &&
+                    !e.metaKey &&
+                    !e.altKey &&
+                    !e.shiftKey &&
+                    sameCombo(sc.deleteSelected, { code: "Delete" }) &&
+                    !isBoundToAny(e, sc)))
+        ) {
+            if (selectedIdsRef.current.size > 0) {
+                e.preventDefault();
+                deleteSelected();
+            }
+            return;
+        }
+
+        // Step forward / backward 1 snap
+        if (target.tagName !== "SELECT" && target.tagName !== "INPUT") {
+            if (match("stepForward")) {
+                e.preventDefault();
+                scrollStepRef.current(1);
+                return;
+            }
+            if (match("stepBackward")) {
+                e.preventDefault();
+                scrollStepRef.current(-1);
+                return;
+            }
+        }
+
+        // Play / Pause
+        if (target.tagName !== "SELECT" && match("playPause")) {
+            e.preventDefault();
+            target.blur();
+            togglePlayRef.current();
+            return;
+        }
+
+        // Playtest shortcuts
+        if (match("playtestFromStart")) {
+            e.preventDefault();
+            target.blur();
+            startPlaytestRef.current(0);
+            return;
+        }
+        if (match("playtestFromCursor")) {
+            e.preventDefault();
+            target.blur();
+            startPlaytestRef.current(timeRef.current);
+            return;
+        }
+
+        // Reference map shortcuts
+        if (match("toggleReferenceSync")) {
+            if (sideModeRef.current === "reference") {
+                e.preventDefault();
+                target.blur();
+                toggleReferenceSyncRef.current();
+            }
+            return;
+        }
+        if (match("toggleReference")) {
+            e.preventDefault();
+            target.blur();
+            toggleReferenceModeRef.current();
+            return;
+        }
+
+        // Tool modes
+        if (target.tagName !== "SELECT") {
+            if (match("modeEdit")) {
+                e.preventDefault();
+                setMode("edit");
+                return;
+            }
+            if (match("modeRice")) {
+                e.preventDefault();
+                setMode("rice");
+                return;
+            }
+            if (match("modeLn")) {
+                e.preventDefault();
+                setMode("ln");
+                return;
+            }
+
+            if (match("modeRoll")) {
+                if (allowedNoteTypesRef.current.includes("roll")) {
+                    e.preventDefault();
+                    setMode("roll");
+                }
+                return;
+            }
+            if (match("modeMine")) {
+                if (allowedNoteTypesRef.current.includes("mine")) {
+                    e.preventDefault();
+                    setMode("mine");
+                }
+                return;
+            }
+            if (match("modeLift")) {
+                if (allowedNoteTypesRef.current.includes("lift")) {
+                    e.preventDefault();
+                    setMode("lift");
+                }
+                return;
+            }
+        }
+
+        // History
+        if (match("undo")) {
+            e.preventDefault();
+            handleUndo();
+            return;
+        }
+        if (
+            match("redo") ||
+            ((e.ctrlKey || e.metaKey) &&
+                e.shiftKey &&
+                !e.altKey &&
+                e.code === "KeyZ" &&
+                sameCombo(sc.redo, { code: "KeyY", ctrl: true }) &&
+                !isBoundToAny(e, sc))
+        ) {
+            e.preventDefault();
+            handleRedo();
+            return;
+        }
+
+        // Bookmarks
+        if (match("toggleBookmark")) {
+            e.preventDefault();
+            const now = playingRef.current ? player.timeMs() : timeRef.current;
+            edit((c) => toggleBookmark(c, now));
+            return;
+        }
+        if (match("prevBookmark")) {
+            e.preventDefault();
+            const now = playingRef.current ? player.timeMs() : timeRef.current;
+            const bm = prevBookmark(chartRef.current.bookmarks, now);
+            if (bm !== null) seekRef.current(bm);
+            return;
+        }
+        if (match("nextBookmark")) {
+            e.preventDefault();
+            const now = playingRef.current ? player.timeMs() : timeRef.current;
+            const bm = nextBookmark(chartRef.current.bookmarks, now);
+            if (bm !== null) seekRef.current(bm);
+            return;
+        }
+
+        // Selection & batch editing
+        if (match("selectAll") && !isEditingLocked()) {
+            e.preventDefault();
+            setSelectAnchor(null);
+            changeSelection(new Set(chartRef.current.notes.map((n) => n.id)));
+            return;
+        }
+
+        if (match("deselect")) {
+            e.preventDefault();
+            setSelectAnchor(null);
+            changeSelection(new Set());
+            setRefSelectedIds(new Set());
+            return;
+        }
+
+        if (match("selectRange") && !isEditingLocked()) {
+            e.preventDefault();
+            const point = getFieldPointerRef.current?.();
+            if (!point) return;
+            const anchor = selectAnchorRef.current;
+            if (anchor === null) {
+                setSelectAnchor({ lane: point.lane, time: point.time });
+            } else {
+                completeAnchorSelect(point);
+            }
+            return;
+        }
+
+        if (match("copy")) {
+            if (selectedIdsRef.current.size > 0) {
+                e.preventDefault();
+                copySelected();
+            } else if (
+                sideModeRef.current === "reference" &&
+                refSelectedIdsRef.current.size > 0
+            ) {
+                e.preventDefault();
+                copyReferenceNotes();
+            }
+            return;
+        }
+
+        if (match("cut") && !isEditingLocked()) {
+            if (selectedIdsRef.current.size > 0) {
+                e.preventDefault();
+                cutSelected();
+            }
+            return;
+        }
+        if (match("paste") && !isEditingLocked()) {
+            if (clipboardRef.current.length > 0) {
+                e.preventDefault();
+                pasteAtCurrent();
+            }
+            return;
+        }
+        if (match("mirror") && !isEditingLocked()) {
+            if (selectedIdsRef.current.size > 0) {
+                e.preventDefault();
+                mirrorSelected();
+            }
+            return;
+        }
+        if (match("nudgeNotesUp") && !isEditingLocked()) {
+            if (selectedIdsRef.current.size > 0) {
+                e.preventDefault();
+                nudgeSelectedBySnap(settings.upscroll ? -1 : 1);
+            }
+            return;
+        }
+        if (match("nudgeNotesDown") && !isEditingLocked()) {
+            if (selectedIdsRef.current.size > 0) {
+                e.preventDefault();
+                nudgeSelectedBySnap(settings.upscroll ? 1 : -1);
+            }
+            return;
+        }
+        if (match("toggleHoldType") && !isEditingLocked()) {
+            if (
+                selectedIdsRef.current.size > 0 &&
+                allowedNoteTypesRef.current.includes("roll")
+            ) {
+                e.preventDefault();
+                toggleSelectedHoldType();
+            }
+            return;
+        }
+        if (match("toggleFake") && !isEditingLocked()) {
+            if (
+                selectedIdsRef.current.size > 0 &&
+                allowedNoteTypesRef.current.includes("roll")
+            ) {
+                e.preventDefault();
+                toggleSelectedFake();
+            }
+            return;
+        }
+
+        // Direct snap shortcuts (Shift+1..9, Shift+0)
+        if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const snapTarget = directSnapForKeyCode(e.code);
+            if (snapTarget !== null) {
+                e.preventDefault();
+                setDivisor(snapTarget);
+            }
+        }
+    }
+
+    function onKeyUp(e: KeyboardEvent) {
+        if (
+            keybindsOpenRef.current ||
+            refPickerOpenRef.current ||
+            isFlowModalOpen() ||
+            commandPaletteOpenRef.current ||
+            optionsOpenRef.current ||
+            pendingLazerRef.current !== null ||
+            isSkinsOpen() ||
+            isMissingAudioOpen() ||
+            isPluginsModalOpen() ||
+            playfieldHiddenRef.current ||
+            sideModeRef.current === "playtest" ||
+            viewRef.current !== "editor"
+        ) {
+            return;
+        }
+        const lane = laneForKey(keybindsRef.current, e.code);
+        if (lane === -1) return;
+
+        const startTime = heldLanesRef.current[lane];
+        if (startTime === undefined) return;
+
+        const next = { ...heldLanesRef.current };
+        delete next[lane];
+        heldLanesRef.current = next;
+        setHeldLanes(next);
+
+        const endTime = snapTime(
+            chartRef.current.timingPoints,
+            timeRef.current,
+            divisorRef.current,
+        );
+        const start = Math.min(startTime, endTime);
+        const end = Math.max(startTime, endTime);
+        if (start >= 0) {
+            const holdType = modeRef.current === "roll" ? "roll" : undefined;
+            recordActiveSnapIfCustom();
+            edit((c) => addNote(c, lane, start, end, c.sections, holdType));
+        }
+    }
+
+    const onKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
+    onKeyDownRef.current = onKeyDown;
+    const onKeyUpRef = useRef<(e: KeyboardEvent) => void>(() => {});
+    onKeyUpRef.current = onKeyUp;
+
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => onKeyDownRef.current(e);
+        const handleKeyUp = (e: KeyboardEvent) => onKeyUpRef.current(e);
+        window.addEventListener("keydown", handleKeyDown);
+        window.addEventListener("keyup", handleKeyUp);
+        window.addEventListener("blur", clearHeldLanes);
+        return () => {
+            window.removeEventListener("keydown", handleKeyDown);
+            window.removeEventListener("keyup", handleKeyUp);
+            window.removeEventListener("blur", clearHeldLanes);
+        };
+    }, []);
+
+    // Suppress native browser shortcuts & context menus not handled by Hiro.
+    // Registered after the Hiro key handlers so it only sees the events they
+    // left unhandled.
+    useEffect(() => installBrowserGuard(), []);
+}
