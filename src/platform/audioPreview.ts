@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
+import { registerAudioSink } from "./audioOutput";
 
 interface AudioPreviewInfo {
     audioPath: string;
@@ -66,6 +67,7 @@ export class AudioPreviewPlayer {
     private token = 0;
     private volume = 0.7;
     private previewStartSec = 0;
+    private unregisterSink: (() => void) | null = null;
 
     setVolume(volume: number): void {
         this.volume = Math.min(1, Math.max(0, volume));
@@ -73,6 +75,8 @@ export class AudioPreviewPlayer {
     }
 
     private clearPlayback(): void {
+        this.unregisterSink?.();
+        this.unregisterSink = null;
         if (this.audio) {
             this.audio.onended = null;
             this.audio.pause();
@@ -144,6 +148,7 @@ export class AudioPreviewPlayer {
             this.objectUrl = url;
             this.audio = audio;
             this.currentAudioKey = nextKey;
+            this.unregisterSink = registerAudioSink(audio);
 
             await waitForMetadata(audio);
             if (token !== this.token) return { status: "cancelled" };

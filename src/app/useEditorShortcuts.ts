@@ -78,6 +78,8 @@ export interface UseEditorShortcutsOptions {
         refSelectedIdsRef: RefObject<ReadonlySet<number>>;
         clipboardRef: RefObject<ClipboardNote[]>;
         selectAnchorRef: RefObject<SelectionAnchor | null>;
+        // Pane that received the last click (Select All targets it)
+        activePaneRef: RefObject<"editor" | "reference">;
         notesHiddenRef: RefObject<boolean>;
         playfieldHiddenRef: RefObject<boolean>;
         rangeSelectArmedRef: RefObject<boolean>;
@@ -120,6 +122,8 @@ export interface UseEditorShortcutsOptions {
         deleteSelected: () => void;
         copySelected: () => void;
         copyReferenceNotes: () => void;
+        // Returns false when no reference map is loaded
+        selectAllReferenceNotes: () => boolean;
         cutSelected: () => void;
         pasteAtCurrent: () => void;
         mirrorSelected: () => void;
@@ -178,6 +182,7 @@ export function useEditorShortcuts(
         refSelectedIdsRef,
         clipboardRef,
         selectAnchorRef,
+        activePaneRef,
         notesHiddenRef,
         playfieldHiddenRef,
         rangeSelectArmedRef,
@@ -218,6 +223,7 @@ export function useEditorShortcuts(
         deleteSelected,
         copySelected,
         copyReferenceNotes,
+        selectAllReferenceNotes,
         cutSelected,
         pasteAtCurrent,
         mirrorSelected,
@@ -727,6 +733,13 @@ export function useEditorShortcuts(
         // Selection & batch editing
         if (match("selectAll") && !isEditingLocked()) {
             e.preventDefault();
+            if (
+                sideModeRef.current === "reference" &&
+                activePaneRef.current === "reference" &&
+                selectAllReferenceNotes()
+            ) {
+                return;
+            }
             cancelRangeSelect();
             changeSelection(new Set(chartRef.current.notes.map((n) => n.id)));
             return;

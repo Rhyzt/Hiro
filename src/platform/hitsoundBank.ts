@@ -3,6 +3,7 @@ import { readDir } from "@tauri-apps/plugin-fs";
 import { collectChartSampleKeys, normalizeSampleKey } from "../core/hitsounds";
 import type { Chart } from "../core/model";
 import { readAudioBytes } from "./media";
+import { traceOpenWork, traceOpenWorkAsync } from "./openTrace";
 
 const AUDIO_EXT_PRIORITY: Record<string, number> = {
     wav: 5,
@@ -98,11 +99,19 @@ export class HitsoundBank {
             }
         } else {
             if (!dir) return;
-            await this.scanDir(dir, "", 0, gen);
+            await traceOpenWorkAsync("hitsounds: scan map folder", () =>
+                this.scanDir(dir, "", 0, gen),
+            );
             if (gen !== this.generation) return;
         }
 
-        await this.decodeKeys(collectChartSampleKeys(chart), gen);
+        const keys = traceOpenWork("hitsounds: collect sample keys", () =>
+            collectChartSampleKeys(chart),
+        );
+        await traceOpenWorkAsync(
+            `hitsounds: decode ${keys.length} referenced samples`,
+            () => this.decodeKeys(keys, gen),
+        );
     }
 
     // Lazily decodes any newly referenced sample keys after edits (e.g. pasting

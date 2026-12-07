@@ -43,10 +43,15 @@
     right: 0;
     bottom: 0;
     width: 100%;
-    height: 64px;
+    height: 120px;
     pointer-events: none;
     z-index: 2;
-    opacity: 0.4;
+    opacity: 0.55;
+}
+
+/* Reserve a strip at the bottom so the equalizer never covers content */
+.home-page.with-equalizer .home-layout {
+    padding-bottom: 136px;
 }
 
 .home-layout {

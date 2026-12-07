@@ -71,6 +71,12 @@ import {
     tauriFs,
     type AudioDecodeProfile,
 } from "../platform/tauriFs";
+import {
+    abortOpenTrace,
+    beginOpenTrace,
+    finishOpenTrace,
+    markOpenStep,
+} from "../platform/openTrace";
 import type {
     MissingAudioModal,
     RelocateAudioChoice,
@@ -148,6 +154,8 @@ export interface ChartSessionEditorBridge {
     onMapReloaded: (mapPath: string, chart: Chart) => void;
     clearSelectAnchor: () => void;
     resetForClose: () => void;
+    // The open chart's entryKey changed on save (.sm -> .ssc conversion)
+    onEntryKeyChanged: (fromKey: string, toKey: string) => void;
 }
 
 export interface UseChartSessionOptions {
@@ -547,6 +555,9 @@ export function useChartSession(
                     mapPath: targetPath,
                     chartIndex: session.chartIndex,
                 });
+                if (session.entryKey !== nextEntryKey) {
+                    editor.onEntryKeyChanged(session.entryKey, nextEntryKey);
+                }
 
                 setSession((s) =>
                     s && s.mapPath === mapPath
@@ -952,11 +963,13 @@ export function useChartSession(
         }
 
         setOpeningPath(mapPath);
+        beginOpenTrace(`${relative} (${audioDecoderRef.current} decoder)`);
         try {
             const lazerMedia =
                 library.kind === "osu-lazer"
                     ? await resolveLazerMapMedia(mapPath)
                     : null;
+            if (lazerMedia) markOpenStep("resolve lazer media (realm)");
             const opened = await openMap(tauriFs, mapPath, {
                 ...options,
                 ...(lazerMedia
@@ -971,6 +984,7 @@ export function useChartSession(
                       }
                     : {}),
             });
+            markOpenStep("read + parse chart, resolve media files");
             const resolvedIdx = resolvedChartIndex(opened.chart);
             const effectiveEntryKey =
                 options?.entryKey ??
@@ -979,6 +993,7 @@ export function useChartSession(
             if (!opened.readOnly) {
                 await ensureOriginal(tauriFs, mapPath, backupDir, opened.chart);
             }
+            markOpenStep("backup dir + [original] copy");
 
             // The Rust decoder (optional) aligns .sm/.ssc MP3s with StepMania itself;
             // if it fails for any reason the song is decoded by Chromium as usual.
@@ -994,7 +1009,11 @@ export function useChartSession(
                         player.ctx.sampleRate,
                         profile,
                     );
+                    markOpenStep(
+                        `rust decode + PCM transfer (${(pcm.byteLength / 1048576).toFixed(0)} MB)`,
+                    );
                     await player.loadPcm(pcm);
+                    markOpenStep("install PCM into player");
                     loadedByRust = true;
                     audioAlignedByRust = isStepMania;
                 } catch {
@@ -1003,8 +1022,12 @@ export function useChartSession(
             }
             if (!loadedByRust) {
                 const bytes = await readAudioBytes(opened.audioPath);
+                markOpenStep(
+                    `read audio file (${(bytes.byteLength / 1048576).toFixed(1)} MB)`,
+                );
                 try {
                     await player.load(bytes); // decodes the whole song
+                    markOpenStep("chromium decode + install into player");
                 } catch {
                     throw new Error(
                         "The audio could not be decoded. The format may not be supported.",
@@ -1026,6 +1049,7 @@ export function useChartSession(
                 } catch {
                     loadedBg = null;
                 }
+                markOpenStep("load background image");
             }
 
             // Everything worked: now replace what was open and switch to editor
@@ -1047,6 +1071,7 @@ export function useChartSession(
                 if (primingMs > 0) {
                     autoAudioOffsetMs = -primingMs;
                 }
+                markOpenStep("MP3 priming detection (+ React render)");
             }
             setSession({
                 libraryId: library.id,
@@ -1087,6 +1112,8 @@ export function useChartSession(
                 chartIndex: resolvedIdx,
             });
             setView("editor");
+            markOpenStep("session state updates");
+            finishOpenTrace();
             if (opened.readOnly) {
                 showStageToast(
                     library.kind === "osu-lazer"
@@ -1097,6 +1124,7 @@ export function useChartSession(
             }
             return opened.chart;
         } catch (e) {
+            abortOpenTrace();
             if (e instanceof MissingAudioError) {
                 if (detectChartFormat(mapPath) !== "osu") {
                     await message(e.message, { title: "Hiro", kind: "error" });

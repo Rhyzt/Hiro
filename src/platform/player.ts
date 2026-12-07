@@ -1,4 +1,5 @@
 import { clampAudioOffset, clampRate } from "../core/settings";
+import { registerAudioSink } from "./audioOutput";
 import { createStretchWorklet } from "./stretchWorklet";
 import type { WaveformFilterMode } from "../core/waveform";
 import { biquadTypeFor } from "./waveformBuilder";
@@ -37,6 +38,8 @@ export class Player {
     constructor() {
         this.volume.connect(this.ctx.destination);
         this.workletReady = this.initWorklet();
+        // Music, hitsounds, metronome and sample previews share this context
+        registerAudioSink(this.ctx);
     }
 
     private async initWorklet(): Promise<void> {

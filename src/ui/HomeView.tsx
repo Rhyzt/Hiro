@@ -437,7 +437,10 @@ export function HomeView({
               : `${libraryMaps.length.toLocaleString()} ${libraryMaps.length === 1 ? "chart" : "charts"} · ${libraries.length} ${libraries.length === 1 ? "library" : "libraries"}`;
 
     return (
-        <main className="hub-page home-page" ref={rootRef}>
+        <main
+            className={`hub-page home-page${musicActive ? " with-equalizer" : ""}`}
+            ref={rootRef}
+        >
             <div className="home-ambient" aria-hidden="true">
                 {activeSession
                     ? sessionBgUrl && (

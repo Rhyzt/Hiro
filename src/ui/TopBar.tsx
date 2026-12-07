@@ -6,6 +6,8 @@ import {
     type ShortcutCombo,
 } from "../core/keybinds";
 import { EDITOR_MENUS, resolveMenuItems } from "../core/menuBar";
+import type { ChartWorkTimer } from "../app/chartWorkTimer";
+import { WorkTimerPill } from "./WorkTimerPill";
 
 interface TopBarProps {
     dirty: boolean;
@@ -25,6 +27,7 @@ interface TopBarProps {
     referenceActive: boolean;
     // Palette commands backing the menu bar (only built while a menu is open)
     menuCommands: readonly PaletteCommand[];
+    workTimer?: ChartWorkTimer;
     onMenuOpenChange: (open: boolean) => void;
     onToggleReference: () => void;
     onTogglePlaytest: () => void;
@@ -52,6 +55,7 @@ export function TopBar({
     playtestActive,
     referenceActive,
     menuCommands,
+    workTimer,
     onMenuOpenChange,
     onToggleReference,
     onTogglePlaytest,
@@ -193,6 +197,7 @@ export function TopBar({
                 <span className="map-diff">[{diffName}]</span>
                 <span className="pill">{keyCount}K</span>
                 <span className="pill muted">{noteCount} notes</span>
+                {hasSession && workTimer && <WorkTimerPill timer={workTimer} />}
                 {selectedCount > 0 && (
                     <span className="pill accent">{selectedCount} sel</span>
                 )}

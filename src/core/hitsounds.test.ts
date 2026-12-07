@@ -3,6 +3,7 @@ import {
     activeLineSoundAt,
     chordClickGain,
     collectChartSampleKeys,
+    fallbackClickGain,
     parseHitSample,
     resolveNoteHitsound,
 } from "./hitsounds";
@@ -68,6 +69,15 @@ describe("hitsounds core", () => {
         expect(chordClickGain(4)).toBe(1.0);
         expect(chordClickGain(7)).toBeGreaterThan(1.0);
         expect(chordClickGain(18)).toBeLessThanOrEqual(1.3);
+    });
+
+    it("keeps the map-hitsounds fallback click as loud as the plain click", () => {
+        // A 50% timing line must not halve the default click
+        expect(fallbackClickGain(1, 0.5)).toBe(chordClickGain(1));
+        expect(fallbackClickGain(3, 0.3)).toBe(chordClickGain(3));
+        expect(fallbackClickGain(2, 1)).toBe(chordClickGain(2));
+        // Muted lines stay silent
+        expect(fallbackClickGain(1, 0)).toBe(0);
     });
 
     it("parses .osu hitSample fields including custom filenames", () => {

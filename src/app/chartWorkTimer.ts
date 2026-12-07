@@ -1,0 +1,157 @@
+import {
+    addWorkTime,
+    countableWorkMs,
+    renameWorkTimeKey,
+    resetWorkTimeKey,
+    type WorkTimeStore,
+} from "../core/workTimer";
+import { loadSavedWorkTimeStore, saveWorkTimeStoreToStorage } from "./storage";
+
+const TICK_MS = 1000;
+const PERSIST_EVERY_MS = 15000;
+const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"];
+
+export interface WorkTimerSnapshot {
+    key: string | null;
+    totalMs: number;
+    sessionMs: number;
+    counting: boolean;
+}
+
+// Tracks active editing time per difficulty outside React state, so the
+// one-second tick never re-renders the whole App; only subscribers update.
+export class ChartWorkTimer {
+    private store: WorkTimeStore = loadSavedWorkTimeStore();
+    private key: string | null = null;
+    private active = false;
+    private playing = false;
+    private lastActivityMs = Date.now();
+    private lastTickMs = Date.now();
+    private lastPersistMs = Date.now();
+    private sessionMs = 0;
+    private counting = false;
+    private dirty = false;
+    private timer: number | null = null;
+    private listeners = new Set<() => void>();
+
+    private readonly onActivity = () => {
+        this.lastActivityMs = Date.now();
+    };
+    private readonly onHide = () => this.flush();
+
+    start(): void {
+        if (this.timer !== null) return;
+        this.lastTickMs = Date.now();
+        this.timer = window.setInterval(() => this.tick(), TICK_MS);
+        for (const ev of ACTIVITY_EVENTS) {
+            window.addEventListener(ev, this.onActivity, { passive: true });
+        }
+        window.addEventListener("pagehide", this.onHide);
+        window.addEventListener("beforeunload", this.onHide);
+    }
+
+    stop(): void {
+        if (this.timer !== null) window.clearInterval(this.timer);
+        this.timer = null;
+        for (const ev of ACTIVITY_EVENTS) {
+            window.removeEventListener(ev, this.onActivity);
+        }
+        window.removeEventListener("pagehide", this.onHide);
+        window.removeEventListener("beforeunload", this.onHide);
+        this.flush();
+    }
+
+    // Chart being edited (null when none) and whether the editor is showing
+    setTarget(key: string | null, active: boolean): void {
+        if (key !== this.key) {
+            this.tick();
+            this.flush();
+            this.key = key;
+            this.sessionMs = 0;
+            this.lastActivityMs = Date.now();
+            this.emit();
+        } else if (active !== this.active) {
+            this.tick();
+            if (!active) this.flush();
+        }
+        this.active = active;
+        if (active) this.lastActivityMs = Date.now();
+    }
+
+    setPlaying(playing: boolean): void {
+        this.playing = playing;
+    }
+
+    renameKey(fromKey: string, toKey: string): void {
+        this.store = renameWorkTimeKey(this.store, fromKey, toKey);
+        if (this.key === fromKey) this.key = toKey;
+        this.dirty = true;
+        this.flush();
+        this.emit();
+    }
+
+    resetCurrent(): void {
+        if (!this.key) return;
+        this.store = resetWorkTimeKey(this.store, this.key);
+        this.sessionMs = 0;
+        this.dirty = true;
+        this.flush();
+        this.emit();
+    }
+
+    snapshot(): WorkTimerSnapshot {
+        return {
+            key: this.key,
+            totalMs: this.key ? (this.store[this.key] ?? 0) : 0,
+            sessionMs: this.sessionMs,
+            counting: this.counting,
+        };
+    }
+
+    subscribe(listener: () => void): () => void {
+        this.listeners.add(listener);
+        return () => this.listeners.delete(listener);
+    }
+
+    private tick(): void {
+        const now = Date.now();
+        const prev = this.lastTickMs;
+        this.lastTickMs = now;
+        const focused =
+            document.visibilityState === "visible" && document.hasFocus();
+        const gained =
+            this.key === null
+                ? 0
+                : countableWorkMs(
+                      {
+                          active: this.active && focused,
+                          playing: this.playing,
+                          lastActivityMs: this.lastActivityMs,
+                      },
+                      prev,
+                      now,
+                  );
+        const counting = gained > 0;
+        if (gained > 0 && this.key) {
+            this.store = addWorkTime(this.store, this.key, gained);
+            this.sessionMs += gained;
+            this.dirty = true;
+        }
+        if (now - this.lastPersistMs >= PERSIST_EVERY_MS) this.flush();
+        if (gained > 0 || counting !== this.counting) {
+            this.counting = counting;
+            this.emit();
+        }
+    }
+
+    private flush(): void {
+        this.lastPersistMs = Date.now();
+        if (!this.dirty) return;
+        this.dirty = false;
+        saveWorkTimeStoreToStorage(this.store);
+    }
+
+    private emit(): void {
+        for (const listener of this.listeners) listener();
+    }
+}

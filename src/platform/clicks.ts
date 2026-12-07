@@ -1,5 +1,6 @@
 import {
     chordClickGain,
+    fallbackClickGain,
     generalSampleSet,
     HITSOUND_CLAP,
     HITSOUND_FINISH,
@@ -24,6 +25,8 @@ export class ClickScheduler {
     private master: GainNode; // overall volume of hitsounds/clicks
     private bank: HitsoundBank;
     private noiseBuffer: AudioBuffer | null = null;
+    // User-chosen default hitsound; null uses the synthesized click
+    private defaultSample: AudioBuffer | null = null;
     private scheduledUntil = 0; // song time (ms) up to which hitsounds are scheduled
     private pending = new Set<AudioScheduledSourceNode>();
 
@@ -48,6 +51,15 @@ export class ClickScheduler {
     // Volume of hitsounds / clicks, from 0 to 1
     setVolume(volume: number): void {
         this.master.gain.value = volume;
+    }
+
+    setDefaultSample(buffer: AudioBuffer | null): void {
+        this.defaultSample = buffer;
+    }
+
+    // Decodes a default hitsound file with this scheduler's AudioContext
+    async decodeDefaultSample(bytes: ArrayBuffer): Promise<AudioBuffer> {
+        return this.ctx.decodeAudioData(bytes);
     }
 
     async loadMapHitsounds(
@@ -95,7 +107,7 @@ export class ClickScheduler {
         if (this.ctx.state === "suspended") {
             void this.ctx.resume();
         }
-        this.click(this.ctx.currentTime, chordClickGain(1));
+        this.click(this.ctx.currentTime, 1);
     }
 
     // Plays live feedback for a key press in Playtest or Hitsound preview:
@@ -117,7 +129,7 @@ export class ClickScheduler {
             return;
         }
         if (!note || !useMapHitsounds) {
-            this.click(now, chordClickGain(1));
+            this.click(now, 1);
             return;
         }
         const playedSynthAdds = new Set<string>();
@@ -128,8 +140,8 @@ export class ClickScheduler {
             generalSampleSet(chart),
             playedSynthAdds,
         );
-        if (!res.baseHandled && res.volume > 0.001) {
-            this.click(now, chordClickGain(1) * res.volume);
+        if (!res.baseHandled && fallbackClickGain(1, res.volume) > 0) {
+            this.click(now, 1);
         }
     }
 
@@ -178,7 +190,7 @@ export class ClickScheduler {
             const playAt = Math.max(when, now);
 
             if (!useMapHitsounds) {
-                this.click(playAt, chordClickGain(playable.length));
+                this.click(playAt, playable.length);
                 continue;
             }
 
@@ -202,8 +214,8 @@ export class ClickScheduler {
 
             if (fallbackCount > 0) {
                 const avgVol = fallbackVolSum / fallbackCount;
-                if (avgVol > 0.001) {
-                    this.click(playAt, chordClickGain(fallbackCount) * avgVol);
+                if (fallbackClickGain(fallbackCount, avgVol) > 0) {
+                    this.click(playAt, fallbackCount);
                 }
             }
         }
@@ -418,8 +430,14 @@ export class ClickScheduler {
         src.start(when);
     }
 
-    // Default synthesized click, scaled by chord size.
-    private click(when: number, gainScale: number): void {
+    // Default click for one chord moment. A custom sample plays once at its
+    // natural level; the synthesized click is scaled by chord size.
+    private click(when: number, chordSize: number): void {
+        if (this.defaultSample) {
+            this.playBuffer(this.defaultSample, when, 1);
+            return;
+        }
+        const gainScale = chordClickGain(chordSize);
         if (gainScale <= 0.001) return;
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();

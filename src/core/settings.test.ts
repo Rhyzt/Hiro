@@ -91,6 +91,8 @@ describe("settings", () => {
             masterMuted: true,
             musicMuted: true,
             homeMusicEnabled: false,
+            audioOutputDeviceId: "speakers-2",
+            customDefaultHitsound: true,
             disabledPluginIds: ["user.sample-note-stats"],
             metronomeVolume: 0.35,
             waveformOn: false,

@@ -35,7 +35,11 @@ import {
     xToLane,
     yToTime,
 } from "../core/view";
-import { drawField, type SelectionBox } from "../render/field";
+import {
+    drawField,
+    type SelectionAnchor,
+    type SelectionBox,
+} from "../render/field";
 import { Minimap } from "./Minimap";
 import { NumberField } from "./NumberField";
 
@@ -640,6 +644,16 @@ interface ReferencePaneProps {
     player?: Player;
     playing?: boolean;
     offsetMs?: number;
+    // Ctrl+A two-click range select, shared with the editor field
+    rangeSelectArmed?: boolean;
+    rangeSelectAnchor?: SelectionAnchor | null;
+    onRangeSelectPoint?: (point: {
+        lane: number;
+        time: number;
+        halfMs: number;
+    }) => void;
+    // Marks the reference as the active pane for keyboard selection
+    onPaneMouseDown?: () => void;
     onSelect: (ids: ReadonlySet<number>) => void;
     onSeek: (ms: number) => void;
     onEditorScroll: (direction: 1 | -1) => void;
@@ -675,6 +689,10 @@ export function ReferencePane({
     player,
     playing = false,
     offsetMs = 0,
+    rangeSelectArmed = false,
+    rangeSelectAnchor = null,
+    onRangeSelectPoint,
+    onPaneMouseDown,
     onSelect,
     onSeek,
     onEditorScroll,
@@ -691,6 +709,11 @@ export function ReferencePane({
     const [dragging, setDragging] = useState(false);
     const dragRef = useRef<RefDragState | null>(null);
     const livePointerRef = useRef<{ x: number; y: number } | null>(null);
+    // Live mouse spot while a reference range-select anchor is set
+    const [anchorPointer, setAnchorPointer] = useState<SelectionAnchor | null>(
+        null,
+    );
+    const pointerSpot = rangeSelectAnchor ? anchorPointer : null;
 
     const chart = refMap?.chart ?? null;
     const livePlaying = Boolean(playing && synced && player);
@@ -843,6 +866,8 @@ export function ReferencePane({
         size,
         halfMs,
         onSelect,
+        rangeSelectAnchor,
+        pointerSpot,
     });
     renderStateRef.current = {
         chart,
@@ -858,6 +883,8 @@ export function ReferencePane({
         size,
         halfMs,
         onSelect,
+        rangeSelectAnchor,
+        pointerSpot,
     };
 
     function drawFrameAt(nowMs: number) {
@@ -921,6 +948,8 @@ export function ReferencePane({
                 svTrack: st.svTrack,
                 transparentBackdrop: true,
                 skin: st.skin,
+                selectionAnchor: st.rangeSelectAnchor ?? undefined,
+                pointerSpot: st.pointerSpot ?? undefined,
             },
             st.size.width,
             st.size.height,
@@ -946,6 +975,8 @@ export function ReferencePane({
         size.width,
         size.height,
         fieldOpacity,
+        rangeSelectAnchor,
+        pointerSpot,
     ]);
 
     // Dedicated full-Hz rAF loop while playing & synced (zero React re-renders)
@@ -1031,12 +1062,32 @@ export function ReferencePane({
         onSelect(new Set(inside.map((n) => n.id)));
     }
 
+    // Same point shape as the editor field's range select (lane clamped)
+    function rangePointAt(x: number, y: number, nowMs: number) {
+        const keyCount = chart?.keyCount ?? 4;
+        const x0 = fieldLeft(size.width, keyCount, layout.laneWidth);
+        const lane = Math.max(
+            0,
+            Math.min(keyCount - 1, Math.floor((x - x0) / layout.laneWidth)),
+        );
+        return { lane, time: mapYToTimeAt(y, nowMs), halfMs };
+    }
+
     function handleMouseDown(e: React.MouseEvent<HTMLCanvasElement>) {
         if (e.button !== 0 || !chart) return;
         const rect = e.currentTarget.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
         const nowMs = getActiveTimeMs();
+
+        // Armed Ctrl+A range select: clicks set the first and second points
+        if (rangeSelectArmed && onRangeSelectPoint) {
+            const point = rangePointAt(x, y, nowMs);
+            setAnchorPointer({ lane: point.lane, time: point.time });
+            onRangeSelectPoint(point);
+            return;
+        }
+
         const x0 = fieldLeft(size.width, chart.keyCount, layout.laneWidth);
         const lane = xToLane(x, x0, layout.laneWidth, chart.keyCount);
         const rawTime = mapYToTimeAt(y, nowMs);
@@ -1056,11 +1107,16 @@ export function ReferencePane({
 
     function handleMouseMove(e: React.MouseEvent<HTMLCanvasElement>) {
         const drag = dragRef.current;
-        if (!drag || !chart) return;
-
+        if (!chart) return;
         const rect = e.currentTarget.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
+
+        if (rangeSelectAnchor) {
+            const point = rangePointAt(x, y, getActiveTimeMs());
+            setAnchorPointer({ lane: point.lane, time: point.time });
+        }
+        if (!drag) return;
         livePointerRef.current = { x, y };
 
         if (!drag.moved) {
@@ -1112,6 +1168,7 @@ export function ReferencePane({
             ref={containerRef}
             className="stage-side"
             aria-label="Reference map (read-only)"
+            onMouseDownCapture={onPaneMouseDown}
         >
             {chart && refMap ? (
                 <>
@@ -1123,7 +1180,7 @@ export function ReferencePane({
                             height: size.height,
                             background: "transparent",
                             opacity,
-                            cursor: "default",
+                            cursor: rangeSelectArmed ? "crosshair" : "default",
                         }}
                         onMouseDown={handleMouseDown}
                         onMouseMove={handleMouseMove}

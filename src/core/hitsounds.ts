@@ -50,6 +50,18 @@ export function chordClickGain(chordSize: number): number {
     return Math.min(1.3, Math.round((1.0 + (n - 4) * 0.08) * 100) / 100);
 }
 
+// Default click gain for notes that have no map sample while "Use map
+// hitsounds" is on. Timing-line volume only scales real map samples and
+// synthesized additions, so the fallback is exactly as loud as with map
+// hitsounds off, unless every fallback note sits on a muted (0%) line.
+export function fallbackClickGain(
+    chordSize: number,
+    avgLineVolume: number,
+): number {
+    if (!(avgLineVolume > 0.001)) return 0;
+    return chordClickGain(chordSize);
+}
+
 export function normalizeSampleKey(raw: string): string {
     return raw.trim().replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
 }

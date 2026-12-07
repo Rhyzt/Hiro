@@ -22,6 +22,7 @@ import {
 } from "../core/waveform";
 import type { ClickScheduler } from "../platform/clicks";
 import type { MetronomeScheduler } from "../platform/metronome";
+import { traceOpenWork, traceOpenWorkAsync } from "../platform/openTrace";
 import type { Player } from "../platform/player";
 import {
     buildSpectrogram,
@@ -272,10 +273,14 @@ export function useAudioVisuals({
             return;
         }
         let cancelled = false;
-        const quick = buildQuickWaveform(buffer);
+        const quick = traceOpenWork("waveform: quick build (main thread)", () =>
+            buildQuickWaveform(buffer),
+        );
         setBaseWaveform(quick);
 
-        void buildRgbBands(buffer).then((bands) => {
+        void traceOpenWorkAsync("waveform: RGB bands", () =>
+            buildRgbBands(buffer),
+        ).then((bands) => {
             if (cancelled) return;
             setBaseWaveform((prev) =>
                 prev === quick ? { ...quick, ...bands } : prev,

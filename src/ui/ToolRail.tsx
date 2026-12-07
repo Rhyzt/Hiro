@@ -35,7 +35,7 @@ const MODES: readonly {
         noteType: "rice",
         action: "modeRice",
         label: "Rice",
-        tip: "Place rice notes",
+        tip: "Place rice notes (Ctrl+drag to fill a column)",
     },
     {
         id: "ln",
@@ -56,14 +56,14 @@ const MODES: readonly {
         noteType: "mine",
         action: "modeMine",
         label: "Mine",
-        tip: "Place mines",
+        tip: "Place mines (Ctrl+drag to fill a column)",
     },
     {
         id: "lift",
         noteType: "lift",
         action: "modeLift",
         label: "Lift",
-        tip: "Place lift notes",
+        tip: "Place lift notes (Ctrl+drag to fill a column)",
     },
 ];
 

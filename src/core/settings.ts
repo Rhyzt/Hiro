@@ -152,6 +152,10 @@ export interface Settings {
     musicMuted: boolean;
     // Random background music on Home while no map is open
     homeMusicEnabled: boolean;
+    // MediaDevices audio output id; "" follows the system default device
+    audioOutputDeviceId: string;
+    // Use the user's file in appDataDir/hitsounds as the default hitsound
+    customDefaultHitsound: boolean;
     showFpsCounter: boolean;
     showTimingLines: boolean;
     fieldOpacity: number; // 0 to 1
@@ -217,6 +221,8 @@ export const DEFAULT_SETTINGS: Settings = {
     masterMuted: false,
     musicMuted: false,
     homeMusicEnabled: true,
+    audioOutputDeviceId: "",
+    customDefaultHitsound: false,
     skinColumnWidths: {},
     fastScrollOnPlay: true,
     showFpsCounter: false,
@@ -745,6 +751,16 @@ export function parseSettings(raw: string | null): Settings {
                 obj,
                 "homeMusicEnabled",
                 DEFAULT_SETTINGS.homeMusicEnabled,
+            ),
+            audioOutputDeviceId: readString(
+                obj,
+                "audioOutputDeviceId",
+                DEFAULT_SETTINGS.audioOutputDeviceId,
+            ),
+            customDefaultHitsound: readBoolean(
+                obj,
+                "customDefaultHitsound",
+                DEFAULT_SETTINGS.customDefaultHitsound,
             ),
             referenceSkinId: readString(
                 obj,

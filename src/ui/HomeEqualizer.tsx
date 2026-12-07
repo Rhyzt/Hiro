@@ -8,10 +8,48 @@ interface HomeEqualizerProps {
 
 const BAR_WIDTH_PX = 2;
 const BAR_PITCH_PX = 6;
-// Upper bins carry little energy in most songs; skip them
-const USABLE_BIN_RATIO = 0.7;
+// Visible range: most musical energy lives below ~8 kHz
+const MIN_HZ = 35;
+const MAX_HZ = 8000;
+// High-frequency tilt so treble bars react as much as bass bars
+const TILT_DB_PER_OCTAVE = 4;
+const TILT_PIVOT_HZ = 200;
 
-// Decorative thin-bar spectrum drawn along the bottom of the Home screen
+interface BandMap {
+    count: number;
+    startBin: Int32Array;
+    endBin: Int32Array;
+    // Tilt boost expressed in byte units of getByteFrequencyData
+    boost: Float32Array;
+}
+
+function buildBandMap(count: number, analyser: AnalyserNode): BandMap {
+    const binCount = analyser.frequencyBinCount;
+    const binHz = analyser.context.sampleRate / analyser.fftSize;
+    const dbRange = Math.max(1, analyser.maxDecibels - analyser.minDecibels);
+    const startBin = new Int32Array(count);
+    const endBin = new Int32Array(count);
+    const boost = new Float32Array(count);
+    const ratio = MAX_HZ / MIN_HZ;
+    for (let k = 0; k < count; k++) {
+        const f0 = MIN_HZ * Math.pow(ratio, k / count);
+        const f1 = MIN_HZ * Math.pow(ratio, (k + 1) / count);
+        const b0 = Math.min(binCount - 1, Math.floor(f0 / binHz));
+        const b1 = Math.min(binCount, Math.max(b0 + 1, Math.ceil(f1 / binHz)));
+        startBin[k] = b0;
+        endBin[k] = b1;
+        const center = Math.sqrt(f0 * f1);
+        const tiltDb = Math.max(
+            0,
+            TILT_DB_PER_OCTAVE * Math.log2(center / TILT_PIVOT_HZ),
+        );
+        boost[k] = (tiltDb / dbRange) * 255;
+    }
+    return { count, startBin, endBin, boost };
+}
+
+// Decorative mirrored thin-bar spectrum (bass in the center, treble towards
+// both edges) drawn along the bottom of the Home screen
 export function HomeEqualizer({ analyser, active }: HomeEqualizerProps) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -24,6 +62,7 @@ export function HomeEqualizer({ analyser, active }: HomeEqualizerProps) {
             ? new Uint8Array(analyser.frequencyBinCount)
             : null;
         let levels = new Float32Array(0);
+        let bands: BandMap | null = null;
         let gradient: CanvasGradient | null = null;
         let gradientHeight = 0;
         let raf = 0;
@@ -41,47 +80,63 @@ export function HomeEqualizer({ analyser, active }: HomeEqualizerProps) {
             }
             if (!gradient || gradientHeight !== h) {
                 gradient = ctx.createLinearGradient(0, h, 0, 0);
-                gradient.addColorStop(0, "rgba(124, 155, 240, 0.75)");
+                gradient.addColorStop(0, "rgba(124, 155, 240, 0.8)");
                 gradient.addColorStop(1, "rgba(124, 155, 240, 0)");
                 gradientHeight = h;
             }
 
-            const count = Math.max(1, Math.floor(cssW / BAR_PITCH_PX));
-            if (levels.length !== count) levels = new Float32Array(count);
+            // Bars per side
+            const half = Math.max(1, Math.floor(cssW / 2 / BAR_PITCH_PX));
+            if (levels.length !== half) levels = new Float32Array(half);
+            if (analyser && (!bands || bands.count !== half)) {
+                bands = buildBandMap(half, analyser);
+            }
 
-            const listening = active && analyser !== null && data !== null;
+            const listening =
+                active && analyser !== null && data !== null && bands !== null;
             if (listening && analyser && data) {
                 analyser.getByteFrequencyData(data);
             }
-            const bins = data ? Math.floor(data.length * USABLE_BIN_RATIO) : 0;
 
             ctx.clearRect(0, 0, w, h);
             ctx.fillStyle = gradient;
             const barW = Math.max(1, Math.round(BAR_WIDTH_PX * dpr));
+            const centerX = (cssW / 2) * dpr;
+            const pitch = BAR_PITCH_PX * dpr;
             let anyVisible = false;
 
-            for (let i = 0; i < count; i++) {
+            for (let k = 0; k < half; k++) {
                 let target = 0;
-                if (listening && data && bins > 1) {
-                    // Log-spaced bins give bass and mids more bars
-                    const b0 = Math.floor(Math.pow(bins, i / count));
-                    const b1 = Math.max(
-                        b0 + 1,
-                        Math.floor(Math.pow(bins, (i + 1) / count)),
-                    );
+                if (listening && data && bands) {
+                    const b0 = bands.startBin[k];
+                    const b1 = bands.endBin[k];
                     let sum = 0;
                     for (let b = b0; b < b1; b++) sum += data[b];
-                    target = Math.pow(sum / (b1 - b0) / 255, 1.6);
+                    const avg = sum / Math.max(1, b1 - b0);
+                    // Silent bins stay silent; the tilt only lifts real signal
+                    const lifted = avg > 0 ? avg + bands.boost[k] : 0;
+                    target = Math.pow(Math.min(1, lifted / 255), 1.6);
                 }
-                const prev = levels[i];
+                const prev = levels[k];
                 const next =
                     target > prev ? prev + (target - prev) * 0.55 : prev * 0.9;
-                levels[i] = next < 0.003 ? 0 : next;
-                if (levels[i] === 0) continue;
+                levels[k] = next < 0.003 ? 0 : next;
+                if (levels[k] === 0) continue;
                 anyVisible = true;
-                const barH = Math.max(1, levels[i] * h);
-                const x = Math.round(i * BAR_PITCH_PX * dpr);
-                ctx.fillRect(x, h - barH, barW, barH);
+                const barH = Math.max(1, levels[k] * h);
+                const offset = (k + 0.5) * pitch;
+                ctx.fillRect(
+                    Math.round(centerX + offset),
+                    h - barH,
+                    barW,
+                    barH,
+                );
+                ctx.fillRect(
+                    Math.round(centerX - offset - barW),
+                    h - barH,
+                    barW,
+                    barH,
+                );
             }
 
             raf = listening || anyVisible ? requestAnimationFrame(frame) : 0;

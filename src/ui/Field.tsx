@@ -785,6 +785,15 @@ export function Field({
         );
     }
 
+    // Painting several notes along a column requires Ctrl held while dragging;
+    // without it the drag places a single note where the press happened
+    function singleDragEndTime(
+        drag: Extract<DragState, { kind: "singleDrag" }>,
+        e: MouseEv,
+    ): number {
+        return e.ctrlKey || e.metaKey ? snappedTimeAt(e) : drag.startTime;
+    }
+
     function singleDragGhosts(
         lane: number,
         start: number,
@@ -1149,7 +1158,7 @@ export function Field({
                 singleDragGhosts(
                     drag.lane,
                     drag.startTime,
-                    snappedTimeAt(e),
+                    singleDragEndTime(drag, e),
                     drag.noteType,
                 ),
             );
@@ -1241,7 +1250,7 @@ export function Field({
             const times = snapTimesInRange(
                 chart.timingPoints,
                 drag.startTime,
-                t,
+                singleDragEndTime(drag, e),
                 snapDivisor,
             );
             onPlaceRices(drag.lane, times, drag.noteType);

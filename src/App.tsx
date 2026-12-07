@@ -11,6 +11,7 @@ import { useEditorActions } from "./app/useEditorActions";
 import { usePlayback } from "./app/usePlayback";
 import { useEditorShortcuts } from "./app/useEditorShortcuts";
 import { useHitsoundEditing } from "./app/useHitsoundEditing";
+import { useDefaultHitsound } from "./app/useDefaultHitsound";
 import {
     useReferencePlaytest,
     useReferencePlaytestState,
@@ -129,6 +130,9 @@ import {
     formatShortcut,
 } from "./core/keybinds";
 import { ClickScheduler } from "./platform/clicks";
+import { setPreferredAudioOutput } from "./platform/audioOutput";
+import { ChartWorkTimer } from "./app/chartWorkTimer";
+import { traceOpenWork } from "./platform/openTrace";
 import { Player } from "./platform/player";
 import { requestAppExit } from "./platform/appWindow";
 import { RateCreatorModal } from "./ui/RateCreatorModal";
@@ -307,16 +311,25 @@ export default function App() {
     );
     const selectAnchorRef = useRef(selectAnchor);
     selectAnchorRef.current = selectAnchor;
+    // First range-select point when it was clicked in the reference pane
+    const [refSelectAnchor, setRefSelectAnchor] =
+        useState<SelectionAnchor | null>(null);
+    const refSelectAnchorRef = useRef(refSelectAnchor);
+    refSelectAnchorRef.current = refSelectAnchor;
+    // Pane that received the last click; Select All acts on it
+    const activePaneRef = useRef<"editor" | "reference">("editor");
     // Ctrl+A arms two-click range select; the first click sets selectAnchor
     const [rangeSelectArmed, setRangeSelectArmed] = useState(false);
     const rangeSelectArmedRef = useRef(rangeSelectArmed);
     rangeSelectArmedRef.current = rangeSelectArmed;
     function cancelRangeSelect() {
         setSelectAnchor(null);
+        setRefSelectAnchor(null);
         setRangeSelectArmed(false);
     }
     function armRangeSelect() {
         setSelectAnchor(null);
+        setRefSelectAnchor(null);
         setRangeSelectArmed(true);
     }
     // Floating selection toolbar position (viewport px), null when closed
@@ -337,6 +350,7 @@ export default function App() {
     const [player] = useState(() => new Player());
     const [clicker] = useState(() => new ClickScheduler(player));
     const [metronome] = useState(() => new MetronomeScheduler(player));
+    const [workTimer] = useState(() => new ChartWorkTimer());
 
     // Editor-side resets the chart session triggers when a map opens, reloads
     // or closes (stage media, playtest, reference, hitsounds).
@@ -382,6 +396,8 @@ export default function App() {
             resetReferenceForClose();
             setTime(0);
         },
+        onEntryKeyChanged: (fromKey, toKey) =>
+            workTimer.renameKey(fromKey, toKey),
     };
 
     const {
@@ -651,6 +667,29 @@ export default function App() {
         reloadCleanActiveMap,
     });
 
+    const defaultHitsound = useDefaultHitsound({
+        clicker,
+        enabled: settings.customDefaultHitsound,
+        setSetting,
+    });
+
+    useEffect(() => {
+        void setPreferredAudioOutput(settings.audioOutputDeviceId);
+    }, [settings.audioOutputDeviceId]);
+
+    useEffect(() => {
+        workTimer.start();
+        return () => workTimer.stop();
+    }, [workTimer]);
+
+    useEffect(() => {
+        workTimer.setTarget(session?.entryKey ?? null, view === "editor");
+    }, [workTimer, session?.entryKey, view]);
+
+    useEffect(() => {
+        workTimer.setPlaying(playing);
+    }, [workTimer, playing]);
+
     function pruneMapAudioOffsets(mapPaths: readonly string[]) {
         setMapAudioOffsets((prev) => {
             let changed = false;
@@ -802,19 +841,24 @@ export default function App() {
     }
 
     const autoDetectedSnaps = useMemo(
-        () => detectChartSnapDivisors(chart),
+        () =>
+            traceOpenWork("checks: detect snap divisors", () =>
+                detectChartSnapDivisors(chart),
+            ),
         [chart],
     );
 
     const { active: chartIssues, ignored: ignoredChartIssues } = useMemo(() => {
-        const all = runChartChecks(chart, {
-            extraDivisors: [
-                divisor,
-                ...currentCheckPrefs.allowedSnaps,
-                ...settings.customSnaps,
-            ],
-            excludedDivisors: currentCheckPrefs.disabledAutoSnaps,
-        });
+        const all = traceOpenWork("checks: run chart checks", () =>
+            runChartChecks(chart, {
+                extraDivisors: [
+                    divisor,
+                    ...currentCheckPrefs.allowedSnaps,
+                    ...settings.customSnaps,
+                ],
+                excludedDivisors: currentCheckPrefs.disabledAutoSnaps,
+            }),
+        );
         return partitionIssuesByIgnored(
             all,
             new Set(currentCheckPrefs.ignoredKeys),
@@ -857,6 +901,8 @@ export default function App() {
         pasteAtCurrent,
         beginAnchorSelect,
         completeAnchorSelect,
+        referenceRangeSelectPoint,
+        selectAllReferenceNotes,
     } = useEditorActions({
         player,
         settings,
@@ -869,6 +915,7 @@ export default function App() {
         recordActiveSnapIfCustom,
         setRefSelectedIds,
         setSelectAnchor,
+        setRefSelectAnchor,
         cancelRangeSelect,
         refs: {
             chartRef,
@@ -879,6 +926,7 @@ export default function App() {
             refMapRef,
             refSelectedIdsRef,
             selectAnchorRef,
+            refSelectAnchorRef,
         },
     });
     function showStageToast(text: string, kind: "ok" | "warn" = "ok") {
@@ -1130,6 +1178,7 @@ export default function App() {
             refSelectedIdsRef,
             clipboardRef,
             selectAnchorRef,
+            activePaneRef,
             notesHiddenRef,
             playfieldHiddenRef,
             rangeSelectArmedRef,
@@ -1170,6 +1219,7 @@ export default function App() {
             deleteSelected,
             copySelected,
             copyReferenceNotes,
+            selectAllReferenceNotes,
             cutSelected,
             pasteAtCurrent,
             mirrorSelected,
@@ -1601,6 +1651,7 @@ export default function App() {
             skins={allSkins}
             initialTab={optionsInitialTab}
             activeKeyCount={chart.keyCount}
+            defaultHitsound={defaultHitsound}
             onChange={setSetting}
             onToggleClicks={(enabled) => {
                 setSetting("clicksOn", enabled);
@@ -1757,6 +1808,7 @@ export default function App() {
                 shortcuts={shortcuts}
                 playtestActive={sideMode === "playtest"}
                 menuCommands={menuCommands}
+                workTimer={workTimer}
                 onMenuOpenChange={setMenuBarOpen}
                 onTogglePlaytest={() => {
                     if (sideMode === "playtest") exitPlaytest(timeRef.current);
@@ -1931,7 +1983,12 @@ export default function App() {
 
                     {!playfieldHidden && (
                         <div className="stage-columns">
-                            <div className="stage-pane">
+                            <div
+                                className="stage-pane"
+                                onMouseDownCapture={() => {
+                                    activePaneRef.current = "editor";
+                                }}
+                            >
                                 <Field
                                     chart={chart}
                                     currentTime={time}
@@ -2083,7 +2140,8 @@ export default function App() {
                                             >
                                                 <span className="stage-toast-dot" />
                                                 <span>
-                                                    {selectAnchor === null
+                                                    {selectAnchor === null &&
+                                                    refSelectAnchor === null
                                                         ? "Range select: click the first point · Esc to cancel"
                                                         : "Range select: click the second point · Esc to cancel"}
                                                 </span>
@@ -2213,6 +2271,17 @@ export default function App() {
                                     player={player}
                                     playing={playing}
                                     offsetMs={refSync.offsetMs + refAutoOffset}
+                                    rangeSelectArmed={
+                                        rangeSelectArmed ||
+                                        refSelectAnchor !== null
+                                    }
+                                    rangeSelectAnchor={refSelectAnchor}
+                                    onRangeSelectPoint={
+                                        referenceRangeSelectPoint
+                                    }
+                                    onPaneMouseDown={() => {
+                                        activePaneRef.current = "reference";
+                                    }}
                                     onSelect={selectReferenceNotes}
                                     onSeek={seekReference}
                                     onEditorScroll={wheelScroll}

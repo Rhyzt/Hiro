@@ -45,6 +45,8 @@ import {
     type LibrarySource,
 } from "../core/library";
 import type { ScanProgress } from "../platform/libraryScanner";
+import type { DefaultHitsoundControls } from "../app/useDefaultHitsound";
+import { AudioOutputSection } from "./AudioOutputSection";
 import { KeybindsPanel } from "./KeybindsPanel";
 import { NumberField } from "./NumberField";
 
@@ -74,6 +76,7 @@ interface OptionsModalProps {
     initialTab?: OptionsTab;
     // Keymode preselected in Controls → Lane Keys (the open chart's keymode)
     activeKeyCount: number;
+    defaultHitsound: DefaultHitsoundControls;
     onChange: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
     onToggleClicks: (enabled: boolean) => void;
     onToggleMetronome: (enabled: boolean) => void;
@@ -102,6 +105,7 @@ export function OptionsModal({
     refreshNotice,
     initialTab = "general",
     activeKeyCount,
+    defaultHitsound,
     onChange,
     onToggleClicks,
     onToggleMetronome,
@@ -974,7 +978,60 @@ export function OptionsModal({
                                         <span>Home background music</span>
                                     </label>
                                 </div>
+
+                                <div className="field-row">
+                                    <div className="field-header">
+                                        <span>Default hitsound</span>
+                                        <span className="field-value">
+                                            {defaultHitsound.enabled
+                                                ? (defaultHitsound.fileName ??
+                                                  "Custom file")
+                                                : "Built-in click"}
+                                        </span>
+                                    </div>
+                                    <div className="inline-row">
+                                        <button
+                                            type="button"
+                                            className="btn-compact"
+                                            disabled={defaultHitsound.busy}
+                                            title="Use your own .wav / .ogg / .mp3 file for notes without a map hitsound"
+                                            onClick={defaultHitsound.onChoose}
+                                        >
+                                            Choose…
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn-compact"
+                                            onClick={defaultHitsound.onPreview}
+                                        >
+                                            Preview
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn-compact"
+                                            disabled={
+                                                !defaultHitsound.enabled ||
+                                                defaultHitsound.busy
+                                            }
+                                            onClick={defaultHitsound.onReset}
+                                        >
+                                            Reset
+                                        </button>
+                                    </div>
+                                    {defaultHitsound.error && (
+                                        <p className="batch-modal-sub">
+                                            {defaultHitsound.error}
+                                        </p>
+                                    )}
+                                </div>
                             </section>
+
+                            <AudioOutputSection
+                                deviceId={settings.audioOutputDeviceId}
+                                onChange={(id) =>
+                                    onChange("audioOutputDeviceId", id)
+                                }
+                            />
 
                             <section className="options-section">
                                 <h4 className="section-title">

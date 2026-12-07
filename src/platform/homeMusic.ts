@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
+import { registerAudioSink } from "./audioOutput";
 import { audioMimeType } from "./media";
 
 interface AudioPreviewInfo {
@@ -49,6 +50,7 @@ export class HomeMusicPlayer {
     private volume = 0.7;
     private disposed = false;
     private gestureCleanup: (() => void) | null = null;
+    private unregisterSink: (() => void) | null = null;
 
     // Fired when the current song reaches its end
     onEnded: (() => void) | null = null;
@@ -82,6 +84,7 @@ export class HomeMusicPlayer {
             this.ctx = ctx;
             this.analyser = analyser;
             this.gain = gain;
+            this.unregisterSink = registerAudioSink(ctx);
         }
         return { ctx: this.ctx, analyser: this.analyser };
     }
@@ -135,6 +138,8 @@ export class HomeMusicPlayer {
         this.stop();
         this.clearGestureUnlock();
         this.onEnded = null;
+        this.unregisterSink?.();
+        this.unregisterSink = null;
         if (this.ctx) void this.ctx.close().catch(() => {});
         this.ctx = null;
         this.analyser = null;

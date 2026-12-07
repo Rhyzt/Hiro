@@ -28,6 +28,11 @@ import {
     serializeSettings,
     type Settings,
 } from "../core/settings";
+import {
+    parseWorkTimeStore,
+    serializeWorkTimeStore,
+    type WorkTimeStore,
+} from "../core/workTimer";
 import type { FieldGhost } from "../render/field";
 
 export type AppView = "home" | "library" | "editor";
@@ -60,6 +65,7 @@ const SECTIONS_KEY = "hiro.sections";
 const MAP_AUDIO_OFFSETS_KEY = "hiro.mapAudioOffsets";
 const RECENT_COMMANDS_KEY = "hiro.recentCommands";
 const DEFAULT_TARGET_LIB_KEY = "hiro.defaultTargetLibrary";
+const CHART_WORK_TIME_KEY = "hiro.chartWorkTime";
 
 export const EMPTY_CHECK_PREFS: MapCheckPrefs = {
     ignoredKeys: [],
@@ -202,6 +208,18 @@ export function saveMapAudioOffsetsToStorage(
     store: Record<string, number>,
 ): void {
     safeWrite(MAP_AUDIO_OFFSETS_KEY, serializeMapAudioOffsetStore(store));
+}
+
+export function loadSavedWorkTimeStore(): WorkTimeStore {
+    try {
+        return parseWorkTimeStore(localStorage.getItem(CHART_WORK_TIME_KEY));
+    } catch {
+        return {};
+    }
+}
+
+export function saveWorkTimeStoreToStorage(store: WorkTimeStore): void {
+    safeWrite(CHART_WORK_TIME_KEY, serializeWorkTimeStore(store));
 }
 
 export function loadSavedRecentCommands(): string[] {

@@ -40,6 +40,8 @@ export interface UseEditorActionsOptions {
     recordActiveSnapIfCustom: (d?: number) => void;
     setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
     setSelectAnchor: Dispatch<SetStateAction<SelectionAnchor | null>>;
+    // First range-select point when it was clicked in the reference pane
+    setRefSelectAnchor: Dispatch<SetStateAction<SelectionAnchor | null>>;
     // Clears both the armed range-select mode and its first point
     cancelRangeSelect: () => void;
     refs: {
@@ -51,6 +53,7 @@ export interface UseEditorActionsOptions {
         refMapRef: RefObject<LoadedReferenceMap | null>;
         refSelectedIdsRef: RefObject<ReadonlySet<number>>;
         selectAnchorRef: RefObject<SelectionAnchor | null>;
+        refSelectAnchorRef: RefObject<SelectionAnchor | null>;
     };
 }
 
@@ -72,6 +75,8 @@ export interface UseEditorActionsResult {
     pasteAtCurrent: () => void;
     beginAnchorSelect: (point: FieldPointer) => void;
     completeAnchorSelect: (point: FieldPointer) => void;
+    referenceRangeSelectPoint: (point: FieldPointer) => void;
+    selectAllReferenceNotes: () => boolean;
 }
 
 export function useEditorActions(
@@ -89,6 +94,7 @@ export function useEditorActions(
         recordActiveSnapIfCustom,
         setRefSelectedIds,
         setSelectAnchor,
+        setRefSelectAnchor,
         cancelRangeSelect,
     } = options;
     const {
@@ -100,6 +106,7 @@ export function useEditorActions(
         refMapRef,
         refSelectedIdsRef,
         selectAnchorRef,
+        refSelectAnchorRef,
     } = options.refs;
 
     const [clipboard, setClipboard] = useState<ClipboardNote[]>([]);
@@ -248,7 +255,44 @@ export function useEditorActions(
 
     // First click of an armed two-click range select
     function beginAnchorSelect(point: FieldPointer) {
+        setRefSelectAnchor(null);
         setSelectAnchor({ lane: point.lane, time: point.time });
+    }
+
+    // Range select inside the reference pane: the first click sets the
+    // anchor, the second selects every reference note in between. Clicking
+    // the other pane restarts the range there.
+    function referenceRangeSelectPoint(point: FieldPointer) {
+        const loaded = refMapRef.current;
+        if (!loaded) return;
+        const anchor = refSelectAnchorRef.current;
+        if (anchor === null) {
+            setSelectAnchor(null);
+            setRefSelectAnchor({ lane: point.lane, time: point.time });
+            return;
+        }
+        const minLane = Math.min(anchor.lane, point.lane);
+        const maxLane = Math.max(anchor.lane, point.lane);
+        const minTime = Math.min(anchor.time, point.time);
+        const maxTime = Math.max(anchor.time, point.time);
+        const inside = notesInBox(
+            loaded.chart.notes,
+            minLane,
+            maxLane,
+            minTime - point.halfMs,
+            maxTime - point.halfMs,
+            point.halfMs,
+        );
+        selectReferenceNotes(new Set(inside.map((n) => n.id)));
+        cancelRangeSelect();
+    }
+
+    function selectAllReferenceNotes(): boolean {
+        const loaded = refMapRef.current;
+        if (!loaded) return false;
+        cancelRangeSelect();
+        selectReferenceNotes(new Set(loaded.chart.notes.map((n) => n.id)));
+        return true;
     }
 
     return {
@@ -269,5 +313,7 @@ export function useEditorActions(
         pasteAtCurrent,
         beginAnchorSelect,
         completeAnchorSelect,
+        referenceRangeSelectPoint,
+        selectAllReferenceNotes,
     };
 }
