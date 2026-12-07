@@ -21,6 +21,7 @@
     "fs:scope-appdata-recursive",
     "core:window:allow-destroy",
     "core:window:allow-close",
-    "fs:allow-read-file"
+    "fs:allow-read-file",
+    "fs:allow-stat"
   ]
 }

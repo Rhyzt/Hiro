@@ -177,6 +177,8 @@ export interface UseReferencePlaytestOptions {
     clicker: ClickScheduler;
     metronome: MetronomeScheduler;
     session: Session | null;
+    // The song is still decoding after the editor was shown
+    audioLoading: boolean;
     chart: Chart;
     libraries: UseLibraryResult["libraries"];
     libraryMaps: UseLibraryResult["libraryMaps"];
@@ -219,6 +221,7 @@ export function useReferencePlaytest(
         clicker,
         metronome,
         session,
+        audioLoading,
         chart,
         libraries,
         libraryMaps,
@@ -263,6 +266,7 @@ export function useReferencePlaytest(
     }
 
     function startPlaytest(fromMs: number) {
+        if (audioLoading) return;
         if (player.playing) {
             player.pause();
             setPlaying(false);

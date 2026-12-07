@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::Instant;
 
 use rubato::{Fft, FixedSync, Resampler};
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
@@ -191,8 +192,30 @@ fn is_mp3_path(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
 }
 
-// Resamples stereo planes to `to_rate`, trimming the resampler delay so the audio
+// Resamples one plane to `to_rate`, trimming the resampler delay so the audio
 // keeps its exact position in time.
+fn resample_plane(plane: Vec<f32>, from_rate: u32, to_rate: u32) -> Result<Vec<f32>, String> {
+    let frames = plane.len();
+    let planes = [plane];
+    let input = SequentialSliceOfVecs::new(&planes, 1, frames)
+        .map_err(|e| format!("Could not prepare audio for resampling: {e:?}"))?;
+    let mut resampler = Fft::<f32>::new(
+        from_rate as usize,
+        to_rate as usize,
+        RESAMPLE_CHUNK_FRAMES,
+        1,
+        FixedSync::Both,
+    )
+    .map_err(|e| format!("Could not initialize the audio resampler: {e:?}"))?;
+    let output = resampler
+        .process_all(&input, frames, None)
+        .map_err(|e| format!("Audio resampling failed: {e:?}"))?;
+    // With a single channel the interleaved output already is the plane
+    Ok(output.take_data())
+}
+
+// Resamples stereo planes to `to_rate`. Channels are independent, so each one
+// runs on its own thread (same per-channel result as one 2-channel resampler).
 fn resample_stereo(
     left: Vec<f32>,
     right: Vec<f32>,
@@ -202,30 +225,32 @@ fn resample_stereo(
     if from_rate == to_rate {
         return Ok((left, right));
     }
-    let frames = left.len();
-    let planes = [left, right];
-    let input = SequentialSliceOfVecs::new(&planes, 2, frames)
-        .map_err(|e| format!("Could not prepare audio for resampling: {e:?}"))?;
-    let mut resampler = Fft::<f32>::new(
-        from_rate as usize,
-        to_rate as usize,
-        RESAMPLE_CHUNK_FRAMES,
-        2,
-        FixedSync::Both,
-    )
-    .map_err(|e| format!("Could not initialize the audio resampler: {e:?}"))?;
-    let output = resampler
-        .process_all(&input, frames, None)
-        .map_err(|e| format!("Audio resampling failed: {e:?}"))?;
+    let (out_left, out_right) = std::thread::scope(|scope| {
+        let right_job = scope.spawn(move || resample_plane(right, from_rate, to_rate));
+        let out_left = resample_plane(left, from_rate, to_rate);
+        let out_right = right_job
+            .join()
+            .unwrap_or_else(|_| Err("Audio resampling thread panicked.".to_string()));
+        (out_left, out_right)
+    });
+    Ok((out_left?, out_right?))
+}
 
-    let interleaved = output.take_data();
-    let mut out_left = Vec::with_capacity(interleaved.len() / 2);
-    let mut out_right = Vec::with_capacity(interleaved.len() / 2);
-    for frame in interleaved.chunks_exact(2) {
-        out_left.push(frame[0]);
-        out_right.push(frame[1]);
+fn push_f32_le(out: &mut Vec<u8>, samples: &[f32]) {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: f32 has no padding and any byte pattern is a valid u8; the
+        // slice covers exactly the samples' memory. On little-endian targets
+        // this is byte-identical to writing each sample's to_le_bytes().
+        let bytes = unsafe {
+            std::slice::from_raw_parts(samples.as_ptr().cast::<u8>(), std::mem::size_of_val(samples))
+        };
+        out.extend_from_slice(bytes);
     }
-    Ok((out_left, out_right))
+    #[cfg(not(target_endian = "little"))]
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
 }
 
 // Raw payload: [sampleRate u32][channels u32 = 2][frames u32] then the left plane and the
@@ -236,12 +261,8 @@ fn pack_pcm(left: &[f32], right: &[f32], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&2u32.to_le_bytes());
     out.extend_from_slice(&(frames as u32).to_le_bytes());
-    for s in left {
-        out.extend_from_slice(&s.to_le_bytes());
-    }
-    for s in right {
-        out.extend_from_slice(&s.to_le_bytes());
-    }
+    push_f32_le(&mut out, left);
+    push_f32_le(&mut out, right);
     out
 }
 
@@ -253,9 +274,25 @@ fn do_decode_audio_pcm(
     if !(MIN_PCM_SAMPLE_RATE..=MAX_PCM_SAMPLE_RATE).contains(&target_sample_rate) {
         return Err(format!("Unsupported target sample rate: {target_sample_rate}"));
     }
+    let started = Instant::now();
     let (left, right, sample_rate) = decode_for_profile(path, profile)?;
+    let decoded_at = Instant::now();
     let (left, right) = resample_stereo(left, right, sample_rate, target_sample_rate)?;
-    Ok(pack_pcm(&left, &right, target_sample_rate))
+    let resampled_at = Instant::now();
+    let packed = pack_pcm(&left, &right, target_sample_rate);
+    if cfg!(debug_assertions) {
+        // Map-open measurement: the JS trace only sees decode + transfer as one step
+        eprintln!(
+            "[hiro] rust decode_audio_pcm: decode {} ms ({} Hz), resample {} ms (-> {} Hz), pack {} ms, {} MB",
+            decoded_at.duration_since(started).as_millis(),
+            sample_rate,
+            resampled_at.duration_since(decoded_at).as_millis(),
+            target_sample_rate,
+            resampled_at.elapsed().as_millis(),
+            packed.len() / (1024 * 1024),
+        );
+    }
+    Ok(packed)
 }
 
 #[tauri::command]

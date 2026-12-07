@@ -22,7 +22,6 @@ import {
 } from "../core/waveform";
 import type { ClickScheduler } from "../platform/clicks";
 import type { MetronomeScheduler } from "../platform/metronome";
-import { traceOpenWork, traceOpenWorkAsync } from "../platform/openTrace";
 import type { Player } from "../platform/player";
 import {
     buildSpectrogram,
@@ -31,7 +30,11 @@ import {
 import {
     buildFilteredWaveform,
     buildQuickWaveform,
+    buildQuickWaveformSliced,
     buildRgbBands,
+    buildRgbBandsSliced,
+    getCachedWaveform,
+    setCachedWaveform,
 } from "../platform/waveformBuilder";
 import type {
     SpectrogramRenderState,
@@ -214,6 +217,7 @@ export function useAudioVisuals({
                 const bands = await buildRgbBands(buffer);
                 if (player.audioBuffer === buffer) {
                     wf = { ...wf, ...bands };
+                    setCachedWaveform(buffer, wf);
                     baseWaveformRef.current = wf;
                     setBaseWaveform(wf);
                 }
@@ -265,31 +269,56 @@ export function useAudioVisuals({
         metronome.setVolume(effectiveMetronomeVolume);
     }, [metronome, effectiveMetronomeVolume]);
 
-    // Build base waveform immediately on audio load, then enrich with RGB bands
+    // Build the base waveform after the editor's first frame (only while the
+    // Waveform visual is shown), then enrich it with RGB bands. Results are
+    // cached per AudioBuffer, so a reused song shows its waveform instantly.
     useEffect(() => {
         const buffer = player.audioBuffer;
         if (!buffer) {
             setBaseWaveform(null);
             return;
         }
-        let cancelled = false;
-        const quick = traceOpenWork("waveform: quick build (main thread)", () =>
-            buildQuickWaveform(buffer),
-        );
-        setBaseWaveform(quick);
+        const cached = getCachedWaveform(buffer);
+        // Never keep a waveform that belongs to a previous song
+        setBaseWaveform(cached ?? null);
+        if (settings.audioVisualMode !== "waveform") return;
+        if (cached?.low && cached.mid && cached.high) return;
 
-        void traceOpenWorkAsync("waveform: RGB bands", () =>
-            buildRgbBands(buffer),
-        ).then((bands) => {
+        let cancelled = false;
+        let timer: number | null = null;
+        // Background slices stop only when the song itself is replaced, so a
+        // mode toggle mid-build still fills the cache for later
+        const songReplaced = () => player.audioBuffer !== buffer;
+
+        async function build(target: AudioBuffer) {
+            const quick =
+                cached ??
+                (await buildQuickWaveformSliced(target, songReplaced));
+            if (!quick) return;
+            if (!getCachedWaveform(target)) setCachedWaveform(target, quick);
+            if (!cancelled) setBaseWaveform(quick);
+
+            const bands = await buildRgbBandsSliced(target, songReplaced);
+            if (!bands) return;
+            const enriched = { ...quick, ...bands };
+            if (getCachedWaveform(target) === quick) {
+                setCachedWaveform(target, enriched);
+            }
             if (cancelled) return;
-            setBaseWaveform((prev) =>
-                prev === quick ? { ...quick, ...bands } : prev,
-            );
+            setBaseWaveform((prev) => (prev === quick ? enriched : prev));
+        }
+
+        const raf = window.requestAnimationFrame(() => {
+            timer = window.setTimeout(() => {
+                if (!cancelled) void build(buffer);
+            }, 0);
         });
         return () => {
             cancelled = true;
+            window.cancelAnimationFrame(raf);
+            if (timer !== null) window.clearTimeout(timer);
         };
-    }, [player, audioVersion]);
+    }, [player, audioVersion, settings.audioVisualMode]);
 
     // Build filtered waveform when LPF / HPF / BPF is active (debounced for smooth dragging)
     useEffect(() => {

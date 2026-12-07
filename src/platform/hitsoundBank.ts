@@ -1,4 +1,3 @@
-import { join } from "@tauri-apps/api/path";
 import { readDir } from "@tauri-apps/plugin-fs";
 import { collectChartSampleKeys, normalizeSampleKey } from "../core/hitsounds";
 import type { Chart } from "../core/model";
@@ -246,10 +245,13 @@ export class HitsoundBank {
         if (gen !== this.generation) return;
 
         const subDirs: { abs: string; rel: string }[] = [];
+        // Local join: one path IPC per folder entry was a serial bottleneck
+        const sep = absDir.includes("\\") ? "\\" : "/";
+        const base = /[\\/]$/.test(absDir) ? absDir : absDir + sep;
 
         for (const entry of entries) {
             if (!entry.name) continue;
-            const fullPath = await join(absDir, entry.name);
+            const fullPath = base + entry.name;
             const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
 
             if (entry.isDirectory) {

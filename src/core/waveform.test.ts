@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
     applyGainAndThreshold,
     buildWaveformBuckets,
+    fillWaveformBucketRange,
     mixToMono,
     rgbBandColor,
+    waveformBucketCount,
     sampleWaveformSlice,
     type WaveformData,
     BUILTIN_WAVEFORM_PRESETS,
@@ -19,6 +21,46 @@ describe("waveform core", () => {
         const right = new Float32Array([0, 1, -1]);
         const mono = mixToMono([left, right]);
         expect(Array.from(mono)).toEqual([0.5, 0.5, -1]);
+    });
+
+    it("builds sliced buckets byte-identical to mixToMono + buildWaveformBuckets", () => {
+        // Deterministic pseudo-random stereo signal with an uneven length
+        let seed = 12345;
+        const rand = () => {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            return (seed / 2147483648) * 2 - 1;
+        };
+        const length = 48000 * 2 + 777;
+        const left = new Float32Array(length).map(() => rand() * 0.9);
+        const right = new Float32Array(length).map(() => rand() * 0.6);
+        const sampleRate = 48000;
+
+        for (const channels of [[left, right], [left]]) {
+            const expected = buildWaveformBuckets(
+                mixToMono(channels),
+                sampleRate,
+                1,
+            );
+            const count = waveformBucketCount(length, sampleRate, 1);
+            expect(count).toBe(expected.peaks.length);
+            const peaks = new Uint8Array(count);
+            const rms = new Uint8Array(count);
+            // Uneven slice sizes must not change the result
+            for (let b = 0; b < count; b += 37) {
+                fillWaveformBucketRange(
+                    channels,
+                    sampleRate,
+                    1,
+                    peaks,
+                    rms,
+                    b,
+                    Math.min(count, b + 37),
+                );
+            }
+            expect(peaks).toEqual(expected.peaks);
+            expect(rms).toEqual(expected.rms);
+        }
+        expect(waveformBucketCount(0, 48000, 1)).toBe(0);
     });
 
     it("creates, updates, matches, deletes, and sanitizes custom waveform presets", () => {

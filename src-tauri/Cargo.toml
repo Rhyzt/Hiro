@@ -39,6 +39,11 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# Audio decode/resample/pack loops live in this crate; `tauri dev` is the
+# everyday build, so keep them fast there too (slower incremental compiles)
+[profile.dev.package.hiro]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true

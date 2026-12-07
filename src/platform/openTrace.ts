@@ -80,6 +80,12 @@ export async function traceOpenWorkAsync<T>(
     }
 }
 
+// For work whose label is only known when it ends (e.g. payload sizes);
+// `start` comes from performance.now()
+export function recordOpenWork(step: string, start: number): void {
+    recordWork(step, start);
+}
+
 function recordWork(step: string, start: number): void {
     const trace = active;
     if (!trace) return;

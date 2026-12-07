@@ -24,6 +24,8 @@ export interface UsePlaybackOptions {
     clicker: ClickScheduler;
     metronome: MetronomeScheduler;
     session: Session | null;
+    // The song is still decoding after the editor was shown
+    audioLoading: boolean;
     chart: Chart;
     settings: Settings;
     setSettings: Dispatch<SetStateAction<Settings>>;
@@ -68,6 +70,7 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         clicker,
         metronome,
         session,
+        audioLoading,
         chart,
         settings,
         setSettings,
@@ -95,7 +98,7 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
     } = options.refs;
 
     function togglePlay() {
-        if (session === null) return; // no map, no audio
+        if (session === null || audioLoading) return; // no audio (yet)
         if (sideModeRef.current === "playtest") {
             if (player.playing) player.pause();
             else startPlaytest(timeRef.current);

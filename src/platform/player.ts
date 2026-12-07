@@ -9,8 +9,12 @@ import { biquadTypeFor } from "./waveformBuilder";
 // share the same clock (the sound card's), so they cannot drift apart.
 // When pitch preservation is enabled at a non-1x rate, playback uses an
 // in-memory WSOLA AudioWorklet driven by the exact same AudioContext clock.
+// Fixed engine rate: following the device rate (often 96 kHz) doubles decode,
+// memory and waveform cost with no audible gain; Chromium resamples on output.
+export const ENGINE_SAMPLE_RATE = 48000;
+
 export class Player {
-    readonly ctx = new AudioContext();
+    readonly ctx = new AudioContext({ sampleRate: ENGINE_SAMPLE_RATE });
     private volume = this.ctx.createGain();
     private filter = this.ctx.createBiquadFilter();
     private filterActive = false;
@@ -21,6 +25,9 @@ export class Player {
     private workletNode: AudioWorkletNode | null = null;
     private workletReady: Promise<void>;
     private workletActive = false;
+    // Buffer whose samples were last sent to the worklet (copied lazily on
+    // the first Keep Pitch playback instead of on every map open)
+    private workletLoadedBuffer: AudioBuffer | null = null;
 
     // Link between the song clock and the sound card's clock (valid while playing)
     private startCtxTime = 0; // ctx.currentTime (s) at which the music starts
@@ -85,13 +92,32 @@ export class Player {
 
     // Decodes the song. If it fails, nothing changes.
     async load(data: ArrayBuffer): Promise<void> {
-        const buffer = await this.ctx.decodeAudioData(data);
+        const buffer = await this.decode(data);
+        await this.install(buffer);
+    }
+
+    // Decodes with Chromium at the engine rate without touching playback
+    decode(data: ArrayBuffer): Promise<AudioBuffer> {
+        return this.ctx.decodeAudioData(data);
+    }
+
+    // Installs an already decoded buffer (fresh, or reused when reopening the
+    // same song)
+    async loadBuffer(buffer: AudioBuffer): Promise<void> {
+        if (buffer.sampleRate !== this.ctx.sampleRate) {
+            throw new Error("The cached audio does not match the audio engine.");
+        }
         await this.install(buffer);
     }
 
     // Loads a song already decoded by Rust (see decodeAudioPcm). The sample rate must match
     // the AudioContext, so the buffer plays exactly like a decodeAudioData result.
     async loadPcm(pcm: ArrayBuffer): Promise<void> {
+        await this.install(this.bufferFromPcm(pcm));
+    }
+
+    // Builds an AudioBuffer from Rust PCM without touching playback
+    bufferFromPcm(pcm: ArrayBuffer): AudioBuffer {
         const header = new Uint32Array(pcm, 0, 3);
         const [sampleRate, channels, frames] = header;
         if (channels !== 2 || sampleRate !== this.ctx.sampleRate) {
@@ -104,7 +130,7 @@ export class Player {
         const buffer = this.ctx.createBuffer(2, frames, sampleRate);
         buffer.copyToChannel(new Float32Array(pcm, 12, frames), 0);
         buffer.copyToChannel(new Float32Array(pcm, 12 + planeBytes, frames), 1);
-        await this.install(buffer);
+        return buffer;
     }
 
     private async install(buffer: AudioBuffer): Promise<void> {
@@ -113,18 +139,29 @@ export class Player {
         this.stop();
         this.buffer = buffer;
         this.durationMs = buffer.duration * 1000;
+    }
 
-        if (this.workletNode !== null) {
-            const count = Math.min(2, buffer.numberOfChannels);
-            const channels: Float32Array[] = [];
-            for (let c = 0; c < count; c++) {
-                channels.push(buffer.getChannelData(c).slice());
-            }
-            this.workletNode.port.postMessage(
-                { type: "load", channels },
-                channels.map((c) => c.buffer),
-            );
+    // Sends the current song to the WSOLA worklet if it does not have it yet.
+    // Messages on the port are ordered, so a following "start" sees the samples.
+    private ensureWorkletBuffer(): void {
+        const buffer = this.buffer;
+        if (
+            this.workletNode === null ||
+            buffer === null ||
+            this.workletLoadedBuffer === buffer
+        ) {
+            return;
         }
+        const count = Math.min(2, buffer.numberOfChannels);
+        const channels: Float32Array[] = [];
+        for (let c = 0; c < count; c++) {
+            channels.push(buffer.getChannelData(c).slice());
+        }
+        this.workletNode.port.postMessage(
+            { type: "load", channels },
+            channels.map((c) => c.buffer),
+        );
+        this.workletLoadedBuffer = buffer;
     }
 
     setVolume(volume: number): void {
@@ -281,6 +318,10 @@ export class Player {
         this.stop();
         this.buffer = null;
         this.durationMs = 0;
+        if (this.workletLoadedBuffer !== null && this.workletNode !== null) {
+            this.workletNode.port.postMessage({ type: "load", channels: [] });
+        }
+        this.workletLoadedBuffer = null;
     }
 
     private beginPlayback(from: number, token: number): void {
@@ -329,6 +370,7 @@ export class Player {
 
     private startWorklet(from: number, token: number): void {
         if (this.buffer === null || this.workletNode === null) return;
+        this.ensureWorkletBuffer();
         const startAt = this.ctx.currentTime + 0.02;
         const startBufferSample =
             ((from + this.audioOffsetMs) / 1000) * this.buffer.sampleRate;

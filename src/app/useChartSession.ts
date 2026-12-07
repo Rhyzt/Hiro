@@ -56,9 +56,12 @@ import {
     loadBackupVersion,
     type BackupVersionEntry,
 } from "../core/versionHistory";
+import { decodedAudioKey } from "../core/audioCache";
 import {
     loadBackgroundImage,
     readAudioBytes,
+    readSongBytes,
+    statAudioFile,
     type LoadedImage,
 } from "../platform/media";
 import type { Player } from "../platform/player";
@@ -76,6 +79,9 @@ import {
     beginOpenTrace,
     finishOpenTrace,
     markOpenStep,
+    recordOpenWork,
+    traceOpenWork,
+    traceOpenWorkAsync,
 } from "../platform/openTrace";
 import type {
     MissingAudioModal,
@@ -98,16 +104,27 @@ import {
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
 
-// Dev-only: compares the song decoded by Rust with Chromium's decodeAudioData to check
+// Opt-in (dev builds only): a second full Chromium decode after every Rust
+// decode competes for CPU right after opening and skews map-open traces.
+// Enable with localStorage "hiro.decoderParity" = "1".
+function isDecoderParityEnabled(): boolean {
+    if (!import.meta.env.DEV) return false;
+    try {
+        return localStorage.getItem("hiro.decoderParity") === "1";
+    } catch {
+        return false;
+    }
+}
+
+// Compares the song decoded by Rust with Chromium's decodeAudioData to check
 // that both decoders place it on the same timeline. The StepMania profile is expected
 // to lag Chromium by the MP3 priming.
 async function logDecoderParity(
+    rustBuffer: AudioBuffer,
     player: Player,
     audioPath: string,
     profile: AudioDecodeProfile,
 ): Promise<void> {
-    const rustBuffer = player.audioBuffer;
-    if (rustBuffer === null) return;
     try {
         const chromiumBuffer = await player.ctx.decodeAudioData(
             await readAudioBytes(audioPath),
@@ -125,6 +142,27 @@ async function logDecoderParity(
     } catch (e) {
         console.warn("[hiro] decoder parity check failed", e);
     }
+}
+
+// Map-open trace detail: why the loaded song could not be reused
+function audioReuseMissReason(
+    fileInfo: { modifiedMs: number | null } | null,
+    key: string | null,
+    loadedKey: string | null,
+    playerHasAudio: boolean,
+): string {
+    if (fileInfo === null) return "file info unavailable";
+    if (key === null) return "no modification time";
+    if (!playerHasAudio || loadedKey === null) return "no song loaded";
+    return "different song or decoder";
+}
+
+interface PreparedSongAudio {
+    buffer: AudioBuffer;
+    // Identity for reuse on the next open; null when the file has no stat
+    key: string | null;
+    alignedByRust: boolean;
+    reused: boolean;
 }
 
 export interface LazerActionInfo {
@@ -156,6 +194,8 @@ export interface ChartSessionEditorBridge {
     resetForClose: () => void;
     // The open chart's entryKey changed on save (.sm -> .ssc conversion)
     onEntryKeyChanged: (fromKey: string, toKey: string) => void;
+    // The song finished decoding after the editor was already shown
+    onAudioReady: () => void;
 }
 
 export interface UseChartSessionOptions {
@@ -186,6 +226,8 @@ export interface UseChartSessionResult {
     dirty: boolean;
     sections: readonly ChartSection[];
     openingPath: string | null;
+    // The editor is shown but its song is still decoding (playback disabled)
+    audioLoading: boolean;
 
     edit: (
         change: (c: Chart) => Chart,
@@ -252,6 +294,18 @@ export function useChartSession(
     const [openingPath, setOpeningPath] = useState<string | null>(null);
     const audioDecoderRef = useRef(settings.audioDecoder);
     audioDecoderRef.current = settings.audioDecoder;
+    // Identity of the song currently decoded in the player, so opening another
+    // chart that uses the same file reuses its AudioBuffer. Only the key is
+    // kept: once the player unloads, the buffer is released as before.
+    const loadedAudioRef = useRef<{
+        key: string;
+        alignedByRust: boolean;
+    } | null>(null);
+    // True while the editor is already shown and its song is still decoding
+    const [audioLoading, setAudioLoading] = useState(false);
+    // Bumped whenever a map is shown or closed; a song that finishes decoding
+    // for an older token is dropped instead of being installed
+    const shownMapTokenRef = useRef(0);
 
     const [missingAudio, setMissingAudio] = useState<{
         library: LibrarySource;
@@ -859,6 +913,8 @@ export function useChartSession(
     }
 
     function closeActiveMap(returnToHub: boolean = true) {
+        shownMapTokenRef.current++;
+        setAudioLoading(false);
         editor.resetForClose();
         setExternalChange(null);
         dismissedExternalTextRef.current = null;
@@ -940,6 +996,139 @@ export function useChartSession(
         };
     }, []);
 
+    // Decodes the chart's song without touching what is playing, so a failure
+    // elsewhere in the open keeps the current map intact. Reuses the decoded
+    // buffer when the same file is already loaded; otherwise decodes with Rust
+    // (optional, aligns .sm/.ssc MP3s with StepMania) or Chromium, which is
+    // also the fallback if Rust fails for any reason.
+    async function prepareSongAudio(
+        audioPath: string,
+        isStepMania: boolean,
+    ): Promise<PreparedSongAudio> {
+        const useRust = audioDecoderRef.current === "rust";
+        const profile: AudioDecodeProfile = isStepMania
+            ? "stepmania"
+            : "chromium";
+        // Captured before any await: the open may unload the player while
+        // this song is still being prepared
+        const loaded = loadedAudioRef.current;
+        const current = player.audioBuffer;
+        const fileInfo = await traceOpenWorkAsync("audio: stat file", () =>
+            statAudioFile(audioPath),
+        );
+        const key = fileInfo
+            ? decodedAudioKey({
+                  audioPath,
+                  sizeBytes: fileInfo.sizeBytes,
+                  modifiedMs: fileInfo.modifiedMs,
+                  decoder: useRust ? `rust:${profile}` : "chromium",
+                  sampleRate: player.ctx.sampleRate,
+              })
+            : null;
+
+        if (key !== null && loaded?.key === key && current !== null) {
+            return {
+                buffer: current,
+                key,
+                alignedByRust: loaded.alignedByRust,
+                reused: true,
+            };
+        }
+        recordOpenWork(
+            `audio: not reused (${audioReuseMissReason(
+                fileInfo,
+                key,
+                loaded?.key ?? null,
+                current !== null,
+            )})`,
+            performance.now(),
+        );
+
+        if (useRust) {
+            try {
+                const start = performance.now();
+                const pcm = await decodeAudioPcm(
+                    audioPath,
+                    player.ctx.sampleRate,
+                    profile,
+                );
+                recordOpenWork(
+                    `audio: rust decode + PCM transfer (${(pcm.byteLength / 1048576).toFixed(0)} MB @ ${player.ctx.sampleRate} Hz)`,
+                    start,
+                );
+                const buffer = traceOpenWork("audio: build buffer from PCM", () =>
+                    player.bufferFromPcm(pcm),
+                );
+                if (isDecoderParityEnabled()) {
+                    void logDecoderParity(buffer, player, audioPath, profile);
+                }
+                return {
+                    buffer,
+                    key,
+                    alignedByRust: isStepMania,
+                    reused: false,
+                };
+            } catch {
+                // Fall back to Chromium below
+            }
+        }
+
+        const readStart = performance.now();
+        const { bytes, via } = await readSongBytes(audioPath);
+        recordOpenWork(
+            `audio: read file via ${via} (${(bytes.byteLength / 1048576).toFixed(1)} MB)`,
+            readStart,
+        );
+        try {
+            // Decodes the whole song
+            const buffer = await traceOpenWorkAsync(
+                `audio: chromium decode @ ${player.ctx.sampleRate} Hz`,
+                () => player.decode(bytes),
+            );
+            return { buffer, key, alignedByRust: false, reused: false };
+        } catch {
+            throw new Error(
+                "The audio could not be decoded. The format may not be supported.",
+            );
+        }
+    }
+
+    // Installs a song that finished decoding after its editor was shown.
+    // On failure the map is closed with the same error as before.
+    async function finishPendingAudio(
+        token: number,
+        entryKey: string,
+        outcome: PromiseSettledResult<PreparedSongAudio>,
+    ) {
+        if (token !== shownMapTokenRef.current) return;
+        if (outcome.status === "rejected") {
+            setAudioLoading(false);
+            closeActiveMap(true);
+            const reason = outcome.reason;
+            await message(
+                reason instanceof Error ? reason.message : String(reason),
+                { title: "Hiro", kind: "error" },
+            );
+            return;
+        }
+        const song = outcome.value;
+        const installStart = performance.now();
+        await player.loadBuffer(song.buffer);
+        if (token !== shownMapTokenRef.current) return;
+        recordOpenWork("audio: install into player (editor shown)", installStart);
+        loadedAudioRef.current =
+            song.key === null
+                ? null
+                : { key: song.key, alignedByRust: song.alignedByRust };
+        setSession((s) =>
+            s && s.entryKey === entryKey && s.audioAlignedByRust !== song.alignedByRust
+                ? { ...s, audioAlignedByRust: song.alignedByRust }
+                : s,
+        );
+        setAudioLoading(false);
+        editor.onAudioReady();
+    }
+
     async function openMapByPath(
         library: LibrarySource,
         mapPath: string,
@@ -989,68 +1178,93 @@ export function useChartSession(
             const effectiveEntryKey =
                 options?.entryKey ??
                 mapEntryKey({ mapPath, chartIndex: resolvedIdx });
-            const backupDir = await backupDirFor(library.id, relative);
-            if (!opened.readOnly) {
-                await ensureOriginal(tauriFs, mapPath, backupDir, opened.chart);
-            }
-            markOpenStep("backup dir + [original] copy");
-
-            // The Rust decoder (optional) aligns .sm/.ssc MP3s with StepMania itself;
-            // if it fails for any reason the song is decoded by Chromium as usual.
             const isStepMania =
                 opened.format === "sm" || opened.format === "ssc";
-            let audioAlignedByRust = false;
-            let loadedByRust = false;
-            if (audioDecoderRef.current === "rust") {
-                try {
-                    const profile = isStepMania ? "stepmania" : "chromium";
-                    const pcm = await decodeAudioPcm(
-                        opened.audioPath,
-                        player.ctx.sampleRate,
-                        profile,
-                    );
-                    markOpenStep(
-                        `rust decode + PCM transfer (${(pcm.byteLength / 1048576).toFixed(0)} MB)`,
-                    );
-                    await player.loadPcm(pcm);
-                    markOpenStep("install PCM into player");
-                    loadedByRust = true;
-                    audioAlignedByRust = isStepMania;
-                } catch {
-                    loadedByRust = false;
-                }
-            }
-            if (!loadedByRust) {
-                const bytes = await readAudioBytes(opened.audioPath);
-                markOpenStep(
-                    `read audio file (${(bytes.byteLength / 1048576).toFixed(1)} MB)`,
-                );
-                try {
-                    await player.load(bytes); // decodes the whole song
-                    markOpenStep("chromium decode + install into player");
-                } catch {
-                    throw new Error(
-                        "The audio could not be decoded. The format may not be supported.",
-                    );
-                }
-            } else if (import.meta.env.DEV) {
-                void logDecoderParity(
-                    player,
-                    opened.audioPath,
-                    isStepMania ? "stepmania" : "chromium",
-                );
-            }
 
-            // Load background if present; a missing or unreadable image just falls back to black
-            let loadedBg: LoadedImage | null = null;
-            if (opened.backgroundPath) {
-                try {
-                    loadedBg = await loadBackgroundImage(opened.backgroundPath);
-                } catch {
-                    loadedBg = null;
-                }
-                markOpenStep("load background image");
+            // Backup, audio, background and MP3 priming do not depend on each
+            // other, so they run in parallel instead of one after another.
+            const backupTask = traceOpenWorkAsync(
+                "backup dir + [original] copy",
+                async () => {
+                    const dir = await backupDirFor(library.id, relative);
+                    if (!opened.readOnly) {
+                        await ensureOriginal(tauriFs, mapPath, dir, opened.chart);
+                    }
+                    return dir;
+                },
+            );
+            const audioTask = prepareSongAudio(opened.audioPath, isStepMania);
+            // A missing or unreadable image just falls back to black
+            const backgroundTask: Promise<LoadedImage | null> =
+                opened.backgroundPath
+                    ? traceOpenWorkAsync("load background image", () =>
+                          loadBackgroundImage(opened.backgroundPath!),
+                      ).catch(() => null)
+                    : Promise.resolve(null);
+            const primingTask: Promise<number> =
+                isStepMania &&
+                opened.audioPath.toLowerCase().endsWith(".mp3")
+                    ? traceOpenWorkAsync("MP3 priming detection", () =>
+                          detectAudioPrimingMs(opened.audioPath),
+                      )
+                    : Promise.resolve(0);
+
+            // The editor does not wait for the song: it is shown as soon as
+            // the fast tasks finish, and the audio is installed when ready
+            let audioOutcome: PromiseSettledResult<PreparedSongAudio> | null =
+                null;
+            const audioSettled = audioTask.then(
+                (value): PromiseSettledResult<PreparedSongAudio> =>
+                    (audioOutcome = { status: "fulfilled", value }),
+                (reason: unknown): PromiseSettledResult<PreparedSongAudio> =>
+                    (audioOutcome = { status: "rejected", reason }),
+            );
+
+            const [backupResult, bgResult, primingResult] =
+                await Promise.allSettled([
+                    backupTask,
+                    backgroundTask,
+                    primingTask,
+                ]);
+            const loadedBg =
+                bgResult.status === "fulfilled" ? bgResult.value : null;
+            if (backupResult.status === "rejected") {
+                loadedBg?.dispose();
+                throw backupResult.reason;
             }
+            const backupDir = backupResult.value;
+            markOpenStep("parallel: backup + background + priming");
+
+            // A song that is already decoded (e.g. reused) still installs
+            // before the editor appears, exactly as before
+            const readyAudio = audioOutcome as PromiseSettledResult<PreparedSongAudio> | null;
+            if (readyAudio?.status === "rejected") {
+                loadedBg?.dispose();
+                throw readyAudio.reason;
+            }
+            const readySong =
+                readyAudio?.status === "fulfilled" ? readyAudio.value : null;
+            if (readySong) {
+                await player.loadBuffer(readySong.buffer);
+                loadedAudioRef.current =
+                    readySong.key === null
+                        ? null
+                        : {
+                              key: readySong.key,
+                              alignedByRust: readySong.alignedByRust,
+                          };
+                markOpenStep(
+                    readySong.reused
+                        ? "audio: reuse decoded song (same file)"
+                        : "audio: install into player",
+                );
+            } else {
+                // Silence and release the previous song while this one decodes
+                player.unload();
+            }
+            const audioAlignedByRust = readySong?.alignedByRust ?? false;
+            const shownToken = ++shownMapTokenRef.current;
+            setAudioLoading(readySong === null);
 
             // Everything worked: now replace what was open and switch to editor
             editor.resetForOpen({
@@ -1062,17 +1276,9 @@ export function useChartSession(
             setExternalChange(null);
             dismissedExternalTextRef.current = null;
             setVersionHistoryOpen(false);
-            let autoAudioOffsetMs = 0;
-            if (
-                (opened.format === "sm" || opened.format === "ssc") &&
-                opened.audioPath.toLowerCase().endsWith(".mp3")
-            ) {
-                const primingMs = await detectAudioPrimingMs(opened.audioPath);
-                if (primingMs > 0) {
-                    autoAudioOffsetMs = -primingMs;
-                }
-                markOpenStep("MP3 priming detection (+ React render)");
-            }
+            const primingMs =
+                primingResult.status === "fulfilled" ? primingResult.value : 0;
+            const autoAudioOffsetMs = primingMs > 0 ? -primingMs : 0;
             setSession({
                 libraryId: library.id,
                 libraryName: library.name,
@@ -1114,6 +1320,11 @@ export function useChartSession(
             setView("editor");
             markOpenStep("session state updates");
             finishOpenTrace();
+            if (readySong === null) {
+                void audioSettled.then((outcome) =>
+                    finishPendingAudio(shownToken, effectiveEntryKey, outcome),
+                );
+            }
             if (opened.readOnly) {
                 showStageToast(
                     library.kind === "osu-lazer"
@@ -1319,6 +1530,7 @@ export function useChartSession(
         dirty,
         sections,
         openingPath,
+        audioLoading,
         edit,
         changeSelection,
         undoHistory,

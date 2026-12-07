@@ -168,6 +168,63 @@ export function buildWaveformBuckets(
     return { peaks, rms };
 }
 
+// Number of buckets buildWaveformBuckets produces for `length` samples
+export function waveformBucketCount(
+    length: number,
+    sampleRate: number,
+    bucketMs: number = DEFAULT_WAVEFORM_BUCKET_MS,
+): number {
+    if (length === 0 || sampleRate <= 0 || bucketMs <= 0) return 0;
+    return Math.max(1, Math.ceil(length / ((sampleRate * bucketMs) / 1000)));
+}
+
+// Fills buckets [fromBucket, toBucket) straight from the channels, mixing to
+// mono on the fly. Byte-identical to mixToMono + buildWaveformBuckets (the
+// mono sum is rounded to float32 per channel exactly like the Float32Array
+// accumulation), but needs no full-length mono copy and can be computed in
+// small slices so the main thread stays responsive.
+export function fillWaveformBucketRange(
+    channels: readonly Float32Array[],
+    sampleRate: number,
+    bucketMs: number,
+    peaks: Uint8Array,
+    rms: Uint8Array,
+    fromBucket: number,
+    toBucket: number,
+): void {
+    if (channels.length === 0) return;
+    const length = channels[0].length;
+    const samplesPerBucket = (sampleRate * bucketMs) / 1000;
+    const single = channels.length === 1 ? channels[0] : null;
+    const inv = 1 / channels.length;
+
+    for (let b = fromBucket; b < toBucket; b++) {
+        const start = Math.floor(b * samplesPerBucket);
+        const end = Math.min(length, Math.floor((b + 1) * samplesPerBucket));
+        if (end <= start) continue;
+
+        let maxAbs = 0;
+        let sumSq = 0;
+        for (let i = start; i < end; i++) {
+            let v: number;
+            if (single) {
+                v = single[i];
+            } else {
+                v = 0;
+                for (let c = 0; c < channels.length; c++) {
+                    v = Math.fround(v + channels[c][i] * inv);
+                }
+            }
+            const abs = v < 0 ? -v : v;
+            if (abs > maxAbs) maxAbs = abs;
+            sumSq += v * v;
+        }
+        const rmsVal = Math.sqrt(sumSq / (end - start));
+        peaks[b] = Math.min(255, Math.round(maxAbs * 255));
+        rms[b] = Math.min(255, Math.round(rmsVal * 255));
+    }
+}
+
 // Applies amplitude zoom (gain) and noise-floor gate (threshold).
 // Values below `threshold` after gain drop to 0 so quiet floor disappears cleanly.
 export function applyGainAndThreshold(

@@ -398,6 +398,12 @@ export default function App() {
         },
         onEntryKeyChanged: (fromKey, toKey) =>
             workTimer.renameKey(fromKey, toKey),
+        onAudioReady: () => {
+            clicker.reset(timeRef.current);
+            metronome.reset();
+            setDuration(player.durationMs);
+            setAudioVersion((v) => v + 1);
+        },
     };
 
     const {
@@ -408,6 +414,7 @@ export default function App() {
         dirty,
         sections,
         openingPath,
+        audioLoading,
         edit,
         changeSelection,
         undoHistory,
@@ -958,6 +965,7 @@ export default function App() {
         clicker,
         metronome,
         session,
+        audioLoading,
         chart,
         libraries,
         libraryMaps,
@@ -1020,6 +1028,7 @@ export default function App() {
         clicker,
         metronome,
         session,
+        audioLoading,
         chart,
         settings,
         setSettings,
@@ -2129,9 +2138,22 @@ export default function App() {
 
                                 {(autosaveToast !== null ||
                                     externalChange !== null ||
+                                    audioLoading ||
                                     rangeSelectArmed ||
                                     selectAnchor !== null) && (
                                     <div className="stage-notices">
+                                        {audioLoading && (
+                                            <div
+                                                className="stage-toast"
+                                                role="status"
+                                            >
+                                                <span className="stage-toast-dot" />
+                                                <span>
+                                                    Loading audio… Playback
+                                                    starts when it is ready
+                                                </span>
+                                            </div>
+                                        )}
                                         {(rangeSelectArmed ||
                                             selectAnchor !== null) && (
                                             <div
@@ -2199,7 +2221,7 @@ export default function App() {
                                 <PlaytestPane
                                     chart={chart}
                                     player={player}
-                                    hasAudio={session !== null}
+                                    hasAudio={session !== null && !audioLoading}
                                     startTimeMs={playtestRun.startTimeMs}
                                     runId={playtestRun.runId}
                                     maxTime={maxTime}
@@ -2731,7 +2753,7 @@ export default function App() {
             <TransportBar
                 chart={chart}
                 playing={playing}
-                canPlay={session !== null}
+                canPlay={session !== null && !audioLoading}
                 time={time}
                 maxTime={maxTime}
                 divisor={divisor}
