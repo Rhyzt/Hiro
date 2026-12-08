@@ -16,14 +16,34 @@ import {
     parseMapAudioOffsetStore,
     resolveMapAudioOffset,
     serializeMapAudioOffsetStore,
+    stepRateOnGrid,
     type Settings,
 } from "./settings";
+import {
+    addQuickAction,
+    defaultUiLayout,
+    dockBlock,
+    setFieldAnchor,
+} from "./uiLayout";
 
 describe("settings", () => {
     it("falls back to defaults on null or invalid JSON", () => {
         expect(parseSettings(null)).toEqual(DEFAULT_SETTINGS);
         expect(parseSettings("not json")).toEqual(DEFAULT_SETTINGS);
         expect(parseSettings("[]")).toEqual(DEFAULT_SETTINGS);
+    });
+
+    it("never hands out the shared default objects on a fallback", () => {
+        for (const raw of [null, "not json", "[]"]) {
+            expect(parseSettings(raw).snapColors).not.toBe(
+                DEFAULT_SETTINGS.snapColors,
+            );
+        }
+        for (const raw of ["not json", "[]"]) {
+            expect(parseSettings(raw).libraryAudioOffsets).not.toBe(
+                DEFAULT_SETTINGS.libraryAudioOffsets,
+            );
+        }
     });
 
     it("keeps only primitive plugin params", () => {
@@ -143,6 +163,24 @@ describe("settings", () => {
                     { id: "sv-normalizer", x: 600, y: 80, collapsed: false },
                 ],
             },
+            uiLayout: setFieldAnchor(
+                addQuickAction(
+                    dockBlock(defaultUiLayout(), "timing", "left"),
+                    "right",
+                    "audio.metronome",
+                    "Metro",
+                ),
+                "editor",
+                0.3,
+            ),
+            layoutPresets: [
+                {
+                    id: "preset-1",
+                    name: "Docked",
+                    layout: dockBlock(defaultUiLayout(), "setup", "right"),
+                },
+            ],
+            activeLayoutPresetId: "preset-1",
             pluginParams: {
                 "sv-normalizer": { mode: "average", keepKiai: true, bpm: 180 },
             },
@@ -191,9 +229,13 @@ describe("settings", () => {
         expect(low.stableAudioOffsetMs).toBe(MIN_AUDIO_OFFSET);
     });
 
-    it("defaults the audio decoder to Chromium and rejects unknown values", () => {
-        expect(DEFAULT_SETTINGS.audioDecoder).toBe("chromium");
-        expect(parseSettings("{}").audioDecoder).toBe("chromium");
+    it("defaults the audio decoder to Rust, keeps a saved choice and rejects unknown values", () => {
+        expect(DEFAULT_SETTINGS.audioDecoder).toBe("rust");
+        expect(parseSettings("{}").audioDecoder).toBe("rust");
+        expect(
+            parseSettings(JSON.stringify({ audioDecoder: "chromium" }))
+                .audioDecoder,
+        ).toBe("chromium");
         expect(
             parseSettings(JSON.stringify({ audioDecoder: "rust" }))
                 .audioDecoder,
@@ -201,7 +243,27 @@ describe("settings", () => {
         expect(
             parseSettings(JSON.stringify({ audioDecoder: "libmad" }))
                 .audioDecoder,
-        ).toBe("chromium");
+        ).toBe("rust");
+    });
+});
+
+describe("stepRateOnGrid", () => {
+    it("snaps off-grid rates to the next 0.25x multiple", () => {
+        expect(stepRateOnGrid(1.1, 1)).toBe(1.25);
+        expect(stepRateOnGrid(1.1, -1)).toBe(1);
+    });
+
+    it("moves one full step when the rate is already on the grid", () => {
+        expect(stepRateOnGrid(1, 1)).toBe(1.25);
+        expect(stepRateOnGrid(1, -1)).toBe(0.75);
+        expect(stepRateOnGrid(1.75, -1)).toBe(1.5);
+    });
+
+    it("clamps at the rate limits", () => {
+        expect(stepRateOnGrid(0.25, -1)).toBe(MIN_RATE);
+        expect(stepRateOnGrid(MIN_RATE, 1)).toBe(0.25);
+        expect(stepRateOnGrid(MAX_RATE, 1)).toBe(MAX_RATE);
+        expect(stepRateOnGrid(2.9, 1)).toBe(MAX_RATE);
     });
 });
 

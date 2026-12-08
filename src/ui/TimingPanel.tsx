@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import { DEFAULT_LINE_SOUND, isKiaiEffect } from "../core/hitsounds";
 import { ResnapSection } from "./ResnapSection";
 import {
@@ -29,7 +30,6 @@ const TAP_RESET_MS = 2000;
 
 interface TimingPanelProps {
     timingPoints: TimingPoint[];
-    currentTime: number;
     chartFormat?: ChartFormat;
     svPoints: SVPoint[];
     svPreview: boolean;
@@ -138,7 +138,6 @@ function BpmField({
 
 export function TimingPanel({
     timingPoints,
-    currentTime,
     svPoints,
     svPreview,
     chartFormat,
@@ -193,11 +192,14 @@ export function TimingPanel({
         Math.max(0, timingPoints.length - 1),
     );
     const selected = timingPoints[safeIndex];
-    const playingIndex = activeIndexAt(timingPoints, currentTime);
+    const playbackClock = usePlaybackClock();
+    const playingIndex = usePlaybackSelector((t) =>
+        activeIndexAt(timingPoints, t),
+    );
     const tappedBpm = computeTapBpm(taps);
 
     function handleAdd() {
-        const t = Math.round(currentTime);
+        const t = Math.round(playbackClock.getSnapshot());
         pendingFocusTimeRef.current = t;
         onAdd(t);
     }
@@ -229,7 +231,6 @@ export function TimingPanel({
             <SmTimingPanel
                 format={chartFormat}
                 smTiming={smTiming}
-                currentTime={currentTime}
                 svPreview={svPreview}
                 selectedCount={selectedCount}
                 pendingSscUpgrade={pendingSscUpgrade}
@@ -377,7 +378,9 @@ export function TimingPanel({
                                     title="Move offset to current playback time"
                                     onClick={() =>
                                         handleUpdate({
-                                            time: Math.round(currentTime),
+                                            time: Math.round(
+                                                playbackClock.getSnapshot(),
+                                            ),
                                         })
                                     }
                                 >
@@ -608,7 +611,6 @@ export function TimingPanel({
             ) : subTab === "green" ? (
                 <SvPanel
                     svPoints={svPoints}
-                    currentTime={currentTime}
                     svPreview={svPreview}
                     onToggleSvPreview={onToggleSvPreview}
                     onSeek={onSeek}
@@ -619,7 +621,6 @@ export function TimingPanel({
             ) : (
                 <ResnapSection
                     chart={chart}
-                    currentTime={currentTime}
                     currentDivisor={currentDivisor}
                     selectedIds={selectedIds}
                     audioKey={audioKey}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { usePlaybackSelector } from "../app/playbackTime";
 import type { BreakPatch } from "../core/breakEdit";
 import type { BreakPeriod } from "../core/model";
 import { TimeRangeEditor } from "./TimeRangeEditor";
@@ -6,7 +7,6 @@ import { TimeRangeEditor } from "./TimeRangeEditor";
 interface BreaksPanelProps {
     breaks: BreakPeriod[];
     conflictIndices: ReadonlySet<number>;
-    currentTime: number;
     maxTime: number;
     onSeek: (ms: number) => void;
     onAddAtCursor: () => void;
@@ -39,7 +39,6 @@ function activeBreakIndexAt(breaks: BreakPeriod[], time: number): number {
 export function BreaksPanel({
     breaks,
     conflictIndices,
-    currentTime,
     maxTime,
     onSeek,
     onAddAtCursor,
@@ -72,7 +71,9 @@ export function BreaksPanel({
     const safeIndex =
         breaks.length > 0 ? Math.min(selectedIndex, breaks.length - 1) : -1;
     const selected = safeIndex >= 0 ? breaks[safeIndex] : undefined;
-    const playingIndex = activeBreakIndexAt(breaks, currentTime);
+    const playingIndex = usePlaybackSelector((t) =>
+        activeBreakIndexAt(breaks, t),
+    );
     const selectedHasConflict =
         safeIndex >= 0 && conflictIndices.has(safeIndex);
 
@@ -174,7 +175,6 @@ export function BreaksPanel({
                         start={selected.start}
                         end={selected.end}
                         maxMs={limitMs}
-                        currentTime={currentTime}
                         onChange={handleUpdate}
                         onSeek={onSeek}
                     />

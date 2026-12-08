@@ -112,6 +112,13 @@ const SM_VIDEO_EXTENSIONS = [
 
 const TICKS_PER_BEAT = 48; // 192 ticks per 4-beat measure (LCM of 4,8,12,16,24,32,48,64,192)
 const TICKS_PER_MEASURE = TICKS_PER_BEAT * 4;
+const SM_SAVED_BEAT_TOLERANCE_MS = 1; // parsed times are rounded to whole ms
+
+// Filled by the .sm / .ssc writers when notes could not keep their position
+export interface SmWriteReport {
+    // Notes moved to the next free row of their lane (or LN tails stretched)
+    movedNotes: number;
+}
 const STANDARD_MEASURE_ROWS = [4, 8, 12, 16, 24, 32, 48, 64, 192] as const;
 
 export function defaultSmStepTypeForKeys(keyCount: number): string {
@@ -247,6 +254,7 @@ function parseNotesBlock(
         time: number;
         type: "ln" | "roll";
         warped: boolean;
+        beat: number;
     } | null>(keyCount).fill(null);
 
     let nextId = 1;
@@ -261,7 +269,9 @@ function parseNotesBlock(
             const beat = m * 4 + (r / rowCount) * 4;
             const time = Math.max(0, Math.round(clock.beatToMs(beat)));
             const warped = clock.isBeatWarped(beat);
-            const warpFlag = warped ? { warped: true as const } : {};
+            const warpFlag = warped
+                ? { warped: true as const, smBeat: beat }
+                : {};
             const cols = Math.min(keyCount, row.length);
 
             for (let lane = 0; lane < cols; lane++) {
@@ -284,7 +294,10 @@ function parseNotesBlock(
                             lane,
                             time: openHolds[lane]!.time,
                             ...(openHolds[lane]!.warped
-                                ? { warped: true }
+                                ? {
+                                      warped: true,
+                                      smBeat: openHolds[lane]!.beat,
+                                  }
                                 : {}),
                         });
                     }
@@ -292,13 +305,14 @@ function parseNotesBlock(
                         time,
                         type: ch === "4" ? "roll" : "ln",
                         warped,
+                        beat,
                     };
                 } else if (ch === "3") {
                     const open = openHolds[lane];
                     openHolds[lane] = null;
                     if (open === null) continue;
                     const openWarp = open.warped
-                        ? { warped: true as const }
+                        ? { warped: true as const, smBeat: open.beat }
                         : {};
                     if (time > open.time) {
                         notes.push({
@@ -308,6 +322,7 @@ function parseNotesBlock(
                             time: open.time,
                             release: time,
                             ...openWarp,
+                            ...(warped ? { smEndBeat: beat } : {}),
                         });
                     } else {
                         notes.push({
@@ -355,6 +370,9 @@ function parseNotesBlock(
                 type: "rice",
                 lane,
                 time: openHolds[lane]!.time,
+                ...(openHolds[lane]!.warped
+                    ? { smBeat: openHolds[lane]!.beat }
+                    : {}),
             });
         }
     }
@@ -1202,8 +1220,23 @@ function formatSmMeasures(
     notes: readonly Note[],
     keyCount: number,
     msToBeat: (ms: number) => number,
+    beatToMs: (beat: number) => number,
     eol: string,
+    report?: SmWriteReport,
 ): string {
+    // A beat read from disk is reused only while it still maps to the note
+    // time. Rows inside a #WARPS range all share one time, so msToBeat alone
+    // would collapse and shift them.
+    const toTick = (savedBeat: number | undefined, ms: number): number => {
+        if (
+            savedBeat !== undefined &&
+            Math.abs(beatToMs(savedBeat) - ms) <= SM_SAVED_BEAT_TOLERANCE_MS
+        ) {
+            return Math.max(0, Math.round(savedBeat * TICKS_PER_BEAT));
+        }
+        return Math.max(0, Math.round(msToBeat(ms) * TICKS_PER_BEAT));
+    };
+
     const byLane: Note[][] = Array.from({ length: keyCount }, () => []);
     for (const n of notes) {
         if (n.lane >= 0 && n.lane < keyCount) {
@@ -1235,34 +1268,38 @@ function formatSmMeasures(
     };
 
     for (let lane = 0; lane < keyCount; lane++) {
-        const laneNotes = byLane[lane].sort((a, b) => a.time - b.time);
+        const laneNotes = byLane[lane]
+            .map((n) => ({ n, tick: toTick(n.smBeat, n.time) }))
+            .sort((a, b) => a.n.time - b.n.time || a.tick - b.tick);
         let prevEndTick = -1;
 
-        for (const n of laneNotes) {
-            let headTick = Math.max(
-                0,
-                Math.round(msToBeat(n.time) * TICKS_PER_BEAT),
-            );
+        for (const { n, tick } of laneNotes) {
+            let headTick = tick;
+            let moved = false;
+            // Two notes on one row of a lane cannot exist in StepMania: the
+            // later one goes to the next free row and the caller is told
             if (headTick <= prevEndTick) {
                 headTick = prevEndTick + 1;
+                moved = true;
             }
 
             if (n.type === "ln" || n.type === "roll") {
-                const rawTailTick = Math.round(
-                    msToBeat(n.release) * TICKS_PER_BEAT,
-                );
+                const rawTailTick = toTick(n.smEndBeat, n.release);
                 const tailTick = Math.max(headTick + 1, rawTailTick);
+                if (tailTick !== rawTailTick) moved = true;
+                if (moved && report) report.movedNotes++;
                 setCell(headTick, lane, n.type === "roll" ? "4" : "2");
                 setCell(tailTick, lane, "3");
                 prevEndTick = tailTick;
-            } else if (n.type === "mine") {
-                setCell(headTick, lane, "M");
-                prevEndTick = headTick;
-            } else if (n.type === "lift") {
-                setCell(headTick, lane, "L");
-                prevEndTick = headTick;
             } else {
-                setCell(headTick, lane, n.fake ? "F" : "1");
+                if (moved && report) report.movedNotes++;
+                if (n.type === "mine") {
+                    setCell(headTick, lane, "M");
+                } else if (n.type === "lift") {
+                    setCell(headTick, lane, "L");
+                } else {
+                    setCell(headTick, lane, n.fake ? "F" : "1");
+                }
                 prevEndTick = headTick;
             }
         }
@@ -1454,7 +1491,11 @@ function applyRangeEdits(baseText: string, edits: RangeEdit[]): string {
 // Serializes a Hiro Chart back to StepMania .sm format.
 // When updating an existing .sm file, patches ONLY the edited #NOTES block and
 // changed header/timing tags, leaving sibling difficulties and unknown tags untouched.
-export function writeSm(chart: Chart, baseTextOverride?: string): string {
+export function writeSm(
+    chart: Chart,
+    baseTextOverride?: string,
+    report?: SmWriteReport,
+): string {
     const smOrig = chart.original?.format === "sm" ? chart.original : undefined;
     const baseText = baseTextOverride ?? smOrig?.rawText;
 
@@ -1475,7 +1516,9 @@ export function writeSm(chart: Chart, baseTextOverride?: string): string {
         chart.notes,
         chart.keyCount,
         clock.msToBeat,
+        clock.beatToMs,
         eol,
+        report,
     );
     const notesBlock = formatSmNotesBlock(
         stepType,
@@ -1620,7 +1663,11 @@ function formatSscTimingLines(timing: SmTimingData): string[] {
 // When updating an existing .ssc file, patches ONLY the edited #NOTEDATA block
 // (respecting song timing vs. chart split-timing) and changed header tags,
 // preserving #BGCHANGES, #FGCHANGES, #ATTACKS, #LABELS, comments, and sibling charts.
-export function writeSsc(chart: Chart, baseTextOverride?: string): string {
+export function writeSsc(
+    chart: Chart,
+    baseTextOverride?: string,
+    report?: SmWriteReport,
+): string {
     const sscOrig =
         chart.original?.format === "ssc" ? chart.original : undefined;
     const baseText = baseTextOverride ?? sscOrig?.rawText;
@@ -1642,7 +1689,9 @@ export function writeSsc(chart: Chart, baseTextOverride?: string): string {
         chart.notes,
         chart.keyCount,
         clock.msToBeat,
+        clock.beatToMs,
         eol,
+        report,
     );
 
     if (!baseText) {
@@ -1988,6 +2037,7 @@ export function exportSmCharts(charts: readonly Chart[]): string {
             chart.notes,
             chart.keyCount,
             headerClock.msToBeat,
+            headerClock.beatToMs,
             eol,
         );
         lines.push(
@@ -2049,6 +2099,7 @@ export function exportSscCharts(charts: readonly Chart[]): string {
             chart.notes,
             chart.keyCount,
             clock.msToBeat,
+            clock.beatToMs,
             eol,
         );
 
@@ -2191,6 +2242,7 @@ export function appendSmDifficulty(
         newChart.notes,
         newChart.keyCount,
         clock.msToBeat,
+        clock.beatToMs,
         eol,
     );
     const notesBlock = formatSmNotesBlock(
@@ -2253,6 +2305,7 @@ export function appendSscDifficulty(
         newChart.notes,
         newChart.keyCount,
         clock.msToBeat,
+        clock.beatToMs,
         eol,
     );
 

@@ -8,6 +8,8 @@ import {
 import type { SnapColorConfig } from "../core/snapColors";
 import {
     drawField,
+    fieldVisibleTimeRanges,
+    forEachNoteInRanges,
     type FieldGhost,
     type SelectionAnchor,
     type SelectionBox,
@@ -37,11 +39,40 @@ import {
 } from "../core/view";
 import { snapTime } from "../core/timing";
 import { snapTimesInRange } from "../core/grid";
-import { canMoveNotes, isRangeOccupied, notesInBox } from "../core/edit";
+import {
+    canMoveNotes,
+    getLaneIndex,
+    isRangeOccupied,
+    isRangeOccupiedIndexed,
+    notesInBox,
+} from "../core/edit";
 import { svTimeToY, svYToTime, type SvScrollTrack } from "../core/svEdit";
 import { selectionContextAction } from "../core/selectionMenu";
 
 const EPS = 1;
+const NO_GHOSTS: FieldGhost[] = [];
+
+function sameGhosts(
+    a: readonly FieldGhost[],
+    b: readonly FieldGhost[],
+): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const x = a[i];
+        const y = b[i];
+        if (
+            x.lane !== y.lane ||
+            x.time !== y.time ||
+            x.release !== y.release ||
+            x.noteType !== y.noteType ||
+            Boolean(x.invalid) !== Boolean(y.invalid)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
 
 export type ToolMode = "edit" | "rice" | "ln" | "roll" | "mine" | "lift";
 
@@ -65,6 +96,8 @@ type DragState =
           startY: number;
           moved: boolean;
           narrowOnClick: boolean;
+          // Last previewed offset: an unchanged offset skips the collision check
+          lastDelta?: { lane: number; time: number };
       }
     | {
           kind: "boxSelect";
@@ -111,7 +144,11 @@ interface FieldProps {
     activeLanes?: number[];
     upscroll?: boolean;
     hideNotes?: boolean;
+    // Blocks pointer editing (layout customize mode) without hiding notes
+    interactionLocked?: boolean;
     preferredLaneWidth?: number;
+    // Field center as a fraction of the pane width (0.5 = centered)
+    fieldAnchor?: number;
     player?: Player;
     playing?: boolean;
     snapColors?: SnapColorConfig;
@@ -126,6 +163,8 @@ interface FieldProps {
     // Ctrl+A range select armed: the next left click sets the first point
     rangeSelectArmed?: boolean;
     transparentBackdrop?: boolean;
+    // Indices of chart.breaks that overlap notes, computed once per edit
+    breakConflictIndices?: ReadonlySet<number>;
     onSelect: (ids: Set<number>) => void;
     onPlace: (
         lane: number,
@@ -199,13 +238,16 @@ export function Field({
     transparentBackdrop = false,
     skin,
     hideNotes,
+    interactionLocked = false,
     preferredLaneWidth,
+    fieldAnchor,
     player,
     playing = false,
     snapColors,
     showTimingLines = true,
     fieldOpacity = 0.84,
     spectrogram,
+    breakConflictIndices,
     onSelect,
     onPlace,
     onPlaceRices,
@@ -235,7 +277,14 @@ export function Field({
         null,
     );
     const [size, setSize] = useState({ width: 600, height: 500 });
-    const [ghosts, setGhosts] = useState<FieldGhost[]>([]);
+    // Ghost previews live outside React state: hovering redraws the canvas
+    // directly, and only when the ghosts actually changed
+    const ghostsRef = useRef<FieldGhost[]>(NO_GHOSTS);
+    function setGhosts(next: FieldGhost[]) {
+        if (sameGhosts(ghostsRef.current, next)) return;
+        ghostsRef.current = next;
+        requestCanvasRedraw();
+    }
     const [dimNoteIds, setDimNoteIds] = useState<
         ReadonlySet<number> | undefined
     >(undefined);
@@ -265,20 +314,25 @@ export function Field({
     }
 
     const mapTimeToY = (t: number) => {
-        const now = playing && player ? player.timeMs() : liveTimeRef.current;
+        const now = playing && player ? player.visualTimeMs() : liveTimeRef.current;
         return svTrack
             ? svTimeToY(svTrack, t, now, pxPerMs, layout.hitY, upscroll)
             : timeToY(t, now, pxPerMs, layout.hitY, upscroll);
     };
     const mapYToTime = (y: number) => {
-        const now = playing && player ? player.timeMs() : liveTimeRef.current;
+        const now = playing && player ? player.visualTimeMs() : liveTimeRef.current;
         return svTrack
             ? svYToTime(svTrack, y, now, pxPerMs, layout.hitY, upscroll)
             : yToTime(y, now, pxPerMs, layout.hitY, upscroll);
     };
 
     function pointerAtPx(px: { x: number; y: number }): FieldPointer {
-        const x0 = fieldLeft(size.width, chart.keyCount, layout.laneWidth);
+        const x0 = fieldLeft(
+            size.width,
+            chart.keyCount,
+            layout.laneWidth,
+            fieldAnchor,
+        );
         const lane = Math.max(
             0,
             Math.min(
@@ -327,18 +381,19 @@ export function Field({
         boxPreviewRef.current = undefined;
         setBoxPreviewIds(undefined);
         setCursor("default");
-    }, [mode, hideNotes]);
+    }, [mode, hideNotes, interactionLocked]);
 
     const drawStateRef = useRef({
         size,
         layout,
+        fieldAnchor,
         chart,
         pxPerMs,
         spectrogram,
         background,
         backgroundDim,
-        ghosts,
         extraGhosts,
+        breakConflictIndices,
         dimNoteIds,
         selectedIds: effectiveSelectedIds,
         selectionBox,
@@ -361,12 +416,13 @@ export function Field({
     drawStateRef.current = {
         size,
         layout,
+        fieldAnchor,
         chart,
         pxPerMs,
         background,
         backgroundDim,
-        ghosts,
         extraGhosts,
+        breakConflictIndices,
         dimNoteIds,
         selectedIds: effectiveSelectedIds,
         selectionBox,
@@ -431,6 +487,7 @@ export function Field({
             st.size.width,
             st.chart.keyCount,
             st.layout.laneWidth,
+            st.fieldAnchor,
         );
         const minX = Math.min(drag.startX, px.x);
         const maxX = Math.max(drag.startX, px.x);
@@ -477,10 +534,11 @@ export function Field({
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+        const ghosts = ghostsRef.current;
         const allGhosts =
             st.extraGhosts && st.extraGhosts.length > 0
-                ? [...st.ghosts, ...st.extraGhosts]
-                : st.ghosts;
+                ? [...ghosts, ...st.extraGhosts]
+                : ghosts;
 
         let activeSelectionBox = st.selectionBox;
         let activeSelectedIds = st.selectedIds;
@@ -506,12 +564,14 @@ export function Field({
             st.chart,
             {
                 ...st.layout,
+                fieldAnchor: st.fieldAnchor,
                 pxPerMs: st.pxPerMs,
                 currentTime: timeMs,
                 background: st.background,
                 backgroundDim: st.backgroundDim,
                 fieldOpacity: st.fieldOpacity,
                 ghosts: allGhosts,
+                breakConflicts: st.breakConflictIndices,
                 dimNoteIds: st.dimNoteIds,
                 selectedIds: activeSelectedIds,
                 selectionBox: activeSelectionBox,
@@ -536,19 +596,27 @@ export function Field({
         );
     }
 
+    // Redraws the paused canvas now (e.g. new ghosts). While playing, the
+    // frame loop below draws the next frame anyway.
+    function requestCanvasRedraw() {
+        if (playing && player) return;
+        renderCanvasAt(liveTimeRef.current);
+    }
+
     // Immediate redraw whenever chart or visual settings change
     useEffect(() => {
-        const t = playing && player ? player.timeMs() : currentTime;
+        const t = playing && player ? player.visualTimeMs() : currentTime;
         liveTimeRef.current = t;
         renderCanvasAt(t);
     }, [
         size,
+        fieldAnchor,
         layout.laneWidth,
         layout.hitY,
         layout.noteHeight,
         pointerSpot?.lane,
         pointerSpot?.time,
-        ghosts,
+        breakConflictIndices,
         dimNoteIds,
         selectionBox,
         effectiveSelectedIds,
@@ -588,7 +656,7 @@ export function Field({
         if (!playing || !player) return;
         let rafId = 0;
         const step = () => {
-            const nowMs = player.timeMs();
+            const nowMs = player.visualTimeMs();
             liveTimeRef.current = nowMs;
             renderCanvasAt(nowMs);
             rafId = window.requestAnimationFrame(step);
@@ -681,16 +749,28 @@ export function Field({
     }
 
     // Pixel-accurate hit-test against the exact drawn note head/body/tail in `lane`.
+    // Only notes inside the ranges drawField draws can be under the mouse
     function hitTestNote(lane: number, mouseY: number): Note | undefined {
         if (lane < 0 || lane >= chart.keyCount) return undefined;
         const clickPadPx = 3;
         let best: Note | undefined;
         let bestScore = Infinity;
 
-        for (const n of chart.notes) {
-            if (n.lane !== lane) continue;
+        const ranges = fieldVisibleTimeRanges({
+            currentTime:
+                playing && player ? player.visualTimeMs() : liveTimeRef.current,
+            pxPerMs,
+            hitY: layout.hitY,
+            height: size.height,
+            noteHeight: layout.noteHeight,
+            laneWidth: layout.laneWidth,
+            upscroll,
+            svTrack,
+        });
+        forEachNoteInRanges(chart.notes, ranges, (n) => {
+            if (n.lane !== lane) return;
             const yHead = mapTimeToY(n.time);
-            if (!Number.isFinite(yHead)) continue;
+            if (!Number.isFinite(yHead)) return;
 
             const headH = visualHeadHeight(lane, n.type);
             const headTop = upscroll ? yHead : yHead - headH;
@@ -722,7 +802,7 @@ export function Field({
                 mouseY >= tailMetrics.hitTop &&
                 mouseY <= tailMetrics.hitBot;
 
-            if (visualOutDist > clickPadPx && !inTailZone) continue;
+            if (visualOutDist > clickPadPx && !inTailZone) return;
 
             let score: number;
             if (visualOutDist === 0) {
@@ -743,7 +823,7 @@ export function Field({
                 best = n;
                 bestScore = score;
             }
-        }
+        });
         return best;
     }
 
@@ -776,7 +856,12 @@ export function Field({
     // Lane under the mouse, or -1 if outside the field
     function laneAt(e: MouseEv): number {
         const rect = e.currentTarget.getBoundingClientRect();
-        const x0 = fieldLeft(size.width, chart.keyCount, layout.laneWidth);
+        const x0 = fieldLeft(
+            size.width,
+            chart.keyCount,
+            layout.laneWidth,
+            fieldAnchor,
+        );
         return xToLane(
             e.clientX - rect.left,
             x0,
@@ -806,12 +891,13 @@ export function Field({
             end,
             snapDivisor,
         );
+        const index = getLaneIndex(chart.notes);
         return times
             .filter(
                 (t) =>
                     t >= 0 &&
                     !isTimeLocked(sections, t) &&
-                    !isRangeOccupied(chart.notes, lane, t, t),
+                    !isRangeOccupiedIndexed(index, lane, t, t),
             )
             .map((t) => ({ lane, time: t, noteType }));
     }
@@ -843,7 +929,7 @@ export function Field({
     }
 
     function updateHover(e: MouseEv) {
-        if (hideNotes) return;
+        if (hideNotes || interactionLocked) return;
         const lane = laneAt(e);
         if (lane === -1) {
             setGhosts([]);
@@ -916,7 +1002,7 @@ export function Field({
 
     function handleMouseDown(e: MouseEv) {
         if (e.button !== 0) return; // left button only
-        if (hideNotes) return;
+        if (hideNotes || interactionLocked) return;
 
         // Armed Ctrl+A range select: the first click only sets the first point
         if (rangeSelectArmed && !selectionAnchor && onBeginAnchorSelect) {
@@ -1079,7 +1165,7 @@ export function Field({
         const rect = e.currentTarget.getBoundingClientRect();
         const px = { x: e.clientX - rect.left, y: e.clientY - rect.top };
         pointerRef.current = px;
-        if (hideNotes) return;
+        if (hideNotes || interactionLocked) return;
         if (selectionAnchor) setPointerPx(px);
 
         const drag = dragRef.current;
@@ -1098,7 +1184,7 @@ export function Field({
                 drag.moved = true;
             }
             const nowMs =
-                playing && player ? player.timeMs() : liveTimeRef.current;
+                playing && player ? player.visualTimeMs() : liveTimeRef.current;
             const live = computeLiveBoxSelection(
                 drawStateRef.current,
                 drag,
@@ -1123,6 +1209,7 @@ export function Field({
             }
             const targetLane = laneAt(e);
             if (targetLane === -1) {
+                drag.lastDelta = undefined;
                 setGhosts([]);
                 return;
             }
@@ -1133,6 +1220,14 @@ export function Field({
             );
             const deltaLane = targetLane - drag.anchor.lane;
             const deltaTime = newAnchorTime - drag.anchor.time;
+            if (
+                drag.lastDelta &&
+                drag.lastDelta.lane === deltaLane &&
+                drag.lastDelta.time === deltaTime
+            ) {
+                return;
+            }
+            drag.lastDelta = { lane: deltaLane, time: deltaTime };
             const invalid = !canMoveNotes(
                 chart,
                 drag.ids,
@@ -1193,7 +1288,7 @@ export function Field({
     }
 
     function handleMouseUp(e: MouseEv) {
-        if (hideNotes) return;
+        if (hideNotes || interactionLocked) return;
         if (e.button !== 0) return;
         const drag = dragRef.current;
         setDrag(null);
@@ -1205,7 +1300,7 @@ export function Field({
             let preview = boxPreviewRef.current;
             if (drag.moved && pointerRef.current) {
                 const nowMs =
-                    playing && player ? player.timeMs() : liveTimeRef.current;
+                    playing && player ? player.visualTimeMs() : liveTimeRef.current;
                 preview = computeLiveBoxSelection(
                     drawStateRef.current,
                     drag,
@@ -1276,7 +1371,7 @@ export function Field({
     }
 
     function handleContextMenu(e: MouseEv) {
-        if (hideNotes) return;
+        if (hideNotes || interactionLocked) return;
         e.preventDefault(); // hide the browser's own right-click menu
         const lane = laneAt(e);
         const existing =

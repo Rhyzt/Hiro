@@ -1,6 +1,8 @@
+import { usePlaybackTime } from "../app/playbackTime";
 import { clampRate, MAX_RATE, MIN_RATE } from "../core/settings";
 import { NumberField } from "./NumberField";
 import type { Chart } from "../core/model";
+import type { Player } from "../platform/player";
 import { type ChartSection } from "../core/sections";
 import {
     formatShortcut,
@@ -17,8 +19,9 @@ import { SnapPicker } from "./SnapPicker";
 
 interface TransportBarProps {
     playing: boolean;
+    // Lets the timeline playhead follow the audio clock every frame
+    player?: Player;
     canPlay: boolean;
-    time: number;
     maxTime: number;
     divisor: number;
     playbackRate: number;
@@ -55,8 +58,8 @@ function formatTime(ms: number): string {
 
 export function TransportBar({
     playing,
+    player,
     canPlay,
-    time,
     maxTime,
     divisor,
     playbackRate,
@@ -76,6 +79,7 @@ export function TransportBar({
     onRateChange,
     onPreservePitchChange,
 }: TransportBarProps) {
+    const time = usePlaybackTime();
     const onBookmark = findBookmarkNear(chart.bookmarks, time) !== -1;
     const hasPrevBm = prevBookmark(chart.bookmarks, time) !== null;
     const hasNextBm = nextBookmark(chart.bookmarks, time) !== null;
@@ -83,6 +87,12 @@ export function TransportBar({
     function tip(label: string, action: ShortcutAction): string {
         const key = formatShortcut(shortcuts[action]);
         return key ? `${label} (${key})` : label;
+    }
+
+    function rateTip(verb: string, action: ShortcutAction): string {
+        const key = formatShortcut(shortcuts[action]);
+        const base = `${verb} rate by 0.05x`;
+        return key ? `${base} (${key}: 0.25x steps)` : base;
     }
 
     return (
@@ -107,6 +117,8 @@ export function TransportBar({
                 chart={chart}
                 currentTime={time}
                 maxTime={maxTime}
+                player={player}
+                playing={playing}
                 sections={sections}
                 onSeek={onSeek}
                 onToggleBookmark={(t) => onToggleBookmark(t)}
@@ -160,7 +172,7 @@ export function TransportBar({
                     <button
                         className="btn-step"
                         disabled={playbackRate <= MIN_RATE}
-                        title="Decrease rate by 0.05x"
+                        title={rateTip("Decrease", "rateDown")}
                         onClick={() =>
                             onRateChange(clampRate(playbackRate - 0.05))
                         }
@@ -178,7 +190,7 @@ export function TransportBar({
                     <button
                         className="btn-step"
                         disabled={playbackRate >= MAX_RATE}
-                        title="Increase rate by 0.05x"
+                        title={rateTip("Increase", "rateUp")}
                         onClick={() =>
                             onRateChange(clampRate(playbackRate + 0.05))
                         }
@@ -190,7 +202,7 @@ export function TransportBar({
                 <button
                     className="btn-compact"
                     disabled={playbackRate === 1}
-                    title="Reset speed to 1.0x"
+                    title={tip("Reset speed to 1.0x", "rateReset")}
                     onClick={() => onRateChange(1)}
                 >
                     1x

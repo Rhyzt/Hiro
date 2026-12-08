@@ -1,5 +1,6 @@
 import {
     useEffect,
+    useRef,
     type Dispatch,
     type RefObject,
     type SetStateAction,
@@ -13,9 +14,11 @@ import {
     toggleBookmark,
 } from "../core/timelineOverview";
 import { clampZoom } from "../core/view";
+import { startBackgroundTicker } from "../platform/backgroundTicker";
 import type { ClickScheduler } from "../platform/clicks";
 import type { MetronomeScheduler } from "../platform/metronome";
 import type { Player } from "../platform/player";
+import type { PlaybackClock } from "./playbackClock";
 import type { EditorSideMode, Session } from "./storage";
 import type { UseChartSessionResult } from "./useChartSession";
 
@@ -29,8 +32,7 @@ export interface UsePlaybackOptions {
     chart: Chart;
     settings: Settings;
     setSettings: Dispatch<SetStateAction<Settings>>;
-    time: number;
-    setTime: Dispatch<SetStateAction<number>>;
+    clock: PlaybackClock;
     playing: boolean;
     setPlaying: Dispatch<SetStateAction<boolean>>;
     duration: number;
@@ -43,9 +45,9 @@ export interface UsePlaybackOptions {
     >;
     edit: UseChartSessionResult["edit"];
     startPlaytest: (fromMs: number) => void;
+    showStageToast: (text: string, kind?: "ok" | "warn") => void;
     refs: {
         sideModeRef: RefObject<EditorSideMode>;
-        timeRef: RefObject<number>;
         chartRef: RefObject<Chart>;
         clicksOnRef: RefObject<boolean>;
         mapHitsoundsOnRef: RefObject<boolean>;
@@ -74,8 +76,7 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         chart,
         settings,
         setSettings,
-        time,
-        setTime,
+        clock,
         playing,
         setPlaying,
         duration,
@@ -86,10 +87,13 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         setPlaytestRun,
         edit,
         startPlaytest,
+        showStageToast,
     } = options;
+    // Latest toast callback for the player's stalled-output handler
+    const showStageToastRef = useRef(showStageToast);
+    showStageToastRef.current = showStageToast;
     const {
         sideModeRef,
-        timeRef,
         chartRef,
         clicksOnRef,
         mapHitsoundsOnRef,
@@ -101,28 +105,28 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         if (session === null || audioLoading) return; // no audio (yet)
         if (sideModeRef.current === "playtest") {
             if (player.playing) player.pause();
-            else startPlaytest(timeRef.current);
+            else startPlaytest(clock.getNow());
             return;
         }
         if (playing) {
             player.pause();
-            setTime(player.timeMs());
+            clock.publish(player.timeMs());
             setPlaying(false);
         } else {
             // At the very end, play again from the start
+            const time = clock.getSnapshot();
             const from = duration > 0 && time >= duration - 50 ? 0 : time;
             player.play(from);
             clicker.reset(from);
             metronome.reset();
-            setTime(from);
+            clock.publish(from);
             setPlaying(true);
         }
     }
 
     // Moves the editor and the sound to the same moment
     function seek(ms: number) {
-        timeRef.current = ms;
-        setTime(ms);
+        clock.publish(ms);
         setSeekVersion((v) => v + 1);
         if (sideModeRef.current === "playtest") {
             setPlaytestRun((prev) => ({
@@ -137,17 +141,12 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
     }
 
     function toggleBookmarkAt(ms?: number) {
-        const target =
-            ms !== undefined
-                ? ms
-                : player.playing
-                  ? player.timeMs()
-                  : timeRef.current;
+        const target = ms !== undefined ? ms : clock.getNow();
         edit((c) => toggleBookmark(c, target));
     }
 
     function jumpBookmark(direction: -1 | 1) {
-        const current = player.playing ? player.timeMs() : timeRef.current;
+        const current = clock.getNow();
         const target =
             direction < 0
                 ? prevBookmark(chartRef.current.bookmarks, current)
@@ -157,7 +156,7 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
 
     // Paused: steps one active snap line. Playing + Fast scroll: steps multiples of 1/1 beat.
     function scrollStep(direction: 1 | -1) {
-        const current = player.playing ? player.timeMs() : timeRef.current;
+        const current = clock.getNow();
         const target =
             player.playing && settings.fastScrollOnPlay
                 ? stepPlaybackBeats(
@@ -191,9 +190,21 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
     useEffect(() => {
         player.onEnded = () => {
             setPlaying(false);
-            setTime(player.durationMs);
+            clock.publish(player.durationMs);
         };
-    }, [player]);
+        // The audio output stopped and could not be resumed: the player
+        // already paused where the sound stopped
+        player.onStalled = () => {
+            clock.publish(player.timeMs());
+            setPlaying(false);
+            clicker.reset(player.timeMs());
+            metronome.reset();
+            showStageToastRef.current(
+                "Audio output stopped. Check your audio device.",
+                "warn",
+            );
+        };
+    }, [player, clock, clicker, metronome]);
 
     useEffect(() => {
         player.setRate(settings.playbackRate);
@@ -201,7 +212,7 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
             clicker.reset(player.timeMs());
             metronome.reset();
         }
-    }, [player, clicker, settings.playbackRate]);
+    }, [player, clicker, metronome, settings.playbackRate]);
 
     useEffect(() => {
         player.setPreservePitch(settings.preservePitch);
@@ -209,14 +220,14 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
             clicker.reset(player.timeMs());
             metronome.reset();
         }
-    }, [player, clicker, settings.preservePitch]);
+    }, [player, clicker, metronome, settings.preservePitch]);
 
     useEffect(() => {
         if (player.playing) {
             clicker.reset(player.timeMs());
             metronome.reset();
         }
-    }, [player, clicker, settings.clickOffsetMs]);
+    }, [player, clicker, metronome, settings.clickOffsetMs]);
 
     useEffect(() => {
         player.setAudioOffset(effectiveAudioOffset);
@@ -231,7 +242,7 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         if (!player.playing) return;
         clicker.reset(player.timeMs());
         metronome.reset();
-    }, [chart.notes, player, clicker]);
+    }, [chart.notes, player, clicker, metronome]);
 
     useEffect(() => {
         if (session === null) return;
@@ -250,15 +261,17 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
     }, [settings.mapHitsoundsOn, player, clicker]);
 
     // While playing, keep hitsounds & metronome scheduled via a lightweight timer
-    // (off the rAF compositor) and refresh React UI chrome at ~12 Hz.
+    // (off the rAF compositor) and publish the time to subscribers at ~12 Hz.
     // Field drives its own canvas directly at full maxFps from `player`.
+    // The timer ticks from a worker so clicks keep sounding while the window
+    // is minimized; the time is not published then (nothing is visible, and
+    // the first visible tick publishes it again).
     useEffect(() => {
         if (!playing) return;
         let lastUiSync = performance.now();
-        const id = window.setInterval(() => {
+        const stopTicker = startBackgroundTicker(16, () => {
             if (!player.playing) return;
             const songMs = player.timeMs();
-            timeRef.current = songMs;
             if (clicksOnRef.current) {
                 clicker.tick(
                     chartRef.current,
@@ -273,17 +286,17 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
                 );
             }
             const now = performance.now();
-            if (now - lastUiSync >= 85) {
+            if (now - lastUiSync >= 85 && !document.hidden) {
                 lastUiSync = now;
-                setTime(songMs);
+                clock.publish(songMs);
             }
-        }, 16);
+        });
         return () => {
-            window.clearInterval(id);
+            stopTicker();
             clicker.reset(0);
             metronome.reset();
         };
-    }, [playing, player, clicker, metronome]);
+    }, [playing, player, clicker, metronome, clock]);
 
     return {
         togglePlay,

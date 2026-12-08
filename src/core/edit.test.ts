@@ -8,6 +8,7 @@ import {
     commitSelection,
     createEditorHistory,
     createHistory,
+    MAX_UNDO_STEPS,
     redo,
     undo,
 } from "./history";
@@ -22,11 +23,53 @@ import {
     noteAt,
     notesInBox,
     pasteNotes,
+    removeFakeNotes,
     removeNote,
     removeNotes,
     resizeNote,
     toggleNote,
 } from "./edit";
+import type { Chart } from "./model";
+
+describe("removeFakeNotes", () => {
+    const chart: Chart = {
+        ...demoChart,
+        notes: [
+            { id: 1, type: "rice", lane: 0, time: 100, fake: true },
+            { id: 2, type: "rice", lane: 1, time: 500, fake: true },
+            { id: 3, type: "rice", lane: 2, time: 900 },
+        ],
+    };
+
+    it("deletes every fake note and keeps the real ones", () => {
+        const res = removeFakeNotes(chart);
+        expect(res.removed).toBe(2);
+        expect(res.locked).toBe(0);
+        expect(res.chart.notes.map((n) => n.id)).toEqual([3]);
+    });
+
+    it("keeps fakes inside locked sections", () => {
+        const res = removeFakeNotes(chart, [
+            {
+                id: "s",
+                name: "Lock",
+                start: 400,
+                end: 600,
+                locked: true,
+                color: "#ffffff",
+            },
+        ]);
+        expect(res.removed).toBe(1);
+        expect(res.locked).toBe(1);
+        expect(res.chart.notes.map((n) => n.id)).toEqual([2, 3]);
+    });
+
+    it("returns the same chart when there are no fakes", () => {
+        const res = removeFakeNotes(demoChart);
+        expect(res.chart).toBe(demoChart);
+        expect(res.removed).toBe(0);
+    });
+});
 
 describe("toggleNote", () => {
     it("places a rice on an empty spot and removes it on a second press", () => {
@@ -199,11 +242,21 @@ describe("history", () => {
         expect(commit(h, demoChart)).toBe(h);
     });
 
-    it("keeps unlimited undo steps beyond 200 edits", () => {
+    it("keeps at most MAX_UNDO_STEPS, dropping the oldest steps", () => {
         let h = createHistory(0);
-        for (let i = 1; i <= 500; i++) h = commit(h, i);
-        expect(h.past).toHaveLength(500);
-        expect(h.present).toBe(500);
+        for (let i = 1; i <= MAX_UNDO_STEPS; i++) h = commit(h, i);
+        expect(h.past).toHaveLength(MAX_UNDO_STEPS);
+        expect(h.past[0]).toBe(0);
+
+        for (let i = 1; i <= 20; i++) h = commit(h, MAX_UNDO_STEPS + i);
+        expect(h.past).toHaveLength(MAX_UNDO_STEPS);
+        expect(h.past[0]).toBe(20);
+        expect(h.present).toBe(MAX_UNDO_STEPS + 20);
+
+        // Undoing everything stops at the oldest kept step
+        for (let i = 0; i < MAX_UNDO_STEPS + 50; i++) h = undo(h);
+        expect(h.present).toBe(20);
+        expect(h.future).toHaveLength(MAX_UNDO_STEPS);
     });
 
     it("coalesces rapid commits with the same mergeKey into a single undo step", () => {
@@ -333,7 +386,7 @@ describe("selection and batch editing", () => {
         expect(duplicate.chart).toBe(withSound);
     });
 
-    it("tracks selection changes in Undo/Redo without changing chart identity", () => {
+    it("changes selection without taking undo steps or changing chart identity", () => {
         const baseChart = demoChart;
         let h = createEditorHistory(baseChart);
 
@@ -341,6 +394,7 @@ describe("selection and batch editing", () => {
         h = commitSelection(h, new Set([1, 2]));
         expect(h.present.chart).toBe(baseChart);
         expect([...h.present.selectedIds]).toEqual([1, 2]);
+        expect(h.past).toHaveLength(0);
 
         // Duplicate selection is ignored as a no-op
         expect(commitSelection(h, new Set([2, 1]))).toBe(h);
@@ -348,14 +402,34 @@ describe("selection and batch editing", () => {
         h = commitSelection(h, new Set());
         expect(h.present.chart).toBe(baseChart);
         expect(h.present.selectedIds.size).toBe(0);
+        expect(h.past).toHaveLength(0);
+        expect(undo(h)).toBe(h);
+    });
 
-        // Ctrl+Z restores the lost selection; Ctrl+Y clears it again
+    it("restores the selection an edit was made with when that edit is undone", () => {
+        const c1 = demoChart;
+        const c2 = addNote(c1, 0, 625, 625);
+        let h = createEditorHistory(c1);
+        h = commitSelection(h, new Set([1]));
+        h = commitSelection(h, new Set([1, 2]));
+        h = commitChart(h, c2);
+        h = commitSelection(h, new Set());
+        expect(h.past).toHaveLength(1);
+
         h = undo(h);
-        expect(h.present.chart).toBe(baseChart);
+        expect(h.present.chart).toBe(c1);
         expect([...h.present.selectedIds]).toEqual([1, 2]);
+    });
 
-        h = redo(h);
-        expect(h.present.selectedIds.size).toBe(0);
+    it("closes the merge window on a selection change", () => {
+        const c1 = demoChart;
+        const c2 = addNote(c1, 0, 625, 625);
+        const c3 = { ...c2 };
+        let h = createEditorHistory(c1);
+        h = commitChart(h, c2, { mergeKey: "nudge", nowMs: 1000 });
+        h = commitSelection(h, new Set([1]));
+        h = commitChart(h, c3, { mergeKey: "nudge", nowMs: 1100 });
+        expect(h.past).toHaveLength(2);
     });
 
     it("preserves pending chart Redo stack when changing selection after Undo", () => {
@@ -370,8 +444,7 @@ describe("selection and batch editing", () => {
         expect(h.present.chart).toBe(c1);
         expect(h.future).toHaveLength(1);
 
-        // Clearing selection while `future` holds a chart edit updates in place
-        // instead of destroying the Redo stack
+        // Clearing selection while `future` holds a chart edit keeps the Redo stack
         h = commitSelection(h, new Set());
         expect(h.present.selectedIds.size).toBe(0);
         expect(h.future).toHaveLength(1);
@@ -395,5 +468,26 @@ describe("selection and batch editing", () => {
         h = undo(h);
         expect(h.present.chart).toBe(c1);
         expect([...h.present.selectedIds]).toEqual([1, 2]);
+    });
+
+    it("shares one selection Set across edits that keep the same selection", () => {
+        const c1 = demoChart;
+        const c2 = addNote(c1, 0, 625, 625);
+        const c3 = addNote(c2, 1, 625, 625);
+        let h = createEditorHistory(c1, new Set([1, 2]));
+        const kept = h.present.selectedIds;
+
+        // Same ids in a new Set object: no copy is stored
+        h = commitChart(h, c2, { selectedIds: new Set([2, 1]) });
+        expect(h.present.selectedIds).toBe(kept);
+        h = commitChart(h, c3, { selectedIds: kept });
+        expect(h.present.selectedIds).toBe(kept);
+        expect(h.past.every((s) => s.selectedIds === kept)).toBe(true);
+
+        // A different selection is still copied, not aliased
+        const changed = new Set([1]);
+        h = commitChart(h, c1, { selectedIds: changed });
+        expect(h.present.selectedIds).not.toBe(changed);
+        expect([...h.present.selectedIds]).toEqual([1]);
     });
 });

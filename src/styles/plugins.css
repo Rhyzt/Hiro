@@ -187,6 +187,11 @@
     border: 1px solid var(--border-subtle);
 }
 
+.plugin-params-head {
+    display: flex;
+    justify-content: flex-end;
+}
+
 .plugin-output {
     display: flex;
     flex-direction: column;

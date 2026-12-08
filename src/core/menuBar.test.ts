@@ -79,6 +79,32 @@ describe("resolveMenuItems", () => {
         expect(entries.map((e) => e.kind)).toEqual(["item", "sep", "item"]);
     });
 
+    it("expands a prefix item into every matching command", () => {
+        const entries = resolveMenuItems(
+            [
+                { id: "layout.presets" },
+                { prefix: "layout.preset." },
+                { id: "other" },
+            ],
+            [
+                cmd("layout.presets"),
+                cmd("layout.preset.a", { badge: "✓" }),
+                cmd("layout.preset.b"),
+                cmd("other"),
+            ],
+        );
+        expect(entries.map((e) => (e.kind === "item" ? e.id : "sep"))).toEqual([
+            "layout.presets",
+            "layout.preset.a",
+            "layout.preset.b",
+            "other",
+        ]);
+        expect(entries[1]).toMatchObject({ badge: "✓" });
+        expect(
+            resolveMenuItems([{ prefix: "layout.preset." }], [cmd("x")]),
+        ).toEqual([]);
+    });
+
     it("returns nothing when no command is available", () => {
         expect(resolveMenuItems(["sep", { id: "x" }, "sep"], [])).toEqual([]);
     });

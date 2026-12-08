@@ -1,4 +1,14 @@
 const DEFAULT_MERGE_WINDOW_MS = 600;
+// Each step keeps a full notes array alive; past this many steps the oldest
+// ones are dropped so long sessions on dense charts do not grow without bound
+export const MAX_UNDO_STEPS = 500;
+
+function pushPast<T>(past: readonly T[], present: T): T[] {
+    const next = [...past, present];
+    return next.length > MAX_UNDO_STEPS
+        ? next.slice(next.length - MAX_UNDO_STEPS)
+        : next;
+}
 
 export interface History<T> {
     past: T[];
@@ -18,7 +28,7 @@ export function createHistory<T>(initial: T): History<T> {
     return { past: [], present: initial, future: [] };
 }
 
-// Records a new version without a fixed step cap. If `mergeKey` matches the
+// Records a new version (keeping at most MAX_UNDO_STEPS). If `mergeKey` matches the
 // previous commit within `mergeWindowMs`, updates `present` in place so
 // continuous edits (sliders, rapid nudges) undo in a single step.
 export function commit<T>(
@@ -51,7 +61,7 @@ export function commit<T>(
     }
 
     return {
-        past: [...h.past, h.present],
+        past: pushPast(h.past, h.present),
         present: next,
         future: [],
         ...(mergeKey !== undefined
@@ -130,8 +140,11 @@ export function commitChart<C>(
     nextChart: C,
     options?: CommitChartOptions,
 ): History<EditorSnapshot<C>> {
+    // An unchanged selection reuses the present Set, so undo steps of a large
+    // selection share one copy instead of each keeping its own
     const nextIds =
-        options?.selectedIds !== undefined
+        options?.selectedIds !== undefined &&
+        !sameIdSet(options.selectedIds, h.present.selectedIds)
             ? cloneIdSet(options.selectedIds)
             : h.present.selectedIds;
 
@@ -146,31 +159,23 @@ export function commitChart<C>(
 }
 
 // Records a selection-only change without replacing `chart` (so `dirty` stays false).
-// If `future` holds pending chart edits from a prior Undo, updates `present.selectedIds`
-// in place so the user's chart Redo stack is never wiped out by clicking or pressing Ctrl+D.
+// Selection never takes an undo step of its own: `present.selectedIds` is updated
+// in place, so the past and the Redo stack are untouched. The next chart edit
+// stores this selection with the snapshot it pushes, so undoing that edit
+// still brings back the selection it was made with. Also closes the merge
+// window, so nudge -> click -> nudge stays two separate steps.
 export function commitSelection<C>(
     h: History<EditorSnapshot<C>>,
     nextSelectedIds: ReadonlySet<number>,
 ): History<EditorSnapshot<C>> {
     if (sameIdSet(h.present.selectedIds, nextSelectedIds)) return h;
 
-    const nextSnapshot: EditorSnapshot<C> = {
-        chart: h.present.chart,
-        selectedIds: cloneIdSet(nextSelectedIds),
-    };
-
-    const hasChartRedo = h.future.some((s) => s.chart !== h.present.chart);
-    if (hasChartRedo) {
-        return {
-            past: h.past,
-            present: nextSnapshot,
-            future: h.future,
-        };
-    }
-
     return {
-        past: [...h.past, h.present],
-        present: nextSnapshot,
-        future: [],
+        past: h.past,
+        present: {
+            chart: h.present.chart,
+            selectedIds: cloneIdSet(nextSelectedIds),
+        },
+        future: h.future,
     };
 }

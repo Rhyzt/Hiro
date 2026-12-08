@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { usePlaybackSelector } from "../app/playbackTime";
 import type {
     AnalysisBlock,
     AnalysisSeriesBlock,
@@ -8,7 +9,6 @@ import type {
 
 interface AnalysisViewProps {
     blocks: readonly AnalysisBlock[];
-    currentTime?: number;
     onSeek: (ms: number) => void;
     onSelectNotes: (ids: number[]) => void;
 }
@@ -43,12 +43,10 @@ function findFrameIndexAtTime(
 
 function WindowBarsExplorer({
     block,
-    currentTime,
     onSeek,
     onSelectNotes,
 }: {
     block: AnalysisWindowBarsBlock;
-    currentTime?: number;
     onSeek: (ms: number) => void;
     onSelectNotes: (ids: number[]) => void;
 }) {
@@ -56,6 +54,10 @@ function WindowBarsExplorer({
     const [sync, setSync] = useState(true);
     const [scaleMode, setScaleMode] = useState<"global" | "local">("global");
     const [manualIdx, setManualIdx] = useState(0);
+    // Frame under the playhead; only re-renders when it changes
+    const syncedIdx = usePlaybackSelector((t) =>
+        findFrameIndexAtTime(frames, t),
+    );
 
     const { peakIdx, spreadIdx, overviewBars, overviewMax } = useMemo(() => {
         let bestPeakIdx = 0;
@@ -116,10 +118,9 @@ function WindowBarsExplorer({
         return <div className="panel-hint">No windows available.</div>;
     }
 
-    const activeIdx =
-        sync && currentTime !== undefined
-            ? findFrameIndexAtTime(frames, currentTime)
-            : Math.min(frames.length - 1, Math.max(0, manualIdx));
+    const activeIdx = sync
+        ? syncedIdx
+        : Math.min(frames.length - 1, Math.max(0, manualIdx));
 
     const frame = frames[activeIdx];
     const frameMax = Math.max(0, ...frame.values);
@@ -483,7 +484,6 @@ function SeriesChart({
 
 export function AnalysisView({
     blocks,
-    currentTime,
     onSeek,
     onSelectNotes,
 }: AnalysisViewProps) {
@@ -616,7 +616,6 @@ export function AnalysisView({
                             )}
                             <WindowBarsExplorer
                                 block={block}
-                                currentTime={currentTime}
                                 onSeek={onSeek}
                                 onSelectNotes={onSelectNotes}
                             />

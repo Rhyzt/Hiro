@@ -9,6 +9,7 @@ import {
 } from "react";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import {
+    changedLibraryMapPaths,
     computeLibraryDelta,
     createLibrarySource,
     ensureHiroLibrary,
@@ -52,6 +53,7 @@ import {
     type ScanProgress,
 } from "../platform/libraryScanner";
 import {
+    authorizeLibraryRoots,
     backupDirFor,
     deleteBeatmapsetFolder,
     deleteOsuFile,
@@ -59,6 +61,10 @@ import {
     openInFileManager,
     tauriFs,
 } from "../platform/tauriFs";
+import {
+    invalidateThumbnail,
+    invalidateThumbnails,
+} from "../platform/thumbnailCache";
 import type { AddLibraryModal } from "../ui/AddLibraryModal";
 import type { BatchMetadataModal } from "../ui/BatchMetadataModal";
 import type { HomeView } from "../ui/HomeView";
@@ -290,6 +296,13 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     // Persist libraries list whenever it changes
     useEffect(() => saveLibrariesToStorage(libraries), [libraries]);
 
+    // Video files stream through the asset protocol, which only knows Hiro's
+    // data folder after a restart: re-allow the registered library folders
+    useEffect(() => {
+        if (libraries.length === 0) return;
+        void authorizeLibraryRoots(libraries.map((l) => l.rootPath));
+    }, [libraries]);
+
     // Persist recent maps whenever they change
     useEffect(() => saveRecentsToStorage(recentMaps), [recentMaps]);
 
@@ -353,6 +366,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             const delta = computeLibraryDelta(prevMaps, maps);
             libraryFingerprintsRef.current = fingerprints;
             setLibraryMaps(maps);
+            invalidateThumbnails(changedLibraryMapPaths(prevMaps, maps));
             setScanError(errors.length > 0 ? errors.join(" | ") : null);
             await saveLibraryCache(maps, fingerprints);
             if (!options?.silent) {
@@ -419,6 +433,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 };
             }
             setLibraryMaps(nextMaps);
+            invalidateThumbnails(changedLibraryMapPaths(prevMaps, nextMaps));
             await saveLibraryCache(nextMaps, libraryFingerprintsRef.current);
             const notice = formatLibraryDeltaMessage(
                 delta.added,
@@ -480,6 +495,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             };
             libraryFingerprintsRef.current = mergedFps;
             setLibraryMaps(nextMaps);
+            invalidateThumbnails(changedLibraryMapPaths(prevMaps, nextMaps));
             if (errors.length > 0) setScanError(errors.join(" | "));
             await saveLibraryCache(nextMaps, mergedFps);
 
@@ -721,6 +737,8 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         setLibraryMaps(nextMaps);
         setRecentMaps((prev) => removeRecentMapsByPaths(prev, removedPaths));
         pruneMapAudioOffsets(removedPaths);
+        // A re-import can reuse the same folder and file names
+        invalidateThumbnails(removedPaths);
 
         try {
             await deleteBeatmapsetFolder(lib.rootPath, firstMapPath);
@@ -762,6 +780,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         libraryMapsRef.current = nextMaps;
         setLibraryMaps(nextMaps);
         setRecentMaps((prev) => removeRecentMapsByPaths(prev, [diff.mapPath]));
+        invalidateThumbnail(diff.mapPath);
 
         try {
             await deleteOsuFile(lib.rootPath, diff.mapPath);

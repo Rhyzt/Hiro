@@ -12,6 +12,72 @@ pub const MAX_AUDIO_RATE: f64 = 3.0;
 // MPEG-1 Layer III total raw pipeline delay: 576 (LAME MDCT/encoder) + 529 (ISO decoder).
 const MP3_PIPELINE_DELAY_SAMPLES: usize = 576 + 529;
 
+// Memory the rates rendered at the same time may use together (on top of the
+// decoded source, which all of them share). Long songs render fewer rates in
+// parallel instead of exhausting RAM.
+const RATE_RENDER_MEMORY_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
+
+const OUT_OF_MEMORY_ERROR: &str = "Not enough memory to render this rate.";
+
+// Large buffers are reserved fallibly so running out of memory fails one
+// rate with an error instead of aborting the whole app.
+fn try_vec_with_capacity<T>(len: usize) -> Result<Vec<T>, String> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)
+        .map_err(|_| OUT_OF_MEMORY_ERROR.to_string())?;
+    Ok(v)
+}
+
+fn try_zeroed_f32(len: usize) -> Result<Vec<f32>, String> {
+    let mut v = try_vec_with_capacity::<f32>(len)?;
+    v.resize(len, 0.0);
+    Ok(v)
+}
+
+// Mono mix used by WSOLA's waveform correlation. Computed once per source and
+// shared by every keep-pitch rate.
+fn mix_mono(left: &[f32], right: &[f32]) -> Result<Vec<f32>, String> {
+    let mut mono = try_vec_with_capacity::<f32>(left.len())?;
+    for i in 0..left.len() {
+        mono.push(0.5 * (left[i] + right[i]));
+    }
+    Ok(mono)
+}
+
+// Peak memory (bytes) one rate render needs, besides the shared source and
+// mono planes: the processed f32 planes, their i16 copies and the MP3 buffer
+// (~1.25 bytes per frame), plus the stretched planes when keep-pitch output
+// still has to be resampled.
+fn estimate_rate_render_bytes(src_frames: usize, src_sr: u32, rate: f64, keep_pitch: bool) -> u64 {
+    let dst_sr = supported_mp3_sample_rate(src_sr);
+    let rate = rate.clamp(MIN_AUDIO_RATE, MAX_AUDIO_RATE);
+    let stretched = src_frames as f64 / rate;
+    let out = stretched * (dst_sr as f64) / (src_sr.max(1) as f64);
+    let mut bytes = out * 14.0;
+    if keep_pitch && src_sr != dst_sr {
+        bytes += stretched * 8.0;
+    }
+    bytes.ceil() as u64
+}
+
+// How many rates render at the same time: as many as fit in the memory budget
+// with the most expensive job, between 1 and the available cores.
+fn rate_render_parallelism(
+    src_frames: usize,
+    src_sr: u32,
+    jobs: &[&RateAudioJob],
+    cores: usize,
+) -> usize {
+    let limit = cores.max(1).min(jobs.len().max(1));
+    let worst = jobs
+        .iter()
+        .map(|job| estimate_rate_render_bytes(src_frames, src_sr, job.rate, job.keep_pitch))
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    ((RATE_RENDER_MEMORY_BUDGET_BYTES / worst) as usize).clamp(1, limit)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedRateAudio {
@@ -93,11 +159,11 @@ fn resample_stereo_cubic(
     left: &[f32],
     right: &[f32],
     step: f64,
-) -> (Vec<f32>, Vec<f32>) {
+) -> Result<(Vec<f32>, Vec<f32>), String> {
     let src_len = left.len();
     let dst_len = ((src_len as f64) / step).round().max(1.0) as usize;
-    let mut out_l = Vec::with_capacity(dst_len);
-    let mut out_r = Vec::with_capacity(dst_len);
+    let mut out_l = try_vec_with_capacity::<f32>(dst_len)?;
+    let mut out_r = try_vec_with_capacity::<f32>(dst_len)?;
     let last = src_len.saturating_sub(1);
 
     for i in 0..dst_len {
@@ -136,7 +202,7 @@ fn resample_stereo_cubic(
         }
     }
 
-    (out_l, out_r)
+    Ok((out_l, out_r))
 }
 
 #[inline]
@@ -179,13 +245,15 @@ fn wsola_score(mono: &[f32], cand: isize, natural_pos: isize, hop: usize, stride
 }
 
 // Offline WSOLA time-stretcher matching Hiro's live AudioWorklet (46 ms Hann window,
-// 50% overlap, coarse-to-fine waveform phase correlation).
+// 50% overlap, coarse-to-fine waveform phase correlation). `mono` is
+// `mix_mono(left, right)`, shared between rates.
 fn stretch_stereo_wsola(
     left: &[f32],
     right: &[f32],
+    mono: &[f32],
     sample_rate: u32,
     rate: f64,
-) -> (Vec<f32>, Vec<f32>) {
+) -> Result<(Vec<f32>, Vec<f32>), String> {
     let src_len = left.len();
     let dst_len = ((src_len as f64) / rate).round().max(1.0) as usize;
 
@@ -199,13 +267,10 @@ fn stretch_stereo_wsola(
         window.push((0.5 - 0.5 * (two_pi_over_w * i as f64).cos()) as f32);
     }
 
-    let mut mono = Vec::with_capacity(src_len);
-    for i in 0..src_len {
-        mono.push(0.5 * (left[i] + right[i]));
-    }
+    let mono = &mono[..src_len];
 
-    let mut out_l = vec![0.0f32; dst_len];
-    let mut out_r = vec![0.0f32; dst_len];
+    let mut out_l = try_zeroed_f32(dst_len)?;
+    let mut out_r = try_zeroed_f32(dst_len)?;
 
     let mut grain_start = 0usize;
     let mut has_prev = false;
@@ -227,7 +292,7 @@ fn stretch_stereo_wsola(
                 let mut best_score = f32::NEG_INFINITY;
                 let mut d = -max_search;
                 while d <= max_search {
-                    let s = wsola_score(&mono, ideal_read_start + d, natural_pos, hop_size, 4);
+                    let s = wsola_score(mono, ideal_read_start + d, natural_pos, hop_size, 4);
                     if s > best_score {
                         best_score = s;
                         best_delta = d;
@@ -240,7 +305,7 @@ fn stretch_stereo_wsola(
                     let mut fine_delta = best_delta;
                     let mut fine_score = f32::NEG_INFINITY;
                     for fd in lo..=hi {
-                        let s = wsola_score(&mono, ideal_read_start + fd, natural_pos, hop_size, 2);
+                        let s = wsola_score(mono, ideal_read_start + fd, natural_pos, hop_size, 2);
                         if s > fine_score {
                             fine_score = s;
                             fine_delta = fd;
@@ -276,19 +341,19 @@ fn stretch_stereo_wsola(
         grain_start += hop_size;
     }
 
-    (out_l, out_r)
+    Ok((out_l, out_r))
 }
 
 // Pre-compensates the 1105-sample MPEG-1 Layer III encode+decode delay so decoded
 // output aligns at exact 0 ms in Chromium, BASS, and Symphonia.
-fn float_to_compensated_i16(samples: &[f32]) -> Vec<i16> {
+fn float_to_compensated_i16(samples: &[f32]) -> Result<Vec<i16>, String> {
     let skip = MP3_PIPELINE_DELAY_SAMPLES.min(samples.len());
-    let mut out = Vec::with_capacity(samples.len());
+    let mut out = try_vec_with_capacity::<i16>(samples.len())?;
     for &s in &samples[skip..] {
         out.push((s.clamp(-1.0, 1.0) * 32767.0).round() as i16);
     }
     out.resize(samples.len(), 0);
-    out
+    Ok(out)
 }
 
 // Strips a leading blank/placeholder Xing/Info metadata frame if libmp3lame emitted one.
@@ -340,11 +405,11 @@ fn encode_stereo_to_mp3(left: &[f32], right: &[f32], sample_rate: u32) -> Result
         .build()
         .map_err(|e| format!("Failed to build MP3 encoder: {e:?}"))?;
 
-    let left_i16 = float_to_compensated_i16(left);
-    let right_i16 = float_to_compensated_i16(right);
+    let left_i16 = float_to_compensated_i16(left)?;
+    let right_i16 = float_to_compensated_i16(right)?;
 
     let mut mp3_out: Vec<u8> =
-        Vec::with_capacity(mp3lame_encoder::max_required_buffer_size(left_i16.len()));
+        try_vec_with_capacity(mp3lame_encoder::max_required_buffer_size(left_i16.len()))?;
     const CHUNK_SIZE: usize = 32768;
 
     let mut offset = 0usize;
@@ -377,9 +442,12 @@ fn encode_stereo_to_mp3(left: &[f32], right: &[f32], sample_rate: u32) -> Result
     Ok(strip_leading_xing_frame(mp3_out, sample_rate))
 }
 
+// `mono` is the shared `mix_mono` of the source; keep-pitch renders build it
+// themselves when it is not given.
 fn render_rate_mp3_from_decoded(
     src_l: &[f32],
     src_r: &[f32],
+    mono: Option<&[f32]>,
     src_sr: u32,
     dest_dir: &Path,
     output_file_name: &str,
@@ -404,16 +472,24 @@ fn render_rate_mp3_from_decoded(
 
     let dst_sr = supported_mp3_sample_rate(src_sr);
     let (proc_l, proc_r) = if keep_pitch {
-        let (wl, wr) = stretch_stereo_wsola(src_l, src_r, src_sr, rate);
+        let own_mono;
+        let mono = match mono {
+            Some(m) => m,
+            None => {
+                own_mono = mix_mono(src_l, src_r)?;
+                &own_mono
+            }
+        };
+        let (wl, wr) = stretch_stereo_wsola(src_l, src_r, mono, src_sr, rate)?;
         if src_sr != dst_sr {
             let sr_step = (src_sr as f64) / (dst_sr as f64);
-            resample_stereo_cubic(&wl, &wr, sr_step)
+            resample_stereo_cubic(&wl, &wr, sr_step)?
         } else {
             (wl, wr)
         }
     } else {
         let effective_step = rate * ((src_sr as f64) / (dst_sr as f64));
-        resample_stereo_cubic(src_l, src_r, effective_step)
+        resample_stereo_cubic(src_l, src_r, effective_step)?
     };
 
     let mp3_bytes = encode_stereo_to_mp3(&proc_l, &proc_r, dst_sr)?;
@@ -463,6 +539,7 @@ fn do_create_rate_audio_mp3(
     render_rate_mp3_from_decoded(
         &src_l,
         &src_r,
+        None,
         src_sr,
         dest_dir,
         &safe_name,
@@ -505,10 +582,17 @@ fn do_create_rate_audios_mp3(
     }
 
     let (src_l, src_r, src_sr) = decode_audio_to_stereo_f32(source_audio_path)?;
-    let max_threads = std::thread::available_parallelism()
+    // One mono mix for every keep-pitch rate instead of one per rate
+    let mono = if pending_indices.iter().any(|&idx| jobs[idx].keep_pitch) {
+        Some(mix_mono(&src_l, &src_r)?)
+    } else {
+        None
+    };
+    let cores = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(4)
-        .min(pending_indices.len());
+        .unwrap_or(4);
+    let pending_jobs: Vec<&RateAudioJob> = pending_indices.iter().map(|&idx| &jobs[idx]).collect();
+    let max_threads = rate_render_parallelism(src_l.len(), src_sr, &pending_jobs, cores);
 
     let chunk_size = (pending_indices.len() + max_threads - 1) / max_threads;
     let mut worker_outputs: Vec<Vec<(usize, RateAudioBatchItem)>> = Vec::new();
@@ -518,6 +602,7 @@ fn do_create_rate_audios_mp3(
         for chunk in pending_indices.chunks(chunk_size) {
             let src_l_ref = &src_l;
             let src_r_ref = &src_r;
+            let mono_ref = mono.as_deref();
             handles.push(scope.spawn(move || {
                 let mut local = Vec::with_capacity(chunk.len());
                 for &idx in chunk {
@@ -525,6 +610,7 @@ fn do_create_rate_audios_mp3(
                     let item = match render_rate_mp3_from_decoded(
                         src_l_ref,
                         src_r_ref,
+                        mono_ref,
                         src_sr,
                         dest_dir,
                         &job.output_file_name,
@@ -561,6 +647,21 @@ fn do_create_rate_audios_mp3(
     for part in worker_outputs {
         for (idx, item) in part {
             results[idx] = Some(item);
+        }
+    }
+
+    // A worker that panicked returned nothing: its rates fail with an error
+    // instead of disappearing from the results
+    for &idx in &pending_indices {
+        if results[idx].is_none() {
+            let job = &jobs[idx];
+            results[idx] = Some(RateAudioBatchItem {
+                rate: job.rate,
+                file_name: sanitize_mp3_file_name(&job.output_file_name),
+                output_path: String::new(),
+                reused: false,
+                error: Some("The rate audio could not be rendered.".to_string()),
+            });
         }
     }
 
@@ -666,13 +767,58 @@ mod tests {
             .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5)
             .collect();
 
-        let (rl, rr) = resample_stereo_cubic(&sine, &sine, 1.25);
+        let (rl, rr) = resample_stereo_cubic(&sine, &sine, 1.25).unwrap();
         assert_eq!(rl.len(), rr.len());
         assert!((rl.len() as isize - (len as f64 / 1.25).round() as isize).abs() <= 1);
 
-        let (wl, wr) = stretch_stereo_wsola(&sine, &sine, sr, 1.25);
+        let mono = mix_mono(&sine, &sine).unwrap();
+        let (wl, wr) = stretch_stereo_wsola(&sine, &sine, &mono, sr, 1.25).unwrap();
         assert_eq!(wl.len(), wr.len());
         assert!((wl.len() as isize - (len as f64 / 1.25).round() as isize).abs() <= 1);
+    }
+
+    fn job(rate: f64, keep_pitch: bool) -> RateAudioJob {
+        RateAudioJob {
+            output_file_name: format!("song_{rate}.mp3"),
+            rate,
+            keep_pitch,
+        }
+    }
+
+    #[test]
+    fn limits_parallel_rates_by_memory_for_long_songs() {
+        let sr = 44100u32;
+        let ten_minutes = sr as usize * 600;
+        let three_minutes = sr as usize * 180;
+        let rates: Vec<RateAudioJob> = [1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.35, 1.4]
+            .iter()
+            .map(|&r| job(r, false))
+            .collect();
+        let refs: Vec<&RateAudioJob> = rates.iter().collect();
+
+        // Short songs keep using every core
+        assert_eq!(rate_render_parallelism(three_minutes, sr, &refs, 8), 8);
+        // Long songs are capped by the budget, never below one
+        let long = rate_render_parallelism(ten_minutes, sr, &refs, 8);
+        assert!((1..8).contains(&long), "got {long}");
+        let slow = [job(0.5, true)];
+        let slow_refs: Vec<&RateAudioJob> = slow.iter().collect();
+        assert_eq!(rate_render_parallelism(sr as usize * 3600, sr, &slow_refs, 8), 1);
+        // Never more threads than jobs or cores
+        assert_eq!(rate_render_parallelism(sr as usize, sr, &refs[..2], 8), 2);
+        assert_eq!(rate_render_parallelism(sr as usize, sr, &refs, 3), 3);
+    }
+
+    #[test]
+    fn slower_rates_and_keep_pitch_resampling_cost_more_memory() {
+        let frames = 44100 * 60;
+        let fast = estimate_rate_render_bytes(frames, 44100, 1.5, false);
+        let slow = estimate_rate_render_bytes(frames, 44100, 0.75, false);
+        assert!(slow > fast);
+        // 22.05 kHz sources are resampled after stretching
+        let kp_resampled = estimate_rate_render_bytes(frames, 22050, 1.0, true);
+        let plain_resampled = estimate_rate_render_bytes(frames, 22050, 1.0, false);
+        assert!(kp_resampled > plain_resampled);
     }
 
     #[test]

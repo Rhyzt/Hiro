@@ -1,14 +1,19 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use rubato::{Fft, FixedSync, Resampler};
+use rubato::{Fft, FixedSync, Indexing, Resampler};
+use tauri::ipc::{Channel, InvokeResponseBody};
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, Packet};
+use symphonia::core::units::TimeBase;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -18,8 +23,49 @@ use crate::workspace::read_synchsafe_u32;
 const MIN_PCM_SAMPLE_RATE: u32 = 8000;
 const MAX_PCM_SAMPLE_RATE: u32 = 192000;
 const RESAMPLE_CHUNK_FRAMES: usize = 1024;
-// Header of the raw PCM payload sent to the frontend: sampleRate, channels, frames (u32 LE).
-const PCM_HEADER_BYTES: usize = 12;
+
+// Receives the frames of each decoded packet as (sample rate, left, right) planes.
+type FrameSink<'a> = dyn FnMut(u32, &[f32], &[f32]) -> Result<(), String> + 'a;
+
+// Longest silence a single corrupt packet may be replaced with. Real packets
+// are a few ms to ~100 ms long; anything longer is a bogus duration.
+const MAX_CONCEALED_PACKET_SECONDS: u64 = 1;
+
+// Frames of silence that stand in for a packet that failed to decode: its
+// duration (in the track's time base) at `sample_rate`, minus the gapless
+// trimming the decoder would have applied. 0 when the duration is unknown.
+fn concealed_packet_frames(
+    dur: u64,
+    trim_start: u32,
+    trim_end: u32,
+    time_base: Option<TimeBase>,
+    sample_rate: u32,
+) -> usize {
+    let Some(tb) = time_base else {
+        return 0;
+    };
+    if tb.denom == 0 || sample_rate == 0 {
+        return 0;
+    }
+    let frames = (dur as u128 * tb.numer as u128 * sample_rate as u128
+        + tb.denom as u128 / 2)
+        / tb.denom as u128;
+    let cap = sample_rate as u128 * MAX_CONCEALED_PACKET_SECONDS as u128;
+    let trimmed = frames
+        .min(cap)
+        .saturating_sub(trim_start as u128 + trim_end as u128);
+    trimmed as usize
+}
+
+fn packet_concealed_frames(packet: &Packet, time_base: Option<TimeBase>, sample_rate: u32) -> usize {
+    concealed_packet_frames(
+        packet.dur(),
+        packet.trim_start(),
+        packet.trim_end(),
+        time_base,
+        sample_rate,
+    )
+}
 
 // Decodes an audio file to stereo f32 planes. With `gapless` the encoder delay and
 // padding declared by the file are trimmed (what Chromium/FFmpeg do); without it the
@@ -28,6 +74,28 @@ pub fn decode_stereo(
     path: &Path,
     gapless: bool,
 ) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
+    let mut left: Vec<f32> = Vec::new();
+    let mut right: Vec<f32> = Vec::new();
+    let sample_rate = decode_stereo_blocks(path, gapless, &mut |_rate, l, r| {
+        // Fallible growth: a song too large for memory is an error, not an abort
+        left.try_reserve(l.len())
+            .and_then(|_| right.try_reserve(r.len()))
+            .map_err(|_| "Not enough memory to decode the audio.".to_string())?;
+        left.extend_from_slice(l);
+        right.extend_from_slice(r);
+        Ok(())
+    })?;
+    Ok((left, right, sample_rate))
+}
+
+// Same decode as `decode_stereo`, but hands every packet's frames to `sink` as it
+// goes instead of collecting the whole song. Returns the last reported sample rate.
+// An error from `sink` stops the decode and is returned as is.
+fn decode_stereo_blocks(
+    path: &Path,
+    gapless: bool,
+    sink: &mut FrameSink,
+) -> Result<u32, String> {
     if !path.is_file() {
         return Err(format!(
             "Source audio file not found: {}",
@@ -64,6 +132,7 @@ pub fn decode_stereo(
         .ok_or_else(|| "No playable audio track found in source file.".to_string())?;
 
     let track_id = track.id;
+    let time_base = track.codec_params.time_base;
     let mut sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
@@ -71,6 +140,9 @@ pub fn decode_stereo(
 
     let mut left: Vec<f32> = Vec::new();
     let mut right: Vec<f32> = Vec::new();
+    let mut silence: Vec<f32> = Vec::new();
+    let mut decoded_any = false;
+    let mut concealed_packets = 0usize;
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
 
     loop {
@@ -85,7 +157,14 @@ pub fn decode_stereo(
                 decoder.reset();
                 continue;
             }
-            Err(_) => break,
+            Err(e) => {
+                // Not the end of the file: the rest of the song is lost
+                eprintln!(
+                    "[hiro] audio decode stopped before the end of {}: {e}",
+                    path.display()
+                );
+                break;
+            }
         };
 
         if packet.track_id() != track_id {
@@ -94,7 +173,18 @@ pub fn decode_stereo(
 
         let decoded = match decoder.decode(&packet) {
             Ok(d) => d,
-            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(SymphoniaError::DecodeError(_)) => {
+                // A corrupt packet still lasts its duration: play silence
+                // instead, so everything after it keeps its real time
+                concealed_packets += 1;
+                let frames = packet_concealed_frames(&packet, time_base, sample_rate);
+                if frames > 0 {
+                    silence.clear();
+                    silence.resize(frames, 0.0);
+                    sink(sample_rate, &silence, &silence)?;
+                }
+                continue;
+            }
             Err(SymphoniaError::IoError(err))
                 if err.kind() == std::io::ErrorKind::UnexpectedEof =>
             {
@@ -119,6 +209,8 @@ pub fn decode_stereo(
 
         let interleaved = buf.samples();
         let frames = interleaved.len() / channels;
+        left.clear();
+        right.clear();
         left.reserve(frames);
         right.reserve(frames);
 
@@ -133,13 +225,23 @@ pub fn decode_stereo(
                 right.push(frame[1]);
             }
         }
+        if frames > 0 {
+            decoded_any = true;
+            sink(sample_rate, &left, &right)?;
+        }
     }
 
-    if left.is_empty() {
+    if !decoded_any {
         return Err("Decoded audio stream is empty.".to_string());
     }
+    if concealed_packets > 0 {
+        eprintln!(
+            "[hiro] {concealed_packets} corrupt audio packet(s) replaced with silence in {}",
+            path.display()
+        );
+    }
 
-    Ok((left, right, sample_rate))
+    Ok(sample_rate)
 }
 
 pub fn decode_audio_to_stereo_f32(path: &Path) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
@@ -166,34 +268,18 @@ impl DecodeProfile {
     }
 }
 
-pub fn decode_for_profile(
-    path: &Path,
-    profile: DecodeProfile,
-) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
-    if profile == DecodeProfile::StepMania && is_mp3_path(path) {
-        // libmad plays everything the encoder wrote (no gapless trimming) and decodes
-        // an "Info"/"VBRI" header frame as a frame of silence; symphonia drops both.
-        let (mut left, mut right, sample_rate) = decode_stereo(path, false)?;
-        let pad = read_mp3_audio_head(path)
-            .map(|head| stepmania_leading_silence_samples(&head))
-            .unwrap_or(0) as usize;
-        if pad > 0 {
-            left.splice(0..0, std::iter::repeat_n(0.0, pad));
-            right.splice(0..0, std::iter::repeat_n(0.0, pad));
-        }
-        return Ok((left, right, sample_rate));
-    }
-    decode_stereo(path, true)
-}
-
 fn is_mp3_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
 }
 
+// Whole-clip resampling, kept as the reference the streaming resampler
+// (PlaneStream) must match exactly. Only the tests use it.
+//
 // Resamples one plane to `to_rate`, trimming the resampler delay so the audio
 // keeps its exact position in time.
+#[cfg(test)]
 fn resample_plane(plane: Vec<f32>, from_rate: u32, to_rate: u32) -> Result<Vec<f32>, String> {
     let frames = plane.len();
     let planes = [plane];
@@ -216,6 +302,7 @@ fn resample_plane(plane: Vec<f32>, from_rate: u32, to_rate: u32) -> Result<Vec<f
 
 // Resamples stereo planes to `to_rate`. Channels are independent, so each one
 // runs on its own thread (same per-channel result as one 2-channel resampler).
+#[cfg(test)]
 fn resample_stereo(
     left: Vec<f32>,
     right: Vec<f32>,
@@ -236,78 +323,429 @@ fn resample_stereo(
     Ok((out_left?, out_right?))
 }
 
-fn push_f32_le(out: &mut Vec<u8>, samples: &[f32]) {
-    #[cfg(target_endian = "little")]
-    {
-        // SAFETY: f32 has no padding and any byte pattern is a valid u8; the
-        // slice covers exactly the samples' memory. On little-endian targets
-        // this is byte-identical to writing each sample's to_le_bytes().
-        let bytes = unsafe {
-            std::slice::from_raw_parts(samples.as_ptr().cast::<u8>(), std::mem::size_of_val(samples))
-        };
-        out.extend_from_slice(bytes);
+// ---------------------------------------------------------------------------
+// Streaming decode: the song is decoded, resampled and sent in blocks while it
+// is still being decoded, so the IPC transfer overlaps the CPU work.
+// ---------------------------------------------------------------------------
+
+// Decoded frames are collected into blocks of this size before resampling
+const STREAM_INPUT_BLOCK_FRAMES: usize = 32768;
+// Frames per message sent to the frontend (~2 s at 48 kHz). Every message over
+// 1 KB costs the webview an extra IPC round trip, so blocks are kept large.
+const STREAM_OUTPUT_BLOCK_FRAMES: usize = 96000;
+// Header of each streamed chunk: frames in the chunk and its sequence number (u32 LE).
+const STREAM_CHUNK_HEADER_BYTES: usize = 8;
+const STREAM_CANCELLED: &str = "Audio decode cancelled.";
+
+// Streaming counterpart of `resample_plane`: feeding a plane in any number of
+// pieces yields exactly the samples `process_all` returns for the whole plane
+// (same chunking, same startup-delay trim, same final length).
+struct PlaneStream {
+    resampler: Fft<f32>,
+    chunk_in: usize,
+    out_frames_max: usize,
+    ratio: f64,
+    // Output frames still to drop (the resampler's startup delay)
+    to_trim: usize,
+    total_in: usize,
+    // Output frames produced after the startup trim
+    emitted: usize,
+    pending: Vec<f32>,
+    in_buf: Vec<Vec<f32>>,
+    out_buf: Vec<Vec<f32>>,
+}
+
+impl PlaneStream {
+    fn new(from_rate: u32, to_rate: u32) -> Result<Self, String> {
+        let resampler = Fft::<f32>::new(
+            from_rate as usize,
+            to_rate as usize,
+            RESAMPLE_CHUNK_FRAMES,
+            1,
+            FixedSync::Both,
+        )
+        .map_err(|e| format!("Could not initialize the audio resampler: {e:?}"))?;
+        let chunk_in = resampler.input_frames_next();
+        let out_frames_max = resampler.output_frames_max();
+        Ok(Self {
+            chunk_in,
+            out_frames_max,
+            ratio: resampler.resample_ratio(),
+            to_trim: resampler.output_delay(),
+            total_in: 0,
+            emitted: 0,
+            pending: Vec::new(),
+            in_buf: vec![vec![0.0; chunk_in]],
+            out_buf: vec![vec![0.0; out_frames_max]],
+            resampler,
+        })
     }
-    #[cfg(not(target_endian = "little"))]
-    for s in samples {
-        out.extend_from_slice(&s.to_le_bytes());
+
+    // Runs the resampler once on `in_buf` and appends the new output to `out`.
+    // Returns the input frames consumed.
+    fn run(&mut self, partial_len: Option<usize>, out: &mut Vec<f32>) -> Result<usize, String> {
+        let indexing = Indexing {
+            input_offset: 0,
+            output_offset: 0,
+            active_channels_mask: None,
+            partial_len,
+        };
+        let (consumed, produced) = {
+            let input = SequentialSliceOfVecs::new(self.in_buf.as_slice(), 1, self.chunk_in)
+                .map_err(|e| format!("Could not prepare audio for resampling: {e:?}"))?;
+            let mut output =
+                SequentialSliceOfVecs::new_mut(self.out_buf.as_mut_slice(), 1, self.out_frames_max)
+                    .map_err(|e| format!("Could not prepare audio for resampling: {e:?}"))?;
+            self.resampler
+                .process_into_buffer(&input, &mut output, Some(&indexing))
+                .map_err(|e| format!("Audio resampling failed: {e:?}"))?
+        };
+        let mut fresh = &self.out_buf[0][..produced];
+        if self.to_trim > 0 {
+            let skip = self.to_trim.min(fresh.len());
+            self.to_trim -= skip;
+            fresh = &fresh[skip..];
+        }
+        out.extend_from_slice(fresh);
+        self.emitted += fresh.len();
+        Ok(consumed)
+    }
+
+    fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) -> Result<(), String> {
+        self.total_in += samples.len();
+        self.pending.extend_from_slice(samples);
+        let mut consumed_total = 0;
+        // Strictly greater, like `process_all`: the last chunk of the clip is
+        // always handled by `finish` as a (possibly full) partial chunk
+        while self.pending.len() - consumed_total > self.chunk_in {
+            let end = consumed_total + self.chunk_in;
+            self.in_buf[0].copy_from_slice(&self.pending[consumed_total..end]);
+            let consumed = self.run(None, out)?;
+            if consumed == 0 {
+                return Err("Audio resampling made no progress.".to_string());
+            }
+            consumed_total += consumed;
+        }
+        self.pending.drain(..consumed_total);
+        Ok(())
+    }
+
+    // Flushes the tail of the clip. Everything appended to `out` here that
+    // lies past the exact expected length is cut off again.
+    fn finish(&mut self, out: &mut Vec<f32>) -> Result<(), String> {
+        let before = out.len();
+        let remaining = self.pending.len();
+        if remaining > 0 {
+            self.in_buf[0][..remaining].copy_from_slice(&self.pending);
+            self.in_buf[0][remaining..].fill(0.0);
+            self.run(Some(remaining), out)?;
+            self.pending.clear();
+        }
+        let expected = (self.ratio * self.total_in as f64).ceil() as usize;
+        let mut idle_rounds = 0;
+        while self.emitted < expected {
+            self.in_buf[0].fill(0.0);
+            let produced_before = self.emitted;
+            self.run(Some(0), out)?;
+            if self.emitted == produced_before {
+                idle_rounds += 1;
+                if idle_rounds > 16 {
+                    return Err("Audio resampling made no progress.".to_string());
+                }
+            }
+        }
+        let extra = self.emitted.saturating_sub(expected);
+        let cut = extra.min(out.len() - before);
+        out.truncate(out.len() - cut);
+        self.emitted -= cut;
+        Ok(())
     }
 }
 
-// Raw payload: [sampleRate u32][channels u32 = 2][frames u32] then the left plane and the
-// right plane as f32, everything little-endian (the planes start 4-byte aligned).
-fn pack_pcm(left: &[f32], right: &[f32], sample_rate: u32) -> Vec<u8> {
+// Resamples both planes in parallel (each plane is independent)
+fn push_planes(
+    planes: &mut (PlaneStream, PlaneStream),
+    in_l: &[f32],
+    in_r: &[f32],
+    out_l: &mut Vec<f32>,
+    out_r: &mut Vec<f32>,
+) -> Result<(), String> {
+    let (left, right) = planes;
+    std::thread::scope(|scope| {
+        let right_job = scope.spawn(move || right.push(in_r, out_r));
+        let left_result = left.push(in_l, out_l);
+        let right_result = right_job
+            .join()
+            .unwrap_or_else(|_| Err("Audio resampling thread panicked.".to_string()));
+        left_result.and(right_result)
+    })
+}
+
+fn finish_planes(
+    planes: &mut (PlaneStream, PlaneStream),
+    out_l: &mut Vec<f32>,
+    out_r: &mut Vec<f32>,
+) -> Result<(), String> {
+    let (left, right) = planes;
+    std::thread::scope(|scope| {
+        let right_job = scope.spawn(move || right.finish(out_r));
+        let left_result = left.finish(out_l);
+        let right_result = right_job
+            .join()
+            .unwrap_or_else(|_| Err("Audio resampling thread panicked.".to_string()));
+        left_result.and(right_result)
+    })
+}
+
+type BlockSink<'a> = dyn FnMut(&[f32], &[f32]) -> Result<(), String> + 'a;
+
+// Decoded frames in, resampled blocks out. The StepMania leading silence is
+// fed as input first, exactly as when it was spliced in front of the song.
+struct PcmStreamer<'a> {
+    target_rate: u32,
+    pad_frames: usize,
+    input_block: usize,
+    output_block: usize,
+    // Set on the first block, once the source sample rate is known; the inner
+    // `None` means the source already is at the target rate
+    planes: Option<Option<(PlaneStream, PlaneStream)>>,
+    in_l: Vec<f32>,
+    in_r: Vec<f32>,
+    out_l: Vec<f32>,
+    out_r: Vec<f32>,
+    sink: &'a mut BlockSink<'a>,
+}
+
+impl<'a> PcmStreamer<'a> {
+    fn new(target_rate: u32, pad_frames: usize, sink: &'a mut BlockSink<'a>) -> Self {
+        Self {
+            target_rate,
+            pad_frames,
+            input_block: STREAM_INPUT_BLOCK_FRAMES,
+            output_block: STREAM_OUTPUT_BLOCK_FRAMES,
+            planes: None,
+            in_l: Vec::new(),
+            in_r: Vec::new(),
+            out_l: Vec::new(),
+            out_r: Vec::new(),
+            sink,
+        }
+    }
+
+    fn push(&mut self, rate: u32, left: &[f32], right: &[f32]) -> Result<(), String> {
+        if self.planes.is_none() {
+            self.planes = Some(if rate == self.target_rate {
+                None
+            } else {
+                Some((
+                    PlaneStream::new(rate, self.target_rate)?,
+                    PlaneStream::new(rate, self.target_rate)?,
+                ))
+            });
+            let pad = self.pad_frames;
+            self.in_l.resize(pad, 0.0);
+            self.in_r.resize(pad, 0.0);
+        }
+        self.in_l.extend_from_slice(left);
+        self.in_r.extend_from_slice(right);
+        if self.in_l.len() >= self.input_block {
+            self.process_staged()?;
+        }
+        Ok(())
+    }
+
+    fn process_staged(&mut self) -> Result<(), String> {
+        if self.in_l.is_empty() {
+            return Ok(());
+        }
+        let in_l = std::mem::take(&mut self.in_l);
+        let in_r = std::mem::take(&mut self.in_r);
+        match self.planes.as_mut() {
+            Some(Some(planes)) => {
+                push_planes(planes, &in_l, &in_r, &mut self.out_l, &mut self.out_r)?;
+            }
+            _ => {
+                self.out_l.extend_from_slice(&in_l);
+                self.out_r.extend_from_slice(&in_r);
+            }
+        }
+        // Reuse the allocations for the next block
+        self.in_l = in_l;
+        self.in_r = in_r;
+        self.in_l.clear();
+        self.in_r.clear();
+        self.flush(false)
+    }
+
+    // Sends full blocks (or, at the end, whatever is left)
+    fn flush(&mut self, all: bool) -> Result<(), String> {
+        if self.out_l.len() != self.out_r.len() {
+            return Err("Resampled channels have different lengths.".to_string());
+        }
+        while self.out_l.len() >= self.output_block {
+            (self.sink)(
+                &self.out_l[..self.output_block],
+                &self.out_r[..self.output_block],
+            )?;
+            self.out_l.drain(..self.output_block);
+            self.out_r.drain(..self.output_block);
+        }
+        if all && !self.out_l.is_empty() {
+            (self.sink)(&self.out_l, &self.out_r)?;
+            self.out_l.clear();
+            self.out_r.clear();
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        self.process_staged()?;
+        if let Some(Some(planes)) = self.planes.as_mut() {
+            finish_planes(planes, &mut self.out_l, &mut self.out_r)?;
+        }
+        self.flush(true)
+    }
+}
+
+fn f32_to_i16(sample: f32) -> i16 {
+    (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+// Streamed chunk: [frames u32][seq u32] then the left and right planes as i16,
+// everything little-endian (both planes are 2-byte aligned).
+fn pack_chunk_i16(left: &[f32], right: &[f32], seq: u32) -> Vec<u8> {
     let frames = left.len();
-    let mut out = Vec::with_capacity(PCM_HEADER_BYTES + frames * 2 * 4);
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&2u32.to_le_bytes());
+    let mut out = Vec::with_capacity(STREAM_CHUNK_HEADER_BYTES + frames * 2 * 2);
     out.extend_from_slice(&(frames as u32).to_le_bytes());
-    push_f32_le(&mut out, left);
-    push_f32_le(&mut out, right);
+    out.extend_from_slice(&seq.to_le_bytes());
+    for &s in left {
+        out.extend_from_slice(&f32_to_i16(s).to_le_bytes());
+    }
+    for &s in right {
+        out.extend_from_slice(&f32_to_i16(s).to_le_bytes());
+    }
     out
 }
 
-fn do_decode_audio_pcm(
+static STREAM_CANCEL_FLAGS: OnceLock<Mutex<HashMap<u32, Arc<AtomicBool>>>> = OnceLock::new();
+
+fn stream_cancel_flag(stream_id: u32) -> Arc<AtomicBool> {
+    let map = STREAM_CANCEL_FLAGS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(stream_id)
+        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+        .clone()
+}
+
+fn release_stream_cancel_flag(stream_id: u32) {
+    if let Some(map) = STREAM_CANCEL_FLAGS.get() {
+        map.lock().unwrap_or_else(|e| e.into_inner()).remove(&stream_id);
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PcmStreamSummary {
+    pub sample_rate: u32,
+    pub frames: u32,
+    pub chunks: u32,
+}
+
+fn do_decode_audio_pcm_stream(
     path: &Path,
     target_sample_rate: u32,
     profile: DecodeProfile,
-) -> Result<Vec<u8>, String> {
+    cancelled: &AtomicBool,
+    on_chunk: &Channel<InvokeResponseBody>,
+) -> Result<PcmStreamSummary, String> {
     if !(MIN_PCM_SAMPLE_RATE..=MAX_PCM_SAMPLE_RATE).contains(&target_sample_rate) {
         return Err(format!("Unsupported target sample rate: {target_sample_rate}"));
     }
     let started = Instant::now();
-    let (left, right, sample_rate) = decode_for_profile(path, profile)?;
-    let decoded_at = Instant::now();
-    let (left, right) = resample_stereo(left, right, sample_rate, target_sample_rate)?;
-    let resampled_at = Instant::now();
-    let packed = pack_pcm(&left, &right, target_sample_rate);
+    let stepmania_mp3 = profile == DecodeProfile::StepMania && is_mp3_path(path);
+    // libmad plays everything the encoder wrote (no gapless trimming) and decodes an
+    // "Info"/"VBRI" header frame as a frame of silence; symphonia drops both.
+    let pad_frames = if stepmania_mp3 {
+        read_mp3_audio_head(path)
+            .map(|head| stepmania_leading_silence_samples(&head))
+            .unwrap_or(0) as usize
+    } else {
+        0
+    };
+
+    let mut chunks = 0u32;
+    let mut frames = 0usize;
+    let mut sink = |left: &[f32], right: &[f32]| -> Result<(), String> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(STREAM_CANCELLED.to_string());
+        }
+        let bytes = pack_chunk_i16(left, right, chunks);
+        on_chunk
+            .send(InvokeResponseBody::Raw(bytes))
+            .map_err(|e| format!("Could not send decoded audio: {e}"))?;
+        chunks += 1;
+        frames += left.len();
+        Ok(())
+    };
+    let mut streamer = PcmStreamer::new(target_sample_rate, pad_frames, &mut sink);
+    let source_rate = decode_stereo_blocks(path, !stepmania_mp3, &mut |rate, left, right| {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(STREAM_CANCELLED.to_string());
+        }
+        streamer.push(rate, left, right)
+    })?;
+    streamer.finish()?;
+
     if cfg!(debug_assertions) {
-        // Map-open measurement: the JS trace only sees decode + transfer as one step
+        // Map-open measurement: decode + resample + send overlap in this call
         eprintln!(
-            "[hiro] rust decode_audio_pcm: decode {} ms ({} Hz), resample {} ms (-> {} Hz), pack {} ms, {} MB",
-            decoded_at.duration_since(started).as_millis(),
-            sample_rate,
-            resampled_at.duration_since(decoded_at).as_millis(),
+            "[hiro] rust decode_audio_pcm_stream: {} ms total ({} Hz -> {} Hz), {} chunks, {} MB (i16)",
+            started.elapsed().as_millis(),
+            source_rate,
             target_sample_rate,
-            resampled_at.elapsed().as_millis(),
-            packed.len() / (1024 * 1024),
+            chunks,
+            (frames * 4) / (1024 * 1024),
         );
     }
-    Ok(packed)
+    Ok(PcmStreamSummary {
+        sample_rate: target_sample_rate,
+        frames: frames as u32,
+        chunks,
+    })
 }
 
+// Decodes a song and streams it to the frontend as i16 stereo chunks while it
+// is still decoding. Resolves with the totals once every chunk was sent.
 #[tauri::command]
-pub async fn decode_audio_pcm(
+pub async fn decode_audio_pcm_stream(
     audio_path: String,
     target_sample_rate: u32,
     profile: String,
-) -> Result<tauri::ipc::Response, String> {
+    stream_id: u32,
+    on_chunk: Channel<InvokeResponseBody>,
+) -> Result<PcmStreamSummary, String> {
     let profile = DecodeProfile::parse(&profile)?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        do_decode_audio_pcm(Path::new(&audio_path), target_sample_rate, profile)
+    let flag = stream_cancel_flag(stream_id);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        do_decode_audio_pcm_stream(
+            Path::new(&audio_path),
+            target_sample_rate,
+            profile,
+            &flag,
+            &on_chunk,
+        )
     })
     .await
-    .map_err(|e| format!("Audio decode task failed: {e}"))??;
-    Ok(tauri::ipc::Response::new(bytes))
+    .map_err(|e| format!("Audio decode task failed: {e}"));
+    release_stream_cancel_flag(stream_id);
+    result?
+}
+
+// Asks a running `decode_audio_pcm_stream` to stop at its next block
+#[tauri::command]
+pub fn cancel_audio_decode(stream_id: u32) {
+    stream_cancel_flag(stream_id).store(true, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -610,26 +1048,13 @@ mod mp3_priming_tests {
 
 #[cfg(test)]
 mod pcm_tests {
-    use super::{pack_pcm, resample_stereo, DecodeProfile};
+    use super::{resample_stereo, DecodeProfile};
 
     #[test]
     fn parses_known_profiles_only() {
         assert_eq!(DecodeProfile::parse("chromium"), Ok(DecodeProfile::Chromium));
         assert_eq!(DecodeProfile::parse("stepmania"), Ok(DecodeProfile::StepMania));
         assert!(DecodeProfile::parse("libmad").is_err());
-    }
-
-    #[test]
-    fn packs_header_and_planes_little_endian() {
-        let bytes = pack_pcm(&[1.0, 2.0], &[3.0, 4.0], 48000);
-        assert_eq!(bytes.len(), 12 + 4 * 4);
-        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 48000);
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
-        assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 1.0);
-        assert_eq!(f32::from_le_bytes(bytes[16..20].try_into().unwrap()), 2.0);
-        assert_eq!(f32::from_le_bytes(bytes[20..24].try_into().unwrap()), 3.0);
-        assert_eq!(f32::from_le_bytes(bytes[24..28].try_into().unwrap()), 4.0);
     }
 
     #[test]
@@ -673,5 +1098,300 @@ mod pcm_tests {
         let (l, r) = resample_stereo(vec![0.5, -0.5], vec![0.25, -0.25], 48000, 48000).unwrap();
         assert_eq!(l, vec![0.5, -0.5]);
         assert_eq!(r, vec![0.25, -0.25]);
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::{
+        f32_to_i16, pack_chunk_i16, resample_stereo, PcmStreamer, STREAM_CHUNK_HEADER_BYTES,
+    };
+
+    // Deterministic pseudo-noise so every test run sees the same signal
+    fn signal(len: usize, seed: u32) -> Vec<f32> {
+        let mut state = seed.wrapping_mul(2654435761).wrapping_add(12345);
+        (0..len)
+            .map(|i| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (state >> 8) as f32 / 8388608.0 - 1.0;
+                0.6 * (i as f32 * 0.05).sin() + 0.3 * noise
+            })
+            .collect()
+    }
+
+    // Runs the streamer over `left`/`right` fed in uneven pieces and returns
+    // the concatenated output blocks plus how many blocks were emitted
+    fn stream(
+        left: &[f32],
+        right: &[f32],
+        from: u32,
+        to: u32,
+        pad: usize,
+        feed: usize,
+        input_block: usize,
+        output_block: usize,
+    ) -> (Vec<f32>, Vec<f32>, usize) {
+        let mut out_l: Vec<f32> = Vec::new();
+        let mut out_r: Vec<f32> = Vec::new();
+        let mut blocks = 0usize;
+        let mut sink = |l: &[f32], r: &[f32]| -> Result<(), String> {
+            assert_eq!(l.len(), r.len());
+            out_l.extend_from_slice(l);
+            out_r.extend_from_slice(r);
+            blocks += 1;
+            Ok(())
+        };
+        let mut streamer = PcmStreamer::new(to, pad, &mut sink);
+        streamer.input_block = input_block;
+        streamer.output_block = output_block;
+        let mut at = 0;
+        while at < left.len() {
+            let end = (at + feed).min(left.len());
+            streamer.push(from, &left[at..end], &right[at..end]).unwrap();
+            at = end;
+        }
+        streamer.finish().unwrap();
+        (out_l, out_r, blocks)
+    }
+
+    #[test]
+    fn streamed_resample_equals_process_all_for_any_length_and_feed_size() {
+        // Around chunk boundaries, tiny clips and longer odd lengths
+        let lengths = [1, 7, 500, 882, 960, 1000, 1024, 1025, 2048, 4410, 5000, 44100, 100_003];
+        for &len in &lengths {
+            let left = signal(len, 1);
+            let right = signal(len, 2);
+            let (want_l, want_r) =
+                resample_stereo(left.clone(), right.clone(), 44100, 48000).unwrap();
+            for &(feed, input_block, output_block) in
+                &[(1152, 32768, 96000), (777, 3000, 2500), (50_000, 1, 1)]
+            {
+                let (got_l, got_r, _) =
+                    stream(&left, &right, 44100, 48000, 0, feed, input_block, output_block);
+                assert_eq!(got_l.len(), want_l.len(), "len {len} feed {feed}");
+                assert_eq!(got_l, want_l, "left, len {len} feed {feed}");
+                assert_eq!(got_r, want_r, "right, len {len} feed {feed}");
+            }
+        }
+    }
+
+    #[test]
+    fn leading_silence_behaves_like_spliced_in_input() {
+        let pad = 1105;
+        let left = signal(20_000, 3);
+        let right = signal(20_000, 4);
+        let mut padded_l = vec![0.0f32; pad];
+        let mut padded_r = vec![0.0f32; pad];
+        padded_l.extend_from_slice(&left);
+        padded_r.extend_from_slice(&right);
+        let (want_l, want_r) = resample_stereo(padded_l, padded_r, 44100, 48000).unwrap();
+        let (got_l, got_r, _) = stream(&left, &right, 44100, 48000, pad, 1152, 3000, 2500);
+        assert_eq!(got_l, want_l);
+        assert_eq!(got_r, want_r);
+    }
+
+    #[test]
+    fn same_rate_streams_the_input_unchanged_in_blocks() {
+        let left = signal(10_000, 5);
+        let right = signal(10_000, 6);
+        let (got_l, got_r, blocks) = stream(&left, &right, 48000, 48000, 0, 1152, 3000, 2500);
+        assert_eq!(got_l, left);
+        assert_eq!(got_r, right);
+        assert_eq!(blocks, 4); // 2500 + 2500 + 2500 + 2500
+    }
+
+    #[test]
+    fn quantizes_to_i16_with_clipping() {
+        assert_eq!(f32_to_i16(0.0), 0);
+        assert_eq!(f32_to_i16(1.0), 32767);
+        assert_eq!(f32_to_i16(-1.0), -32768);
+        assert_eq!(f32_to_i16(2.5), 32767);
+        assert_eq!(f32_to_i16(-2.5), -32768);
+        assert_eq!(f32_to_i16(0.5), 16384);
+        assert_eq!(f32_to_i16(f32::NAN), 0);
+    }
+
+    #[test]
+    fn packs_chunk_header_and_planes_little_endian() {
+        let bytes = pack_chunk_i16(&[0.5, -1.0], &[1.0, 0.0], 7);
+        assert_eq!(bytes.len(), STREAM_CHUNK_HEADER_BYTES + 2 * 2 * 2);
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 7);
+        let sample = |i: usize| i16::from_le_bytes(bytes[8 + i * 2..10 + i * 2].try_into().unwrap());
+        assert_eq!([sample(0), sample(1), sample(2), sample(3)], [16384, -32768, 32767, 0]);
+    }
+}
+
+#[cfg(test)]
+mod conceal_tests {
+    use super::{concealed_packet_frames, decode_stereo};
+    use mp3lame_encoder::{Bitrate, Builder, DualPcm, FlushNoGap, Quality};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use symphonia::core::units::TimeBase;
+
+    #[test]
+    fn conceals_a_packet_with_its_duration() {
+        let tb = Some(TimeBase::new(1, 48000));
+        assert_eq!(concealed_packet_frames(1152, 0, 0, tb, 48000), 1152);
+        // Duration in a different time base than the output rate
+        let tb44 = Some(TimeBase::new(1, 44100));
+        assert_eq!(concealed_packet_frames(1152, 0, 0, tb44, 48000), 1254);
+    }
+
+    #[test]
+    fn concealment_honours_gapless_trimming() {
+        let tb = Some(TimeBase::new(1, 48000));
+        assert_eq!(concealed_packet_frames(1152, 576, 0, tb, 48000), 576);
+        assert_eq!(concealed_packet_frames(1152, 576, 100, tb, 48000), 476);
+        assert_eq!(concealed_packet_frames(1152, 1000, 1000, tb, 48000), 0);
+    }
+
+    #[test]
+    fn concealment_needs_a_known_and_sane_duration() {
+        assert_eq!(concealed_packet_frames(1152, 0, 0, None, 48000), 0);
+        let tb = Some(TimeBase::new(1, 48000));
+        assert_eq!(concealed_packet_frames(u64::MAX / 4, 0, 0, tb, 48000), 48000);
+        assert_eq!(concealed_packet_frames(1152, 0, 0, tb, 0), 0);
+    }
+
+    fn encode_mp3(left: &[i16], right: &[i16], sample_rate: u32) -> Vec<u8> {
+        let mut builder = Builder::new().unwrap();
+        builder.set_num_channels(2).unwrap();
+        builder.set_sample_rate(sample_rate).unwrap();
+        builder.set_brate(Bitrate::Kbps192).unwrap();
+        builder.set_quality(Quality::Good).unwrap();
+        builder.set_to_write_vbr_tag(false).unwrap();
+        let mut encoder = builder.build().unwrap();
+        let mut out: Vec<u8> = Vec::new();
+        out.reserve(mp3lame_encoder::max_required_buffer_size(left.len()));
+        let written = encoder
+            .encode(DualPcm { left, right }, out.spare_capacity_mut())
+            .unwrap();
+        // SAFETY: `encode` initialized `written` bytes of the spare capacity.
+        unsafe { out.set_len(out.len() + written) };
+        out.reserve(7200);
+        let flushed = encoder.flush::<FlushNoGap>(out.spare_capacity_mut()).unwrap();
+        // SAFETY: `flush` initialized `flushed` bytes of the spare capacity.
+        unsafe { out.set_len(out.len() + flushed) };
+        out
+    }
+
+    // Length in bytes of the MPEG-1 Layer III frame whose header starts at `pos`
+    fn mpeg1_l3_frame_len(data: &[u8], pos: usize) -> Option<usize> {
+        let h = data.get(pos..pos + 4)?;
+        if h[0] != 0xFF || (h[1] & 0xFE) != 0xFA {
+            return None;
+        }
+        const BITRATES: [usize; 16] = [
+            0, 32000, 40000, 48000, 56000, 64000, 80000, 96000, 112000, 128000, 160000,
+            192000, 224000, 256000, 320000, 0,
+        ];
+        const RATES: [usize; 4] = [44100, 48000, 32000, 0];
+        let bitrate = BITRATES[(h[2] >> 4) as usize];
+        let rate = RATES[((h[2] >> 2) & 3) as usize];
+        if bitrate == 0 || rate == 0 {
+            return None;
+        }
+        Some(144 * bitrate / rate + ((h[2] >> 1) & 1) as usize)
+    }
+
+    // Byte offsets of every frame header, starting at the first header that is
+    // followed by another valid one
+    fn frame_offsets(data: &[u8]) -> Vec<usize> {
+        let start = (0..data.len())
+            .find(|&p| {
+                mpeg1_l3_frame_len(data, p)
+                    .is_some_and(|len| mpeg1_l3_frame_len(data, p + len).is_some())
+            })
+            .expect("no MP3 frames");
+        let mut offsets = Vec::new();
+        let mut pos = start;
+        while let Some(len) = mpeg1_l3_frame_len(data, pos) {
+            offsets.push(pos);
+            pos += len;
+        }
+        offsets
+    }
+
+    // Makes a frame undecodable: big_values of granule 0 / channel 0 set above
+    // its legal maximum (288), which the decoder rejects as a decode error
+    fn corrupt_frame(data: &mut [u8], header_pos: usize) {
+        let has_crc = data[header_pos + 1] & 1 == 0;
+        let side = header_pos + 4 + if has_crc { 2 } else { 0 };
+        // MPEG-1 stereo side info: 9 + 3 + 8 bits, then part2_3_length (12),
+        // then big_values (9) starting at bit 32
+        data[side + 4] = 0xFF;
+        data[side + 5] |= 0x80;
+    }
+
+    fn longest_zero_run(samples: &[f32]) -> usize {
+        let mut best = 0;
+        let mut run = 0;
+        for &s in samples {
+            if s == 0.0 {
+                run += 1;
+                best = best.max(run);
+            } else {
+                run = 0;
+            }
+        }
+        best
+    }
+
+    fn temp_dir() -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("hiro_conceal_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_corrupt_mp3_frame_keeps_the_rest_of_the_song_in_place() {
+        let rate = 48000u32;
+        let frames = rate as usize * 2;
+        let tone: Vec<i16> = (0..frames)
+            .map(|i| {
+                let t = i as f64 / rate as f64;
+                ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 16000.0) as i16
+            })
+            .collect();
+        let clean = encode_mp3(&tone, &tone, rate);
+        let offsets = frame_offsets(&clean);
+        assert!(offsets.len() > 60, "too few frames: {}", offsets.len());
+        let mut broken = clean.clone();
+        corrupt_frame(&mut broken, offsets[20]);
+
+        let dir = temp_dir();
+        let clean_path = dir.join("clean.mp3");
+        let broken_path = dir.join("broken.mp3");
+        fs::write(&clean_path, &clean).unwrap();
+        fs::write(&broken_path, &broken).unwrap();
+
+        for gapless in [true, false] {
+            let (want_l, _, want_rate) = decode_stereo(&clean_path, gapless).unwrap();
+            let (got_l, got_r, got_rate) = decode_stereo(&broken_path, gapless).unwrap();
+            assert_eq!(got_rate, want_rate);
+            // Same length: the corrupt frame became silence instead of vanishing
+            assert_eq!(got_l.len(), want_l.len(), "gapless={gapless}");
+            assert_eq!(got_r.len(), want_l.len(), "gapless={gapless}");
+            assert!(longest_zero_run(&got_l) >= 1152, "gapless={gapless}");
+            assert!(longest_zero_run(&want_l) < 100, "gapless={gapless}");
+            // Well after the damage the decoders agree sample for sample
+            let from = 30 * 1152;
+            let to = 50 * 1152;
+            let max_diff = want_l[from..to]
+                .iter()
+                .zip(&got_l[from..to])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-3, "gapless={gapless}, max diff {max_diff}");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

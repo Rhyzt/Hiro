@@ -6,7 +6,7 @@ import {
     type TimingPoint,
 } from "./model";
 import { timingPointAt } from "./timing";
-import { isRangeOccupied } from "./edit";
+import { getLaneIndex, isRangeOccupied, isRangeOccupiedIndexed } from "./edit";
 import {
     filterUnlockedIds,
     isRangeLocked,
@@ -54,13 +54,14 @@ export function rotateNotes(
     if (shift === 0) return chart;
 
     let changed = false;
+    const index = getLaneIndex(chart.notes);
     for (const note of chart.notes) {
         if (!editable.has(note.id)) continue;
         const newLane = (note.lane + shift) % k;
         changed = true;
         if (
-            isRangeOccupied(
-                chart.notes,
+            isRangeOccupiedIndexed(
+                index,
                 newLane,
                 note.time,
                 noteEnd(note),
@@ -102,13 +103,21 @@ export function swapLanes(
     }
 
     let changed = false;
+    const index = getLaneIndex(chart.notes);
     for (const note of chart.notes) {
         if (!editable.has(note.id)) continue;
         if (note.lane !== laneA && note.lane !== laneB) continue;
         const newLane = note.lane === laneA ? laneB : laneA;
         changed = true;
+        // Excludes `ids` (not just the unlocked ones), as before
         if (
-            isRangeOccupied(chart.notes, newLane, note.time, noteEnd(note), ids)
+            isRangeOccupiedIndexed(
+                index,
+                newLane,
+                note.time,
+                noteEnd(note),
+                ids,
+            )
         ) {
             return chart;
         }

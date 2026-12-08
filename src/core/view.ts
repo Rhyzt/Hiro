@@ -97,13 +97,21 @@ export function yToTime(
     return ((y - hitY) * dir) / pxPerMs + currentTime;
 }
 
-// X position (px) where the field starts, so it is centered.
+export const DEFAULT_FIELD_ANCHOR = 0.5;
+
+// X position (px) where the field starts. `anchor` is the field center as a
+// fraction of the pane width (0.5 = centered); the field never leaves the pane.
 export function fieldLeft(
     width: number,
     keyCount: number,
     laneWidth: number,
+    anchor: number = DEFAULT_FIELD_ANCHOR,
 ): number {
-    return (width - keyCount * laneWidth) / 2;
+    const fieldWidth = keyCount * laneWidth;
+    const centered = (width - fieldWidth) / 2;
+    if (anchor === DEFAULT_FIELD_ANCHOR || fieldWidth >= width) return centered;
+    const wanted = anchor * width - fieldWidth / 2;
+    return Math.min(width - fieldWidth, Math.max(0, wanted));
 }
 
 // Lane under the horizontal position x, or -1 if outside the field.

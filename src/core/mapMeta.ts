@@ -9,6 +9,7 @@ import {
 } from "./model";
 import { dirName, joinPath } from "./openMap";
 import { ensureOriginal, saveMap, type FileOps } from "./saveMap";
+import { readTextStrict } from "./textEncoding";
 
 export const MIN_DIFF_STAT = 0;
 export const MAX_DIFF_STAT = 10;
@@ -376,7 +377,7 @@ async function patchChartFileOnDisk(
     now: Date,
 ): Promise<{ saved: boolean; firstUpdatedChart?: Chart }> {
     const format = detectChartFormat(target.mapPath);
-    const initialText = await ops.readText(target.mapPath);
+    const initialText = await readTextStrict(ops, target.mapPath);
 
     if (format === "sm" || format === "ssc") {
         const parsedAll = parseSmCharts(initialText);

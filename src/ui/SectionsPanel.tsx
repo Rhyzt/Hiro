@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { usePlaybackSelector } from "../app/playbackTime";
 import type { Note } from "../core/model";
 import {
     countNotesInSection,
@@ -13,7 +14,6 @@ interface SectionsPanelProps {
     sections: readonly ChartSection[];
     notes: readonly Note[];
     selectedCount: number;
-    currentTime: number;
     maxTime: number;
     onSeek: (ms: number) => void;
     onSelectNotes: (ids: number[]) => void;
@@ -42,7 +42,6 @@ export function SectionsPanel({
     sections,
     notes,
     selectedCount,
-    currentTime,
     maxTime,
     onSeek,
     onSelectNotes,
@@ -73,6 +72,15 @@ export function SectionsPanel({
     const lockedCount = sections.filter((s) => s.locked).length;
     const allLocked = sections.length > 0 && lockedCount === sections.length;
     const limitMs = Math.max(3600000, Math.round(maxTime));
+    // Ids of the sections under the playhead, joined into a string so this
+    // only re-renders when playback enters or leaves a section
+    const activeKey = usePlaybackSelector((t) =>
+        sections
+            .filter((s) => t >= s.start && t <= s.end)
+            .map((s) => s.id)
+            .join("\u0000"),
+    );
+    const activeIds = new Set(activeKey ? activeKey.split("\u0000") : []);
 
     function commitName() {
         if (!selected) return;
@@ -130,9 +138,7 @@ export function SectionsPanel({
                     <div className="timing-list">
                         {sections.map((sec) => {
                             const isSelected = sec.id === selected?.id;
-                            const isActive =
-                                currentTime >= sec.start &&
-                                currentTime <= sec.end;
+                            const isActive = activeIds.has(sec.id);
                             const noteCount = countNotesInSection(notes, sec);
                             return (
                                 <div
@@ -253,7 +259,6 @@ export function SectionsPanel({
                         start={selected.start}
                         end={selected.end}
                         maxMs={limitMs}
-                        currentTime={currentTime}
                         onChange={(patch) => onUpdate(selected.id, patch)}
                         onSeek={onSeek}
                     >

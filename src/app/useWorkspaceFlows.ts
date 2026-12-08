@@ -1046,10 +1046,18 @@ export function useWorkspaceFlows(
                 errors.push(`${rate.toFixed(2)}x: ${audioErr}`);
                 continue;
             }
+            // A rate without its own MP3 is reported, never written with the
+            // 1.0x audio
+            const audioFileName = isUnityRate(rate)
+                ? target.chart.audioFile
+                : audioByRate.get(rate);
+            if (audioFileName === undefined) {
+                errors.push(
+                    `${rate.toFixed(2)}x: The MP3 for this rate was not created.`,
+                );
+                continue;
+            }
             try {
-                const audioFileName = isUnityRate(rate)
-                    ? target.chart.audioFile
-                    : (audioByRate.get(rate) ?? target.chart.audioFile);
 
                 onProgress({
                     current: i + 1,

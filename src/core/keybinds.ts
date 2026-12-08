@@ -290,46 +290,51 @@ export function keyLabel(code: string): string {
 
 export type ShortcutCategory = "file" | "playback" | "tools" | "editing";
 
-export type ShortcutAction =
-    | "commandPalette"
-    | "openOptions"
-    | "newChart"
-    | "exitApp"
-    | "save"
-    | "closeMap"
-    | "playPause"
-    | "stepForward"
-    | "stepBackward"
-    | "playtestFromCursor"
-    | "playtestFromStart"
-    | "toggleReference"
-    | "toggleReferenceSync"
-    | "nudgeNotesUp"
-    | "nudgeNotesDown"
-    | "toggleBookmark"
-    | "prevBookmark"
-    | "nextBookmark"
-    | "modeEdit"
-    | "toggleHidePlayfield"
-    | "modeRice"
-    | "modeLn"
-    | "modeRoll"
-    | "modeMine"
-    | "modeLift"
-    | "toggleHoldType"
-    | "toggleFake"
-    | "toggleKeyboardMode"
-    | "toggleHideNotes"
-    | "undo"
-    | "redo"
-    | "selectRange"
-    | "selectAll"
-    | "deselect"
-    | "copy"
-    | "cut"
-    | "paste"
-    | "mirror"
-    | "deleteSelected";
+export const SHORTCUT_ACTIONS = [
+    "commandPalette",
+    "openOptions",
+    "newChart",
+    "save",
+    "closeMap",
+    "playPause",
+    "stepForward",
+    "stepBackward",
+    "rateDown",
+    "rateUp",
+    "rateReset",
+    "playtestFromCursor",
+    "playtestFromStart",
+    "toggleReference",
+    "toggleReferenceSync",
+    "nudgeNotesUp",
+    "nudgeNotesDown",
+    "toggleBookmark",
+    "prevBookmark",
+    "nextBookmark",
+    "modeEdit",
+    "toggleHidePlayfield",
+    "modeRice",
+    "modeLn",
+    "modeRoll",
+    "modeMine",
+    "modeLift",
+    "toggleHoldType",
+    "toggleFake",
+    "toggleKeyboardMode",
+    "toggleHideNotes",
+    "undo",
+    "redo",
+    "selectRange",
+    "selectAll",
+    "deselect",
+    "copy",
+    "cut",
+    "paste",
+    "mirror",
+    "deleteSelected",
+] as const;
+
+export type ShortcutAction = (typeof SHORTCUT_ACTIONS)[number];
 
 export interface ShortcutCombo {
     code: string; // KeyboardEvent.code
@@ -420,6 +425,24 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         label: "Step backward 1 snap",
         category: "playback",
         defaultCombo: { code: "ArrowDown" },
+    },
+    {
+        action: "rateDown",
+        label: "Decrease rate by 0.25x",
+        category: "playback",
+        defaultCombo: { code: "Minus", ctrl: true },
+    },
+    {
+        action: "rateUp",
+        label: "Increase rate by 0.25x",
+        category: "playback",
+        defaultCombo: { code: "Equal", ctrl: true },
+    },
+    {
+        action: "rateReset",
+        label: "Reset rate to 1.00x",
+        category: "playback",
+        defaultCombo: { code: "Digit0", ctrl: true },
     },
     {
         action: "toggleBookmark",

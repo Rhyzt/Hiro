@@ -25,8 +25,9 @@ import {
     stepPlaytestAuto,
 } from "../core/playtest";
 import { buildChartSvTrack } from "../core/smTiming";
-import type { Player } from "../platform/player";
+import { MAX_EVENT_AGE_MS, type Player } from "../platform/player";
 import { drawPlaytestField } from "../render/playtest";
+import { FieldAnchorHandle } from "./FieldAnchorHandle";
 import { NumberField } from "./NumberField";
 
 const WINDOW_FIELDS: readonly {
@@ -376,6 +377,11 @@ interface PlaytestPaneProps {
     playbackRate: number;
     hitsoundsOn: boolean;
     preferredLaneWidth?: number;
+    // Field center as a fraction of the pane width (0.5 = centered)
+    fieldAnchor?: number;
+    // Layout customize mode: shows the playfield position handle
+    customizing?: boolean;
+    onFieldAnchorChange?: (anchor: number) => void;
     keybinds: readonly string[];
     shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
     skin?: SkinRenderContext;
@@ -408,6 +414,9 @@ export function PlaytestPane({
     shortcuts,
     skin,
     preferredLaneWidth,
+    fieldAnchor,
+    customizing = false,
+    onFieldAnchorChange,
     autoOn,
     fieldOpacity,
     onToggleAuto,
@@ -449,6 +458,7 @@ export function PlaytestPane({
         startTimeMs,
         skin,
         preferredLaneWidth,
+        fieldAnchor,
         autoOn,
         fieldOpacity,
         onToggleAuto,
@@ -473,6 +483,7 @@ export function PlaytestPane({
         startTimeMs,
         skin,
         preferredLaneWidth,
+        fieldAnchor,
         autoOn,
         fieldOpacity,
         onToggleAuto,
@@ -553,10 +564,21 @@ export function PlaytestPane({
 
     useEffect(() => {
         function sampleClock(nowPerf: number): number {
-            if (hasAudio) return player.timeMs();
+            if (hasAudio) return player.visualTimeMs();
             const rate = liveRef.current.playbackRate;
             const { anchorPerf, anchorSong } = demoClockRef.current;
             return anchorSong + (nowPerf - anchorPerf) * rate;
+        }
+
+        // Song time at which a key event happened (its timeStamp), not when
+        // its handler runs, on the same clock the field is drawn with
+        function sampleEventClock(e: KeyboardEvent): number {
+            if (hasAudio) return player.timeMsAtPerf(e.timeStamp);
+            const nowPerf = performance.now();
+            const ageMs = nowPerf - e.timeStamp;
+            // Unreliable timestamps fall back to the handler time
+            const validAge = ageMs >= 0 && ageMs <= MAX_EVENT_AGE_MS;
+            return sampleClock(validAge ? e.timeStamp : nowPerf);
         }
 
         let raf = 0;
@@ -617,6 +639,7 @@ export function PlaytestPane({
                         keyLabels: live.keyLabels,
                         skin: live.skin,
                         preferredLaneWidth: live.preferredLaneWidth,
+                        fieldAnchor: live.fieldAnchor,
                         fieldOpacity: live.fieldOpacity,
                         autoOn: live.autoOn,
                     },
@@ -702,7 +725,7 @@ export function PlaytestPane({
                     e.preventDefault();
                     e.stopPropagation();
                     if (e.repeat || live.autoOn) return;
-                    const hitMs = sampleClock(performance.now());
+                    const hitMs = sampleEventClock(e);
                     currentSongMsRef.current = hitMs;
                     advancePlaytest(
                         stateRef.current,
@@ -743,7 +766,7 @@ export function PlaytestPane({
             if (liveRef.current.autoOn) return;
             if (!heldLanesRef.current.has(lane)) return;
             heldLanesRef.current.delete(lane);
-            const relMs = sampleClock(performance.now());
+            const relMs = sampleEventClock(e);
             currentSongMsRef.current = relMs;
             const liftNote = findPlaytestLiftNote(
                 stateRef.current,
@@ -806,6 +829,15 @@ export function PlaytestPane({
                     background: "transparent",
                 }}
             />
+            {customizing && onFieldAnchorChange && (
+                <FieldAnchorHandle
+                    keyCount={chart.keyCount}
+                    upscroll={upscroll}
+                    preferredLaneWidth={preferredLaneWidth}
+                    anchor={fieldAnchor}
+                    onChange={onFieldAnchorChange}
+                />
+            )}
         </section>
     );
 }

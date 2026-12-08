@@ -14,6 +14,8 @@ interface CommandPaletteProps {
         onSetSnap: (divisor: number) => void;
         onSetRate: (rate: number) => void;
     };
+    // Layout customize mode: choosing a command pins it instead of running it
+    pick?: { onPick: (command: PaletteCommand) => void };
     onRecordRecent: (id: string) => void;
     onClose: () => void;
 }
@@ -22,6 +24,7 @@ export function CommandPalette({
     commands,
     recentIds,
     editorQuickActions,
+    pick,
     onRecordRecent,
     onClose,
 }: CommandPaletteProps) {
@@ -33,7 +36,7 @@ export function CommandPalette({
     const results = useMemo(() => {
         const filtered = filterPaletteCommands(commands, query, recentIds);
 
-        if (editorQuickActions && query.trim() !== "") {
+        if (!pick && editorQuickActions && query.trim() !== "") {
             const quick = parseQuickPaletteInput(
                 query,
                 editorQuickActions.maxTimeMs,
@@ -61,7 +64,7 @@ export function CommandPalette({
         }
 
         return filtered;
-    }, [commands, query, recentIds, editorQuickActions]);
+    }, [commands, query, recentIds, editorQuickActions, pick]);
 
     useEffect(() => {
         setActiveIdx(0);
@@ -85,6 +88,11 @@ export function CommandPalette({
     }, [activeIdx, results.length]);
 
     function executeCommand(cmd: PaletteCommand, quick: boolean) {
+        if (pick) {
+            onClose();
+            pick.onPick(cmd);
+            return;
+        }
         if (cmd.disabled) return;
         if (!cmd.id.startsWith("__quick_")) {
             onRecordRecent(cmd.id);
@@ -163,9 +171,11 @@ export function CommandPalette({
                         type="text"
                         className="palette-input"
                         placeholder={
-                            editorQuickActions
-                                ? "Type a command, plugin, :1:20, 1/12, or rate 0.8…"
-                                : "Type a command…"
+                            pick
+                                ? "Pick a command to pin as a quick action…"
+                                : editorQuickActions
+                                  ? "Type a command, plugin, :1:20, 1/12, or rate 0.8…"
+                                  : "Type a command…"
                         }
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
@@ -270,9 +280,14 @@ export function CommandPalette({
                 <div className="palette-footer">
                     <span>↑↓ Navigate</span>
                     <span>
-                        Enter {activeCommand?.isPlugin ? "Open window" : "Run"}
+                        Enter{" "}
+                        {pick
+                            ? "Pin to strip"
+                            : activeCommand?.isPlugin
+                              ? "Open window"
+                              : "Run"}
                     </span>
-                    {activeCommand?.quickRun && (
+                    {!pick && activeCommand?.quickRun && (
                         <span>Shift+Enter Run now</span>
                     )}
                     <span>Esc Close</span>

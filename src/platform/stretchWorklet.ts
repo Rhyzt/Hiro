@@ -9,7 +9,6 @@ class WsolaStretchProcessor extends AudioWorkletProcessor {
     constructor() {
         super();
         this.channels = null;
-        this.mono = null;
         this.bufferLength = 0;
 
         this.playing = false;
@@ -49,18 +48,6 @@ class WsolaStretchProcessor extends AudioWorkletProcessor {
         if (msg.type === "load") {
             this.channels = msg.channels;
             this.bufferLength = this.channels.length > 0 ? this.channels[0].length : 0;
-            // Precompute mono mix once so WSOLA correlation works on panned tracks too
-            const mono = new Float32Array(this.bufferLength);
-            if (this.channels.length === 1) {
-                mono.set(this.channels[0]);
-            } else if (this.channels.length >= 2) {
-                const l = this.channels[0];
-                const r = this.channels[1];
-                for (let i = 0; i < this.bufferLength; i++) {
-                    mono[i] = 0.5 * (l[i] + r[i]);
-                }
-            }
-            this.mono = mono;
             this.stopInternal();
             return;
         }
@@ -97,10 +84,15 @@ class WsolaStretchProcessor extends AudioWorkletProcessor {
         this.ring[1].fill(0);
     }
 
+    // The mono mix is computed on the fly (rounded to float32 exactly like
+    // a precomputed Float32Array would store it), so no extra copy of the
+    // whole song is kept and loading does not block the audio thread.
     scoreCandidate(cand, naturalPos, stride) {
-        const mono = this.mono;
+        const l = this.channels[0];
+        const r = this.channels.length > 1 ? this.channels[1] : null;
         const len = this.bufferLength;
         const hop = this.hopSize;
+        const fround = Math.fround;
         let dot = 0;
         let energy = 0;
 
@@ -108,8 +100,8 @@ class WsolaStretchProcessor extends AudioWorkletProcessor {
             const ni = naturalPos + j;
             const ci = cand + j;
             if (ni < 0 || ni >= len || ci < 0 || ci >= len) continue;
-            const nv = mono[ni];
-            const cv = mono[ci];
+            const nv = r ? fround(0.5 * (l[ni] + r[ni])) : l[ni];
+            const cv = r ? fround(0.5 * (l[ci] + r[ci])) : l[ci];
             dot += nv * cv;
             energy += cv * cv;
         }

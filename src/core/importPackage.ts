@@ -10,6 +10,7 @@ import type { Chart } from "./model";
 import { buildSetFolderName } from "./newChart";
 import { parseQuaWithReport } from "./formats/qua";
 import type { FileOps } from "./saveMap";
+import { NotUtf8Error, readTextStrict } from "./textEncoding";
 
 export type ImportFileKind = "osu" | "package" | "qua" | "sm";
 
@@ -61,7 +62,14 @@ function collectReferencedAssets(charts: readonly Chart[]): string[] {
     const add = (raw: string | undefined) => {
         if (!raw) return;
         const clean = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-        if (!clean || clean.startsWith("/") || clean.includes("..")) return;
+        // Only a whole ".." segment is traversal ("Song..mp3" is a valid name)
+        if (
+            !clean ||
+            clean.startsWith("/") ||
+            clean.split("/").some((seg) => seg === "..")
+        ) {
+            return;
+        }
         const key = clean.toLowerCase();
         if (seen.has(key)) return;
         seen.add(key);
@@ -103,13 +111,26 @@ function patchEmptyQuaAudio(text: string, audioFile: string): string {
     return `AudioFile: ${audioFile}${eol}${text}`;
 }
 
+// Null when the file is not valid UTF-8: it is indexed as is, never rewritten
+async function readStrictOrNull(
+    ops: Pick<FileOps, "readText" | "readTextStrict">,
+    path: string,
+): Promise<string | null> {
+    try {
+        return await readTextStrict(ops, path);
+    } catch (e) {
+        if (e instanceof NotUtf8Error) return null;
+        throw e;
+    }
+}
+
 // Processes an already-extracted .osz / .qp / .zip folder:
 // - Keeps .osu (Mode 3), .qua, .sm, and .ssc files in their native format
 //   without generating duplicate .osu files.
 // - Fills empty AudioFile / #MUSIC fields in-place when a fallback audio exists.
 // - Returns LibraryMapEntry items ready to upsert into the Library Explorer.
 export async function finalizeExtractedPackage(
-    ops: Pick<FileOps, "readText" | "writeText">,
+    ops: Pick<FileOps, "readText" | "readTextStrict" | "writeText">,
     library: LibrarySource,
     extracted: ExtractedChartPackage,
     nowMs: number = Date.now(),
@@ -144,9 +165,12 @@ export async function finalizeExtractedPackage(
             let text = await ops.readText(quaPath);
             let res = parseQuaWithReport(text);
             if (!res.chart.audioFile && fallbackAudio) {
-                text = patchEmptyQuaAudio(text, fallbackAudio);
-                await ops.writeText(quaPath, text);
-                res = parseQuaWithReport(text);
+                const strict = await readStrictOrNull(ops, quaPath);
+                if (strict !== null) {
+                    text = patchEmptyQuaAudio(strict, fallbackAudio);
+                    await ops.writeText(quaPath, text);
+                    res = parseQuaWithReport(text);
+                }
             }
             quaMapPaths.push(quaPath);
             entries.push(
@@ -176,8 +200,11 @@ export async function finalizeExtractedPackage(
         try {
             let text = await ops.readText(smPath);
             if (!peekSmMusicFile(text) && fallbackAudio) {
-                text = patchEmptySmMusic(text, fallbackAudio);
-                await ops.writeText(smPath, text);
+                const strict = await readStrictOrNull(ops, smPath);
+                if (strict !== null) {
+                    text = patchEmptySmMusic(strict, fallbackAudio);
+                    await ops.writeText(smPath, text);
+                }
             }
             const parsedList = parseSmCharts(text);
             for (const item of parsedList) {

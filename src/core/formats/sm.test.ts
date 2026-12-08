@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSmCharts, peekSmMusicFile } from "./sm";
+import { parseSmCharts, peekSmMusicFile, writeSm, writeSsc } from "./sm";
 
 const SAMPLE_SM = `// StepMania test chart
 #TITLE:Speedcore Test;
@@ -118,5 +118,123 @@ describe("StepMania (.sm / .ssc) parser", () => {
         const trimmed = parseSmCharts(mp3Sm, { offsetMs: -40 });
         expect(trimmed[0].chart.timingPoints[0].time).toBe(960);
         expect(trimmed[0].chart.notes[0].time).toBe(960);
+    });
+});
+
+const WARP_SM = `#TITLE:Warp;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#WARPS:4.000=2.000;
+
+#NOTES:
+     dance-single:
+     :
+     Challenge:
+     10:
+     0,0,0,0,0:
+0000
+0000
+0000
+0000
+,
+1000
+1000
+1000
+1000
+;
+`;
+
+const WARP_SSC = `#TITLE:Warp;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Challenge;
+#METER:10;
+#WARPS:4.000=2.000;
+#NOTES:
+0000
+0000
+0000
+0000
+,
+1000
+1000
+1000
+1000
+;
+`;
+
+function noteBeats(text: string): Array<[number, number, number | undefined]> {
+    return parseSmCharts(text)[0].chart.notes.map((n) => [
+        n.lane,
+        n.time,
+        n.smBeat,
+    ]);
+}
+
+describe("StepMania warps survive a save", () => {
+    it("keeps the rows of notes inside a #WARPS range in .sm", () => {
+        const chart = parseSmCharts(WARP_SM)[0].chart;
+        expect(chart.notes.map((n) => n.smBeat)).toEqual([
+            4,
+            5,
+            undefined,
+            undefined,
+        ]);
+
+        const written = writeSm(chart);
+        expect(written).toContain("1000\n1000\n1000\n1000");
+        expect(noteBeats(written)).toEqual(noteBeats(WARP_SM));
+    });
+
+    it("keeps the rows of notes inside a #WARPS range in .ssc", () => {
+        const chart = parseSmCharts(WARP_SSC)[0].chart;
+        const written = writeSsc(chart);
+        expect(noteBeats(written)).toEqual(noteBeats(WARP_SSC));
+    });
+
+    it("reports notes moved because they overlap on one row", () => {
+        const chart = parseSmCharts(SAMPLE_SM)[0].chart;
+        const clean = { movedNotes: 0 };
+        writeSm(chart, undefined, clean);
+        expect(clean.movedNotes).toBe(0);
+
+        const first = chart.notes[0];
+        const overlapping = {
+            ...chart,
+            notes: [...chart.notes, { ...first, id: 999 }],
+        };
+        const report = { movedNotes: 0 };
+        writeSm(overlapping, undefined, report);
+        expect(report.movedNotes).toBe(1);
+
+        const sscReport = { movedNotes: 0 };
+        writeSsc(overlapping, undefined, sscReport);
+        expect(sscReport.movedNotes).toBe(1);
+    });
+
+    it("keeps warped notes unmoved in the report", () => {
+        const report = { movedNotes: 0 };
+        writeSm(parseSmCharts(WARP_SM)[0].chart, undefined, report);
+        expect(report.movedNotes).toBe(0);
+    });
+
+    it("recomputes the row of a warped note once its time is edited", () => {
+        const chart = parseSmCharts(WARP_SM)[0].chart;
+        const edited = {
+            ...chart,
+            notes: chart.notes.map((n, i) =>
+                i === 0 ? { ...n, time: 3000 } : n,
+            ),
+        };
+        const back = parseSmCharts(writeSm(edited))[0].chart;
+        expect(back.notes.some((n) => n.time === 3000)).toBe(true);
+        expect(back.notes).toHaveLength(4);
     });
 });

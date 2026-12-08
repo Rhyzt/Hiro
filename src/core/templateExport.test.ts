@@ -95,6 +95,28 @@ describe("templateExport", () => {
         expect(res2.errors).toContain("Unclosed block tag {{#notes}}.");
     });
 
+    it("stops rendering runaway nested list blocks instead of freezing", () => {
+        const many: Chart = {
+            ...SAMPLE_CHART,
+            notes: Array.from({ length: 300 }, (_, i) => ({
+                id: i + 1,
+                type: "rice" as const,
+                lane: i % 4,
+                time: i * 10,
+            })),
+        };
+        // 300³ = 27M inner iterations, even with an empty innermost body
+        const runaway = "{{#notes}}{{#notes}}{{#notes}}{{/notes}}{{/notes}}{{/notes}}";
+        const res = renderChartTemplate(many, runaway);
+        expect(res.output).toBe("");
+        expect(res.errors.some((e) => e.includes("too large"))).toBe(true);
+
+        // A normal per-note template is unaffected
+        const ok = renderChartTemplate(many, "{{#notes}}{{time}};{{/notes}}");
+        expect(ok.errors).toEqual([]);
+        expect(ok.output.split(";")).toHaveLength(301);
+    });
+
     it("builds a packaged .zip template export plan with selected media assets", () => {
         const plan = buildTemplateExportPlan(SAMPLE_CHART, {
             template: "{{title}}:{{noteCount}}",

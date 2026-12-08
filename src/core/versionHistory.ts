@@ -5,7 +5,14 @@ import {
     type ChartParseOptions,
 } from "./formats/chartFormat";
 import type { Chart } from "./model";
-import type { DiskState, FileOps } from "./saveMap";
+import {
+    sameFileStamp,
+    statFile,
+    type DiskState,
+    type FileOps,
+    type FileStamp,
+} from "./saveMap";
+import { readTextStrict } from "./textEncoding";
 
 export interface BackupVersionEntry {
     fileName: string;
@@ -21,10 +28,12 @@ export interface BackupVersionEntry {
     unreadable?: boolean;
 }
 
+// `stamp` is set only when the file had to be read; on "unchanged" it lets
+// the caller remember the new stamp so the next check can skip the read.
 export type ExternalDiskStatus =
-    | { status: "unchanged" }
+    | { status: "unchanged"; stamp?: FileStamp }
     | { status: "missing" }
-    | { status: "modified"; text: string };
+    | { status: "modified"; text: string; stamp?: FileStamp };
 
 function backupPath(backupDir: string, fileName: string): string {
     const cleanDir = backupDir.replace(/[\\/]+$/, "");
@@ -109,11 +118,13 @@ export async function loadBackupVersion(
     fileName: string,
     options?: ChartParseOptions,
 ): Promise<Chart> {
-    const text = await ops.readText(backupPath(backupDir, fileName));
+    const text = await readTextStrict(ops, backupPath(backupDir, fileName));
     return parseChartText(detectChartFormat(fileName), text, options);
 }
 
-// Checks whether the open .osu file on disk was modified or removed outside Hiro.
+// Checks whether the open map file on disk was modified or removed outside Hiro.
+// Same modification time and size as the known stamp: unchanged, no read.
+// Otherwise the text decides (a touched but identical file is still unchanged).
 export async function checkExternalDiskChange(
     ops: FileOps,
     mapPath: string,
@@ -122,9 +133,15 @@ export async function checkExternalDiskChange(
     if (!(await ops.exists(mapPath))) {
         return { status: "missing" };
     }
-    const onDisk = await ops.readText(mapPath);
-    if (onDisk === known.text) {
+    const stamp = await statFile(ops, mapPath);
+    if (stamp && known.stamp && sameFileStamp(stamp, known.stamp)) {
         return { status: "unchanged" };
     }
-    return { status: "modified", text: onDisk };
+    const onDisk = await ops.readText(mapPath);
+    if (onDisk === known.text) {
+        return stamp ? { status: "unchanged", stamp } : { status: "unchanged" };
+    }
+    return stamp
+        ? { status: "modified", text: onDisk, stamp }
+        : { status: "modified", text: onDisk };
 }

@@ -22,6 +22,7 @@ import { AudioPreviewPlayer } from "../platform/audioPreview";
 import {
     getCachedThumbnail,
     loadBannerThumbnail,
+    subscribeThumbnailInvalidation,
 } from "../platform/thumbnailCache";
 import { useCardThumbnail } from "./useCardThumbnail";
 import type { ScanProgress } from "../platform/libraryScanner";
@@ -99,6 +100,15 @@ function useBannerThumbnail(mapPath: string | null): string | null {
               null)
             : null,
     );
+    // Bumped when this map's thumbnail is invalidated (BG changed on disk)
+    const [version, setVersion] = useState(0);
+
+    useEffect(() => {
+        if (!mapPath) return;
+        return subscribeThumbnailInvalidation(mapPath, () =>
+            setVersion((v) => v + 1),
+        );
+    }, [mapPath]);
 
     useEffect(() => {
         if (!mapPath) {
@@ -120,7 +130,7 @@ function useBannerThumbnail(mapPath: string | null): string | null {
         });
 
         return () => controller.abort();
-    }, [mapPath]);
+    }, [mapPath, version]);
 
     return url;
 }

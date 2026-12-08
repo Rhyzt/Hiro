@@ -41,13 +41,16 @@ const CHORD_TOLERANCE_MS = 1.5;
 // Groups simultaneous note heads inside [from, to) into chords.
 // Extends slightly past `to` if a chord straddles the boundary so a chord is
 // never split across two lookahead frames, returning the updated `nextFrom`.
+// `nextFrom` never goes back past `from`: a window that ends before the
+// previous one did (ticks arriving in a burst) must not schedule again the
+// notes of a chord that was already extended past its end.
 export function noteChordsInWindow(
     notes: readonly Note[],
     from: number,
     to: number,
 ): ChordWindowResult {
     if (notes.length === 0 || to <= from) {
-        return { chords: [], nextFrom: to };
+        return { chords: [], nextFrom: Math.max(from, to) };
     }
 
     let lo = 0;

@@ -30,6 +30,7 @@ export interface PlaytestRenderView {
     heldLanes: ReadonlySet<number>;
     keyLabels: readonly string[];
     preferredLaneWidth?: number;
+    fieldAnchor?: number;
     skin?: SkinRenderContext;
     fieldOpacity?: number;
     autoOn?: boolean;
@@ -54,7 +55,12 @@ export function drawPlaytestField(
         view.preferredLaneWidth,
     );
     const fieldWidth = chart.keyCount * layout.laneWidth;
-    const x0 = fieldLeft(width, chart.keyCount, layout.laneWidth);
+    const x0 = fieldLeft(
+        width,
+        chart.keyCount,
+        layout.laneWidth,
+        view.fieldAnchor,
+    );
 
     const toY = (t: number) =>
         view.svTrack

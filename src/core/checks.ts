@@ -77,12 +77,39 @@ function minSnapDistance(
     return best;
 }
 
+// Results per chart object (charts are immutable) and per divisor set, so the
+// Checks panel list and runChartChecks share one detection per edit
+const detectedSnapCache = new WeakMap<Chart, Map<string, number[]>>();
+
 // Detects non-standard snap divisors that appear consistently across the chart
 // (at least 3 distinct off-standard note/tail timestamps matching the divisor).
 export function detectChartSnapDivisors(
     chart: Chart,
     baseDivisors: readonly number[] = STANDARD_SNAP_DIVISORS,
     snapToleranceMs: number = DEFAULT_SNAP_TOLERANCE_MS,
+): number[] {
+    // The order of baseDivisors does not change the result
+    const key = `${[...baseDivisors].sort((a, b) => a - b).join(",")}|${snapToleranceMs}`;
+    let byKey = detectedSnapCache.get(chart);
+    const cached = byKey?.get(key);
+    if (cached) return [...cached];
+    const detected = detectChartSnapDivisorsUncached(
+        chart,
+        baseDivisors,
+        snapToleranceMs,
+    );
+    if (!byKey) {
+        byKey = new Map();
+        detectedSnapCache.set(chart, byKey);
+    }
+    byKey.set(key, detected);
+    return [...detected];
+}
+
+function detectChartSnapDivisorsUncached(
+    chart: Chart,
+    baseDivisors: readonly number[],
+    snapToleranceMs: number,
 ): number[] {
     if (
         chart.timingPoints.length === 0 ||

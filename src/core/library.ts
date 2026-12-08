@@ -990,3 +990,25 @@ export function computeLibraryDelta(
 
     return { added, removed };
 }
+
+// Map files that are new in `next` or whose modification time changed since
+// `previous` (one entry per file, even for multi-chart .sm/.ssc files).
+// Used to refresh Library thumbnails after a rescan.
+export function changedLibraryMapPaths(
+    previous: readonly LibraryMapEntry[],
+    next: readonly LibraryMapEntry[],
+): string[] {
+    const prevModified = new Map<string, number>();
+    for (const m of previous) {
+        prevModified.set(m.mapPath.toLowerCase(), m.modifiedMs);
+    }
+    const seen = new Set<string>();
+    const changed: string[] = [];
+    for (const m of next) {
+        const key = m.mapPath.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (prevModified.get(key) !== m.modifiedMs) changed.push(m.mapPath);
+    }
+    return changed;
+}

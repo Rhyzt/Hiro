@@ -144,6 +144,105 @@ export function isRangeOccupied(
     });
 }
 
+// Notes of each lane sorted by start time, plus the longest note length in
+// that lane. Built once per notes array (charts are immutable) so collision
+// checks during a drag cost a binary search per moved note, not a full scan.
+export interface LaneIndex {
+    lanes: Map<number, { notes: Note[]; maxLength: number }>;
+}
+
+const laneIndexCache = new WeakMap<readonly Note[], LaneIndex>();
+
+export function getLaneIndex(notes: readonly Note[]): LaneIndex {
+    const cached = laneIndexCache.get(notes);
+    if (cached) return cached;
+    const lanes = new Map<number, { notes: Note[]; maxLength: number }>();
+    for (const n of notes) {
+        let entry = lanes.get(n.lane);
+        if (!entry) {
+            entry = { notes: [], maxLength: 0 };
+            lanes.set(n.lane, entry);
+        }
+        entry.notes.push(n);
+        const length = noteEnd(n) - n.time;
+        if (length > entry.maxLength) entry.maxLength = length;
+    }
+    // Usually already in time order; sorting keeps the search correct if not
+    for (const entry of lanes.values()) {
+        entry.notes.sort((a, b) => a.time - b.time);
+    }
+    const index = { lanes };
+    laneIndexCache.set(notes, index);
+    return index;
+}
+
+// Same result as isRangeOccupied(notes, lane, start, end, excludeIds) for a
+// set of excluded ids, using the lane index. Notes in a lane may overlap
+// (imported maps), so the search starts `maxLength` before `start`.
+export function isRangeOccupiedIndexed(
+    index: LaneIndex,
+    lane: number,
+    start: number,
+    end: number,
+    excludeIds?: ReadonlySet<number>,
+): boolean {
+    const entry = index.lanes.get(lane);
+    if (!entry) return false;
+    const list = entry.notes;
+    const from = start - EPS - entry.maxLength;
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].time < from) lo = mid + 1;
+        else hi = mid;
+    }
+    for (let i = lo; i < list.length; i++) {
+        const n = list[i];
+        if (n.time - EPS > end) break;
+        if (excludeIds !== undefined && excludeIds.has(n.id)) continue;
+        if (start <= noteEnd(n) + EPS) return true;
+    }
+    return false;
+}
+
+// Collision checks for one batch edit (paste, painting rices): the notes
+// already in the chart plus the ones added so far, so a later item still
+// collides with an earlier one of the same batch, as the previous scan over
+// the growing notes array did.
+interface BatchOccupancy {
+    isOccupied(lane: number, start: number, end: number): boolean;
+    add(note: Note): void;
+}
+
+function createBatchOccupancy(notes: readonly Note[]): BatchOccupancy {
+    const base = getLaneIndex(notes);
+    const added: LaneIndex = { lanes: new Map() };
+    return {
+        isOccupied: (lane, start, end) =>
+            isRangeOccupiedIndexed(base, lane, start, end) ||
+            isRangeOccupiedIndexed(added, lane, start, end),
+        add: (note) => {
+            let entry = added.lanes.get(note.lane);
+            if (!entry) {
+                entry = { notes: [], maxLength: 0 };
+                added.lanes.set(note.lane, entry);
+            }
+            const list = entry.notes;
+            let lo = 0;
+            let hi = list.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (list[mid].time <= note.time) lo = mid + 1;
+                else hi = mid;
+            }
+            list.splice(lo, 0, note);
+            const length = noteEnd(note) - note.time;
+            if (length > entry.maxLength) entry.maxLength = length;
+        },
+    };
+}
+
 // Adds a note covering [start, end]. Single-point types (mine/lift) always
 // ignore `end`; hold types become a rice if shorter than EPS.
 export function addNote(
@@ -192,13 +291,16 @@ export function addRices(
 
     let nextId = chart.notes.reduce((max, n) => Math.max(max, n.id), 0) + 1;
     const notes = [...chart.notes];
+    const occupancy = createBatchOccupancy(chart.notes);
     let added = false;
 
     for (const time of times) {
         if (time < 0) continue;
         if (isTimeLocked(sections, time)) continue;
-        if (isRangeOccupied(notes, lane, time, time)) continue;
-        notes.push({ id: nextId++, type: noteType, lane, time });
+        if (occupancy.isOccupied(lane, time, time)) continue;
+        const note: Note = { id: nextId++, type: noteType, lane, time };
+        notes.push(note);
+        occupancy.add(note);
         added = true;
     }
 
@@ -325,6 +427,31 @@ export function toggleFakeNotes(
     return changed ? { ...chart, notes } : chart;
 }
 
+// Deletes every fake note outside locked sections (used when the map's
+// format cannot mark notes as fake). `locked` counts the fakes kept.
+export function removeFakeNotes(
+    chart: Chart,
+    sections?: readonly ChartSection[],
+): { chart: Chart; removed: number; locked: number } {
+    const fakeIds = new Set<number>();
+    for (const n of chart.notes) {
+        if (n.fake) fakeIds.add(n.id);
+    }
+    if (fakeIds.size === 0) return { chart, removed: 0, locked: 0 };
+
+    const editable = filterUnlockedIds(chart.notes, fakeIds, sections);
+    const locked = fakeIds.size - editable.size;
+    if (editable.size === 0) return { chart, removed: 0, locked };
+    return {
+        chart: {
+            ...chart,
+            notes: chart.notes.filter((n) => !editable.has(n.id)),
+        },
+        removed: editable.size,
+        locked,
+    };
+}
+
 // True if every unlocked note in `ids` can shift by (deltaLane, deltaTime)
 // without leaving the field, entering a locked section, or colliding.
 export function canMoveNotes(
@@ -337,6 +464,7 @@ export function canMoveNotes(
     const movable = filterUnlockedIds(chart.notes, ids, sections);
     if (movable.size === 0) return false;
     let found = false;
+    const index = getLaneIndex(chart.notes);
 
     for (const note of chart.notes) {
         if (!movable.has(note.id)) continue;
@@ -347,7 +475,7 @@ export function canMoveNotes(
         if (newLane < 0 || newLane >= chart.keyCount || newTime < 0)
             return false;
         if (isRangeLocked(sections, newTime, newEnd)) return false;
-        if (isRangeOccupied(chart.notes, newLane, newTime, newEnd, movable)) {
+        if (isRangeOccupiedIndexed(index, newLane, newTime, newEnd, movable)) {
             return false;
         }
     }
@@ -470,13 +598,14 @@ export function mirrorNotes(
     if (editable.size === 0) return chart;
 
     let changed = false;
+    const index = getLaneIndex(chart.notes);
     for (const note of chart.notes) {
         if (!editable.has(note.id)) continue;
         const newLane = chart.keyCount - 1 - note.lane;
         if (newLane !== note.lane) changed = true;
         if (
-            isRangeOccupied(
-                chart.notes,
+            isRangeOccupiedIndexed(
+                index,
                 newLane,
                 note.time,
                 noteEnd(note),
@@ -556,6 +685,7 @@ export function pasteNotes(
     const smartAdapt = options?.smartAdapt ?? true;
     let nextId = chart.notes.reduce((max, n) => Math.max(max, n.id), 0) + 1;
     const notes = [...chart.notes];
+    const occupancy = createBatchOccupancy(chart.notes);
     const pastedIds: number[] = [];
 
     for (const item of clipboard) {
@@ -582,7 +712,7 @@ export function pasteNotes(
         const end = isHold ? start + item.durationMs : start;
         if (start < 0) continue;
         if (isRangeLocked(sections, start, end)) continue;
-        if (isRangeOccupied(notes, item.lane, start, end)) continue;
+        if (occupancy.isOccupied(item.lane, start, end)) continue;
 
         const id = nextId++;
         const soundFields = {
@@ -626,6 +756,7 @@ export function pasteNotes(
         }
 
         notes.push(note);
+        occupancy.add(note);
         pastedIds.push(id);
     }
 

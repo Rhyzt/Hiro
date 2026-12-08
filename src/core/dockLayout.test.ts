@@ -89,6 +89,14 @@ describe("toggleDockWindow", () => {
         expect(next).toHaveLength(2);
     });
 
+    it("opens next to the strip side that holds the button when given", () => {
+        const next = toggleDockWindow([], "timing", 1, 2, VIEWPORT, "right");
+        expect(next[0].x + DOCK_WINDOW_WIDTH).toBeLessThanOrEqual(
+            VIEWPORT.width,
+        );
+        expect(next[0].x).toBeGreaterThan(VIEWPORT.width / 2);
+    });
+
     it("cascades windows opened on the same side", () => {
         const first = toggleDockWindow([], "compose", 1, 2, VIEWPORT);
         const second = toggleDockWindow(first, "timing", 2, 3, VIEWPORT);

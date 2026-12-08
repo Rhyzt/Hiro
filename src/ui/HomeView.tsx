@@ -80,7 +80,6 @@ interface HomeViewProps {
     activeSession: OpenSessionSummary | null;
     optionsShortcut?: string;
     newChartShortcut?: string;
-    exitShortcut?: string;
     // False while a modal or the command palette owns the keyboard
     keyboardNavEnabled: boolean;
     // Effective Master x Music volume for the background music
@@ -235,7 +234,6 @@ export function HomeView({
     activeSession,
     optionsShortcut,
     newChartShortcut,
-    exitShortcut,
     keyboardNavEnabled,
     musicVolume,
     musicMuted,
@@ -669,7 +667,7 @@ export function HomeView({
                         <button
                             className="home-exit-btn"
                             data-home-nav
-                            title={exitShortcut ? `Exit (${exitShortcut})` : "Exit"}
+                            title="Exit"
                             onClick={onExit}
                         >
                             <ExitIcon size={14} />

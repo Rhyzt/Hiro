@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { usePlaybackTime } from "../app/playbackTime";
 import type { Chart, SmTimingData } from "../core/model";
 import { getCachedSmBeatClock } from "../core/smTiming";
 import * as smEdit from "../core/smTimingEdit";
@@ -21,7 +22,6 @@ type GimmickKind =
 interface SmTimingPanelProps {
     format: "sm" | "ssc";
     smTiming: SmTimingData;
-    currentTime: number;
     svPreview: boolean;
     selectedCount?: number;
     pendingSscUpgrade?: boolean;
@@ -102,7 +102,6 @@ const ALL_GIMMICKS: readonly {
 export function SmTimingPanel({
     format,
     smTiming,
-    currentTime,
     svPreview,
     selectedCount = 0,
     pendingSscUpgrade = false,
@@ -120,6 +119,8 @@ export function SmTimingPanel({
     onSeek,
     onApply,
 }: SmTimingPanelProps) {
+    // Shows the current beat, so it follows every published time
+    const currentTime = usePlaybackTime();
     const [subTab, setSubTab] = useState<"timing" | "gimmicks" | "resnap">(
         "timing",
     );
@@ -1464,7 +1465,6 @@ export function SmTimingPanel({
             ) : (
                 <ResnapSection
                     chart={chart}
-                    currentTime={currentTime}
                     currentDivisor={currentDivisor}
                     selectedIds={selectedIds}
                     audioKey={audioKey}

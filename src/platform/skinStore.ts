@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { appDataDir, join } from "@tauri-apps/api/path";
 import {
     collectSkinAssetPaths,
     parseHiroSkin,
@@ -48,13 +47,8 @@ export interface LoadedSkinAtlas {
     dispose: () => void;
 }
 
-async function hiroSkinsDir(): Promise<string> {
-    return join(await appDataDir(), "skins");
-}
-
 export async function listUserSkins(): Promise<HiroSkin[]> {
-    const skinsDir = await hiroSkinsDir();
-    const rawList = await invoke<string[]>("list_native_skins", { skinsDir });
+    const rawList = await invoke<string[]>("list_native_skins");
     const skins: HiroSkin[] = [];
     for (const text of rawList) {
         try {
@@ -76,26 +70,21 @@ export async function listUserSkins(): Promise<HiroSkin[]> {
 }
 
 export async function saveUserSkin(skin: HiroSkin): Promise<void> {
-    const skinsDir = await hiroSkinsDir();
     await invoke("save_native_skin", {
-        skinsDir,
         skinId: skin.id,
         skinJson: JSON.stringify(skin, null, 4),
     });
 }
 
 export async function deleteUserSkin(skinId: string): Promise<void> {
-    const skinsDir = await hiroSkinsDir();
-    await invoke("delete_native_skin", { skinsDir, skinId });
+    await invoke("delete_native_skin", { skinId });
 }
 
 export async function importOsuSkin(
     sourcePath: string,
 ): Promise<ImportedSkinSummary[]> {
-    const skinsDir = await hiroSkinsDir();
     const raw = await invoke<RawImportedSkinResult[]>("import_osu_skin", {
         sourcePath,
-        skinsDir,
     });
     const out: ImportedSkinSummary[] = [];
     for (const item of raw) {
@@ -118,9 +107,7 @@ export async function importSkinAsset(
     sourceFile: string,
     slotHint: string,
 ): Promise<string> {
-    const skinsDir = await hiroSkinsDir();
     return invoke<string>("import_skin_asset", {
-        skinsDir,
         skinId,
         sourceFile,
         slotHint,
@@ -323,7 +310,6 @@ export async function loadSkinAtlas(skin: HiroSkin): Promise<LoadedSkinAtlas> {
         };
     }
 
-    const skinsDir = await hiroSkinsDir();
     const images = new Map<string, LoadedSkinSprite>();
     const urls: string[] = [];
 
@@ -331,7 +317,6 @@ export async function loadSkinAtlas(skin: HiroSkin): Promise<LoadedSkinAtlas> {
         assetPaths.map(async (assetRel) => {
             try {
                 const raw = await invoke<ArrayBuffer>("read_skin_asset", {
-                    skinsDir,
                     skinId: skin.id,
                     assetRel,
                 });

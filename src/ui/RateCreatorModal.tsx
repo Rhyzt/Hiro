@@ -435,11 +435,11 @@ export function RateCreatorModal({
                         ]
                             .filter(Boolean)
                             .join(" · ")}
-                        {summary.errors.length > 0 && (
-                            <div style={{ marginTop: 4 }}>
-                                {summary.errors[0]}
+                        {summary.errors.map((err, i) => (
+                            <div key={i} style={{ marginTop: 4 }}>
+                                {err}
                             </div>
-                        )}
+                        ))}
                     </div>
                 )}
 

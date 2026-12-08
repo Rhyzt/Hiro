@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    changedLibraryMapPaths,
     createLibrarySource,
     DEFAULT_LIBRARY_FILTER,
     filterAndSortSets,
@@ -73,6 +74,22 @@ function sampleEntries(): LibraryMapEntry[] {
 }
 
 describe("library core", () => {
+    it("lists map files that are new or modified after a rescan", () => {
+        const [a, b, c] = sampleEntries();
+        const previous = [a, b];
+        const next = [
+            a,
+            { ...b, mapPath: b.mapPath.toUpperCase(), modifiedMs: 9000 },
+            c,
+            { ...c, chartIndex: 1 },
+        ];
+        expect(changedLibraryMapPaths(previous, next)).toEqual([
+            b.mapPath.toUpperCase(),
+            c.mapPath,
+        ]);
+        expect(changedLibraryMapPaths(next, next)).toEqual([]);
+    });
+
     it("migrates legacy libraryRoot and avoids duplicate paths on Windows", () => {
         const migrated = parseLibraries(null, "C:\\osu\\Songs");
         expect(migrated).toEqual([

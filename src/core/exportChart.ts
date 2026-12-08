@@ -411,7 +411,14 @@ export function collectExportAssets(
     const add = (raw: string | undefined) => {
         if (!raw) return;
         const clean = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-        if (!clean || clean.startsWith("/") || clean.includes("..")) return;
+        // Only a whole ".." segment is traversal ("Song..mp3" is a valid name)
+        if (
+            !clean ||
+            clean.startsWith("/") ||
+            clean.split("/").some((seg) => seg === "..")
+        ) {
+            return;
+        }
         const key = clean.toLowerCase();
         if (seen.has(key)) return;
         seen.add(key);

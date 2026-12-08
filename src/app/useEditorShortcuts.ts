@@ -30,7 +30,7 @@ import {
     isTimeLocked,
     type ChartSection,
 } from "../core/sections";
-import type { Settings } from "../core/settings";
+import { stepRateOnGrid, type Settings } from "../core/settings";
 import { cycleCommonSnap, directSnapForKeyCode } from "../core/snaps";
 import { snapTime } from "../core/timing";
 import {
@@ -39,7 +39,6 @@ import {
     toggleBookmark,
 } from "../core/timelineOverview";
 import { installBrowserGuard } from "../platform/browserGuard";
-import type { Player } from "../platform/player";
 import type { FieldGhost, SelectionAnchor } from "../render/field";
 import type { ToolMode } from "../ui/Field";
 import {
@@ -48,14 +47,16 @@ import {
     type AppView,
     type EditorSideMode,
 } from "./storage";
+import { isModalLayerOpen } from "./modalLayer";
+import type { PlaybackClock } from "./playbackClock";
+import { usePlaybackSelector } from "./playbackTime";
 import type { UseChartSessionResult } from "./useChartSession";
 
 export interface UseEditorShortcutsOptions {
-    player: Player;
     settings: Settings;
     chart: Chart;
     sections: readonly ChartSection[];
-    time: number;
+    clock: PlaybackClock;
     divisor: number;
     mode: ToolMode;
     // Values watched by the held-lanes reset effect
@@ -69,7 +70,6 @@ export interface UseEditorShortcutsOptions {
         shortcutsRef: RefObject<Record<ShortcutAction, ShortcutCombo | null>>;
         keybindsRef: RefObject<string[]>;
         playingRef: RefObject<boolean>;
-        timeRef: RefObject<number>;
         chartRef: RefObject<Chart>;
         divisorRef: RefObject<number>;
         modeRef: RefObject<ToolMode>;
@@ -82,6 +82,8 @@ export interface UseEditorShortcutsOptions {
         activePaneRef: RefObject<"editor" | "reference">;
         notesHiddenRef: RefObject<boolean>;
         playfieldHiddenRef: RefObject<boolean>;
+        // Layout customize mode: Esc leaves it and note placement is locked
+        customizingRef: RefObject<boolean>;
         rangeSelectArmedRef: RefObject<boolean>;
         selectionToolbarOpenRef: RefObject<boolean>;
         optionsOpenRef: RefObject<boolean>;
@@ -99,6 +101,7 @@ export interface UseEditorShortcutsOptions {
         isVersionHistoryOpen: () => boolean;
         isUnsavedPromptOpen: () => boolean;
         isMissingAudioOpen: () => boolean;
+        isLayoutPresetsOpen: () => boolean;
         isVolumeHudHovered: () => boolean;
     };
 
@@ -110,12 +113,12 @@ export interface UseEditorShortcutsOptions {
         armRangeSelect: () => void;
         cancelRangeSelect: () => void;
         closeSelectionToolbar: () => void;
+        exitCustomize: () => void;
         setMode: Dispatch<SetStateAction<ToolMode>>;
         setDivisor: Dispatch<SetStateAction<number>>;
         setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
         isEditingLocked: () => boolean;
         requestNewChart: () => void;
-        requestExit: () => void;
         edit: UseChartSessionResult["edit"];
         changeSelection: (nextIds: ReadonlySet<number>) => void;
         recordActiveSnapIfCustom: (d?: number) => void;
@@ -134,6 +137,7 @@ export interface UseEditorShortcutsOptions {
         handleRedo: () => void;
         togglePlay: () => void;
         scrollStep: (direction: 1 | -1) => void;
+        setPlaybackRate: (rate: number) => void;
         seek: (ms: number) => void;
         startPlaytest: (fromMs: number) => void;
         toggleReferenceMode: () => void;
@@ -156,11 +160,10 @@ export function useEditorShortcuts(
     options: UseEditorShortcutsOptions,
 ): UseEditorShortcutsResult {
     const {
-        player,
         settings,
         chart,
         sections,
-        time,
+        clock,
         divisor,
         mode,
         playing,
@@ -173,7 +176,6 @@ export function useEditorShortcuts(
         shortcutsRef,
         keybindsRef,
         playingRef,
-        timeRef,
         chartRef,
         divisorRef,
         modeRef,
@@ -185,6 +187,7 @@ export function useEditorShortcuts(
         activePaneRef,
         notesHiddenRef,
         playfieldHiddenRef,
+        customizingRef,
         rangeSelectArmedRef,
         selectionToolbarOpenRef,
         optionsOpenRef,
@@ -201,6 +204,7 @@ export function useEditorShortcuts(
         isVersionHistoryOpen,
         isUnsavedPromptOpen,
         isMissingAudioOpen,
+        isLayoutPresetsOpen,
         isVolumeHudHovered,
     } = options.modals;
     const {
@@ -211,12 +215,12 @@ export function useEditorShortcuts(
         armRangeSelect,
         cancelRangeSelect,
         closeSelectionToolbar,
+        exitCustomize,
         setMode,
         setDivisor,
         setRefSelectedIds,
         isEditingLocked,
         requestNewChart,
-        requestExit,
         edit,
         changeSelection,
         recordActiveSnapIfCustom,
@@ -234,6 +238,7 @@ export function useEditorShortcuts(
         handleRedo,
         togglePlay,
         scrollStep,
+        setPlaybackRate,
         seek,
         startPlaytest,
         toggleReferenceMode,
@@ -265,10 +270,13 @@ export function useEditorShortcuts(
         () => Object.entries(heldLanes),
         [heldLanes],
     );
-    const snappedNow =
-        heldLaneEntries.length > 0
-            ? snapTime(chart.timingPoints, time, divisor)
-            : 0;
+    // Subscribes to the playback time only while lanes are held, so App does
+    // not re-render on every published time
+    const holdingLanes = heldLaneEntries.length > 0;
+    const snappedNow = usePlaybackSelector(
+        (t) => (holdingLanes ? snapTime(chart.timingPoints, t, divisor) : 0),
+        clock,
+    );
     const keyboardGhosts: FieldGhost[] = useMemo(() => {
         if (heldLaneEntries.length === 0) return EMPTY_GHOSTS;
         return heldLaneEntries.map(([laneKey, startTime]) => {
@@ -365,6 +373,8 @@ export function useEditorShortcuts(
             isUnsavedPromptOpen() ||
             refPickerOpenRef.current ||
             isMissingAudioOpen() ||
+            isLayoutPresetsOpen() ||
+            isModalLayerOpen() ||
             sideModeRef.current === "playtest";
 
         if (
@@ -421,12 +431,6 @@ export function useEditorShortcuts(
             return;
         }
 
-        if (match("exitApp", true)) {
-            e.preventDefault();
-            requestExit();
-            return;
-        }
-
         if (viewRef.current !== "editor") return;
 
         // Toggle keyboard placement mode
@@ -474,11 +478,14 @@ export function useEditorShortcuts(
             return;
         }
 
-        // Escape closes the selection toolbar, then reveals the playfield, then
-        // cancels a pending range select; otherwise returns to Library Explorer
+        // Escape leaves layout customization, closes the selection toolbar,
+        // then reveals the playfield, then cancels a pending range select;
+        // otherwise returns to Library Explorer
         if (e.code === "Escape" && !inText) {
             e.preventDefault();
-            if (selectionToolbarOpenRef.current) {
+            if (customizingRef.current) {
+                exitCustomize();
+            } else if (selectionToolbarOpenRef.current) {
                 closeSelectionToolbar();
             } else if (playfieldHiddenRef.current) {
                 setPlayfieldHidden(false);
@@ -519,6 +526,7 @@ export function useEditorShortcuts(
             !e.metaKey &&
             !e.altKey &&
             !notesHiddenRef.current &&
+            !customizingRef.current &&
             !e.shiftKey &&
             !inText
         ) {
@@ -528,9 +536,7 @@ export function useEditorShortcuts(
                 if (e.code === "Space") target.blur();
                 if (e.repeat) return;
 
-                const current = playingRef.current
-                    ? player.timeMs()
-                    : timeRef.current;
+                const current = clock.getNow();
                 const t = snapTime(
                     chartRef.current.timingPoints,
                     current,
@@ -617,6 +623,31 @@ export function useEditorShortcuts(
             return;
         }
 
+        // Playback rate (Ctrl+Numpad +/- fallbacks while those keys are free)
+        const ctrlOnly =
+            (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+        if (
+            match("rateUp") ||
+            (ctrlOnly && e.code === "NumpadAdd" && !isBoundToAny(e, sc))
+        ) {
+            e.preventDefault();
+            setPlaybackRate(stepRateOnGrid(settings.playbackRate, 1));
+            return;
+        }
+        if (
+            match("rateDown") ||
+            (ctrlOnly && e.code === "NumpadSubtract" && !isBoundToAny(e, sc))
+        ) {
+            e.preventDefault();
+            setPlaybackRate(stepRateOnGrid(settings.playbackRate, -1));
+            return;
+        }
+        if (match("rateReset")) {
+            e.preventDefault();
+            setPlaybackRate(1);
+            return;
+        }
+
         // Playtest shortcuts
         if (match("playtestFromStart")) {
             e.preventDefault();
@@ -627,7 +658,7 @@ export function useEditorShortcuts(
         if (match("playtestFromCursor")) {
             e.preventDefault();
             target.blur();
-            startPlaytest(timeRef.current);
+            startPlaytest(clock.getNow());
             return;
         }
 
@@ -711,20 +742,20 @@ export function useEditorShortcuts(
         // Bookmarks
         if (match("toggleBookmark")) {
             e.preventDefault();
-            const now = playingRef.current ? player.timeMs() : timeRef.current;
+            const now = clock.getNow();
             edit((c) => toggleBookmark(c, now));
             return;
         }
         if (match("prevBookmark")) {
             e.preventDefault();
-            const now = playingRef.current ? player.timeMs() : timeRef.current;
+            const now = clock.getNow();
             const bm = prevBookmark(chartRef.current.bookmarks, now);
             if (bm !== null) seek(bm);
             return;
         }
         if (match("nextBookmark")) {
             e.preventDefault();
-            const now = playingRef.current ? player.timeMs() : timeRef.current;
+            const now = clock.getNow();
             const bm = nextBookmark(chartRef.current.bookmarks, now);
             if (bm !== null) seek(bm);
             return;
@@ -875,7 +906,7 @@ export function useEditorShortcuts(
 
         const endTime = snapTime(
             chartRef.current.timingPoints,
-            timeRef.current,
+            clock.getNow(),
             divisorRef.current,
         );
         const start = Math.min(startTime, endTime);

@@ -5,6 +5,7 @@ import {
     resetWorkTimeKey,
     type WorkTimeStore,
 } from "../core/workTimer";
+import { addMapDataFlushHook } from "../platform/mapDataStore";
 import { loadSavedWorkTimeStore, saveWorkTimeStoreToStorage } from "./storage";
 
 const TICK_MS = 1000;
@@ -32,6 +33,7 @@ export class ChartWorkTimer {
     private counting = false;
     private dirty = false;
     private timer: number | null = null;
+    private removeFlushHook: (() => void) | null = null;
     private listeners = new Set<() => void>();
 
     private readonly onActivity = () => {
@@ -48,11 +50,19 @@ export class ChartWorkTimer {
         }
         window.addEventListener("pagehide", this.onHide);
         window.addEventListener("beforeunload", this.onHide);
+        // The map data file is written asynchronously: closing the window
+        // flushes it, and this adds the time not persisted yet
+        this.removeFlushHook = addMapDataFlushHook(() => {
+            this.tick();
+            this.flush();
+        });
     }
 
     stop(): void {
         if (this.timer !== null) window.clearInterval(this.timer);
         this.timer = null;
+        this.removeFlushHook?.();
+        this.removeFlushHook = null;
         for (const ev of ACTIVITY_EVENTS) {
             window.removeEventListener(ev, this.onActivity);
         }

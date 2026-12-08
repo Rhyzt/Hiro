@@ -48,6 +48,12 @@ export class ClickScheduler {
         this.bank = new HitsoundBank(this.ctx);
     }
 
+    // Previews start the shared context if needed; a failure only means the
+    // preview stays silent (the Player reports a stalled output)
+    private resumeContext(): void {
+        this.ctx.resume().catch(() => {});
+    }
+
     // Volume of hitsounds / clicks, from 0 to 1
     setVolume(volume: number): void {
         this.master.gain.value = volume;
@@ -97,7 +103,7 @@ export class ClickScheduler {
         volume: number = 0.85,
     ): void {
         if (this.ctx.state === "suspended") {
-            void this.ctx.resume();
+            this.resumeContext();
         }
         this.playSynthAddition(kind, set, this.ctx.currentTime, volume);
     }
@@ -105,7 +111,7 @@ export class ClickScheduler {
     // Plays an immediate single-note default click.
     playNow(): void {
         if (this.ctx.state === "suspended") {
-            void this.ctx.resume();
+            this.resumeContext();
         }
         this.click(this.ctx.currentTime, 1);
     }
@@ -119,7 +125,7 @@ export class ClickScheduler {
         useMapHitsounds: boolean,
     ): void {
         if (this.ctx.state === "suspended") {
-            void this.ctx.resume();
+            this.resumeContext();
         }
         const now = this.ctx.currentTime;
         if (

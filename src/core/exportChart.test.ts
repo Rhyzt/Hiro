@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
     analyzeExportCompatibility,
     buildExportPlan,
+    collectExportAssets,
     shiftChartTiming,
 } from "./exportChart";
 import { parseOsu } from "./formats/osu";
@@ -64,6 +65,36 @@ function makeOsuSample(diffName: string, bpm: number): Chart {
 }
 
 describe("exportChart", () => {
+    it("keeps asset names with consecutive dots but drops '..' traversal segments", () => {
+        const chart: Chart = {
+            ...makeOsuSample("Dots", 120),
+            audioFile: "Title....mp3",
+            backgroundFile: "../outside.png",
+            notes: [
+                {
+                    id: 1,
+                    type: "rice",
+                    lane: 0,
+                    time: 0,
+                    sound: "0:0:0:80:hits/..\\escape.wav",
+                },
+                {
+                    id: 2,
+                    type: "rice",
+                    lane: 1,
+                    time: 10,
+                    sound: "0:0:0:80:hits/kick..v2.wav",
+                },
+            ],
+        };
+        const assets = collectExportAssets([chart], {
+            includeAudio: true,
+            includeBackground: true,
+            includeHitsounds: true,
+        });
+        expect(assets).toEqual(["Title....mp3", "hits/kick..v2.wav"]);
+    });
+
     it("reports compatibility warnings and cleanly strips/converts unsupported note types", () => {
         const sscChart = parseSmCharts(GIMMICK_SSC)[0].chart;
 

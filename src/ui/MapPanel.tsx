@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import type { BreakPatch } from "../core/breakEdit";
 import type {
     BreakPeriod,
@@ -14,9 +13,7 @@ import { SectionsPanel } from "./SectionsPanel";
 import type { ChartIssue } from "../core/checks";
 import { ChecksPanel } from "./ChecksPanel";
 import {
-    ALL_SHARED_METADATA_FIELDS,
     clampDiffStat,
-    formatSupportsField,
     formatTags,
     MAX_DIFF_STAT,
     MIN_DIFF_STAT,
@@ -27,8 +24,8 @@ import {
     type MetadataPatch,
     type SharedMetadataField,
     type SiblingMapInfo,
-    type TagsEditMode,
 } from "../core/mapMeta";
+import { ApplyMetadataModal } from "./ApplyMetadataModal";
 import { NumberField } from "./NumberField";
 
 interface TextFieldProps {
@@ -76,14 +73,6 @@ function TextField({ label, value, placeholder, onCommit }: TextFieldProps) {
     );
 }
 
-const SHARED_FIELD_LABELS: Record<SharedMetadataField, string> = {
-    title: "Title",
-    artist: "Artist",
-    mapper: "Mapper (Creator)",
-    source: "Source",
-    tags: "Tags",
-};
-
 // Setup dock block shows "meta", Structure shows "structure" (sections + breaks),
 // Checks shows "checks"
 export type MapPanelView = "meta" | "structure" | "checks";
@@ -98,7 +87,6 @@ interface MapPanelProps {
     hasSession: boolean;
     breaks: BreakPeriod[];
     breakConflictIndices: ReadonlySet<number>;
-    currentTime: number;
     maxTime: number;
     issues: readonly ChartIssue[];
     notes: readonly Note[];
@@ -149,7 +137,6 @@ export function MapPanel({
     keyCount,
     breaks,
     breakConflictIndices,
-    currentTime,
     maxTime,
     issues,
     notes,
@@ -189,8 +176,6 @@ export function MapPanel({
     onBatchApply,
 }: MapPanelProps) {
     const [batchOpen, setBatchOpen] = useState(false);
-    const [loadingSiblings, setLoadingSiblings] = useState(false);
-    const [siblings, setSiblings] = useState<SiblingMapInfo[]>([]);
     const [structureTab, setStructureTab] = useState<"sections" | "breaks">(
         "sections",
     );
@@ -203,90 +188,6 @@ export function MapPanel({
                 : "sections"
             : view;
     const lockedSectionsCount = sections.filter((s) => s.locked).length;
-
-    const [selectedPaths, setSelectedPaths] = useState<Set<string>>(
-        () => new Set(),
-    );
-    const [selectedFields, setSelectedFields] = useState<
-        Set<SharedMetadataField>
-    >(() => new Set(ALL_SHARED_METADATA_FIELDS));
-    const [tagsMode, setTagsMode] = useState<TagsEditMode>("replace");
-    const [applyHp, setApplyHp] = useState(false);
-    const [applyOd, setApplyOd] = useState(false);
-    const [applying, setApplying] = useState(false);
-    const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
-
-    async function openBatchModal() {
-        setBatchOpen(true);
-        setLoadingSiblings(true);
-        setBatchFeedback(null);
-        setApplyHp(false);
-        setApplyOd(false);
-        setSelectedFields(
-            new Set(
-                ALL_SHARED_METADATA_FIELDS.filter((f) =>
-                    formatSupportsField(chartFormat, f),
-                ),
-            ),
-        );
-        try {
-            const list = await onLoadSiblings();
-            setSiblings(list);
-            setSelectedPaths(new Set(list.map((s) => s.mapPath)));
-        } finally {
-            setLoadingSiblings(false);
-        }
-    }
-
-    function toggleField(field: SharedMetadataField) {
-        setSelectedFields((prev) => {
-            const next = new Set(prev);
-            if (next.has(field)) next.delete(field);
-            else next.add(field);
-            return next;
-        });
-    }
-
-    function togglePath(mapPath: string) {
-        setSelectedPaths((prev) => {
-            const next = new Set(prev);
-            if (next.has(mapPath)) next.delete(mapPath);
-            else next.add(mapPath);
-            return next;
-        });
-    }
-
-    async function runBatchApply() {
-        const targets = [...selectedPaths];
-        const fields = ALL_SHARED_METADATA_FIELDS.filter(
-            (f) => selectedFields.has(f) && formatSupportsField(chartFormat, f),
-        );
-        const includeDiffStats = chartFormat === "osu" && (applyHp || applyOd);
-        if (targets.length === 0 || (fields.length === 0 && !includeDiffStats))
-            return;
-
-        setApplying(true);
-        setBatchFeedback(null);
-        try {
-            const res = await onBatchApply(targets, fields, {
-                tagsMode,
-                ...(includeDiffStats ? { difficulty, applyHp, applyOd } : {}),
-            });
-            const parts: string[] = [];
-            parts.push(
-                `Updated ${res.updatedPaths.length} ${res.updatedPaths.length === 1 ? "file" : "files"}`,
-            );
-            if (res.unchangedCount > 0) {
-                parts.push(`${res.unchangedCount} unchanged`);
-            }
-            if (res.errors.length > 0) {
-                parts.push(`${res.errors.length} failed`);
-            }
-            setBatchFeedback(parts.join(" · "));
-        } finally {
-            setApplying(false);
-        }
-    }
 
     return (
         <>
@@ -361,7 +262,7 @@ export function MapPanel({
                             className="full-btn"
                             disabled={!canBatchMetadata}
                             title="Copy shared metadata fields to other mania difficulties in this beatmapset"
-                            onClick={() => void openBatchModal()}
+                            onClick={() => setBatchOpen(true)}
                         >
                             Apply metadata to set…
                         </button>
@@ -464,7 +365,6 @@ export function MapPanel({
                 <BreaksPanel
                     breaks={breaks}
                     conflictIndices={breakConflictIndices}
-                    currentTime={currentTime}
                     maxTime={maxTime}
                     onSeek={onSeek}
                     onAddAtCursor={onAddBreakAtCursor}
@@ -477,7 +377,6 @@ export function MapPanel({
                     sections={sections}
                     notes={notes}
                     selectedCount={selectedCount}
-                    currentTime={currentTime}
                     maxTime={maxTime}
                     onSeek={onSeek}
                     onSelectNotes={onSelectNotes}
@@ -506,240 +405,15 @@ export function MapPanel({
                 />
             )}
 
-            {/* Portaled so the floating dock window does not clip the modal */}
-            {batchOpen &&
-                createPortal(
-                    <div className="modal-backdrop">
-                        <div className="modal-card batch-modal">
-                            <h3 className="batch-modal-title">
-                                Apply metadata to beatmapset
-                            </h3>
-                            <p className="batch-modal-sub">
-                                Copies selected fields from the open chart to
-                                other charts (.osu, .qua, .sm, .ssc) in the same
-                                folder. Format-specific fields are skipped
-                                automatically and backups are kept.
-                            </p>
-
-                            <div className="batch-group">
-                                <span className="section-title">
-                                    Fields to copy
-                                </span>
-                                <div className="batch-checks">
-                                    {ALL_SHARED_METADATA_FIELDS.map((field) => {
-                                        const supported = formatSupportsField(
-                                            chartFormat,
-                                            field,
-                                        );
-                                        return (
-                                            <label
-                                                key={field}
-                                                className="check-row"
-                                                style={
-                                                    supported
-                                                        ? undefined
-                                                        : { opacity: 0.45 }
-                                                }
-                                                title={
-                                                    supported
-                                                        ? undefined
-                                                        : `Not stored in .${chartFormat} files`
-                                                }
-                                            >
-                                                <input
-                                                    type="checkbox"
-                                                    disabled={!supported}
-                                                    checked={
-                                                        supported &&
-                                                        selectedFields.has(
-                                                            field,
-                                                        )
-                                                    }
-                                                    onChange={() =>
-                                                        toggleField(field)
-                                                    }
-                                                />
-                                                <span>
-                                                    {SHARED_FIELD_LABELS[field]}
-                                                </span>
-                                            </label>
-                                        );
-                                    })}
-
-                                    {chartFormat === "osu" && (
-                                        <>
-                                            <label className="check-row">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={applyHp}
-                                                    onChange={(e) =>
-                                                        setApplyHp(
-                                                            e.target.checked,
-                                                        )
-                                                    }
-                                                />
-                                                <span>
-                                                    HP Drain (
-                                                    {difficulty.hp.toFixed(1)})
-                                                </span>
-                                            </label>
-                                            <label className="check-row">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={applyOd}
-                                                    onChange={(e) =>
-                                                        setApplyOd(
-                                                            e.target.checked,
-                                                        )
-                                                    }
-                                                />
-                                                <span>
-                                                    OD (
-                                                    {difficulty.od.toFixed(1)})
-                                                </span>
-                                            </label>
-                                        </>
-                                    )}
-                                </div>
-
-                                {formatSupportsField(chartFormat, "tags") &&
-                                    selectedFields.has("tags") && (
-                                        <div className="inline-row">
-                                            <span className="field-label">
-                                                Tags mode
-                                            </span>
-                                            <select
-                                                value={tagsMode}
-                                                onChange={(e) =>
-                                                    setTagsMode(
-                                                        e.target
-                                                            .value as TagsEditMode,
-                                                    )
-                                                }
-                                            >
-                                                <option value="replace">
-                                                    Replace all tags
-                                                </option>
-                                                <option value="add">
-                                                    Add missing tags
-                                                </option>
-                                                <option value="remove">
-                                                    Remove these tags
-                                                </option>
-                                            </select>
-                                        </div>
-                                    )}
-                            </div>
-
-                            <div className="batch-group">
-                                <div className="section-header-row">
-                                    <span className="section-title">
-                                        Target files ({selectedPaths.size}/
-                                        {siblings.length})
-                                    </span>
-                                    {siblings.length > 0 && (
-                                        <button
-                                            className="btn-compact"
-                                            onClick={() =>
-                                                setSelectedPaths((prev) =>
-                                                    prev.size ===
-                                                    siblings.length
-                                                        ? new Set()
-                                                        : new Set(
-                                                              siblings.map(
-                                                                  (s) =>
-                                                                      s.mapPath,
-                                                              ),
-                                                          ),
-                                                )
-                                            }
-                                        >
-                                            {selectedPaths.size ===
-                                            siblings.length
-                                                ? "None"
-                                                : "All"}
-                                        </button>
-                                    )}
-                                </div>
-
-                                {loadingSiblings ? (
-                                    <div className="panel-hint">
-                                        Scanning beatmapset folder…
-                                    </div>
-                                ) : siblings.length === 0 ? (
-                                    <div className="panel-hint">
-                                        No other chart files found in this
-                                        folder.
-                                    </div>
-                                ) : (
-                                    <div className="batch-list">
-                                        {siblings.map((sib) => (
-                                            <label
-                                                key={sib.mapPath}
-                                                className="check-row batch-diff-row"
-                                            >
-                                                <input
-                                                    type="checkbox"
-                                                    checked={selectedPaths.has(
-                                                        sib.mapPath,
-                                                    )}
-                                                    onChange={() =>
-                                                        togglePath(sib.mapPath)
-                                                    }
-                                                />
-                                                <span className="pill">
-                                                    .{sib.format}
-                                                </span>
-                                                <span className="pill">
-                                                    {sib.keyCount}K
-                                                </span>
-                                                <span className="batch-diff-name">
-                                                    {sib.chartCount > 1
-                                                        ? sib.diffName
-                                                        : `[${sib.diffName}]`}
-                                                </span>
-                                            </label>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-
-                            {batchFeedback && (
-                                <div className="panel-hint active">
-                                    {batchFeedback}
-                                </div>
-                            )}
-
-                            <div className="modal-actions">
-                                <button
-                                    disabled={applying}
-                                    onClick={() => setBatchOpen(false)}
-                                >
-                                    Close
-                                </button>
-                                <button
-                                    className="btn-primary"
-                                    disabled={
-                                        applying ||
-                                        loadingSiblings ||
-                                        selectedPaths.size === 0 ||
-                                        (selectedFields.size === 0 &&
-                                            !(
-                                                chartFormat === "osu" &&
-                                                (applyHp || applyOd)
-                                            ))
-                                    }
-                                    onClick={() => void runBatchApply()}
-                                >
-                                    {applying
-                                        ? "Applying…"
-                                        : `Apply to ${selectedPaths.size} ${selectedPaths.size === 1 ? "file" : "files"}`}
-                                </button>
-                            </div>
-                        </div>
-                    </div>,
-                    document.body,
-                )}
+            {batchOpen && (
+                <ApplyMetadataModal
+                    chartFormat={chartFormat}
+                    difficulty={difficulty}
+                    onLoadSiblings={onLoadSiblings}
+                    onBatchApply={onBatchApply}
+                    onClose={() => setBatchOpen(false)}
+                />
+            )}
         </>
     );
 }

@@ -151,6 +151,8 @@ export function toggleDockWindow(
     topZ: number,
     nextZ: number,
     viewport: DockViewport,
+    // Strip side that holds the block button (defaults to the block's own side)
+    side: DockSide = dockBlockDef(id).side,
 ): DockWindowState[] {
     const existing = windows.find((w) => w.id === id);
     if (existing) {
@@ -161,7 +163,6 @@ export function toggleDockWindow(
             w.id === id ? { ...w, z: nextZ, collapsed: false } : w,
         );
     }
-    const side = dockBlockDef(id).side;
     const sameSide = windows.filter((w) => dockBlockDef(w.id).side === side);
     const pos = initialDockWindowPos(side, sameSide.length, viewport);
     return [...windows, { id, x: pos.x, y: pos.y, z: nextZ, collapsed: false }];

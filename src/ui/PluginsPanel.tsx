@@ -3,7 +3,11 @@ import {
     filterPluginCatalog,
     type PluginListFilter,
 } from "../core/plugins/registry";
-import { defaultParamValues, isParamVisible } from "../core/plugins/runner";
+import {
+    areParamsAtDefaults,
+    defaultParamValues,
+    isParamVisible,
+} from "../core/plugins/runner";
 import type {
     PluginCatalogEntry,
     PluginKind,
@@ -71,12 +75,14 @@ interface PluginsPanelProps {
     keyCount: number;
     selectedCount: number;
     hasSession: boolean;
-    currentTime: number;
     actionsRef?: React.RefObject<PluginsPanelHandle | null>;
     onRunPlugin: (
         entry: PluginCatalogEntry,
         params: Record<string, unknown>,
     ) => Promise<PluginRunOutcome>;
+    // Asks the user to trust an unapproved user plugin and loads it.
+    // Resolves to its catalog id, or null when declined or broken.
+    onApprovePlugin: (entry: PluginCatalogEntry) => Promise<string | null>;
     onOpenManager: () => void;
     onSeek: (ms: number) => void;
     onSelectNotes: (ids: number[]) => void;
@@ -124,11 +130,11 @@ interface PluginFloatingWindowProps {
     keyCount: number;
     selectedCount: number;
     hasSession: boolean;
-    currentTime: number;
     onFocus: () => void;
     onMove: (x: number, y: number) => void;
     onToggleCollapse: () => void;
     onUpdateParam: (key: string, value: unknown) => void;
+    onResetParams: () => void;
     onRun: () => void;
     onSeek: (ms: number) => void;
     onSelectNotes: (ids: number[]) => void;
@@ -146,11 +152,11 @@ function PluginFloatingWindow({
     keyCount,
     selectedCount,
     hasSession,
-    currentTime,
     onFocus,
     onMove,
     onToggleCollapse,
     onUpdateParam,
+    onResetParams,
     onRun,
     onSeek,
     onSelectNotes,
@@ -161,6 +167,10 @@ function PluginFloatingWindow({
     const visibleParams = useMemo(
         () => entry.meta.params.filter((def) => isParamVisible(def, params)),
         [entry.meta.params, params],
+    );
+    const paramsAtDefaults = useMemo(
+        () => areParamsAtDefaults(entry.meta.params, params, keyCount),
+        [entry.meta.params, params, keyCount],
     );
 
     const needsSelection = Boolean(
@@ -363,6 +373,19 @@ function PluginFloatingWindow({
 
                 {visibleParams.length > 0 && (
                     <div className="plugin-params">
+                        <div className="plugin-params-head">
+                            <button
+                                className="btn-compact"
+                                disabled={paramsAtDefaults}
+                                title="Restore all parameters of this plugin to their default values"
+                                onClick={(e) => {
+                                    e.currentTarget.blur();
+                                    onResetParams();
+                                }}
+                            >
+                                Reset to defaults
+                            </button>
+                        </div>
                         {visibleParams.map(renderParam)}
                     </div>
                 )}
@@ -442,7 +465,6 @@ function PluginFloatingWindow({
                                     outcome.result.blocks.length > 0 && (
                                         <AnalysisView
                                             blocks={outcome.result.blocks}
-                                            currentTime={currentTime}
                                             onSeek={onSeek}
                                             onSelectNotes={onSelectNotes}
                                         />
@@ -468,9 +490,9 @@ export function PluginsPanel({
     keyCount,
     selectedCount,
     hasSession,
-    currentTime,
     actionsRef,
     onRunPlugin,
+    onApprovePlugin,
     onOpenManager,
     onSeek,
     onSelectNotes,
@@ -628,7 +650,19 @@ export function PluginsPanel({
         });
     }, [drawerOpen]);
 
-    function openOrFocusPlugin(pluginId: string) {
+    // A plugin the user has not approved yet asks for trust first; its window
+    // opens (under its real id) only once it loaded
+    async function requestApproval(entry: PluginCatalogEntry) {
+        const loadedId = await onApprovePluginRef.current(entry);
+        if (loadedId) openOrFocusRef.current(loadedId, true);
+    }
+
+    function openOrFocusPlugin(pluginId: string, approved = false) {
+        const pending = catalogById.get(pluginId);
+        if (!approved && pending?.pendingApproval) {
+            void requestApproval(pending);
+            return;
+        }
         const z = nextFloatingZ();
         setOpenWindows((prev) => {
             const exists = prev.find((w) => w.id === pluginId);
@@ -702,8 +736,19 @@ export function PluginsPanel({
         }));
     }
 
+    function resetParams(entry: PluginCatalogEntry) {
+        const id = entry.meta.id;
+        setParamStore((prev) => {
+            if (!(id in prev)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+        });
+    }
+
     async function handleRun(entry: PluginCatalogEntry) {
-        if (runningId !== null) return;
+        // Approval is asked when opening it; never run unapproved code here
+        if (runningId !== null || entry.pendingApproval) return;
         const id = entry.meta.id;
         setRunningId(id);
         try {
@@ -720,6 +765,8 @@ export function PluginsPanel({
     openOrFocusRef.current = openOrFocusPlugin;
     const catalogByIdRef = useRef(catalogById);
     catalogByIdRef.current = catalogById;
+    const onApprovePluginRef = useRef(onApprovePlugin);
+    onApprovePluginRef.current = onApprovePlugin;
 
     useEffect(() => {
         if (!actionsRef) return;
@@ -774,7 +821,7 @@ export function PluginsPanel({
                 >
                     <div className="plugins-drawer-header">
                         <span className="panel-hint">
-                            Click a plugin to open its window.
+                            Click a plugin to open or close its window.
                         </span>
                         <button
                             className="btn-compact"
@@ -860,7 +907,13 @@ export function PluginsPanel({
                                         }
                                         onClick={(e) => {
                                             e.currentTarget.blur();
-                                            openOrFocusPlugin(entry.meta.id);
+                                            if (isOpen) {
+                                                closeWindow(entry.meta.id);
+                                            } else {
+                                                openOrFocusPlugin(
+                                                    entry.meta.id,
+                                                );
+                                            }
                                         }}
                                     >
                                         <div className="plugin-row-main">
@@ -908,13 +961,13 @@ export function PluginsPanel({
                         keyCount={keyCount}
                         selectedCount={selectedCount}
                         hasSession={hasSession}
-                        currentTime={currentTime}
                         onFocus={() => focusWindow(win.id)}
                         onMove={(x, y) => moveWindow(win.id, x, y)}
                         onToggleCollapse={() => toggleCollapseWindow(win.id)}
                         onUpdateParam={(key, val) =>
                             updateParam(entry, key, val)
                         }
+                        onResetParams={() => resetParams(entry)}
                         onRun={() => void handleRun(entry)}
                         onSeek={onSeek}
                         onSelectNotes={onSelectNotes}

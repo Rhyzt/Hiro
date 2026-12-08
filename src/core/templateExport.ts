@@ -320,21 +320,53 @@ function isTruthy(val: TemplateScalar | TemplateRecord[] | undefined): boolean {
     return true;
 }
 
+// Nested list blocks multiply ({{#notes}} inside {{#notes}} is notes²), so a
+// template could freeze the UI long before Rust's 64 MB write limit. Output
+// size and work (visited nodes, even with empty bodies) are both capped.
+const MAX_TEMPLATE_OUTPUT_CHARS = 64 * 1024 * 1024;
+const MAX_TEMPLATE_RENDER_STEPS = 10_000_000;
+
+interface RenderBudget {
+    chars: number;
+    steps: number;
+    exceeded: boolean;
+}
+
 function renderNodes(
     nodes: readonly AstNode[],
     scopes: readonly TemplateRecord[],
+    budget: RenderBudget,
 ): string {
     const out: string[] = [];
+    const emit = (text: string) => {
+        budget.chars += text.length;
+        if (budget.chars > MAX_TEMPLATE_OUTPUT_CHARS) {
+            budget.exceeded = true;
+            return;
+        }
+        out.push(text);
+    };
+    // One unit of work (a node or a list item); false once over budget
+    const step = (): boolean => {
+        if (budget.exceeded) return false;
+        budget.steps++;
+        if (budget.steps > MAX_TEMPLATE_RENDER_STEPS) {
+            budget.exceeded = true;
+            return false;
+        }
+        return true;
+    };
 
     for (const node of nodes) {
+        if (!step()) break;
         if (node.kind === "text") {
-            out.push(node.value);
+            emit(node.value);
             continue;
         }
         if (node.kind === "var") {
             const val = lookupValue(scopes, node.name);
             if (val !== undefined && !Array.isArray(val)) {
-                out.push(String(val));
+                emit(String(val));
             }
             continue;
         }
@@ -342,17 +374,18 @@ function renderNodes(
         const val = lookupValue(scopes, node.name);
         if (node.inverted) {
             if (!isTruthy(val)) {
-                out.push(renderNodes(node.children, scopes));
+                out.push(renderNodes(node.children, scopes, budget));
             }
             continue;
         }
 
         if (Array.isArray(val)) {
             for (const item of val) {
-                out.push(renderNodes(node.children, [...scopes, item]));
+                if (!step()) break;
+                out.push(renderNodes(node.children, [...scopes, item], budget));
             }
         } else if (isTruthy(val)) {
-            out.push(renderNodes(node.children, scopes));
+            out.push(renderNodes(node.children, scopes, budget));
         }
     }
 
@@ -533,7 +566,17 @@ export function renderChartTemplate(
     const shifted = shiftChartTiming(chart, offsetMs);
     const { nodes, errors } = parseTemplateAst(template);
     const ctx = buildChartTemplateContext(shifted);
-    const output = renderNodes(nodes, [ctx]);
+    const budget: RenderBudget = { chars: 0, steps: 0, exceeded: false };
+    const output = renderNodes(nodes, [ctx], budget);
+    if (budget.exceeded) {
+        return {
+            output: "",
+            errors: [
+                ...errors,
+                "Template output is too large (limit 64 MB). Check for list blocks nested inside each other, like {{#notes}} inside {{#notes}}.",
+            ],
+        };
+    }
     return { output, errors };
 }
 

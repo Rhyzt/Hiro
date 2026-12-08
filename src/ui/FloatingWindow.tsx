@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import type { DockDropPreview, DockDropTarget } from "../core/uiLayout";
 
 export const DEFAULT_WIN_WIDTH = 344;
 
@@ -60,6 +61,13 @@ export interface FloatingWindowProps {
     onMove: (x: number, y: number) => void;
     onToggleCollapse: () => void;
     onClose: () => void;
+    // Layout customize mode: dropping the window near a screen edge docks it
+    // `preview` resolves the dock group (and column area) under the pointer
+    dockDrop?: {
+        enabled: boolean;
+        preview: (clientX: number, clientY: number) => DockDropPreview | null;
+        onDrop: (target: DockDropTarget) => void;
+    };
     children: ReactNode;
 }
 
@@ -77,9 +85,25 @@ export function FloatingWindow({
     onMove,
     onToggleCollapse,
     onClose,
+    dockDrop,
     children,
 }: FloatingWindowProps) {
     const winRef = useRef<HTMLDivElement>(null);
+    const [dropPreview, setDropPreview] = useState<DockDropPreview | null>(
+        null,
+    );
+    const dropPreviewRef = useRef<DockDropPreview | null>(null);
+
+    function updateDropPreview(next: DockDropPreview | null) {
+        dropPreviewRef.current = next;
+        setDropPreview((prev) =>
+            prev?.side === next?.side &&
+            prev?.slot === next?.slot &&
+            prev?.area === next?.area
+                ? prev
+                : next,
+        );
+    }
     const dragRef = useRef<{
         pointerId: number;
         startClientX: number;
@@ -130,6 +154,9 @@ export function FloatingWindow({
         d.curY = next.y;
         el.style.left = `${next.x}px`;
         el.style.top = `${next.y}px`;
+        if (dockDrop?.enabled) {
+            updateDropPreview(dockDrop.preview(e.clientX, e.clientY));
+        }
     }
 
     function finishDrag(e: React.PointerEvent<HTMLDivElement>) {
@@ -137,10 +164,16 @@ export function FloatingWindow({
         if (!d || e.pointerId !== d.pointerId) return;
         dragRef.current = null;
         setDragging(false);
+        const target = dropPreviewRef.current;
+        updateDropPreview(null);
+        if (target !== null && dockDrop?.enabled && e.type === "pointerup") {
+            dockDrop.onDrop({ side: target.side, slot: target.slot });
+            return;
+        }
         onMove(d.curX, d.curY);
     }
 
-    return createPortal(
+    const windowEl = createPortal(
         <section
             ref={winRef}
             className={`plugin-float-win${className ? ` ${className}` : ""}${
@@ -195,5 +228,26 @@ export function FloatingWindow({
             )}
         </section>,
         getFloatingLayer(),
+    );
+
+    if (dropPreview === null) return windowEl;
+    return (
+        <>
+            {windowEl}
+            {createPortal(
+                <div
+                    className={`dock-drop-indicator ${dropPreview.side} ${dropPreview.area}`}
+                    aria-hidden="true"
+                >
+                    <span>
+                        Dock to the {dropPreview.side}
+                        {dropPreview.area === "full"
+                            ? ""
+                            : ` (${dropPreview.slot})`}
+                    </span>
+                </div>,
+                getFloatingLayer(),
+            )}
+        </>
     );
 }

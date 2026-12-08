@@ -3,7 +3,12 @@ import { demoChart } from "../demo";
 import { parseStamp } from "./backup";
 import { writeOsu } from "./formats/osu";
 import { MemoryFs } from "./memoryFs";
-import { ensureOriginal, saveMap } from "./saveMap";
+import {
+    ensureOriginal,
+    saveMap,
+    type FileOps,
+    type FileStamp,
+} from "./saveMap";
 import {
     checkExternalDiskChange,
     listBackupVersions,
@@ -92,5 +97,93 @@ describe("versionHistory", () => {
         expect(await checkExternalDiskChange(fs, mapPath, { text })).toEqual({
             status: "missing",
         });
+    });
+
+    // MemoryFs with a stat whose stamp the test controls, counting reads
+    function stampedFs() {
+        const fs = new MemoryFs();
+        const stamps = new Map<string, FileStamp>();
+        let reads = 0;
+        const ops: FileOps = {
+            exists: (p) => fs.exists(p),
+            stat: async (p) => stamps.get(p) ?? null,
+            makeDir: (p) => fs.makeDir(p),
+            list: (d) => fs.list(d),
+            readText: async (p) => {
+                reads++;
+                return fs.readText(p);
+            },
+            writeText: async (p, c) => {
+                await fs.writeText(p, c);
+                stamps.set(p, { mtimeMs: Date.now() + stamps.size, size: c.length });
+            },
+            copy: (a, b) => fs.copy(a, b),
+            rename: async (a, b) => {
+                await fs.rename(a, b);
+                const s = stamps.get(a);
+                if (s) stamps.set(b, s);
+                stamps.delete(a);
+            },
+            remove: (p) => fs.remove(p),
+        };
+        return { fs, ops, stamps, reads: () => reads };
+    }
+
+    it("skips the read when modification time and size match the known stamp", async () => {
+        const { fs, ops, stamps, reads } = stampedFs();
+        const text = writeOsu(demoChart);
+        fs.files.set(mapPath, text);
+        const stamp = { mtimeMs: 1000, size: text.length };
+        stamps.set(mapPath, stamp);
+
+        expect(
+            await checkExternalDiskChange(ops, mapPath, { text, stamp }),
+        ).toEqual({ status: "unchanged" });
+        expect(reads()).toBe(0);
+
+        // Touched but identical: unchanged, and the new stamp is reported
+        const touched = { mtimeMs: 2000, size: text.length };
+        stamps.set(mapPath, touched);
+        expect(
+            await checkExternalDiskChange(ops, mapPath, { text, stamp }),
+        ).toEqual({ status: "unchanged", stamp: touched });
+        expect(reads()).toBe(1);
+
+        // Different content is always read and reported
+        const edited = `${text}// edited`;
+        fs.files.set(mapPath, edited);
+        stamps.set(mapPath, { mtimeMs: 3000, size: edited.length });
+        const mod = await checkExternalDiskChange(ops, mapPath, {
+            text,
+            stamp: touched,
+        });
+        expect(mod.status).toBe("modified");
+        expect(reads()).toBe(2);
+    });
+
+    it("returns the written file's stamp from saveMap so the watcher can skip reads", async () => {
+        const { fs, ops, stamps, reads } = stampedFs();
+        const v0Text = writeOsu(demoChart);
+        fs.files.set(mapPath, v0Text);
+        stamps.set(mapPath, { mtimeMs: 1, size: v0Text.length });
+        const v1 = { ...demoChart, notes: demoChart.notes.slice(1) };
+
+        const saved = await saveMap(
+            ops,
+            mapPath,
+            backupDir,
+            v1,
+            new Date(2026, 10, 29, 10, 0, 0),
+            { text: v0Text },
+        );
+        expect(saved.status).toBe("saved");
+        if (saved.status !== "saved") return;
+        expect(saved.known.stamp).toEqual(stamps.get(mapPath));
+
+        const before = reads();
+        expect(
+            await checkExternalDiskChange(ops, mapPath, saved.known),
+        ).toEqual({ status: "unchanged" });
+        expect(reads()).toBe(before);
     });
 });

@@ -5,9 +5,11 @@ import {
     exists,
     mkdir,
     readDir,
+    readFile,
     readTextFile,
     remove,
     rename,
+    stat,
     writeTextFile,
 } from "@tauri-apps/plugin-fs";
 import type {
@@ -17,10 +19,17 @@ import type {
 } from "../core/importPackage";
 import { backupFolderName } from "../core/backup";
 import type { FileOps } from "../core/saveMap";
+import { decodeUtf8Strict } from "../core/textEncoding";
 
 // The real disk, built on the Tauri file plugin.
 export const tauriFs: FileOps = {
     exists: (path) => exists(path),
+    async stat(path) {
+        const info = await stat(path);
+        return info.mtime
+            ? { mtimeMs: info.mtime.getTime(), size: info.size }
+            : null;
+    },
     makeDir: (path) => mkdir(path, { recursive: true }),
     async list(dir) {
         if (!(await exists(dir))) return [];
@@ -28,6 +37,9 @@ export const tauriFs: FileOps = {
         return entries.filter((e) => e.isFile).map((e) => e.name);
     },
     readText: (path) => readTextFile(path),
+    readTextStrict: async (path) =>
+        decodeUtf8Strict(await readFile(path), path),
+    readBytes: (path) => readFile(path),
     writeText: (path, content) => writeTextFile(path, content),
     copy: (from, to) => copyFile(from, to),
     rename: (from, to) => rename(from, to),
@@ -189,21 +201,19 @@ export async function detectAudioPrimingMs(audioPath: string): Promise<number> {
     }
 }
 
-// Decodes a song in Rust and returns raw PCM: [sampleRate, channels, frames] as u32 LE
-// followed by the left and right f32 planes. "stepmania" aligns MP3s with the timeline
-// StepMania plays them on; "chromium" matches decodeAudioData.
+// Timeline a Rust-decoded song is placed on (see decodeAudioPcmStream):
+// "stepmania" aligns MP3s with the timeline StepMania plays them on;
+// "chromium" matches decodeAudioData.
 export type AudioDecodeProfile = "chromium" | "stepmania";
 
-export async function decodeAudioPcm(
-    audioPath: string,
-    targetSampleRate: number,
-    profile: AudioDecodeProfile,
-): Promise<ArrayBuffer> {
-    return invoke<ArrayBuffer>("decode_audio_pcm", {
-        audioPath,
-        targetSampleRate,
-        profile,
-    });
+// Lets the asset protocol (video streaming) read these library folders again.
+// Rust only accepts folders the user already granted through a folder dialog.
+export async function authorizeLibraryRoots(roots: string[]): Promise<number> {
+    try {
+        return await invoke<number>("authorize_library_roots", { roots });
+    } catch {
+        return 0;
+    }
 }
 
 // Opens a folder (or selects a file inside its folder) in the OS file manager.

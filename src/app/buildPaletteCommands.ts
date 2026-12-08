@@ -5,6 +5,7 @@ import {
     type ShortcutCombo,
 } from "../core/keybinds";
 import type { LibrarySource } from "../core/library";
+import { LAYOUT_PRESET_ID_PREFIX } from "../core/menuBar";
 import type { Chart, ChartFormat, NoteType } from "../core/model";
 import type { PluginCatalogEntry } from "../core/plugins/types";
 import type { LoadedReferenceMap, ReferenceSyncState } from "../core/reference";
@@ -83,6 +84,10 @@ export interface PaletteCommandActions {
     removeBackground: () => void;
     toggleClicks: () => void;
     toggleMetronome: () => void;
+    toggleCustomizeLayout: () => void;
+    resetLayout: () => void;
+    openLayoutPresets: () => void;
+    applyLayoutPreset: (id: string) => void;
     openPlugin: (pluginId: string) => void;
     runPluginNow: (pluginId: string) => void;
 }
@@ -117,6 +122,9 @@ export interface BuildPaletteCommandsContext {
     inspectorOpen: boolean;
     pluginsOpen: boolean;
     pluginCatalog: readonly PluginCatalogEntry[];
+    customizingLayout: boolean;
+    layoutPresets: readonly { id: string; name: string }[];
+    activeLayoutPresetId: string | null;
     actions: PaletteCommandActions;
 }
 
@@ -230,7 +238,6 @@ function buildHomeCommands(
             title: "Exit Hiro",
             category: "File",
             keywords: ["quit", "close", "app"],
-            shortcut: sc("exitApp"),
             run: actions.exitApp,
         },
     );
@@ -415,7 +422,6 @@ function buildLibraryCommands(
             title: "Exit Hiro",
             category: "File",
             keywords: ["quit", "close", "app"],
-            shortcut: sc("exitApp"),
             run: actions.exitApp,
         },
     );
@@ -454,6 +460,9 @@ function buildEditorCommands(
         inspectorOpen,
         pluginsOpen,
         pluginCatalog,
+        customizingLayout,
+        layoutPresets,
+        activeLayoutPresetId,
     } = ctx;
 
     const hasEditableSession = session !== null && !session.readOnly;
@@ -548,7 +557,6 @@ function buildEditorCommands(
             title: "Exit Hiro",
             category: "File",
             keywords: ["quit", "close", "app"],
-            shortcut: sc("exitApp"),
             run: actions.exitApp,
         },
         {
@@ -1222,6 +1230,40 @@ function buildEditorCommands(
             run: () =>
                 actions.setSetting("showFpsCounter", !settings.showFpsCounter),
         },
+        {
+            id: "layout.customize",
+            title: "Layout: Customize Layout",
+            category: "View",
+            keywords: ["dock", "strip", "playfield", "move", "panels", "edit"],
+            badge: customizingLayout ? "ON" : "OFF",
+            badgeTone: customizingLayout ? "accent" : "default",
+            run: actions.toggleCustomizeLayout,
+        },
+        {
+            id: "layout.reset",
+            title: "Layout: Reset to Default",
+            category: "View",
+            keywords: ["dock", "strip", "playfield", "default"],
+            run: actions.resetLayout,
+        },
+        {
+            id: "layout.presets",
+            title: "Layout: Presets (Save / Manage)…",
+            category: "View",
+            keywords: ["save", "profile", "manage", "rename", "delete"],
+            run: actions.openLayoutPresets,
+        },
+        ...layoutPresets.map(
+            (preset): PaletteCommand => ({
+                id: `${LAYOUT_PRESET_ID_PREFIX}${preset.id}`,
+                title: `Layout: ${preset.name}`,
+                category: "View",
+                keywords: ["preset", "profile", "dock"],
+                badge: preset.id === activeLayoutPresetId ? "✓" : undefined,
+                badgeTone: "accent",
+                run: () => actions.applyLayoutPreset(preset.id),
+            }),
+        ),
     ];
 
     // Inject all enabled built-in and user plugins automatically

@@ -33,6 +33,7 @@ import {
 import type { ClickScheduler } from "../platform/clicks";
 import type { MetronomeScheduler } from "../platform/metronome";
 import type { Player } from "../platform/player";
+import type { PlaybackClock } from "./playbackClock";
 import {
     detectAudioPrimingMs,
     readExternalChartText,
@@ -185,17 +186,13 @@ export interface UseReferencePlaytestOptions {
     maxTime: number;
     divisor: number;
     invertScroll: boolean;
-    setTime: Dispatch<SetStateAction<number>>;
+    clock: PlaybackClock;
     setPlaying: Dispatch<SetStateAction<boolean>>;
     setNotesHidden: Dispatch<SetStateAction<boolean>>;
     setPlayfieldHidden: Dispatch<SetStateAction<boolean>>;
     // Late-bound: both come from hooks created after this one
     seek: (ms: number) => void;
     clearHeldLanes: () => void;
-    refs: {
-        timeRef: RefObject<number>;
-        playingRef: RefObject<boolean>;
-    };
 }
 
 export interface UseReferencePlaytestResult {
@@ -228,14 +225,13 @@ export function useReferencePlaytest(
         maxTime,
         divisor,
         invertScroll,
-        setTime,
+        clock,
         setPlaying,
         setNotesHidden,
         setPlayfieldHidden,
         seek,
         clearHeldLanes,
     } = options;
-    const { timeRef, playingRef } = options.refs;
 
     const {
         sideModeRef,
@@ -303,14 +299,12 @@ export function useReferencePlaytest(
             return;
         }
         if (sideModeRef.current === "playtest") {
-            const stoppedAt = player.playing
-                ? player.timeMs()
-                : timeRef.current;
+            const stoppedAt = clock.getNow();
             player.pause();
             clicker.reset(0);
             metronome.reset();
             setPlaying(false);
-            setTime(stoppedAt);
+            clock.publish(stoppedAt);
             clearSideMode();
         }
         if (refMapRef.current === null) {
@@ -455,7 +449,7 @@ export function useReferencePlaytest(
 
     function toggleReferenceSync() {
         if (!refMapRef.current) return;
-        const now = playingRef.current ? player.timeMs() : timeRef.current;
+        const now = clock.getNow();
         const autoOffsetMs = currentRefAutoOffset();
         setRefSync((prev) => toggleReferenceSyncState(prev, now, autoOffsetMs));
     }

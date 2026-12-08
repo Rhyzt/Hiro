@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { useFrameThrottle } from "./useFrameThrottle";
 import { noteEnd, isHoldNote, type Chart } from "../core/model";
-import { resolveSmGimmickMarkers } from "../core/smTiming";
+import { getCachedSmGimmickMarkers } from "../core/smTiming";
 import { type ChartSection } from "../core/sections";
 import {
     DEFAULT_SKIN_RENDER_CONTEXT,
@@ -25,6 +26,11 @@ import {
     minimapYToTime,
     type MinimapSide,
 } from "../core/minimap";
+
+// View spans covered by the offscreen static buffer (one before the view,
+// the view, one after)
+const MINIMAP_BUFFER_SPANS = 3;
+const MINIMAP_BACKGROUND = "rgba(16, 17, 24, 0.86)";
 
 function lowerBoundTime<T extends { time: number }>(
     items: readonly T[],
@@ -52,6 +58,7 @@ interface MinimapProps {
     seekVersion: number;
     ignorePointer: boolean;
     preferredLaneWidth?: number;
+    fieldAnchor?: number;
     player?: Player;
     playing?: boolean;
     timeOffsetMs?: number;
@@ -67,6 +74,7 @@ export function Minimap({
     pxPerMs,
     invertScroll,
     preferredLaneWidth,
+    fieldAnchor,
     selectedIds,
     seekVersion,
     ignorePointer,
@@ -127,7 +135,10 @@ export function Minimap({
         chart.keyCount,
         side,
         preferredLaneWidth,
+        fieldAnchor,
     );
+    // The minimap flips to the other side of the field when it has no room
+    const effectiveSide = placement?.side ?? side;
     const height = stageSize.height;
     const spanMs = minimapSpanMs(height, scale, maxTime);
     const placementWidth = placement?.width ?? 0;
@@ -141,7 +152,7 @@ export function Minimap({
             if (playing && player) {
                 const nowMs = Math.max(
                     0,
-                    player.timeMs() + timeOffsetMsRef.current,
+                    player.visualTimeMs() + timeOffsetMsRef.current,
                 );
                 liveViewStartRef.current = followMinimapStart(
                     liveViewStartRef.current,
@@ -210,7 +221,7 @@ export function Minimap({
         maxTime,
         spanMs,
         skin,
-        side,
+        side: effectiveSide,
         selectedIds,
         upscroll,
         sections,
@@ -224,13 +235,26 @@ export function Minimap({
         maxTime,
         spanMs,
         skin,
-        side,
+        side: effectiveSide,
         selectedIds,
         upscroll,
         sections,
         pxPerMs,
         hoverY,
     };
+
+    // Static content (sections, lines, notes) is drawn once into an offscreen
+    // buffer that covers MINIMAP_BUFFER_SPANS view spans around the view.
+    // Scrolling and auto-follow only blit another slice of it; the buffer is
+    // redrawn when the view leaves it or the content changes.
+    const staticRangeRef = useRef<{
+        start: number;
+        span: number;
+        height: number;
+        viewSpan: number;
+        viewHeight: number;
+        pixelWidth: number;
+    } | null>(null);
 
     function drawStaticLayer(activeViewStart: number) {
         const st = renderStateRef.current;
@@ -246,16 +270,21 @@ export function Minimap({
 
         const { width } = st.placement;
         const {
-            height: h,
+            height: viewH,
             chart: ch,
-            maxTime: maxT,
-            spanMs: span,
+            spanMs: viewSpan,
             skin: sk,
             side: sd,
             selectedIds: sel,
             upscroll: up,
             sections: secs,
         } = st;
+
+        // Buffer geometry: same px per ms as the view, one span before it
+        const span = viewSpan * MINIMAP_BUFFER_SPANS;
+        const rangeStart = Math.max(0, activeViewStart - viewSpan);
+        const usable = Math.max(1, viewH - MINIMAP_PAD * 2);
+        const h = usable * MINIMAP_BUFFER_SPANS + MINIMAP_PAD * 2;
 
         const dpr = window.devicePixelRatio || 1;
         const pixelW = Math.round(width * dpr);
@@ -267,11 +296,10 @@ export function Minimap({
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
         ctx.clearRect(0, 0, width, h);
-        ctx.fillStyle = "rgba(16, 17, 24, 0.86)";
+        ctx.fillStyle = MINIMAP_BACKGROUND;
         ctx.fillRect(0, 0, width, h);
 
-        const viewEnd = activeViewStart + span;
-        const trackW = 3;
+        const rangeEnd = rangeStart + span;
         const padLeft = sd === "right" ? 4 : 7;
         const padRight = sd === "right" ? 7 : 4;
         const innerW = Math.max(4, width - padLeft - padRight);
@@ -290,11 +318,11 @@ export function Minimap({
         }
 
         const toY = (t: number) =>
-            minimapTimeToY(t, activeViewStart, span, h, MINIMAP_PAD, up);
+            minimapTimeToY(t, rangeStart, span, h, MINIMAP_PAD, up);
 
         if (secs && secs.length > 0) {
             for (const sec of secs) {
-                if (sec.end < activeViewStart || sec.start > viewEnd) continue;
+                if (sec.end < rangeStart || sec.start > rangeEnd) continue;
                 const yA = toY(sec.start);
                 const yB = toY(sec.end);
                 const yTop = Math.max(MINIMAP_PAD, Math.min(yA, yB));
@@ -313,10 +341,10 @@ export function Minimap({
 
         if (ch.timingPoints.length > 0) {
             ctx.fillStyle = "rgba(224, 82, 82, 0.8)";
-            const tpStart = lowerBoundTime(ch.timingPoints, activeViewStart);
+            const tpStart = lowerBoundTime(ch.timingPoints, rangeStart);
             for (let i = tpStart; i < ch.timingPoints.length; i++) {
                 const tp = ch.timingPoints[i];
-                if (tp.time > viewEnd) break;
+                if (tp.time > rangeEnd) break;
                 ctx.fillRect(
                     padLeft - 2,
                     Math.round(toY(tp.time)),
@@ -327,12 +355,16 @@ export function Minimap({
         }
 
         if (ch.svPoints.length > 0) {
-            const svStart = lowerBoundTime(ch.svPoints, activeViewStart);
-            const svEnd = lowerBoundTime(ch.svPoints, viewEnd + 0.5);
+            const svStart = lowerBoundTime(ch.svPoints, rangeStart);
+            const svEnd = lowerBoundTime(ch.svPoints, rangeEnd + 0.5);
             const svSpanCount = svEnd - svStart;
             if (svSpanCount > 0) {
+                // Same density per view span as before buffering
+                const maxLines = 2400 * MINIMAP_BUFFER_SPANS;
                 const stride =
-                    svSpanCount > 2400 ? Math.ceil(svSpanCount / 2400) : 1;
+                    svSpanCount > maxLines
+                        ? Math.ceil(svSpanCount / maxLines)
+                        : 1;
                 const drawnRows = new Set<number>();
                 ctx.fillStyle = "rgba(76, 217, 100, 0.7)";
                 for (let i = svStart; i < svEnd; i += stride) {
@@ -345,10 +377,10 @@ export function Minimap({
         }
 
         if (ch.smTiming) {
-            const markers = resolveSmGimmickMarkers(ch.smTiming);
+            const markers = getCachedSmGimmickMarkers(ch.smTiming);
             for (const mk of markers) {
                 const endMs = mk.endTimeMs ?? mk.timeMs;
-                if (endMs < activeViewStart || mk.timeMs > viewEnd) continue;
+                if (endMs < rangeStart || mk.timeMs > rangeEnd) continue;
                 const color =
                     mk.kind === "stop"
                         ? "rgba(245, 159, 0, 0.85)"
@@ -379,7 +411,7 @@ export function Minimap({
                         ctx.restore();
                     }
                 }
-                if (mk.timeMs >= activeViewStart && mk.timeMs <= viewEnd) {
+                if (mk.timeMs >= rangeStart && mk.timeMs <= rangeEnd) {
                     ctx.fillStyle = color;
                     ctx.fillRect(
                         padLeft - 2,
@@ -400,8 +432,8 @@ export function Minimap({
 
         for (let i = 0; i < ch.notes.length; i++) {
             const note = ch.notes[i];
-            if (note.time > viewEnd) break;
-            if (!isHoldNote(note) || note.release < activeViewStart) continue;
+            if (note.time > rangeEnd) break;
+            if (!isHoldNote(note) || note.release < rangeStart) continue;
             const selected = sel.has(note.id);
             const isRoll = note.type === "roll";
             const style = laneStyles[note.lane];
@@ -434,7 +466,7 @@ export function Minimap({
                 selected,
                 isRoll,
             );
-            if (note.release >= activeViewStart && note.release <= viewEnd) {
+            if (note.release >= rangeStart && note.release <= rangeEnd) {
                 drawMinimapLnTail(
                     ctx,
                     style,
@@ -448,11 +480,11 @@ export function Minimap({
             }
         }
 
-        const headStartIdx = lowerBoundTime(ch.notes, activeViewStart);
+        const headStartIdx = lowerBoundTime(ch.notes, rangeStart);
         for (let i = headStartIdx; i < ch.notes.length; i++) {
             const note = ch.notes[i];
-            if (note.time > viewEnd) break;
-            if (noteEnd(note) < activeViewStart) continue;
+            if (note.time > rangeEnd) break;
+            if (noteEnd(note) < rangeStart) continue;
             const selected = sel.has(note.id);
             const x = padLeft + note.lane * colW + noteInset;
             const yHead = toY(note.time);
@@ -469,7 +501,117 @@ export function Minimap({
             );
         }
 
+        staticRangeRef.current = {
+            start: rangeStart,
+            span,
+            height: h,
+            viewSpan,
+            viewHeight: viewH,
+            pixelWidth: pixelW,
+        };
+    }
+
+    // Redraws the buffer only if it does not cover the view (or is stale)
+    function ensureStaticLayer(activeViewStart: number) {
+        const st = renderStateRef.current;
+        const r = staticRangeRef.current;
+        const dpr = window.devicePixelRatio || 1;
+        const pixelW = Math.round((st.placement?.width ?? 0) * dpr);
+        const covers =
+            r !== null &&
+            r.viewSpan === st.spanMs &&
+            r.viewHeight === st.height &&
+            r.pixelWidth === pixelW &&
+            activeViewStart >= r.start - 1e-6 &&
+            activeViewStart + st.spanMs <= r.start + r.span + 1e-6;
+        if (!covers) drawStaticLayer(activeViewStart);
+        return staticRangeRef.current;
+    }
+
+    function drawDynamicLayer(nowMs: number, activeViewStart: number) {
+        const st = renderStateRef.current;
+        const canvas = canvasRef.current;
+        const ctx = canvas?.getContext("2d");
+        if (
+            !st.placement ||
+            !canvas ||
+            !ctx ||
+            st.placement.width <= 0 ||
+            st.height <= 0
+        ) {
+            return;
+        }
+        const range = ensureStaticLayer(activeViewStart);
+        const staticOff = staticCanvasRef.current;
+        if (!range || !staticOff) return;
+
+        const { width } = st.placement;
+        const {
+            height: h,
+            spanMs: span,
+            side: sd,
+            upscroll: up,
+            maxTime: maxT,
+        } = st;
+        const dpr = window.devicePixelRatio || 1;
+        const pixelW = Math.round(width * dpr);
+        const pixelH = Math.round(h * dpr);
+        if (canvas.width !== pixelW || canvas.height !== pixelH) {
+            canvas.width = pixelW;
+            canvas.height = pixelH;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, h);
+
+        // Slice of the buffer under the view, aligned to device pixels; the
+        // top and bottom margins only show the background, as before
+        const usable = h - MINIMAP_PAD * 2;
+        ctx.fillStyle = MINIMAP_BACKGROUND;
+        ctx.fillRect(0, 0, width, MINIMAP_PAD);
+        ctx.fillRect(0, h - MINIMAP_PAD, width, MINIMAP_PAD);
+        if (usable > 0) {
+            const offset =
+                minimapTimeToY(
+                    activeViewStart,
+                    range.start,
+                    range.span,
+                    range.height,
+                    MINIMAP_PAD,
+                    up,
+                ) -
+                minimapTimeToY(
+                    activeViewStart,
+                    activeViewStart,
+                    span,
+                    h,
+                    MINIMAP_PAD,
+                    up,
+                );
+            const sy = Math.round((offset + MINIMAP_PAD) * dpr);
+            const sh = Math.max(1, Math.round(usable * dpr));
+            ctx.drawImage(
+                staticOff,
+                0,
+                sy,
+                staticOff.width,
+                sh,
+                0,
+                MINIMAP_PAD,
+                width,
+                sh / dpr,
+            );
+        }
+
+        const viewEnd = activeViewStart + span;
+        const padLeft = sd === "right" ? 4 : 7;
+        const padRight = sd === "right" ? 7 : 4;
+        const innerW = Math.max(4, width - padLeft - padRight);
+        const toY = (t: number) =>
+            minimapTimeToY(t, activeViewStart, span, h, MINIMAP_PAD, up);
+
+        // Scrollbar (moves with the view, so it is not part of the buffer)
         if (maxT > span + 1) {
+            const trackW = 3;
             const trackH = h - MINIMAP_PAD * 2;
             const thumbH = Math.max(18, (span / maxT) * trackH);
             const progress = activeViewStart / (maxT - span);
@@ -483,43 +625,6 @@ export function Minimap({
             ctx.fillStyle = "rgba(122, 155, 240, 0.65)";
             ctx.fillRect(trackX, thumbY, trackW, thumbH);
         }
-    }
-
-    function drawDynamicLayer(nowMs: number, activeViewStart: number) {
-        const st = renderStateRef.current;
-        const canvas = canvasRef.current;
-        const ctx = canvas?.getContext("2d");
-        const staticOff = staticCanvasRef.current;
-        if (
-            !st.placement ||
-            !canvas ||
-            !ctx ||
-            !staticOff ||
-            st.placement.width <= 0 ||
-            st.height <= 0
-        ) {
-            return;
-        }
-
-        const { width } = st.placement;
-        const { height: h, spanMs: span, side: sd, upscroll: up } = st;
-        const dpr = window.devicePixelRatio || 1;
-        const pixelW = Math.round(width * dpr);
-        const pixelH = Math.round(h * dpr);
-        if (canvas.width !== pixelW || canvas.height !== pixelH) {
-            canvas.width = pixelW;
-            canvas.height = pixelH;
-        }
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, width, h);
-        ctx.drawImage(staticOff, 0, 0, width, h);
-
-        const viewEnd = activeViewStart + span;
-        const padLeft = sd === "right" ? 4 : 7;
-        const padRight = sd === "right" ? 7 : 4;
-        const innerW = Math.max(4, width - padLeft - padRight);
-        const toY = (t: number) =>
-            minimapTimeToY(t, activeViewStart, span, h, MINIMAP_PAD, up);
 
         const { startMs, endMs } = minimapVisibleRange(
             nowMs,
@@ -558,14 +663,15 @@ export function Minimap({
         }
     }
 
-    // Pass 1: redraw static minimap layer only when chart, slice, skin, or selection changes
+    // Content changed (chart, slice size, skin, selection...): the buffered
+    // static layer is stale
     useEffect(() => {
+        staticRangeRef.current = null;
         const activeStart =
             playing && player ? liveViewStartRef.current : viewStart;
-        drawStaticLayer(activeStart);
         drawDynamicLayer(
             playing && player
-                ? Math.max(0, player.timeMs() + timeOffsetMsRef.current)
+                ? Math.max(0, player.visualTimeMs() + timeOffsetMsRef.current)
                 : currentTime,
             activeStart,
         );
@@ -575,9 +681,8 @@ export function Minimap({
         chart,
         maxTime,
         spanMs,
-        viewStart,
         skin,
-        side,
+        effectiveSide,
         selectedIds,
         upscroll,
         sections,
@@ -585,7 +690,7 @@ export function Minimap({
         player,
     ]);
 
-    // Pass 2 (paused only): redraw dynamic playhead/bracket/hover without rebuilding static layer
+    // Paused: playhead, bracket, hover and scrolling (blits from the buffer)
     useEffect(() => {
         if (playing && player) return;
         drawDynamicLayer(currentTime, viewStart);
@@ -595,32 +700,22 @@ export function Minimap({
     useEffect(() => {
         if (!playing || !player) return;
         let rafId = 0;
-        let lastStaticStart = liveViewStartRef.current;
 
         const step = () => {
             const st = renderStateRef.current;
             const nowMs = Math.max(
                 0,
-                player.timeMs() + timeOffsetMsRef.current,
+                player.visualTimeMs() + timeOffsetMsRef.current,
             );
             let activeStart = liveViewStartRef.current;
-
             if (!draggingRef.current && !manualScrollRef.current) {
-                const followed = followMinimapStart(
+                activeStart = followMinimapStart(
                     activeStart,
                     nowMs,
                     st.maxTime,
                     st.spanMs,
                 );
-                if (Math.abs(followed - lastStaticStart) > 0.25) {
-                    activeStart = followed;
-                    liveViewStartRef.current = followed;
-                    lastStaticStart = followed;
-                    drawStaticLayer(followed);
-                }
-            } else if (Math.abs(activeStart - lastStaticStart) > 0.25) {
-                lastStaticStart = activeStart;
-                drawStaticLayer(activeStart);
+                liveViewStartRef.current = activeStart;
             }
 
             drawDynamicLayer(nowMs, activeStart);
@@ -634,21 +729,28 @@ export function Minimap({
         };
     }, [playing, player]);
 
-    function seekFromClientY(clientY: number) {
+    // Target time is computed at event time; only the seek itself waits
+    function timeFromClientY(clientY: number): number | null {
         const rect = canvasRef.current?.getBoundingClientRect();
-        if (!rect) return;
+        if (!rect) return null;
         const y = clientY - rect.top;
-        onSeek(
-            minimapYToTime(
-                y,
-                liveViewStartRef.current,
-                spanMs,
-                height,
-                MINIMAP_PAD,
-                upscroll,
-            ),
+        return minimapYToTime(
+            y,
+            liveViewStartRef.current,
+            spanMs,
+            height,
+            MINIMAP_PAD,
+            upscroll,
         );
     }
+
+    function seekFromClientY(clientY: number) {
+        const ms = timeFromClientY(clientY);
+        if (ms !== null) onSeek(ms);
+    }
+
+    // Dragging seeks at most once per frame (each seek restarts the audio)
+    const dragSeek = useFrameThrottle<number>((ms) => onSeek(ms));
 
     return (
         <div
@@ -678,18 +780,24 @@ export function Minimap({
                         if (e.button !== 0) return;
                         e.currentTarget.setPointerCapture(e.pointerId);
                         draggingRef.current = true;
+                        dragSeek.cancel();
                         seekFromClientY(e.clientY);
                     }}
                     onPointerMove={(e) => {
                         const rect = e.currentTarget.getBoundingClientRect();
                         setHoverY(e.clientY - rect.top);
-                        if (draggingRef.current) seekFromClientY(e.clientY);
+                        if (draggingRef.current) {
+                            const ms = timeFromClientY(e.clientY);
+                            if (ms !== null) dragSeek.schedule(ms);
+                        }
                     }}
                     onPointerUp={() => {
                         draggingRef.current = false;
+                        dragSeek.flush();
                     }}
                     onPointerCancel={() => {
                         draggingRef.current = false;
+                        dragSeek.flush();
                     }}
                     onPointerLeave={() => {
                         setHoverY(null);

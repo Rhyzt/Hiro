@@ -21,7 +21,7 @@ import { breakHasConflict } from "../core/breakEdit";
 import type { ChartSection } from "../core/sections";
 import {
     isChartNoteUnjudgeable,
-    resolveSmGimmickMarkers,
+    getCachedSmGimmickMarkers,
     type SmGimmickMarkerKind,
 } from "../core/smTiming";
 import {
@@ -123,6 +123,7 @@ export interface FieldView {
     laneWidth: number; // px
     hitY: number; // y of the judgment line
     noteHeight: number; // px
+    fieldAnchor?: number; // field center as a fraction of the width (0.5 = centered)
     upscroll?: boolean;
     background?: HTMLImageElement;
     backgroundDim?: number; // 0 = bright, 1 = fully black
@@ -145,6 +146,9 @@ export interface FieldView {
     svTrack?: SvScrollTrack;
     waveform?: WaveformRenderState;
     sections?: readonly ChartSection[];
+    // Indices of chart.breaks that overlap notes (computed once per edit by
+    // the caller); breaks are checked here when it is not given
+    breakConflicts?: ReadonlySet<number>;
 }
 
 function lowerBoundTime<T extends { time: number }>(
@@ -200,6 +204,79 @@ function getNotePartition(notes: readonly Note[]): NotePartition {
     const part: NotePartition = { nonHolds, holds, maxHoldMs };
     notePartitionCache.set(notes, part);
     return part;
+}
+
+export interface FieldVisibleRangeParams {
+    currentTime: number;
+    pxPerMs: number;
+    hitY: number;
+    height: number;
+    noteHeight: number;
+    laneWidth: number;
+    upscroll: boolean;
+    svTrack?: SvScrollTrack;
+}
+
+// Time ranges the playfield draws notes for, including the off-screen cull
+// margin (several ranges when negative SVs fold the scroll)
+export function fieldVisibleTimeRanges(
+    p: FieldVisibleRangeParams,
+): SvTimeRange[] {
+    const cullMargin = Math.max(p.noteHeight * 3, p.laneWidth * 3);
+    const padDelta = cullMargin / Math.max(0.05, p.pxPerMs);
+    if (p.svTrack) {
+        const d0 = (p.upscroll ? -p.hitY : p.hitY) / p.pxPerMs;
+        const dH =
+            (p.upscroll ? p.height - p.hitY : p.hitY - p.height) / p.pxPerMs;
+        return svVisibleTimeRanges(
+            p.svTrack,
+            p.currentTime,
+            Math.min(d0, dH) - padDelta,
+            Math.max(d0, dH) + padDelta,
+        );
+    }
+    const t0 = yToTime(0, p.currentTime, p.pxPerMs, p.hitY, p.upscroll);
+    const tH = yToTime(p.height, p.currentTime, p.pxPerMs, p.hitY, p.upscroll);
+    return [
+        {
+            start: Math.min(t0, tH) - padDelta,
+            end: Math.max(t0, tH) + padDelta,
+        },
+    ];
+}
+
+// Calls `visit` for every note drawField would consider for these ranges
+// (holds whose body reaches into a range included); same lookups as drawing
+export function forEachNoteInRanges(
+    notes: readonly Note[],
+    ranges: readonly SvTimeRange[],
+    visit: (note: Note) => void,
+): void {
+    const { nonHolds, holds, maxHoldMs } = getNotePartition(notes);
+    if (holds.length > 0) {
+        const holdRanges = mergeTimeRanges(
+            ranges.map((r) => ({
+                start: r.start - maxHoldMs - 1,
+                end: r.end + 1,
+            })),
+        );
+        for (const hr of holdRanges) {
+            for (let i = lowerBoundTime(holds, hr.start); i < holds.length; i++) {
+                if (holds[i].time > hr.end) break;
+                visit(holds[i]);
+            }
+        }
+    }
+    for (const nr of ranges) {
+        for (
+            let i = lowerBoundTime(nonHolds, nr.start - 1);
+            i < nonHolds.length;
+            i++
+        ) {
+            if (nonHolds[i].time > nr.end + 1) break;
+            visit(nonHolds[i]);
+        }
+    }
 }
 
 function mergeTimeRanges(ranges: SvTimeRange[]): SvTimeRange[] {
@@ -320,7 +397,12 @@ export function drawField(
     }
 
     const fieldWidth = chart.keyCount * view.laneWidth;
-    const x0 = fieldLeft(width, chart.keyCount, view.laneWidth);
+    const x0 = fieldLeft(
+        width,
+        chart.keyCount,
+        view.laneWidth,
+        view.fieldAnchor,
+    );
 
     const upscroll = view.upscroll ?? false;
 
@@ -496,30 +578,16 @@ export function drawField(
     }
 
     const cullMargin = Math.max(view.noteHeight * 3, view.laneWidth * 3);
-    const padDelta = cullMargin / Math.max(0.05, view.pxPerMs);
-    const visibleRanges: SvTimeRange[] = view.svTrack
-        ? (() => {
-              const d0 = (upscroll ? -view.hitY : view.hitY) / view.pxPerMs;
-              const dH =
-                  (upscroll ? height - view.hitY : view.hitY - height) /
-                  view.pxPerMs;
-              return svVisibleTimeRanges(
-                  view.svTrack,
-                  view.currentTime,
-                  Math.min(d0, dH) - padDelta,
-                  Math.max(d0, dH) + padDelta,
-              );
-          })()
-        : (() => {
-              const t0 = toTime(0);
-              const tH = toTime(height);
-              return [
-                  {
-                      start: Math.min(t0, tH) - padDelta,
-                      end: Math.max(t0, tH) + padDelta,
-                  },
-              ];
-          })();
+    const visibleRanges: SvTimeRange[] = fieldVisibleTimeRanges({
+        currentTime: view.currentTime,
+        pxPerMs: view.pxPerMs,
+        hitY: view.hitY,
+        height,
+        noteHeight: view.noteHeight,
+        laneWidth: view.laneWidth,
+        upscroll,
+        svTrack: view.svTrack,
+    });
 
     const timeVisible = (t: number) =>
         visibleRanges.some((r) => t >= r.start - 1 && t <= r.end + 1);
@@ -532,7 +600,8 @@ export function drawField(
             "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
         const rightEdge = x0 + fieldWidth;
 
-        for (const br of chart.breaks) {
+        for (let bi = 0; bi < chart.breaks.length; bi++) {
+            const br = chart.breaks[bi];
             if (!spanVisible(br.start, br.end)) continue;
 
             const yStart = toY(br.start);
@@ -541,7 +610,9 @@ export function drawField(
             const botY = Math.min(height, Math.max(yStart, yEnd));
             if (botY <= topY) continue;
 
-            const conflict = breakHasConflict(chart.notes, br);
+            const conflict = view.breakConflicts
+                ? view.breakConflicts.has(bi)
+                : breakHasConflict(chart.notes, br);
 
             ctx.fillStyle = conflict
                 ? "rgba(224, 82, 82, 0.14)"
@@ -921,7 +992,7 @@ export function drawField(
 
         // StepMania / Etterna gimmick lines & bands (#STOPS, #DELAYS, #WARPS, #SCROLLS, #SPEEDS, #FAKES)
         if (chart.smTiming) {
-            const markers = resolveSmGimmickMarkers(chart.smTiming);
+            const markers = getCachedSmGimmickMarkers(chart.smTiming);
             if (markers.length > 0) {
                 ctx.font =
                     "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";

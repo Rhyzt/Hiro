@@ -6,6 +6,7 @@ import {
     sanitizeDisabledPluginIds,
 } from "./registry";
 import {
+    areParamsAtDefaults,
     defaultParamValues,
     runBuiltinPlugin,
     sanitizeParamValues,
@@ -93,6 +94,35 @@ describe("plugins runner & registry", () => {
             lane: 1,
             mode: "a",
         });
+    });
+
+    it("detects whether parameter values match their defaults", () => {
+        const defs = [
+            {
+                key: "window",
+                label: "Window",
+                type: "number" as const,
+                default: 4,
+            },
+            {
+                key: "lane",
+                label: "Lane",
+                type: "lane" as const,
+                default: 7,
+            },
+        ];
+
+        expect(areParamsAtDefaults(defs, { window: 4, lane: 4 }, 4)).toBe(true);
+        expect(areParamsAtDefaults(defs, { window: 5, lane: 4 }, 4)).toBe(
+            false,
+        );
+        expect(areParamsAtDefaults(defs, { window: 4, lane: 2 }, 4)).toBe(
+            false,
+        );
+        // Lane default follows the key count of the open chart
+        expect(areParamsAtDefaults(defs, { window: 4, lane: 4 }, 7)).toBe(
+            false,
+        );
     });
 
     it("protects locked sections even when a transform plugin tries to wipe or edit them", async () => {

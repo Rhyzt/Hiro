@@ -413,16 +413,33 @@ const HIRO_HELPERS = {
 };
 `;
 
-const WORKER_BOOTSTRAP = `
-"use strict";
-${WORKER_HELPERS_SOURCE}
+// Runs before any plugin code: removes network access, script loading, nested
+// workers and storage from the worker. The real barrier is the app CSP (which
+// blob: workers inherit); this is defense in depth.
+const WORKER_LOCKDOWN_SOURCE = `
+(function () {
+    "use strict";
+    const blocked = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "importScripts", "Worker", "indexedDB"];
+    for (const name of blocked) {
+        let proto = self;
+        while (proto) {
+            if (Object.prototype.hasOwnProperty.call(proto, name)) {
+                try { delete proto[name]; } catch (_) {}
+            }
+            proto = Object.getPrototypeOf(proto);
+        }
+        try {
+            Object.defineProperty(self, name, { value: undefined, writable: false, configurable: false });
+        } catch (_) {}
+    }
+})();
+`;
 
-function loadPluginModule(code) {
-    const normalized = String(code).replace(/^\\s*export\\s+default\\s+/m, "module.exports = ");
+const WORKER_BOOTSTRAP = `
+function loadPluginModule() {
     const module = { exports: {} };
     const exports = module.exports;
-    const factory = new Function("module", "exports", normalized);
-    factory(module, exports);
+    __hiroPluginFactory(module, exports);
     const exported = module.exports && module.exports.default ? module.exports.default : module.exports;
     if (!exported || typeof exported !== "object") {
         throw new Error("Plugin must export an object (module.exports = { ... }).");
@@ -433,7 +450,7 @@ function loadPluginModule(code) {
 self.onmessage = async (event) => {
     const msg = event.data;
     try {
-        const plugin = loadPluginModule(msg.code);
+        const plugin = loadPluginModule();
         if (msg.op === "inspect") {
             if (typeof plugin.run !== "function") {
                 throw new Error("Plugin must define a run(ctx, params) function.");
@@ -473,9 +490,34 @@ self.onmessage = async (event) => {
 };
 `;
 
-function runWorkerRequest<T>(payload: unknown, timeoutMs: number): Promise<T> {
+// The plugin code is part of the worker script itself (no eval / new
+// Function), so the app CSP never needs 'unsafe-eval'. Plugin code stays
+// sloppy-mode like before; Hiro's helpers keep running in strict mode. A
+// syntax error in the plugin now surfaces through worker.onerror.
+export function buildPluginWorkerSource(code: string): string {
+    const normalized = String(code).replace(
+        /^\s*export\s+default\s+/m,
+        "module.exports = ",
+    );
+    return `${WORKER_LOCKDOWN_SOURCE}
+function __hiroPluginFactory(module, exports) {
+${normalized}
+}
+(function () {
+"use strict";
+${WORKER_HELPERS_SOURCE}
+${WORKER_BOOTSTRAP}
+})();
+`;
+}
+
+function runWorkerRequest<T>(
+    code: string,
+    payload: unknown,
+    timeoutMs: number,
+): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-        const blob = new Blob([WORKER_BOOTSTRAP], {
+        const blob = new Blob([buildPluginWorkerSource(code)], {
             type: "application/javascript",
         });
         const url = URL.createObjectURL(blob);
@@ -673,7 +715,8 @@ export async function inspectUserPlugin(
     code: string,
 ): Promise<PluginMeta> {
     const res = await runWorkerRequest<{ meta: Record<string, unknown> }>(
-        { op: "inspect", code },
+        code,
+        { op: "inspect" },
         INSPECT_TIMEOUT_MS,
     );
     const raw = res.meta;
@@ -746,7 +789,8 @@ export async function executeUserPlugin(
     );
     try {
         const res = await runWorkerRequest<{ result: unknown }>(
-            { op: "run", code, ctx: input, params },
+            code,
+            { op: "run", ctx: input, params },
             RUN_TIMEOUT_MS,
         );
         return validatePluginResult(meta, input.chart, res.result);

@@ -7,6 +7,7 @@ import {
     type Dispatch,
     type SetStateAction,
 } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { writeOsu } from "../core/formats/osu";
 import {
     chartToLibraryEntry,
@@ -17,13 +18,21 @@ import type { Chart } from "../core/model";
 import { buildOsuFileName } from "../core/newChart";
 import { BUILTIN_PLUGINS, mergePluginCatalog } from "../core/plugins/registry";
 import { runBuiltinPlugin } from "../core/plugins/runner";
+import {
+    approvePlugin,
+    cachedMetaForDisabled,
+    isPluginTrusted,
+    prunePluginTrust,
+    rememberPluginMeta,
+    wasPluginChanged,
+    type PluginTrustStore,
+} from "../core/plugins/trust";
 import type {
     LoadedUserPlugin,
     PluginCatalogEntry,
     PluginWaveformData,
 } from "../core/plugins/types";
 import type { Settings } from "../core/settings";
-import type { Player } from "../platform/player";
 import {
     createSamplePlugin,
     deleteUserPlugin,
@@ -35,18 +44,21 @@ import { executeUserPlugin, inspectUserPlugin } from "../platform/pluginWorker";
 import { createSiblingOsuDifficulty } from "../platform/tauriFs";
 import type { PluginsModal } from "../ui/PluginsModal";
 import type { PluginRunOutcome, PluginsPanelHandle } from "../ui/PluginsPanel";
-import type { Session } from "./storage";
+import {
+    loadPluginTrustStore,
+    savePluginTrustStore,
+    type Session,
+} from "./storage";
+import type { PlaybackClock } from "./playbackClock";
 
 export interface UsePluginsOptions {
-    player: Player;
     settings: Settings;
     setSettings: Dispatch<SetStateAction<Settings>>;
     libraries: readonly LibrarySource[];
     session: Session | null;
     chart: Chart;
     selectedIds: ReadonlySet<number>;
-    playing: boolean;
-    time: number;
+    clock: PlaybackClock;
     divisor: number;
     maxTime: number;
     getPluginWaveformData: () => Promise<PluginWaveformData | undefined>;
@@ -85,12 +97,40 @@ export function usePlugins(options: UsePluginsOptions) {
         [userPlugins, options.settings.disabledPluginIds],
     );
 
-    async function hydrateUserPlugins(): Promise<void> {
+    // Which plugin file versions the user approved (see core/plugins/trust.ts)
+    const trustRef = useRef<PluginTrustStore>(loadPluginTrustStore());
+
+    function commitTrust(next: PluginTrustStore) {
+        if (next === trustRef.current) return;
+        trustRef.current = next;
+        savePluginTrustStore(next);
+    }
+
+    // Lists the plugins folder. Only approved plugins run (to read their
+    // metadata); unapproved ones are listed as placeholders, and disabled ones
+    // reuse the metadata saved when they last ran.
+    async function hydrateUserPlugins(): Promise<LoadedUserPlugin[] | null> {
         setPluginsLoading(true);
         try {
             const stored = await listUserPlugins();
+            const trust = prunePluginTrust(
+                trustRef.current,
+                stored.map((s) => s.fileName),
+            );
+            const disabledIds = optionsRef.current.settings.disabledPluginIds;
             const inspected: LoadedUserPlugin[] = await Promise.all(
-                stored.map(async (item) => {
+                stored.map(async (item): Promise<LoadedUserPlugin> => {
+                    if (
+                        !isPluginTrusted(trust, item.fileName, item.modifiedMs)
+                    ) {
+                        return { ...item, pendingApproval: true };
+                    }
+                    const cached = cachedMetaForDisabled(
+                        trust,
+                        item,
+                        disabledIds,
+                    );
+                    if (cached) return { ...item, meta: cached };
                     try {
                         const meta = await inspectUserPlugin(
                             item.fileName,
@@ -106,13 +146,71 @@ export function usePlugins(options: UsePluginsOptions) {
                     }
                 }),
             );
+            let nextTrust = trust;
+            for (const p of inspected) {
+                if (p.meta) {
+                    nextTrust = rememberPluginMeta(
+                        nextTrust,
+                        p.fileName,
+                        p.modifiedMs,
+                        p.meta,
+                    );
+                }
+            }
+            commitTrust(nextTrust);
             setUserPlugins(inspected);
+            return inspected;
         } catch {
             // Keep existing plugin list on transient read failure
+            return null;
         } finally {
             setPluginsLoading(false);
             setPluginsHydrated(true);
         }
+    }
+
+    // First use of a plugin Hiro has not run before (or that changed since it
+    // was approved): asks once, then loads it. Returns its catalog id.
+    async function handleApproveUserPlugin(
+        entry: PluginCatalogEntry,
+    ): Promise<string | null> {
+        const item = entry.user;
+        if (!item) return null;
+        const changed = wasPluginChanged(
+            trustRef.current,
+            item.fileName,
+            item.modifiedMs,
+        );
+        const ok = await ask(
+            `${changed ? `"${item.fileName}" changed since you approved it.` : `Hiro has not run "${item.fileName}" before.`}\n\n` +
+                "Plugins are code written by other people and run inside Hiro. " +
+                "Only load plugins from authors you trust.\n\nLoad this plugin?",
+            {
+                title: "Hiro — Plugin trust",
+                kind: "warning",
+                okLabel: "Load plugin",
+                cancelLabel: "Cancel",
+            },
+        );
+        if (!ok) return null;
+        commitTrust(
+            approvePlugin(trustRef.current, item.fileName, item.modifiedMs),
+        );
+        const list = await hydrateUserPlugins();
+        const loaded = list?.find((p) => p.fileName === item.fileName);
+        if (!loaded || loaded.loadError || !loaded.meta) {
+            optionsRef.current.showStageToast(
+                `Could not load ${item.fileName}${loaded?.loadError ? `: ${loaded.loadError}` : ""}`,
+                "warn",
+            );
+            return null;
+        }
+        const catalogEntry = mergePluginCatalog(
+            BUILTIN_PLUGINS,
+            list ?? [],
+            optionsRef.current.settings.disabledPluginIds,
+        ).find((e) => e.user?.fileName === item.fileName);
+        return catalogEntry?.meta.id ?? null;
     }
 
     useEffect(() => {
@@ -145,13 +243,21 @@ export function usePlugins(options: UsePluginsOptions) {
         });
     }
 
+    // The user confirmed the trust warning before picking the file
     async function handleImportUserPlugin(sourcePath: string) {
-        await importUserPlugin(sourcePath);
+        const stored = await importUserPlugin(sourcePath);
+        commitTrust(
+            approvePlugin(trustRef.current, stored.fileName, stored.modifiedMs),
+        );
         await hydrateUserPlugins();
     }
 
+    // The sample is Hiro's own code, so it is trusted right away
     async function handleCreateSamplePlugin() {
-        await createSamplePlugin();
+        const stored = await createSamplePlugin();
+        commitTrust(
+            approvePlugin(trustRef.current, stored.fileName, stored.modifiedMs),
+        );
         await hydrateUserPlugins();
     }
 
@@ -164,13 +270,21 @@ export function usePlugins(options: UsePluginsOptions) {
         entry: PluginCatalogEntry,
         params: Record<string, unknown>,
     ): Promise<PluginRunOutcome> {
+        if (entry.pendingApproval) {
+            return {
+                result: {
+                    type: "error",
+                    message: "Approve this plugin before running it.",
+                },
+            };
+        }
         const pluginWaveform = await optionsRef.current.getPluginWaveformData();
         const opts = optionsRef.current;
 
         const input = {
             chart: opts.chart,
             selectedIds: [...opts.selectedIds],
-            currentTime: opts.playing ? opts.player.timeMs() : opts.time,
+            currentTime: opts.clock.getNow(),
             snapDivisor: opts.divisor,
             maxTime: opts.maxTime,
             playbackRate: opts.settings.playbackRate,
@@ -278,7 +392,9 @@ export function usePlugins(options: UsePluginsOptions) {
         onToggleEnabled: handleTogglePluginEnabled,
         onImportPluginFile: handleImportUserPlugin,
         onCreateSample: handleCreateSamplePlugin,
-        onReloadUserPlugins: hydrateUserPlugins,
+        onReloadUserPlugins: async () => {
+            await hydrateUserPlugins();
+        },
         onOpenPluginsFolder: openPluginsDir,
         onDeleteUserPlugin: handleDeleteUserPlugin,
         onClose: () => setPluginsModalOpen(false),
@@ -294,6 +410,7 @@ export function usePlugins(options: UsePluginsOptions) {
         pluginCatalog,
         pluginsHydrated,
         handleRunPlugin,
+        handleApproveUserPlugin,
         pluginsModalProps,
     };
 }

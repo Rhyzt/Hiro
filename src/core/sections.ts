@@ -309,10 +309,14 @@ export function suggestSectionRange(
     return normalizeSectionRange(start, rawEnd);
 }
 
-// --- Persistence (localStorage keyed by normalized map path) ---
+// --- Persistence (map data file, keyed by normalized map path) ---
 
+// Same key form as the other per-map data (check prefs, offsets, work time):
+// forward slashes, lowercase drive letter. Older backslash keys are
+// converted when the store is parsed.
 export function normalizeMapSectionKey(mapPath: string): string {
-    return mapPath.trim().replace(/\//g, "\\").toLowerCase();
+    const norm = mapPath.trim().replace(/\\/g, "/");
+    return /^[a-zA-Z]:/.test(norm) ? norm.toLowerCase() : norm;
 }
 
 export function parseSectionStore(

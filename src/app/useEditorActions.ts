@@ -23,13 +23,13 @@ import {
 } from "../core/reference";
 import type { Settings } from "../core/settings";
 import { snapTime } from "../core/timing";
-import type { Player } from "../platform/player";
 import type { SelectionAnchor } from "../render/field";
 import type { FieldPointer } from "../ui/Field";
+import type { PlaybackClock } from "./playbackClock";
 import type { UseChartSessionResult } from "./useChartSession";
 
 export interface UseEditorActionsOptions {
-    player: Player;
+    clock: PlaybackClock;
     settings: Settings;
     isEditingLocked: () => boolean;
     edit: UseChartSessionResult["edit"];
@@ -48,8 +48,6 @@ export interface UseEditorActionsOptions {
         chartRef: RefObject<Chart>;
         selectedIdsRef: RefObject<ReadonlySet<number>>;
         divisorRef: RefObject<number>;
-        playingRef: RefObject<boolean>;
-        timeRef: RefObject<number>;
         refMapRef: RefObject<LoadedReferenceMap | null>;
         refSelectedIdsRef: RefObject<ReadonlySet<number>>;
         selectAnchorRef: RefObject<SelectionAnchor | null>;
@@ -83,7 +81,7 @@ export function useEditorActions(
     options: UseEditorActionsOptions,
 ): UseEditorActionsResult {
     const {
-        player,
+        clock,
         settings,
         isEditingLocked,
         edit,
@@ -101,8 +99,6 @@ export function useEditorActions(
         chartRef,
         selectedIdsRef,
         divisorRef,
-        playingRef,
-        timeRef,
         refMapRef,
         refSelectedIdsRef,
         selectAnchorRef,
@@ -215,7 +211,7 @@ export function useEditorActions(
         if (isEditingLocked()) return;
         const items = clipboardRef.current;
         if (items.length === 0) return;
-        const current = playingRef.current ? player.timeMs() : timeRef.current;
+        const current = clock.getNow();
         const target = snapTime(
             chartRef.current.timingPoints,
             current,

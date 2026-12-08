@@ -385,6 +385,8 @@ export interface LoadedUserPlugin {
     modifiedMs: number;
     meta?: PluginMeta;
     loadError?: string;
+    // Not approved by the user yet (or changed since): its code never ran
+    pendingApproval?: boolean;
 }
 
 export interface PluginCatalogEntry {
@@ -392,4 +394,6 @@ export interface PluginCatalogEntry {
     enabled: boolean;
     builtin?: HiroPlugin;
     user?: LoadedUserPlugin;
+    // Placeholder meta; opening it asks the user to trust the plugin first
+    pendingApproval?: boolean;
 }

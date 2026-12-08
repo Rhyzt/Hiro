@@ -22,6 +22,7 @@ export interface TimingPoint {
     bpm: number;
     meter: number;
     sound?: LineSound;
+    hidden?: boolean; // Quaver: timing line not drawn in the playfield
 }
 
 export interface SVPoint {
@@ -87,6 +88,9 @@ export type OriginalData =
           bpmDoesNotAffectSv?: boolean;
           initialScrollVelocity?: number;
           hasScratchKey?: boolean;
+          // Top-level blocks Hiro does not edit (MapId, Description,
+          // EditorLayers, Bookmarks...), kept verbatim and written back
+          extraBlocks?: string[];
       }
     | {
           format: "sm";
@@ -142,8 +146,11 @@ interface NoteBase {
     id: number;
     fake?: boolean; // StepMania explicit fake tap note ('F')
     warped?: boolean; // StepMania note inside a #WARPS beat range
+    smBeat?: number; // StepMania head beat as read (warped rows only), reused on save
+    smEndBeat?: number; // StepMania tail beat as read (warped hold tails only)
     hitSound?: number; // which sounds play (whistle, finish, clap...)
     sound?: string; // sample data of the .osu line, without the release time
+    quaEditorLayer?: number; // Quaver EditorLayers index (absent = default layer)
 }
 
 export interface RiceNote extends NoteBase {

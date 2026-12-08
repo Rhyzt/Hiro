@@ -750,6 +750,22 @@ export function resolveSmGimmickMarkers(
     return markers;
 }
 
+const gimmickMarkerCache = new WeakMap<SmTimingData, SmGimmickMarker[]>();
+
+// resolveSmGimmickMarkers with no offset, computed once per timing object
+// (timing data is immutable, so a new object means it changed). Used by the
+// playfield and minimap render loops, which run every frame.
+export function getCachedSmGimmickMarkers(
+    timing: SmTimingData,
+): readonly SmGimmickMarker[] {
+    let markers = gimmickMarkerCache.get(timing);
+    if (!markers) {
+        markers = resolveSmGimmickMarkers(timing);
+        gimmickMarkerCache.set(timing, markers);
+    }
+    return markers;
+}
+
 const beatClockCache = new WeakMap<SmTimingData, SmBeatClock>();
 
 export function getCachedSmBeatClock(timing: SmTimingData): SmBeatClock {

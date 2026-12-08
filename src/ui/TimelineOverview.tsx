@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Chart } from "../core/model";
+import type { Player } from "../platform/player";
 import {
     buildDensityGraph,
     findBookmarkNear,
@@ -8,11 +9,15 @@ import {
     overviewXToTime,
 } from "../core/timelineOverview";
 import { sectionAtTime, type ChartSection } from "../core/sections";
+import { useFrameThrottle } from "./useFrameThrottle";
 
 interface TimelineOverviewProps {
     chart: Chart;
     currentTime: number;
     maxTime: number;
+    // While both are set, the playhead is drawn from player.timeMs() each frame
+    player?: Player;
+    playing?: boolean;
     sections?: readonly ChartSection[];
     onSeek: (ms: number) => void;
     onToggleBookmark: (timeMs: number) => void;
@@ -36,6 +41,8 @@ export function TimelineOverview({
     chart,
     currentTime,
     maxTime,
+    player,
+    playing = false,
     sections,
     onSeek,
     onToggleBookmark,
@@ -217,8 +224,17 @@ export function TimelineOverview({
         renderLayer(playedCanvasRef, true);
     }, [chart, maxTime, size, density, sections]);
 
-    // Fast composite on currentTime / hoverX updates
-    useEffect(() => {
+    // Latest values for the composite, read by the playback frame loop too
+    const compositeStateRef = useRef({ size, maxTime, hoverX });
+    compositeStateRef.current = { size, maxTime, hoverX };
+
+    // Fast composite of the prerendered layers, playhead and hover guide
+    function compositeAt(timeMs: number) {
+        const {
+            size: layerSize,
+            maxTime: spanMs,
+            hoverX: guideX,
+        } = compositeStateRef.current;
         const canvas = canvasRef.current;
         const ctx = canvas?.getContext("2d");
         const unplayedOff = unplayedCanvasRef.current;
@@ -228,13 +244,13 @@ export function TimelineOverview({
             !ctx ||
             !unplayedOff ||
             !playedOff ||
-            size.width <= 0 ||
-            size.height <= 0
+            layerSize.width <= 0 ||
+            layerSize.height <= 0
         ) {
             return;
         }
 
-        const { width, height } = size;
+        const { width, height } = layerSize;
         const dpr = window.devicePixelRatio || 1;
         const pixelW = Math.round(width * dpr);
         const pixelH = Math.round(height * dpr);
@@ -244,7 +260,7 @@ export function TimelineOverview({
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-        const playheadX = overviewTimeToX(currentTime, maxTime, width);
+        const playheadX = overviewTimeToX(timeMs, spanMs, width);
         const px = Math.round(playheadX);
 
         ctx.drawImage(unplayedOff, 0, 0, width, height);
@@ -258,22 +274,59 @@ export function TimelineOverview({
         }
 
         // Hover cursor guide
-        if (hoverX !== null) {
+        if (guideX !== null) {
             ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
-            ctx.fillRect(Math.round(hoverX), 0, 1, height);
+            ctx.fillRect(Math.round(guideX), 0, 1, height);
         }
 
         // Current playhead
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(px - 1, 0, 2, height);
-    }, [chart, currentTime, maxTime, size, density, hoverX, sections]);
+    }
+
+    // Paused: composite on currentTime / hoverX / content changes
+    useEffect(() => {
+        if (playing && player) return;
+        compositeAt(currentTime);
+    }, [
+        chart,
+        currentTime,
+        maxTime,
+        size,
+        density,
+        hoverX,
+        sections,
+        playing,
+        player,
+    ]);
+
+    // Playing: the playhead follows the audio clock at the display rate
+    // instead of the ~12 Hz published time (zero React re-renders)
+    useEffect(() => {
+        if (!playing || !player) return;
+        let rafId = 0;
+        const step = () => {
+            compositeAt(player.visualTimeMs());
+            rafId = window.requestAnimationFrame(step);
+        };
+        rafId = window.requestAnimationFrame(step);
+        return () => window.cancelAnimationFrame(rafId);
+    }, [playing, player]);
+
+    function timeFromClientX(clientX: number): number | null {
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (!rect) return null;
+        const x = clientX - rect.left;
+        return overviewXToTime(x, maxTime, size.width);
+    }
 
     function seekFromClientX(clientX: number) {
-        const rect = canvasRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        const x = clientX - rect.left;
-        onSeek(overviewXToTime(x, maxTime, size.width));
+        const ms = timeFromClientX(clientX);
+        if (ms !== null) onSeek(ms);
     }
+
+    // Dragging seeks at most once per frame (each seek restarts the audio)
+    const dragSeek = useFrameThrottle<number>((ms) => onSeek(ms));
 
     function handleContextMenu(e: React.MouseEvent<HTMLCanvasElement>) {
         e.preventDefault();
@@ -349,18 +402,24 @@ export function TimelineOverview({
                     if (e.button !== 0) return;
                     e.currentTarget.setPointerCapture(e.pointerId);
                     draggingRef.current = true;
+                    dragSeek.cancel();
                     seekFromClientX(e.clientX);
                 }}
                 onPointerMove={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
                     setHoverX(e.clientX - rect.left);
-                    if (draggingRef.current) seekFromClientX(e.clientX);
+                    if (draggingRef.current) {
+                        const ms = timeFromClientX(e.clientX);
+                        if (ms !== null) dragSeek.schedule(ms);
+                    }
                 }}
                 onPointerUp={() => {
                     draggingRef.current = false;
+                    dragSeek.flush();
                 }}
                 onPointerCancel={() => {
                     draggingRef.current = false;
+                    dragSeek.flush();
                 }}
                 onPointerLeave={() => {
                     setHoverX(null);

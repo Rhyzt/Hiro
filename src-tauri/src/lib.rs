@@ -9,6 +9,7 @@ mod workspace;
 mod plugins;
 mod audio_decode;
 mod audio_rate;
+mod path_guard;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -37,7 +38,8 @@ pub fn run() {
             workspace::extract_chart_package,
             workspace::read_external_chart_text,
             audio_decode::detect_audio_priming_ms,
-            audio_decode::decode_audio_pcm,
+            audio_decode::decode_audio_pcm_stream,
+            audio_decode::cancel_audio_decode,
             workspace::open_in_file_manager,
             workspace::delete_beatmapset_folder,
             workspace::delete_osu_file,
@@ -58,6 +60,7 @@ pub fn run() {
             skins::read_skin_asset,
             audio_rate::create_rate_audio_mp3,
             audio_rate::create_rate_audios_mp3,
+            path_guard::authorize_library_roots,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

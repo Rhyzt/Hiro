@@ -1,11 +1,11 @@
 import {
     detectChartFormat,
-    isReadOnlyFormat,
     parseChartText,
     type ChartParseOptions,
 } from "./formats/chartFormat";
 import type { Chart, ChartFormat } from "./model";
-import type { DiskState, FileOps } from "./saveMap";
+import { statFile, type DiskState, type FileOps } from "./saveMap";
+import { NotUtf8Error, readTextStrict } from "./textEncoding";
 
 const AUDIO_EXTENSIONS = [".ogg", ".mp3", ".wav", ".flac", ".m4a"];
 
@@ -13,6 +13,7 @@ export interface OpenedMap {
     chart: Chart;
     format: ChartFormat;
     readOnly: boolean;
+    nonUtf8: boolean; // the file is not valid UTF-8; opened read-only
     known: DiskState; // what the file contained when we read it
     audioPath: string;
     backgroundPath: string | undefined; // undefined: show a black background
@@ -100,7 +101,20 @@ export async function openMap(
     options?: OpenMapOptions,
 ): Promise<OpenedMap> {
     const format = detectChartFormat(mapPath);
-    const text = await ops.readText(mapPath);
+    // A file that is not UTF-8 opens read-only so saving can never write the
+    // replacement characters back to disk
+    let text: string;
+    let nonUtf8 = false;
+    // Taken before the read: if the file changes in between, the watcher
+    // sees a different stamp and reads it again
+    const stamp = await statFile(ops, mapPath);
+    try {
+        text = await readTextStrict(ops, mapPath);
+    } catch (e) {
+        if (!(e instanceof NotUtf8Error)) throw e;
+        text = await ops.readText(mapPath);
+        nonUtf8 = true;
+    }
     const chart = parseChartText(format, text, options);
     const dir = dirName(mapPath);
 
@@ -150,8 +164,9 @@ export async function openMap(
     return {
         chart,
         format,
-        readOnly: Boolean(options?.forceReadOnly) || isReadOnlyFormat(format),
-        known: { text },
+        readOnly: Boolean(options?.forceReadOnly) || nonUtf8,
+        nonUtf8,
+        known: stamp ? { text, stamp } : { text },
         audioPath,
         backgroundPath,
         videoPath,

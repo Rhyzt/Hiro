@@ -2,7 +2,7 @@ use crate::library::{RawScanProgress, ScannedOsuMap};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 
 const DOTNET_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
@@ -150,13 +150,34 @@ pub fn find_osu_db(songs_root: &Path) -> Option<PathBuf> {
     None
 }
 
+pub struct OsuDbScan {
+    pub maps: Vec<ScannedOsuMap>,
+    // Songs folder the db's relative folder names point into
+    pub songs_root: PathBuf,
+    // Top-level set folders osu!.db does not describe reliably: changed on
+    // disk after osu! last wrote the db (e.g. difficulties or rates created
+    // in Hiro, deleted difficulties) or missing from the db. Their db entries
+    // are left out of `maps`; the caller scans these folders on disk instead.
+    pub stale_dirs: Vec<PathBuf>,
+}
+
+fn system_time_ms(t: SystemTime) -> Option<u64> {
+    t.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+fn top_dir_key(folder_norm: &str) -> String {
+    folder_norm.split('/').next().unwrap_or("").to_lowercase()
+}
+
 // Parses osu!.db into ScannedOsuMap entries for osu!mania maps.
 // Returns Err on any format mismatch so callers can fall back to .osu scanning.
 pub fn scan_from_osu_db(
     songs_root: &Path,
     db_path: &Path,
     on_progress: &Channel<RawScanProgress>,
-) -> Result<Vec<ScannedOsuMap>, String> {
+) -> Result<OsuDbScan, String> {
     let bytes = fs::read(db_path).map_err(|e| format!("Could not read osu!.db: {e}"))?;
     let mut r = Reader::new(&bytes);
 
@@ -177,15 +198,23 @@ pub fn scan_from_osu_db(
     let started = Instant::now();
     let mut existing_top_dirs: HashSet<String> = HashSet::new();
     let mut sample_disk_dir: Option<String> = None;
+    // (lowercase name, path) of every top-level folder
+    let mut disk_dirs: Vec<(String, PathBuf)> = Vec::new();
     if let Ok(rd) = fs::read_dir(&effective_root) {
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if sample_disk_dir.is_none() {
                 sample_disk_dir = Some(name.clone());
             }
-            existing_top_dirs.insert(name.to_lowercase());
+            let key = name.to_lowercase();
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                disk_dirs.push((key.clone(), entry.path()));
+            }
+            existing_top_dirs.insert(key);
         }
     }
+    // Top-level folders the db knows about, in any game mode
+    let mut db_top_dirs: HashSet<String> = HashSet::new();
 
     let mut maps = Vec::new();
     let mut folders_seen: HashSet<String> = HashSet::new();
@@ -276,6 +305,14 @@ pub fn scan_from_osu_db(
         r.skip_string()?; // title_font
         r.skip(1 + 8 + 1)?; // is_unplayed, last_played, is_osz2
         let folder_b = r.read_str_bytes()?;
+        {
+            let raw_folder = String::from_utf8_lossy(folder_b);
+            let folder_norm = raw_folder
+                .trim()
+                .trim_matches(|c| c == '/' || c == '\\')
+                .replace('\\', "/");
+            db_top_dirs.insert(top_dir_key(&folder_norm));
+        }
         r.skip(8 + 5)?; // last_checked + 5 bool flags
         if osu_version < 20140609 {
             r.skip(2)?;
@@ -360,11 +397,49 @@ pub fn scan_from_osu_db(
         ));
     }
 
+    // osu! only rewrites osu!.db on its own schedule: folders changed after
+    // that (or unknown to it) are scanned on disk by the caller. Without the
+    // db's time nothing can be compared, so the db is trusted as before.
+    let db_modified = fs::metadata(db_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(system_time_ms);
+    let mut stale_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(db_ms) = db_modified {
+        let mania_top_dirs: HashSet<String> =
+            maps.iter().map(|m| top_dir_key(&m.folder_name)).collect();
+        let mut stale_keys: HashSet<String> = HashSet::new();
+        for (key, path) in disk_dirs {
+            let stale = if !db_top_dirs.contains(&key) {
+                true
+            } else if mania_top_dirs.contains(&key) {
+                // The listing's folder times lag behind on NTFS, so the real
+                // time is read, and only for mania sets (the only ones Hiro
+                // can add or delete difficulties in)
+                fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(system_time_ms)
+                    .is_some_and(|modified| modified > db_ms)
+            } else {
+                false
+            };
+            if stale {
+                stale_keys.insert(key);
+                stale_dirs.push(path);
+            }
+        }
+        if !stale_keys.is_empty() {
+            maps.retain(|m| !stale_keys.contains(&top_dir_key(&m.folder_name)));
+        }
+    }
+
     eprintln!(
-        "[hiro] osu!.db loaded {} mania maps in {} ms (skipped {} missing)",
+        "[hiro] osu!.db loaded {} mania maps in {} ms (skipped {} missing, {} folders to rescan)",
         maps.len(),
         started.elapsed().as_millis(),
-        skipped_missing
+        skipped_missing,
+        stale_dirs.len()
     );
 
     let _ = on_progress.send(RawScanProgress {
@@ -373,5 +448,9 @@ pub fn scan_from_osu_db(
         mania_found: maps.len(),
     });
 
-    Ok(maps)
+    Ok(OsuDbScan {
+        maps,
+        songs_root: effective_root,
+        stale_dirs,
+    })
 }

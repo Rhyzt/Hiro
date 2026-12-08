@@ -15,6 +15,8 @@ import {
     setAllLaneKeys,
     setLaneKey,
     setShortcut,
+    SHORTCUT_ACTIONS,
+    SHORTCUT_DEFINITIONS,
 } from "./keybinds";
 
 describe("defaultKeybinds", () => {
@@ -94,6 +96,36 @@ describe("custom lane keybinds", () => {
 });
 
 describe("configurable editor shortcuts", () => {
+    it("defines every shortcut action exactly once", () => {
+        for (const action of SHORTCUT_ACTIONS) {
+            const defs = SHORTCUT_DEFINITIONS.filter(
+                (d) => d.action === action,
+            );
+            expect(defs, action).toHaveLength(1);
+        }
+        for (const def of SHORTCUT_DEFINITIONS) {
+            expect(SHORTCUT_ACTIONS).toContain(def.action);
+        }
+        const resolved = resolveShortcuts(undefined);
+        for (const action of SHORTCUT_ACTIONS) {
+            expect(resolved[action], action).not.toBeUndefined();
+        }
+    });
+
+    it("binds the rate shortcuts by default and never repeats a default combo", () => {
+        const defaults = resolveShortcuts(undefined);
+        expect(formatShortcut(defaults.rateDown)).toBe("Ctrl+-");
+        expect(formatShortcut(defaults.rateUp)).toBe("Ctrl+=");
+        expect(formatShortcut(defaults.rateReset)).toBe("Ctrl+0");
+
+        const seen = new Set<string>();
+        for (const combo of Object.values(defaults)) {
+            const key = formatShortcut(combo);
+            expect(seen.has(key)).toBe(false);
+            seen.add(key);
+        }
+    });
+
     it("reassigns conflicting shortcuts by unbinding the previous action", () => {
         // Move Save from Ctrl+S to Ctrl+H (which belonged to Mirror)
         const overrides = setShortcut({}, "save", { code: "KeyH", ctrl: true });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import type {
     LoadedUserPlugin,
     PluginCatalogEntry,
@@ -54,6 +54,17 @@ export function PluginsModal({
             filters: [{ name: "Hiro Plugin (.js)", extensions: ["js"] }],
         });
         if (!picked) return;
+        const trusted = await ask(
+            "Plugins are code written by other people and run inside Hiro. " +
+                "Only import plugins from authors you trust.\n\nImport and load this plugin?",
+            {
+                title: "Hiro — Import plugin",
+                kind: "warning",
+                okLabel: "Import",
+                cancelLabel: "Cancel",
+            },
+        );
+        if (!trusted) return;
         await runAction(
             () => onImportPluginFile(picked),
             "Plugin imported and loaded.",
@@ -150,9 +161,15 @@ export function PluginsModal({
                                                 <strong>
                                                     {entry.meta.name}
                                                 </strong>
-                                                <span className="pill muted">
-                                                    v{entry.meta.version}
-                                                </span>
+                                                {entry.pendingApproval ? (
+                                                    <span className="pill muted">
+                                                        Not approved yet
+                                                    </span>
+                                                ) : (
+                                                    <span className="pill muted">
+                                                        v{entry.meta.version}
+                                                    </span>
+                                                )}
                                                 <span
                                                     className={`plugin-kind-tag ${entry.meta.kind}`}
                                                 >

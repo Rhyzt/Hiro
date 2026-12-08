@@ -144,7 +144,9 @@ export function StageVideo({
             if (!v) return;
 
             const audioRunning = player.playing;
-            const songMs = audioRunning ? player.timeMs() : timeRef.current;
+            const songMs = audioRunning
+                ? player.visualTimeMs()
+                : timeRef.current;
             const targetSec = (songMs - offsetRef.current) / 1000;
             const dur =
                 Number.isFinite(v.duration) && v.duration > 0

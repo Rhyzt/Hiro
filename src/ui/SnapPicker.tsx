@@ -38,14 +38,20 @@ export function SnapPicker({
                 setOpen(false);
             }
         }
+        // Capture phase + stopPropagation so Esc only closes the popover
+        // instead of also leaving the editor
         function onKeyDown(e: KeyboardEvent) {
-            if (e.key === "Escape") setOpen(false);
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+            }
         }
         window.addEventListener("mousedown", onMouseDown);
-        window.addEventListener("keydown", onKeyDown);
+        window.addEventListener("keydown", onKeyDown, true);
         return () => {
             window.removeEventListener("mousedown", onMouseDown);
-            window.removeEventListener("keydown", onKeyDown);
+            window.removeEventListener("keydown", onKeyDown, true);
         };
     }, [open, divisor]);
 

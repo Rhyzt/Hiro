@@ -53,6 +53,43 @@ describe("rotation", () => {
         expect(backupsToDelete(names)).toEqual([dated[0], dated[1]]);
     });
 
+    it("keeps the newest backup of each earlier session and day", () => {
+        const at = (d: Date) => backupFileName("R", "D", "4K", formatStamp(d));
+        // Yesterday: one session of 5 autosaves, 2 minutes apart
+        const yesterday = Array.from({ length: 5 }, (_, i) =>
+            at(new Date(2026, 10, 23, 20, i * 2, 0)),
+        );
+        // Today, morning session: 3 backups; afternoon session: 15 backups
+        const morning = Array.from({ length: 3 }, (_, i) =>
+            at(new Date(2026, 10, 24, 9, i * 2, 0)),
+        );
+        const afternoon = Array.from({ length: 15 }, (_, i) =>
+            at(new Date(2026, 10, 24, 15, i * 2, 0)),
+        );
+        const names = [original, ...yesterday, ...morning, ...afternoon];
+        const removed = new Set(backupsToDelete(names));
+
+        // Newest 10 of the afternoon survive, the older 5 go
+        for (const n of afternoon.slice(5)) expect(removed.has(n)).toBe(false);
+        for (const n of afternoon.slice(0, 5)) expect(removed.has(n)).toBe(true);
+        // One per earlier session (also the newest of yesterday)
+        expect(removed.has(morning[2])).toBe(false);
+        expect(removed.has(yesterday[4])).toBe(false);
+        for (const n of [...morning.slice(0, 2), ...yesterday.slice(0, 4)]) {
+            expect(removed.has(n)).toBe(true);
+        }
+        expect(removed.has(original)).toBe(false);
+    });
+
+    it("caps session and day keepers", () => {
+        // 40 days, one 1-backup session per day
+        const names = Array.from({ length: 40 }, (_, i) =>
+            backupFileName("R", "D", "4K", formatStamp(new Date(2026, 0, 1 + i, 12, 0, 0))),
+        );
+        // Newest 30 days kept (covering the 10 newest and 10 newest sessions)
+        expect(backupsToDelete(names)).toEqual(names.slice(0, 10));
+    });
+
     it("plans the next backup and what to remove", () => {
         const plan = planBackup([original, ...dated], "R", "D", "4K", new Date(2027, 0, 1, 12, 0, 0));
         expect(plan.create).toBe("R - D (4K)[20270101-120000-000].osu");

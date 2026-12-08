@@ -33,6 +33,56 @@
     padding: 6px 12px;
 }
 
+/* Layout Presets Modal */
+.layout-presets-modal {
+    width: min(480px, 92vw);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.layout-presets-save {
+    display: flex;
+    gap: 8px;
+}
+
+.layout-presets-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 280px;
+    overflow-y: auto;
+}
+
+.layout-preset-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    background: var(--bg-app);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+}
+
+.layout-preset-row.active {
+    border-color: var(--accent);
+}
+
+.layout-preset-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-weight: 600;
+}
+
+.layout-preset-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
 /* Batch Metadata Modal */
 .batch-modal {
     width: min(440px, 92vw);

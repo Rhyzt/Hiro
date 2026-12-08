@@ -18,6 +18,21 @@ function normalizeAudioPath(path: string): string {
     return /^[a-zA-Z]:/.test(norm) ? norm.toLowerCase() : norm;
 }
 
+// Decoders that put the song on the same timeline (same length and trimming)
+// share one name, so what is derived from the samples can be shared between
+// them. The StepMania profile prepends silence and keeps its own timeline.
+export function decoderTimeline(decoder: string): string {
+    return decoder === "chromium" || decoder === "rust:chromium"
+        ? "timeline:chromium"
+        : decoder;
+}
+
+// Key for caches of data derived from the song (e.g. its waveform): like
+// decodedAudioKey, but shared by the decoders on the same timeline
+export function waveformCacheKey(id: DecodedAudioIdentity): string | null {
+    return decodedAudioKey({ ...id, decoder: decoderTimeline(id.decoder) });
+}
+
 // Returns null when the identity is not reliable enough to reuse audio
 export function decodedAudioKey(id: DecodedAudioIdentity): string | null {
     if (

@@ -1,22 +1,16 @@
 import type { Chart, ChartFormat } from "../model";
 import { parseOsu, writeOsu } from "./osu";
 import { parseQua, writeQua } from "./qua";
-import { parseSmChartAt, writeSm, writeSsc, type SmChartMatchHint } from "./sm";
+import {
+    parseSmChartAt,
+    writeSm,
+    writeSsc,
+    type SmChartMatchHint,
+    type SmWriteReport,
+} from "./sm";
 
 export interface ChartParseOptions extends SmChartMatchHint {
     chartIndex?: number;
-}
-
-export class ReadOnlyFormatError extends Error {
-    format: ChartFormat;
-
-    constructor(format: ChartFormat) {
-        super(
-            `Editing .${format} files in-place is currently read-only to preserve unsupported gimmicks (#WARPS, #SCROLLS, split timing).`,
-        );
-        this.name = "ReadOnlyFormatError";
-        this.format = format;
-    }
 }
 
 export function detectChartFormat(filePath: string): ChartFormat {
@@ -29,10 +23,6 @@ export function detectChartFormat(filePath: string): ChartFormat {
 
 export function extensionForFormat(format: ChartFormat): string {
     return `.${format}`;
-}
-
-export function isReadOnlyFormat(_format: ChartFormat): boolean {
-    return false;
 }
 
 export function resolvedChartIndex(chart: Chart): number | undefined {
@@ -66,6 +56,7 @@ export function serializeChartText(
     format: ChartFormat,
     chart: Chart,
     baseTextOnDisk?: string,
+    smReport?: SmWriteReport,
 ): string {
     switch (format) {
         case "osu":
@@ -73,8 +64,8 @@ export function serializeChartText(
         case "qua":
             return writeQua(chart);
         case "sm":
-            return writeSm(chart, baseTextOnDisk);
+            return writeSm(chart, baseTextOnDisk, smReport);
         case "ssc":
-            return writeSsc(chart, baseTextOnDisk);
+            return writeSsc(chart, baseTextOnDisk, smReport);
     }
 }

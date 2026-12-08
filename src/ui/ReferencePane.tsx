@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { breakConflictIndices } from "../core/breakEdit";
 import { notesInBox } from "../core/edit";
 import { detectChartFormat } from "../core/formats/chartFormat";
 import {
@@ -40,6 +41,7 @@ import {
     type SelectionAnchor,
     type SelectionBox,
 } from "../render/field";
+import { FieldAnchorHandle } from "./FieldAnchorHandle";
 import { Minimap } from "./Minimap";
 import { NumberField } from "./NumberField";
 
@@ -640,6 +642,11 @@ interface ReferencePaneProps {
     seekVersion: number;
     skin?: SkinRenderContext;
     preferredLaneWidth?: number;
+    // Field center as a fraction of the pane width (0.5 = centered)
+    fieldAnchor?: number;
+    // Layout customize mode: shows the playfield position handle
+    customizing?: boolean;
+    onFieldAnchorChange?: (anchor: number) => void;
     fieldOpacity?: number;
     player?: Player;
     playing?: boolean;
@@ -685,6 +692,9 @@ export function ReferencePane({
     seekVersion,
     skin,
     preferredLaneWidth,
+    fieldAnchor,
+    customizing = false,
+    onFieldAnchorChange,
     fieldOpacity,
     player,
     playing = false,
@@ -724,6 +734,13 @@ export function ReferencePane({
     offsetMsRef.current = offsetMs;
     const livePlayingRef = useRef(livePlaying);
     livePlayingRef.current = livePlaying;
+
+    // Computed once per chart so drawField does not scan the notes for every
+    // visible break on each frame
+    const breakConflicts = useMemo(
+        () => (chart ? breakConflictIndices(chart) : undefined),
+        [chart?.breaks, chart?.notes],
+    );
 
     const svTrack = useMemo(
         () =>
@@ -775,7 +792,7 @@ export function ReferencePane({
 
     function getActiveTimeMs(): number {
         if (livePlayingRef.current && player) {
-            return Math.max(0, player.timeMs() + offsetMsRef.current);
+            return Math.max(0, player.visualTimeMs() + offsetMsRef.current);
         }
         return currentTimeRef.current;
     }
@@ -854,6 +871,7 @@ export function ReferencePane({
 
     const renderStateRef = useRef({
         chart,
+        fieldAnchor,
         pxPerMs,
         layout,
         upscroll,
@@ -862,6 +880,7 @@ export function ReferencePane({
         selectionBox,
         fieldOpacity,
         svTrack,
+        breakConflicts,
         skin,
         size,
         halfMs,
@@ -871,6 +890,7 @@ export function ReferencePane({
     });
     renderStateRef.current = {
         chart,
+        fieldAnchor,
         pxPerMs,
         layout,
         upscroll,
@@ -879,6 +899,7 @@ export function ReferencePane({
         selectionBox,
         fieldOpacity,
         svTrack,
+        breakConflicts,
         skin,
         size,
         halfMs,
@@ -940,12 +961,14 @@ export function ReferencePane({
                 laneWidth: st.layout.laneWidth,
                 hitY: st.layout.hitY,
                 noteHeight: st.layout.noteHeight,
+                fieldAnchor: st.fieldAnchor,
                 upscroll: st.upscroll,
                 snapDivisor: st.snapDivisor,
                 selectedIds: st.selectedIds,
                 selectionBox: activeBox,
                 fieldOpacity: st.fieldOpacity,
                 svTrack: st.svTrack,
+                breakConflicts: st.breakConflicts,
                 transparentBackdrop: true,
                 skin: st.skin,
                 selectionAnchor: st.rangeSelectAnchor ?? undefined,
@@ -970,6 +993,7 @@ export function ReferencePane({
         selectedIds,
         chart,
         layout,
+        fieldAnchor,
         selectionBox,
         svTrack,
         size.width,
@@ -984,7 +1008,7 @@ export function ReferencePane({
         if (!livePlaying || !player || !chart) return;
         let rafId = 0;
         const tick = () => {
-            const nowMs = Math.max(0, player.timeMs() + offsetMsRef.current);
+            const nowMs = Math.max(0, player.visualTimeMs() + offsetMsRef.current);
             drawFrameAt(nowMs);
             rafId = window.requestAnimationFrame(tick);
         };
@@ -1039,7 +1063,12 @@ export function ReferencePane({
         nowMs: number,
     ) {
         if (!chart) return;
-        const x0 = fieldLeft(size.width, chart.keyCount, layout.laneWidth);
+        const x0 = fieldLeft(
+            size.width,
+            chart.keyCount,
+            layout.laneWidth,
+            fieldAnchor,
+        );
         const minX = Math.min(drag.startX, x);
         const maxX = Math.max(drag.startX, x);
         const laneA = Math.floor((minX - x0) / layout.laneWidth);
@@ -1065,7 +1094,12 @@ export function ReferencePane({
     // Same point shape as the editor field's range select (lane clamped)
     function rangePointAt(x: number, y: number, nowMs: number) {
         const keyCount = chart?.keyCount ?? 4;
-        const x0 = fieldLeft(size.width, keyCount, layout.laneWidth);
+        const x0 = fieldLeft(
+            size.width,
+            keyCount,
+            layout.laneWidth,
+            fieldAnchor,
+        );
         const lane = Math.max(
             0,
             Math.min(keyCount - 1, Math.floor((x - x0) / layout.laneWidth)),
@@ -1088,7 +1122,12 @@ export function ReferencePane({
             return;
         }
 
-        const x0 = fieldLeft(size.width, chart.keyCount, layout.laneWidth);
+        const x0 = fieldLeft(
+            size.width,
+            chart.keyCount,
+            layout.laneWidth,
+            fieldAnchor,
+        );
         const lane = xToLane(x, x0, layout.laneWidth, chart.keyCount);
         const rawTime = mapYToTimeAt(y, nowMs);
         const clickedNote =
@@ -1200,6 +1239,7 @@ export function ReferencePane({
                         maxTime={refMap.maxTimeMs}
                         pxPerMs={pxPerMs}
                         preferredLaneWidth={preferredLaneWidth}
+                        fieldAnchor={fieldAnchor}
                         upscroll={upscroll}
                         invertScroll={invertScroll}
                         selectedIds={selectedIds}
@@ -1210,6 +1250,15 @@ export function ReferencePane({
                         ignorePointer={dragging}
                         onSeek={onSeek}
                     />
+                    {customizing && onFieldAnchorChange && (
+                        <FieldAnchorHandle
+                            keyCount={chart.keyCount}
+                            upscroll={upscroll}
+                            preferredLaneWidth={preferredLaneWidth}
+                            anchor={fieldAnchor}
+                            onChange={onFieldAnchorChange}
+                        />
+                    )}
                 </>
             ) : (
                 <div className="ref-empty-pane">

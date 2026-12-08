@@ -34,6 +34,14 @@ import {
     type DockLayoutSettings,
 } from "./dockLayout";
 import {
+    defaultUiLayout,
+    sanitizeActivePresetId,
+    sanitizeLayoutPresets,
+    sanitizeUiLayout,
+    type LayoutPreset,
+    type UiLayout,
+} from "./uiLayout";
+import {
     clampPlaytestSpeed,
     DEFAULT_PLAYTEST_SPEED,
     DEFAULT_PLAYTEST_WINDOWS,
@@ -182,6 +190,10 @@ export interface Settings {
     audioDecoder: AudioDecoder;
     // Editor dock strips, dock windows, plugins catalog and plugin windows
     dockLayout: DockLayoutSettings;
+    // Configurable UI: dock strips & zones, block placement, playfield position
+    uiLayout: UiLayout;
+    layoutPresets: LayoutPreset[];
+    activeLayoutPresetId: string | null;
     // Last used parameters per plugin id
     pluginParams: PluginParamStore;
 }
@@ -237,7 +249,7 @@ export const DEFAULT_SETTINGS: Settings = {
     spectrogramPalette: DEFAULT_SPEC_PALETTE,
     fieldOpacity: DEFAULT_FIELD_OPACITY,
     librarySortBy: "title",
-    audioDecoder: "chromium",
+    audioDecoder: "rust",
     snapColors: cloneSnapColors(DEFAULT_SNAP_COLORS),
     fastScrollBeats: DEFAULT_FAST_SCROLL_BEATS,
     libraryAudioOffsets: { ...DEFAULT_LIBRARY_AUDIO_OFFSETS },
@@ -256,6 +268,9 @@ export const DEFAULT_SETTINGS: Settings = {
     disabledPluginIds: [],
     waveformColorMode: "rgb",
     dockLayout: cloneDefaultDockLayout(),
+    uiLayout: defaultUiLayout(),
+    layoutPresets: [],
+    activeLayoutPresetId: null,
     pluginParams: {},
 };
 
@@ -315,6 +330,19 @@ export function effectiveChannelVolume(
 export function clampRate(rate: number): number {
     const clamped = clamp(rate, MIN_RATE, MAX_RATE);
     return Math.round(clamped * 100) / 100;
+}
+
+export const RATE_SHORTCUT_STEP = 0.25;
+
+// Moves `rate` to the next multiple of RATE_SHORTCUT_STEP in `direction`
+export function stepRateOnGrid(rate: number, direction: 1 | -1): number {
+    const eps = 1e-6;
+    const scaled = rate / RATE_SHORTCUT_STEP;
+    const index =
+        direction === 1
+            ? Math.floor(scaled + eps) + 1
+            : Math.ceil(scaled - eps) - 1;
+    return clampRate(index * RATE_SHORTCUT_STEP);
 }
 
 export function clampClickOffset(offsetMs: number): number {
@@ -560,7 +588,11 @@ export function parseSettings(raw: string | null): Settings {
             parsed === null ||
             Array.isArray(parsed)
         ) {
-            return { ...DEFAULT_SETTINGS };
+            return {
+                ...DEFAULT_SETTINGS,
+                libraryAudioOffsets: { ...DEFAULT_LIBRARY_AUDIO_OFFSETS },
+                snapColors: cloneSnapColors(DEFAULT_SNAP_COLORS),
+            };
         }
         const obj = parsed as Record<string, unknown>;
         const legacyStable = readNumber(
@@ -597,6 +629,8 @@ export function parseSettings(raw: string | null): Settings {
                 ),
             ),
         );
+        const dockLayout = sanitizeDockLayout(obj.dockLayout);
+        const layoutPresets = sanitizeLayoutPresets(obj.layoutPresets);
 
         return {
             waveformOn: audioVisualMode === "waveform",
@@ -716,7 +750,13 @@ export function parseSettings(raw: string | null): Settings {
             ),
             spectrogramPalette: sanitizeSpecPalette(obj.spectrogramPalette),
             disabledPluginIds: sanitizeDisabledPluginIds(obj.disabledPluginIds),
-            dockLayout: sanitizeDockLayout(obj.dockLayout),
+            dockLayout,
+            uiLayout: sanitizeUiLayout(obj.uiLayout, dockLayout),
+            layoutPresets,
+            activeLayoutPresetId: sanitizeActivePresetId(
+                obj.activeLayoutPresetId,
+                layoutPresets,
+            ),
             pluginParams: sanitizePluginParams(obj.pluginParams),
             editorSkinId: readString(
                 obj,

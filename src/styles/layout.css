@@ -968,7 +968,8 @@
     border-color: rgba(255, 209, 102, 0.55);
 }
 
-.stage-alert {
+.stage-alert,
+.stage-toast.has-action {
     pointer-events: auto;
 }
 

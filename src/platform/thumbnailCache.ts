@@ -79,6 +79,47 @@ function cacheKey(mapPath: string, _variant: ThumbVariant): string {
     return `hd:${mapPath}`;
 }
 
+type InvalidationListener = (mapPathsLower: ReadonlySet<string>) => void;
+const invalidationListeners = new Set<InvalidationListener>();
+
+// Forgets the cached thumbnail and resolved background path of these maps so
+// the next load reads the background from disk again (after a BG change, a
+// re-import or a rescan). Mounted thumbnail hooks are notified and reload.
+export function invalidateThumbnails(mapPaths: readonly string[]): void {
+    if (mapPaths.length === 0) return;
+    const lower = new Set(mapPaths.map((p) => p.toLowerCase()));
+    for (const key of [...bgPathCache.keys()]) {
+        if (lower.has(key.toLowerCase())) bgPathCache.delete(key);
+    }
+    for (const key of [...urlCache.keys()]) {
+        const path = key.startsWith("hd:") ? key.slice(3) : key;
+        if (!lower.has(path.toLowerCase())) continue;
+        const url = urlCache.get(key);
+        urlCache.delete(key);
+        if (url) URL.revokeObjectURL(url);
+    }
+    for (const listener of invalidationListeners) listener(lower);
+}
+
+export function invalidateThumbnail(mapPath: string): void {
+    invalidateThumbnails([mapPath]);
+}
+
+// Calls `onInvalidated` whenever `mapPath`'s thumbnail is invalidated
+export function subscribeThumbnailInvalidation(
+    mapPath: string,
+    onInvalidated: () => void,
+): () => void {
+    const own = mapPath.toLowerCase();
+    const listener: InvalidationListener = (paths) => {
+        if (paths.has(own)) onInvalidated();
+    };
+    invalidationListeners.add(listener);
+    return () => {
+        invalidationListeners.delete(listener);
+    };
+}
+
 function touchUrlCache(key: string, value: string | null) {
     if (urlCache.has(key)) urlCache.delete(key);
     urlCache.set(key, value);

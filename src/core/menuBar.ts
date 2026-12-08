@@ -3,7 +3,12 @@ import type { PaletteCommand } from "./commandPalette";
 // Editor menu bar. Every item points to a Command Palette command id, so the
 // menus reuse the palette's labels, shortcuts, enabled state and actions.
 
-export type MenuItemDef = { id: string; label?: string } | "sep";
+// `prefix` expands to every available command whose id starts with it
+// (dynamic lists such as the saved layout presets)
+export type MenuItemDef =
+    | { id: string; label?: string }
+    | { prefix: string }
+    | "sep";
 
 export interface MenuDef {
     id: string;
@@ -27,6 +32,8 @@ export type ResolvedMenuEntry =
 // Menu-only command id (not listed in the palette itself)
 export const MENU_COMMAND_PALETTE_ID = "app.command-palette";
 export const MENU_OPEN_IMPORT_ID = "file.open-import";
+// Palette command ids of saved layout presets are this prefix + preset id
+export const LAYOUT_PRESET_ID_PREFIX = "layout.preset.";
 
 export const EDITOR_MENUS: readonly MenuDef[] = [
     {
@@ -94,6 +101,11 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             },
             "sep",
             { id: "view.fps", label: "FPS counter" },
+            "sep",
+            { id: "layout.customize", label: "Customize layout" },
+            { id: "layout.reset", label: "Reset layout" },
+            { id: "layout.presets", label: "Layout presets…" },
+            { prefix: LAYOUT_PRESET_ID_PREFIX },
         ],
     },
     {
@@ -154,6 +166,17 @@ export function resolveMenuItems(
         if (!byId.has(cmd.id)) byId.set(cmd.id, cmd);
     }
 
+    const toEntry = (cmd: PaletteCommand, label?: string): ResolvedMenuEntry => ({
+        kind: "item",
+        id: cmd.id,
+        label: label ?? cmd.title,
+        shortcut: cmd.shortcut,
+        badge: cmd.badge,
+        disabled: Boolean(cmd.disabled),
+        disabledReason: cmd.disabled ? cmd.disabledReason : undefined,
+        run: cmd.run,
+    });
+
     const out: ResolvedMenuEntry[] = [];
     for (const item of items) {
         if (item === "sep") {
@@ -162,18 +185,15 @@ export function resolveMenuItems(
             }
             continue;
         }
+        if ("prefix" in item) {
+            for (const cmd of byId.values()) {
+                if (cmd.id.startsWith(item.prefix)) out.push(toEntry(cmd));
+            }
+            continue;
+        }
         const cmd = byId.get(item.id);
         if (!cmd) continue;
-        out.push({
-            kind: "item",
-            id: cmd.id,
-            label: item.label ?? cmd.title,
-            shortcut: cmd.shortcut,
-            badge: cmd.badge,
-            disabled: Boolean(cmd.disabled),
-            disabledReason: cmd.disabled ? cmd.disabledReason : undefined,
-            run: cmd.run,
-        });
+        out.push(toEntry(cmd, item.label));
     }
     while (out.length > 0 && out[out.length - 1].kind === "sep") out.pop();
     return out;

@@ -221,4 +221,30 @@ describe("hitsounds core", () => {
         expect(second.chords).toHaveLength(1);
         expect(second.chords[0].notes.map((n) => n.id)).toEqual([5]);
     });
+
+    it("never moves nextFrom back when a window ends before the last one did", () => {
+        const notes: Note[] = [
+            { id: 1, type: "rice", lane: 0, time: 1000 },
+            { id: 2, type: "rice", lane: 1, time: 1001 },
+        ];
+
+        // The chord is extended past the window end (1000.5 -> 1001.01)
+        const first = noteChordsInWindow(notes, 0, 1000.5);
+        expect(first.chords).toHaveLength(1);
+        expect(first.nextFrom).toBeGreaterThan(1001);
+
+        // A tick right after, with a window ending before nextFrom, keeps it
+        const burst = noteChordsInWindow(notes, first.nextFrom, 1000.6);
+        expect(burst.chords).toHaveLength(0);
+        expect(burst.nextFrom).toBe(first.nextFrom);
+
+        // So the following window does not play note 2 a second time
+        const next = noteChordsInWindow(notes, burst.nextFrom, 1200);
+        expect(next.chords).toHaveLength(0);
+    });
+
+    it("without notes returns `to`, or `from` if the window ends before it", () => {
+        expect(noteChordsInWindow([], 10, 20).nextFrom).toBe(20);
+        expect(noteChordsInWindow([], 30, 20).nextFrom).toBe(30);
+    });
 });

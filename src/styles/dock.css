@@ -84,6 +84,300 @@
     background: var(--selection);
 }
 
+/* Layout customize mode: strip buttons */
+.dock-strip {
+    position: relative;
+}
+
+.dock-strip.customizing {
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface));
+}
+
+.dock-strip.customizing .dock-btn {
+    cursor: grab;
+    border: 1px dashed var(--border-strong);
+    touch-action: none;
+}
+
+.dock-strip.customizing .dock-btn.dragging {
+    opacity: 0.4;
+    cursor: grabbing;
+}
+
+.dock-btn.quick .dock-icon {
+    color: var(--selection);
+}
+
+.dock-btn.quick .dock-label {
+    max-width: 100%;
+    padding: 0 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dock-btn.dock-add {
+    margin-top: 4px;
+    cursor: pointer;
+    border-style: dashed;
+}
+
+.dock-drop-marker {
+    height: 3px;
+    margin: -2px 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    flex-shrink: 0;
+    pointer-events: none;
+}
+
+.dock-item-menu {
+    position: fixed;
+    z-index: 60;
+    min-width: 190px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.dock-item-menu button {
+    width: 100%;
+    padding: 6px 8px;
+    text-align: left;
+    background: transparent;
+    border-color: transparent;
+    border-radius: 4px;
+}
+
+.dock-item-menu button:hover:not(:disabled) {
+    background: var(--bg-control-hover);
+    border-color: transparent;
+}
+
+.dock-item-rename {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px;
+}
+
+/* Dock zones: docked windows with tabs between a strip and the stage */
+.dock-zone {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    min-height: 0;
+    background: var(--bg-surface);
+    overflow: hidden;
+}
+
+.dock-zone.left {
+    border-right: 1px solid var(--border-subtle);
+}
+
+.dock-zone.right {
+    border-left: 1px solid var(--border-subtle);
+}
+
+.dock-zone-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 4px 4px 0;
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+}
+
+.dock-zone.collapsed .dock-zone-tabs {
+    flex-direction: column;
+    flex: 1;
+    padding: 4px 2px;
+    border-bottom: none;
+}
+
+.dock-zone-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 5px 5px 0 0;
+}
+
+.dock-zone-tab.active {
+    background: var(--bg-surface);
+    border-color: var(--border-subtle);
+}
+
+.dock-zone-tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 8px;
+    background: transparent;
+    border-color: transparent;
+}
+
+.dock-zone-tab:not(.active) .dock-zone-tab-btn {
+    color: var(--text-muted);
+}
+
+.dock-zone-stack {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.dock-zone-body {
+    flex: 1;
+}
+
+/* Horizontal separator between the stacked groups */
+.dock-zone-split {
+    position: relative;
+    height: 6px;
+    flex-shrink: 0;
+    background: var(--border-strong);
+    cursor: row-resize;
+    touch-action: none;
+}
+
+.dock-zone-split:hover {
+    background: var(--accent);
+}
+
+.dock-zone-swap {
+    position: absolute;
+    top: -9px;
+    left: 50%;
+    width: 24px;
+    height: 24px;
+    transform: translateX(-50%);
+    cursor: pointer;
+    z-index: 3;
+}
+
+.dock-zone-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: col-resize;
+    z-index: 2;
+    touch-action: none;
+}
+
+.dock-zone.left .dock-zone-resizer {
+    right: 0;
+}
+
+.dock-zone.right .dock-zone-resizer {
+    left: 0;
+}
+
+.dock-zone-resizer:hover {
+    background: var(--accent-soft);
+}
+
+/* Preview of the edge a dragged window would dock to */
+.dock-drop-indicator {
+    position: fixed;
+    top: var(--topbar-h);
+    bottom: var(--transport-h);
+    width: 300px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent-soft);
+    border: 2px dashed var(--accent);
+    border-radius: 6px;
+    color: var(--text-primary);
+    font-weight: 600;
+    pointer-events: none;
+    z-index: 0;
+}
+
+.dock-drop-indicator.left {
+    left: calc(var(--rail-w) + var(--dock-strip-w));
+}
+
+.dock-drop-indicator.right {
+    right: var(--dock-strip-w);
+}
+
+/* Half-column previews when the other group of the column is taken */
+.dock-drop-indicator.top {
+    bottom: calc(
+        var(--transport-h) + (100vh - var(--topbar-h) - var(--transport-h)) / 2
+    );
+}
+
+.dock-drop-indicator.bottom {
+    top: calc(
+        var(--topbar-h) + (100vh - var(--topbar-h) - var(--transport-h)) / 2
+    );
+}
+
+.dock-drop-indicator.full {
+    top: var(--topbar-h);
+    bottom: var(--transport-h);
+}
+
+/* Playfield position handle (customize mode) */
+.field-anchor-handle {
+    position: absolute;
+    inset: 0;
+    z-index: 9;
+    pointer-events: none;
+}
+
+.field-anchor-outline {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border: 2px dashed var(--accent);
+    background: rgba(90, 123, 216, 0.08);
+    pointer-events: none;
+}
+
+.field-anchor-outline.dragging {
+    border-color: var(--selection);
+}
+
+.field-anchor-grip {
+    position: absolute;
+    top: 44px;
+    transform: translateX(-50%);
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: ew-resize;
+    pointer-events: auto;
+    touch-action: none;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.field-anchor-grip.dragging {
+    background: var(--selection);
+    color: #000000;
+}
+
+.customize-bar {
+    border-bottom-color: var(--accent);
+}
+
 /* Dock block floating windows */
 .dock-float-win {
     width: 300px;

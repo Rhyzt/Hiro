@@ -16,6 +16,7 @@ import type { Chart } from "../core/model";
 import { dirName, joinPath, relativePathInside } from "../core/openMap";
 import type { LibrarySource } from "../core/library";
 import { loadBackgroundImage, type LoadedImage } from "../platform/media";
+import { invalidateThumbnails } from "../platform/thumbnailCache";
 import {
     backupDirFor,
     copyBackgroundIntoMapDir,
@@ -223,6 +224,7 @@ export function useStageMedia(
             currentBg,
             new Date(),
         );
+        invalidateThumbnails(summary.updatedPaths);
         if (summary.errors.length > 0) {
             await message(summary.errors.join("\n"), {
                 title: "Hiro — Apply Background",

@@ -1076,12 +1076,13 @@ export function OptionsModal({
                             <section className="options-section">
                                 <h4 className="section-title">Audio Decoder</h4>
                                 <p className="batch-modal-sub">
-                                    Chromium decodes songs with the browser
-                                    engine. Rust (experimental) decodes them
-                                    natively and plays StepMania MP3s on
-                                    StepMania&apos;s own timeline, so they need
-                                    no automatic compensation. Applies the next
-                                    time a map is opened.
+                                    Rust decodes songs natively, which is faster,
+                                    and plays StepMania MP3s on StepMania&apos;s
+                                    own timeline, so they need no automatic
+                                    compensation. If it fails, the song is
+                                    decoded by Chromium instead. Chromium uses
+                                    the browser engine. Applies the next time a
+                                    map is opened.
                                 </p>
                                 <label className="field-row">
                                     <span className="field-label">Decoder</span>
@@ -1094,12 +1095,10 @@ export function OptionsModal({
                                             )
                                         }
                                     >
-                                        <option value="chromium">
-                                            Chromium (default)
-                                        </option>
                                         <option value="rust">
-                                            Rust (experimental)
+                                            Rust (default)
                                         </option>
+                                        <option value="chromium">Chromium</option>
                                     </select>
                                 </label>
                             </section>

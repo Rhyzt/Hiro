@@ -1,4 +1,12 @@
+// Backup retention tiers. A dated backup is kept if any tier keeps it:
+// - the MAX_BACKUPS newest ones
+// - the newest one of each of the last KEEP_SESSIONS editing sessions
+// - the newest one of each of the last KEEP_DAYS days that have backups
+// A session ends when two consecutive backups are more than SESSION_GAP_MS apart.
 const MAX_BACKUPS = 10;
+const KEEP_SESSIONS = 10;
+const KEEP_DAYS = 30;
+const SESSION_GAP_MS = 30 * 60 * 1000;
 export const ORIGINAL_TAG = "original";
 
 // Replaces characters Windows does not allow in file names.
@@ -59,23 +67,58 @@ export function backupTag(fileName: string): string | undefined {
     return match ? match[1] : undefined;
 }
 
-// Names to delete so that at most `max` dated backups remain.
-// The original copy is never deleted and does not count.
+// Names of the dated backups no retention tier keeps (oldest first).
+// The original copy is never deleted and does not count. Tags that are not
+// valid stamps only count for the "newest" tier.
 export function backupsToDelete(
     fileNames: string[],
     max: number = MAX_BACKUPS,
 ): string[] {
-    const dated: { name: string; stamp: string }[] = [];
+    const dated: { name: string; stamp: string; time: number | null }[] = [];
     for (const name of fileNames) {
         const tag = backupTag(name);
         if (tag !== undefined && tag !== ORIGINAL_TAG) {
-            dated.push({ name, stamp: tag });
+            dated.push({
+                name,
+                stamp: tag,
+                time: parseStamp(tag)?.getTime() ?? null,
+            });
         }
     }
     dated.sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : 0));
 
-    const excess = dated.length - max;
-    return excess > 0 ? dated.slice(0, excess).map((b) => b.name) : [];
+    const keep = new Set<string>();
+    for (const b of dated.slice(Math.max(0, dated.length - max))) {
+        keep.add(b.name);
+    }
+
+    // Newest backup of each session and of each day (walking oldest to newest,
+    // the last one seen in a group is its newest)
+    const sessionKeepers: string[] = [];
+    const dayKeepers: string[] = [];
+    let prevTime: number | null = null;
+    let prevDay: string | null = null;
+    for (const b of dated) {
+        if (b.time === null) continue;
+        if (prevTime !== null && b.time - prevTime <= SESSION_GAP_MS) {
+            sessionKeepers[sessionKeepers.length - 1] = b.name;
+        } else {
+            sessionKeepers.push(b.name);
+        }
+        prevTime = b.time;
+
+        const day = b.stamp.slice(0, 8);
+        if (day === prevDay) {
+            dayKeepers[dayKeepers.length - 1] = b.name;
+        } else {
+            dayKeepers.push(b.name);
+        }
+        prevDay = day;
+    }
+    for (const name of sessionKeepers.slice(-KEEP_SESSIONS)) keep.add(name);
+    for (const name of dayKeepers.slice(-KEEP_DAYS)) keep.add(name);
+
+    return dated.filter((b) => !keep.has(b.name)).map((b) => b.name);
 }
 
 // Short fingerprint of a text (FNV-1a, 32 bits), as 8 hex characters.

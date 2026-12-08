@@ -8,6 +8,7 @@ import {
     type Dispatch,
     type SetStateAction,
 } from "react";
+import { createLatestRunner } from "../core/latestRunner";
 import type { PluginWaveformData } from "../core/plugins/types";
 import {
     clampVolume,
@@ -23,6 +24,7 @@ import {
 import type { ClickScheduler } from "../platform/clicks";
 import type { MetronomeScheduler } from "../platform/metronome";
 import type { Player } from "../platform/player";
+import { saveWaveformToDisk } from "../platform/waveformDiskCache";
 import {
     buildSpectrogram,
     getCachedSpectrogram,
@@ -100,6 +102,8 @@ export function useAudioVisuals({
     const [waveformFilter, setWaveformFilter] = useState<WaveformFilterConfig>(
         DEFAULT_WAVEFORM_FILTER,
     );
+    // Serializes filtered-waveform renders (see the effect below)
+    const [filterRunner] = useState(createLatestRunner);
     const [spectrogramData, setSpectrogramData] =
         useState<SpectrogramData | null>(null);
     const [spectrogramLoading, setSpectrogramLoading] = useState(false);
@@ -289,6 +293,8 @@ export function useAudioVisuals({
         // Background slices stop only when the song itself is replaced, so a
         // mode toggle mid-build still fills the cache for later
         const songReplaced = () => player.audioBuffer !== buffer;
+        // Complete waveforms are also kept on disk for the next time this song opens
+        const songKey = player.audioKey;
 
         async function build(target: AudioBuffer) {
             const quick =
@@ -304,6 +310,7 @@ export function useAudioVisuals({
             if (getCachedWaveform(target) === quick) {
                 setCachedWaveform(target, enriched);
             }
+            if (songKey !== null) saveWaveformToDisk(songKey, enriched);
             if (cancelled) return;
             setBaseWaveform((prev) => (prev === quick ? enriched : prev));
         }
@@ -328,16 +335,25 @@ export function useAudioVisuals({
             return;
         }
         let cancelled = false;
+        const isCancelled = () => cancelled;
+        // One render at a time: a render that cannot be aborted finishes,
+        // and only the latest filter change waits for it
         const timer = window.setTimeout(() => {
-            void buildFilteredWaveform(buffer, waveformFilter).then((data) => {
-                if (!cancelled) setFilteredWaveform(data);
+            filterRunner.run(async () => {
+                if (cancelled) return;
+                const data = await buildFilteredWaveform(
+                    buffer,
+                    waveformFilter,
+                    isCancelled,
+                );
+                if (data && !cancelled) setFilteredWaveform(data);
             });
         }, 70);
         return () => {
             cancelled = true;
             window.clearTimeout(timer);
         };
-    }, [player, audioVersion, waveformFilter]);
+    }, [player, audioVersion, waveformFilter, filterRunner]);
 
     // Compute STFT spectrogram lazily in a Web Worker only when Spectrogram mode is active
     useEffect(() => {

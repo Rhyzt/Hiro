@@ -158,6 +158,130 @@ HitObjects:
         );
     });
 
+    it("keeps unknown top-level fields, editor layers and hidden timing lines", () => {
+        const richQua = `AudioFile: audio.mp3
+BackgroundFile: bg.jpg
+BannerFile: banner.png
+MapId: 12345
+MapSetId: 678
+Mode: Keys4
+Title: Rich
+Artist: Test
+Source: ''
+Tags: ''
+Creator: Mapper
+DifficultyName: Hard
+Description: |
+  First line
+
+  Third line # not a comment
+Genre: Electronic
+LegacyLNRendering: false
+BPMDoesNotAffectScrollVelocity: false
+InitialScrollVelocity: 1
+EditorLayers:
+- Name: Jacks
+  Hidden: false
+  ColorRgb: 255,0,0
+Bookmarks:
+- StartTime: 1500
+  Note: drop
+TimingPoints:
+- StartTime: 1000
+  Bpm: 120
+- StartTime: 2000
+  Bpm: 120
+  Hidden: true
+SliderVelocities: []
+HitObjects:
+- StartTime: 1000
+  Lane: 1
+  EditorLayer: 1
+  KeySounds: []
+- StartTime: 1500
+  Lane: 2
+  KeySounds: []
+`;
+        const parsed = parseQua(richQua);
+        expect(parsed.notes[0].quaEditorLayer).toBe(1);
+        expect(parsed.notes[1].quaEditorLayer).toBeUndefined();
+        expect(parsed.timingPoints[1].hidden).toBe(true);
+        expect(parsed.timingPoints[0].hidden).toBeUndefined();
+
+        const written = writeQua(parsed);
+        for (const block of [
+            "BannerFile: banner.png",
+            "MapId: 12345",
+            "MapSetId: 678",
+            "Description: |\n  First line\n\n  Third line # not a comment",
+            "Genre: Electronic",
+            "LegacyLNRendering: false",
+            "EditorLayers:\n- Name: Jacks\n  Hidden: false\n  ColorRgb: 255,0,0",
+            "Bookmarks:\n- StartTime: 1500\n  Note: drop",
+        ]) {
+            expect(written).toContain(block);
+        }
+        // Written once, not duplicated by a second save
+        expect(writeQua(parseQua(written))).toBe(written);
+
+        const reparsed = parseQua(written);
+        expect(reparsed.notes[0].quaEditorLayer).toBe(1);
+        expect(reparsed.timingPoints[1].hidden).toBe(true);
+        expect(reparsed.metadata.title).toBe("Rich");
+    });
+
+    it("keeps BPMDoesNotAffectScrollVelocity and its SVs through a save", () => {
+        const original = parseQua(SAMPLE_QUA);
+        const written = writeQua(original);
+        expect(written).toContain("BPMDoesNotAffectScrollVelocity: true");
+        // The 240 BPM compensation is not written as an SV: only the 1.5x remains
+        expect(written).toContain(
+            "SliderVelocities:\n- StartTime: 4000\n  Multiplier: 1.5\nHitObjects:",
+        );
+
+        const reparsed = parseQua(written);
+        const speeds = (c: typeof original) =>
+            buildSvTrack(c.timingPoints, c.svPoints, 4500).segments.map(
+                (s) => [s.startTime, Math.round(s.speed * 1e6) / 1e6],
+            );
+        expect(speeds(reparsed)).toEqual(speeds(original));
+    });
+
+    it("round-trips negative, 0x and non-1 initial BPM-independent SVs", () => {
+        const negQua = `AudioFile: song.ogg
+Mode: Keys4
+Title: Negative SV
+Artist: Test
+Creator: Mapper
+DifficultyName: 4K SV
+BPMDoesNotAffectScrollVelocity: true
+InitialScrollVelocity: -1
+TimingPoints:
+- StartTime: 0
+  Bpm: 120
+- StartTime: 2000
+  Bpm: 240
+SliderVelocities:
+- StartTime: 1000
+  Multiplier: 0
+- StartTime: 2000
+  Multiplier: -1.5
+HitObjects:
+- StartTime: 1000
+  Lane: 1
+- StartTime: 3000
+  Lane: 2
+`;
+        const original = parseQua(negQua);
+        const reparsed = parseQua(writeQua(original));
+        const speeds = (c: typeof original) =>
+            buildSvTrack(c.timingPoints, c.svPoints, 3500).segments.map(
+                (s) => Math.round(s.speed * 100) / 100,
+            );
+        expect(speeds(reparsed)).toEqual([-1, 0, -1.5]);
+        expect(speeds(reparsed)).toEqual(speeds(original));
+    });
+
     it("treats omitted Multiplier as 0x and preserves sub-millisecond SV pairs through .osu round-trip", () => {
         const subMsQua = `AudioFile: song.ogg
 Mode: Keys4

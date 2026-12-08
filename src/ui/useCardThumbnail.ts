@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
     getCachedThumbnail,
     loadCardThumbnail,
+    subscribeThumbnailInvalidation,
 } from "../platform/thumbnailCache";
 
 export function useCardThumbnail(
@@ -12,6 +13,15 @@ export function useCardThumbnail(
     const [url, setUrl] = useState<string | null>(() =>
         mapPath ? (getCachedThumbnail(mapPath, "card") ?? null) : null,
     );
+    // Bumped when this map's thumbnail is invalidated (BG changed on disk)
+    const [version, setVersion] = useState(0);
+
+    useEffect(() => {
+        if (!mapPath) return;
+        return subscribeThumbnailInvalidation(mapPath, () =>
+            setVersion((v) => v + 1),
+        );
+    }, [mapPath]);
 
     useEffect(() => {
         if (!mapPath) {
@@ -42,7 +52,7 @@ export function useCardThumbnail(
             window.clearTimeout(timer);
             controller.abort();
         };
-    }, [mapPath, libraryRoot, beatmapsetId]);
+    }, [mapPath, libraryRoot, beatmapsetId, version]);
 
     return url;
 }

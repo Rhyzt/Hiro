@@ -98,15 +98,49 @@ export function minimapVisibleRange(
 
 export type MinimapSide = "left" | "right";
 
+export interface MinimapPlacement {
+    left: number;
+    width: number;
+    // Side actually used (the other one when the preferred side has no room)
+    side: MinimapSide;
+}
+
+function placeMinimapOnSide(
+    stageWidth: number,
+    x0: number,
+    fieldWidth: number,
+    side: MinimapSide,
+): MinimapPlacement | null {
+    const gap = 12;
+    const edgeMargin = 6;
+
+    if (side === "right") {
+        const rightEdge = x0 + fieldWidth;
+        const maxAllowed = Math.floor(
+            stageWidth - rightEdge - gap - edgeMargin,
+        );
+        if (maxAllowed < 26) return null;
+        const width = Math.min(54, maxAllowed);
+        return { left: Math.ceil(rightEdge + gap), width, side };
+    }
+
+    const maxAllowed = Math.floor(x0 - gap - edgeMargin);
+    if (maxAllowed < 26) return null;
+    const width = Math.min(54, maxAllowed);
+    return { left: Math.floor(x0 - gap - width), width, side };
+}
+
 // Places the minimap directly next to the playfield (left of lane 0, or right of the last lane).
-// Returns null if the playfield is too wide to fit a minimap without overlap.
+// When the playfield was moved off-center and the preferred side has no room,
+// the other side is tried. Returns null if neither side fits without overlap.
 export function computeMinimapPlacement(
     stageWidth: number,
     stageHeight: number,
     keyCount: number,
     side: MinimapSide = "left",
     preferredLaneWidth?: number,
-): { left: number; width: number } | null {
+    fieldAnchor?: number,
+): MinimapPlacement | null {
     const { laneWidth } = computeFieldLayout(
         stageWidth,
         stageHeight,
@@ -114,22 +148,16 @@ export function computeMinimapPlacement(
         false,
         preferredLaneWidth,
     );
-    const x0 = fieldLeft(stageWidth, keyCount, laneWidth);
-    const gap = 12;
-    const edgeMargin = 6;
+    const x0 = fieldLeft(stageWidth, keyCount, laneWidth, fieldAnchor);
+    const fieldWidth = keyCount * laneWidth;
 
-    if (side === "right") {
-        const rightEdge = x0 + keyCount * laneWidth;
-        const maxAllowed = Math.floor(
-            stageWidth - rightEdge - gap - edgeMargin,
-        );
-        if (maxAllowed < 26) return null;
-        const width = Math.min(54, maxAllowed);
-        return { left: Math.ceil(rightEdge + gap), width };
-    }
-
-    const maxAllowed = Math.floor(x0 - gap - edgeMargin);
-    if (maxAllowed < 26) return null;
-    const width = Math.min(54, maxAllowed);
-    return { left: Math.floor(x0 - gap - width), width };
+    return (
+        placeMinimapOnSide(stageWidth, x0, fieldWidth, side) ??
+        placeMinimapOnSide(
+            stageWidth,
+            x0,
+            fieldWidth,
+            side === "left" ? "right" : "left",
+        )
+    );
 }

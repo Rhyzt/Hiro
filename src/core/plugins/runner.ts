@@ -40,6 +40,15 @@ export function defaultParamValues(
     return out;
 }
 
+export function areParamsAtDefaults(
+    defs: readonly PluginParamDef[],
+    values: Record<string, unknown>,
+    keyCount: number,
+): boolean {
+    const defaults = defaultParamValues(defs, keyCount);
+    return defs.every((def) => values[def.key] === defaults[def.key]);
+}
+
 export function isParamVisible(
     def: PluginParamDef,
     values: Record<string, unknown>,

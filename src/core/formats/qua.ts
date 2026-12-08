@@ -33,6 +33,7 @@ interface QuaHitObject {
     endTime: number;
     hitSound: string;
     type: string;
+    editorLayer: number;
     keySounds: QuaKeySound[];
 }
 
@@ -54,6 +55,7 @@ interface RawQua {
     timingPoints: QuaTimingPoint[];
     sliderVelocities: QuaSvPoint[];
     hitObjects: QuaHitObject[];
+    extraBlocks: string[];
 }
 
 export interface QuaParseResult {
@@ -199,6 +201,21 @@ function parseRawQua(text: string): RawQua {
         timingPoints: [],
         sliderVelocities: [],
         hitObjects: [],
+        extraBlocks: [],
+    };
+
+    // Raw lines of the unknown top-level block being read, if any
+    let extraLines: string[] | null = null;
+    const flushExtra = () => {
+        if (extraLines === null) return;
+        while (
+            extraLines.length > 1 &&
+            extraLines[extraLines.length - 1].trim() === ""
+        ) {
+            extraLines.pop();
+        }
+        raw.extraBlocks.push(extraLines.join("\n"));
+        extraLines = null;
     };
 
     type Section =
@@ -250,14 +267,23 @@ function parseRawQua(text: string): RawQua {
 
     for (const rawLine of lines) {
         const noComment = stripYamlComment(rawLine);
-        if (noComment.trim() === "") continue;
-
         const indent = noComment.length - noComment.trimStart().length;
         const trimmed = noComment.trim();
+        const isTopLevelKey =
+            trimmed !== "" && indent === 0 && !trimmed.startsWith("-");
+
+        // Everything up to the next top-level key belongs to an unknown block
+        // (nested items, block scalars, their blank lines and comments)
+        if (extraLines !== null && !isTopLevelKey) {
+            extraLines.push(rawLine.trimEnd());
+            continue;
+        }
+        if (trimmed === "") continue;
 
         // Top-level key (indent 0, not a list item)
-        if (indent === 0 && !trimmed.startsWith("-")) {
+        if (isTopLevelKey) {
             flushItem();
+            flushExtra();
             const kv = parseKeyValue(trimmed);
             if (!kv) continue;
             const val = kv.value;
@@ -329,6 +355,7 @@ function parseRawQua(text: string): RawQua {
                     break;
                 default:
                     section = val === "" ? "Other" : "";
+                    extraLines = [rawLine.trimEnd()];
                     break;
             }
             continue;
@@ -432,6 +459,7 @@ function parseRawQua(text: string): RawQua {
                     endTime: 0,
                     hitSound: "",
                     type: "Normal",
+                    editorLayer: 0,
                     keySounds: [],
                 };
             }
@@ -454,6 +482,12 @@ function parseRawQua(text: string): RawQua {
                     case "Type":
                         currentHo.type = unquoteYaml(kv.value);
                         break;
+                    case "EditorLayer":
+                        currentHo.editorLayer = Math.max(
+                            0,
+                            Math.round(parseYamlNumber(kv.value, 0)),
+                        );
+                        break;
                     case "KeySounds":
                         inKeySounds = kv.value !== "[]";
                         break;
@@ -463,6 +497,7 @@ function parseRawQua(text: string): RawQua {
     }
 
     flushItem();
+    flushExtra();
     return raw;
 }
 
@@ -609,11 +644,12 @@ export function parseQuaWithReport(
         .map((tp) => {
             const bpm = sanitizeBpm(tp.bpm);
             if (bpm === null) return null;
-            return {
+            const point: TimingPoint = {
                 time: roundTimingKey((tp.startTime + offsetMs) * 1000) / 1000,
                 bpm,
                 meter: tp.signature || 4,
             };
+            return tp.hidden ? { ...point, hidden: true } : point;
         })
         .filter((tp): tp is TimingPoint => tp !== null)
         .sort((a, b) => a.time - b.time);
@@ -649,6 +685,8 @@ export function parseQuaWithReport(
 
         const isMine =
             ho.type.toLowerCase() === "mine" || ho.type.trim() === "1";
+        const layer =
+            ho.editorLayer > 0 ? { quaEditorLayer: ho.editorLayer } : {};
 
         if (isMine) {
             if (time > songEndMs) songEndMs = time;
@@ -659,6 +697,7 @@ export function parseQuaWithReport(
                 time,
                 ...(hitSound > 0 ? { hitSound } : {}),
                 ...(sound ? { sound } : {}),
+                ...layer,
             });
         } else if (ho.endTime > ho.startTime + 0.5) {
             const release = Math.max(
@@ -674,6 +713,7 @@ export function parseQuaWithReport(
                 release,
                 ...(hitSound > 0 ? { hitSound } : {}),
                 ...(sound ? { sound } : {}),
+                ...layer,
             });
         } else {
             if (time > songEndMs) songEndMs = time;
@@ -684,6 +724,7 @@ export function parseQuaWithReport(
                 time,
                 ...(hitSound > 0 ? { hitSound } : {}),
                 ...(sound ? { sound } : {}),
+                ...layer,
             });
         }
     }
@@ -717,6 +758,9 @@ export function parseQuaWithReport(
         bpmDoesNotAffectSv: raw.bpmDoesNotAffectSv,
         initialScrollVelocity: raw.initialScrollVelocity,
         ...(raw.hasScratchKey ? { hasScratchKey: true } : {}),
+        ...(raw.extraBlocks.length > 0
+            ? { extraBlocks: raw.extraBlocks }
+            : {}),
     };
 
     const chart: Chart = {
@@ -781,6 +825,67 @@ function parseNoteCustomSample(
     };
 }
 
+// Drops float noise left by the BPM conversion (1.0000000000000002 -> 1)
+function roundSvMultiplier(value: number): number {
+    return clampRawSv(Number(value.toPrecision(12)));
+}
+
+// Inverse of buildSvPointsFromQua for BPMDoesNotAffectScrollVelocity: true.
+// Hiro scrolls at (bpm / baseBpm) * sv and every red line resets sv to 1
+// (see buildSvTrack); Quaver scrolls at its SV alone, which persists across
+// red lines. Emits one Quaver SV wherever the resulting speed changes.
+function bpmIndependentQuaSvs(
+    timingPoints: readonly TimingPoint[],
+    svPoints: readonly SVPoint[],
+    songEndMs: number,
+): QuaSvPoint[] {
+    type SpeedEvent = { time: number; red: boolean; value: number };
+    const events: SpeedEvent[] = [];
+    for (const tp of timingPoints) {
+        if (Number.isFinite(tp.bpm) && tp.bpm !== 0) {
+            events.push({ time: tp.time, red: true, value: tp.bpm });
+        }
+    }
+    for (const sv of svPoints) {
+        if (Number.isFinite(sv.time) && Number.isFinite(sv.multiplier)) {
+            events.push({ time: sv.time, red: false, value: sv.multiplier });
+        }
+    }
+    // Red lines run before green lines when both share a timestamp
+    events.sort(
+        (a, b) =>
+            a.time - b.time || (a.red === b.red ? 0 : a.red ? -1 : 1),
+    );
+
+    const baseBpm = dominantBpm(timingPoints, songEndMs);
+    const firstRed = events.find((e) => e.red);
+    let curBpm = firstRed ? firstRed.value : baseBpm;
+    let curMult = 1;
+    // InitialScrollVelocity is always written as 1
+    let prev = 1;
+    const out: QuaSvPoint[] = [];
+    let i = 0;
+    while (i < events.length) {
+        const t = events[i].time;
+        while (i < events.length && Math.abs(events[i].time - t) < 1e-6) {
+            const ev = events[i];
+            if (ev.red) {
+                curBpm = ev.value;
+                curMult = 1;
+            } else {
+                curMult = ev.value;
+            }
+            i++;
+        }
+        const speed = roundSvMultiplier((curBpm / baseBpm) * curMult);
+        if (speed !== prev) {
+            out.push({ startTime: roundTimingKey(t), multiplier: speed });
+            prev = speed;
+        }
+    }
+    return out;
+}
+
 // Serializes a Hiro Chart into Quaver's .qua YAML format.
 export function writeQua(chart: Chart): string {
     const quaOrig =
@@ -788,6 +893,8 @@ export function writeQua(chart: Chart): string {
     const hasScratch = Boolean(quaOrig?.hasScratchKey && chart.keyCount >= 2);
     const modeKeys = hasScratch ? chart.keyCount - 1 : chart.keyCount;
     const writableNotes = chart.notes.filter((n) => n.type !== "lift");
+    // Keep the map's SV mode: BPM-independent SVs are converted back
+    const bpmIndependentSv = quaOrig?.bpmDoesNotAffectSv === true;
 
     const sampleIndexByPath = new Map<string, number>();
     const customSamples: string[] = [];
@@ -813,8 +920,9 @@ export function writeQua(chart: Chart): string {
         `Tags: ${yamlQuote(chart.metadata.tags.join(" "))}`,
         `Creator: ${yamlQuote(chart.metadata.mapper)}`,
         `DifficultyName: ${yamlQuote(chart.metadata.diffName)}`,
-        "BPMDoesNotAffectScrollVelocity: false",
+        `BPMDoesNotAffectScrollVelocity: ${bpmIndependentSv ? "true" : "false"}`,
         "InitialScrollVelocity: 1",
+        ...(quaOrig?.extraBlocks ?? []),
     ];
 
     if (customSamples.length > 0) {
@@ -834,16 +942,35 @@ export function writeQua(chart: Chart): string {
             if (tp.meter && tp.meter !== 4) {
                 lines.push(`  Signature: ${tp.meter}`);
             }
+            if (tp.hidden) {
+                lines.push("  Hidden: true");
+            }
         }
     }
 
-    if (chart.svPoints.length === 0) {
+    let songEndMs = 0;
+    for (const n of writableNotes) {
+        songEndMs = Math.max(songEndMs, isHoldNote(n) ? n.release : n.time);
+    }
+    const lastTp = chart.timingPoints[chart.timingPoints.length - 1];
+    const quaSvs: QuaSvPoint[] = bpmIndependentSv
+        ? bpmIndependentQuaSvs(
+              chart.timingPoints,
+              chart.svPoints,
+              Math.max(songEndMs, lastTp?.time ?? 0),
+          )
+        : chart.svPoints.map((sv) => ({
+              startTime: roundTimingKey(sv.time),
+              multiplier: clampRawSv(sv.multiplier),
+          }));
+
+    if (quaSvs.length === 0) {
         lines.push("SliderVelocities: []");
     } else {
         lines.push("SliderVelocities:");
-        for (const sv of chart.svPoints) {
-            lines.push(`- StartTime: ${roundTimingKey(sv.time)}`);
-            lines.push(`  Multiplier: ${clampRawSv(sv.multiplier)}`);
+        for (const sv of quaSvs) {
+            lines.push(`- StartTime: ${sv.startTime}`);
+            lines.push(`  Multiplier: ${sv.multiplier}`);
         }
     }
 
@@ -863,6 +990,9 @@ export function writeQua(chart: Chart): string {
             const hs = formatQuaHitSound(n.hitSound);
             if (hs) {
                 lines.push(`  HitSound: ${hs}`);
+            }
+            if (n.quaEditorLayer !== undefined && n.quaEditorLayer > 0) {
+                lines.push(`  EditorLayer: ${n.quaEditorLayer}`);
             }
             const sample = parseNoteCustomSample(n.sound);
             if (sample) {

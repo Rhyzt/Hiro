@@ -1,8 +1,4 @@
-import {
-    parseCheckPrefsStore,
-    serializeCheckPrefsStore,
-    type MapCheckPrefs,
-} from "../core/checks";
+import { parseCheckPrefsStore, type MapCheckPrefs } from "../core/checks";
 import {
     parseRecentCommands,
     serializeRecentCommands,
@@ -14,29 +10,41 @@ import {
     type LibrarySource,
     type RecentMapEntry,
 } from "../core/library";
-import type { Chart, ChartFormat } from "../core/model";
+import type { MapData } from "../core/mapData";
+import type { Chart, ChartFormat, Note } from "../core/model";
+import {
+    parsePluginTrustStore,
+    serializePluginTrustStore,
+    type PluginTrustStore,
+} from "../core/plugins/trust";
 import type { DiskState } from "../core/saveMap";
 import {
+    normalizeMapSectionKey,
     parseSectionStore,
-    serializeSectionStore,
     type ChartSection,
 } from "../core/sections";
 import {
     parseMapAudioOffsetStore,
     parseSettings,
-    serializeMapAudioOffsetStore,
     serializeSettings,
     type Settings,
 } from "../core/settings";
+import { parseWorkTimeStore, type WorkTimeStore } from "../core/workTimer";
 import {
-    parseWorkTimeStore,
-    serializeWorkTimeStore,
-    type WorkTimeStore,
-} from "../core/workTimer";
+    getMapData,
+    loadMapData,
+    setMapDataSlice,
+} from "../platform/mapDataStore";
 import type { FieldGhost } from "../render/field";
 
 export type AppView = "home" | "library" | "editor";
 export type EditorSideMode = "none" | "playtest" | "reference";
+
+// Optional button shown inside a stage toast (clicking it also hides the toast)
+export interface StageToastAction {
+    label: string;
+    run: () => void;
+}
 
 // What we must remember about the open map in order to save it
 export interface Session {
@@ -45,6 +53,8 @@ export interface Session {
     libraryKind: LibraryKind;
     format: ChartFormat;
     readOnly: boolean;
+    // The file is not valid UTF-8 (opened read-only until converted)
+    nonUtf8?: boolean;
     chartIndex?: number;
     entryKey: string;
     // MP3 compensation of this chart relative to the Chromium timeline (-priming ms)
@@ -66,6 +76,7 @@ const MAP_AUDIO_OFFSETS_KEY = "hiro.mapAudioOffsets";
 const RECENT_COMMANDS_KEY = "hiro.recentCommands";
 const DEFAULT_TARGET_LIB_KEY = "hiro.defaultTargetLibrary";
 const CHART_WORK_TIME_KEY = "hiro.chartWorkTime";
+const PLUGIN_TRUST_KEY = "hiro.pluginTrust";
 
 export const EMPTY_CHECK_PREFS: MapCheckPrefs = {
     ignoredKeys: [],
@@ -104,6 +115,18 @@ function safeWrite(key: string, value: string): void {
     }
 }
 
+export function loadPluginTrustStore(): PluginTrustStore {
+    try {
+        return parsePluginTrustStore(localStorage.getItem(PLUGIN_TRUST_KEY));
+    } catch {
+        return {};
+    }
+}
+
+export function savePluginTrustStore(store: PluginTrustStore): void {
+    safeWrite(PLUGIN_TRUST_KEY, serializePluginTrustStore(store));
+}
+
 export function loadSavedSettings(): Settings {
     try {
         return parseSettings(localStorage.getItem(SETTINGS_KEY));
@@ -114,6 +137,33 @@ export function loadSavedSettings(): Settings {
 
 export function saveSettingsToStorage(settings: Settings): void {
     safeWrite(SETTINGS_KEY, serializeSettings(settings));
+}
+
+const SETTINGS_SAVE_DELAY_MS = 300;
+let pendingSettings: Settings | null = null;
+let settingsSaveTimer: number | null = null;
+
+// Coalesces rapid changes (sliders, drags) into one write 300 ms after the
+// last one. Call flushSettingsSave() when the window closes.
+export function scheduleSaveSettings(settings: Settings): void {
+    pendingSettings = settings;
+    if (settingsSaveTimer !== null) window.clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = window.setTimeout(
+        flushSettingsSave,
+        SETTINGS_SAVE_DELAY_MS,
+    );
+}
+
+// Writes a pending settings change right away (localStorage is synchronous)
+export function flushSettingsSave(): void {
+    if (settingsSaveTimer !== null) {
+        window.clearTimeout(settingsSaveTimer);
+        settingsSaveTimer = null;
+    }
+    if (pendingSettings === null) return;
+    const settings = pendingSettings;
+    pendingSettings = null;
+    saveSettingsToStorage(settings);
 }
 
 export function loadSavedLibraries(): LibrarySource[] {
@@ -166,60 +216,90 @@ export function saveDefaultTargetLibrary(libraryId: string | null): void {
     }
 }
 
-export function loadSavedSectionStore(): Record<string, ChartSection[]> {
+// --- Per-map data (map-data.json, see platform/mapDataStore.ts) ---
+
+const LEGACY_MAP_DATA_KEYS = [
+    SECTIONS_KEY,
+    CHECK_PREFS_KEY,
+    MAP_AUDIO_OFFSETS_KEY,
+    CHART_WORK_TIME_KEY,
+];
+
+function readLegacyItem(key: string): string | null {
     try {
-        return parseSectionStore(localStorage.getItem(SECTIONS_KEY));
+        return localStorage.getItem(key);
     } catch {
-        return {};
+        return null;
     }
+}
+
+// The per-map stores as older versions kept them in localStorage
+function readLegacyMapData(): MapData {
+    return {
+        sections: parseSectionStore(readLegacyItem(SECTIONS_KEY)),
+        checkPrefs: parseCheckPrefsStore(readLegacyItem(CHECK_PREFS_KEY)),
+        audioOffsets: parseMapAudioOffsetStore(
+            readLegacyItem(MAP_AUDIO_OFFSETS_KEY),
+        ),
+        workTime: parseWorkTimeStore(readLegacyItem(CHART_WORK_TIME_KEY)),
+    };
+}
+
+function clearLegacyMapData(): void {
+    for (const key of LEGACY_MAP_DATA_KEYS) {
+        try {
+            localStorage.removeItem(key);
+        } catch {
+            // Ignore storage errors: the file is already the source of truth
+        }
+    }
+}
+
+// Must finish before the UI renders: the loaders below read the loaded data
+export async function initMapDataStorage(): Promise<void> {
+    await loadMapData({
+        readLegacy: readLegacyMapData,
+        clearLegacy: clearLegacyMapData,
+        libraryRoots: loadSavedLibraries().map((lib) => lib.rootPath),
+    });
+}
+
+export function loadSavedSectionStore(): Record<string, ChartSection[]> {
+    return getMapData().sections;
 }
 
 export function saveSectionStoreToStorage(
     store: Record<string, ChartSection[]>,
 ): void {
-    safeWrite(SECTIONS_KEY, serializeSectionStore(store));
+    setMapDataSlice("sections", store);
 }
 
 export function loadSavedCheckPrefsStore(): Record<string, MapCheckPrefs> {
-    try {
-        return parseCheckPrefsStore(localStorage.getItem(CHECK_PREFS_KEY));
-    } catch {
-        return {};
-    }
+    return getMapData().checkPrefs;
 }
 
 export function saveCheckPrefsStoreToStorage(
     store: Record<string, MapCheckPrefs>,
 ): void {
-    safeWrite(CHECK_PREFS_KEY, serializeCheckPrefsStore(store));
+    setMapDataSlice("checkPrefs", store);
 }
 
 export function loadSavedMapAudioOffsets(): Record<string, number> {
-    try {
-        return parseMapAudioOffsetStore(
-            localStorage.getItem(MAP_AUDIO_OFFSETS_KEY),
-        );
-    } catch {
-        return {};
-    }
+    return getMapData().audioOffsets;
 }
 
 export function saveMapAudioOffsetsToStorage(
     store: Record<string, number>,
 ): void {
-    safeWrite(MAP_AUDIO_OFFSETS_KEY, serializeMapAudioOffsetStore(store));
+    setMapDataSlice("audioOffsets", store);
 }
 
 export function loadSavedWorkTimeStore(): WorkTimeStore {
-    try {
-        return parseWorkTimeStore(localStorage.getItem(CHART_WORK_TIME_KEY));
-    } catch {
-        return {};
-    }
+    return getMapData().workTime;
 }
 
 export function saveWorkTimeStoreToStorage(store: WorkTimeStore): void {
-    safeWrite(CHART_WORK_TIME_KEY, serializeWorkTimeStore(store));
+    setMapDataSlice("workTime", store);
 }
 
 export function loadSavedRecentCommands(): string[] {
@@ -239,6 +319,17 @@ export function mapSectionStoreKey(
     chartIndex?: number,
 ): string {
     return chartIndex !== undefined ? `${mapPath}#${chartIndex}` : mapPath;
+}
+
+// Sections are persisted under a normalized key, so reads must use it too
+export function lookupSavedSections(
+    store: Readonly<Record<string, ChartSection[]>>,
+    mapPath: string,
+    chartIndex?: number,
+): ChartSection[] | undefined {
+    return store[
+        normalizeMapSectionKey(mapSectionStoreKey(mapPath, chartIndex))
+    ];
 }
 
 export function sameSections(
@@ -261,12 +352,25 @@ export function sameSections(
     return true;
 }
 
+// Ids of every note, built once per notes array (charts are immutable), so
+// pruning on each edit and selection change does not rebuild it
+const noteIdSetCache = new WeakMap<readonly Note[], ReadonlySet<number>>();
+
+function noteIdSet(notes: readonly Note[]): ReadonlySet<number> {
+    let ids = noteIdSetCache.get(notes);
+    if (!ids) {
+        ids = new Set(notes.map((n) => n.id));
+        noteIdSetCache.set(notes, ids);
+    }
+    return ids;
+}
+
 export function pruneSelectedIds(
     chart: Chart,
     ids: ReadonlySet<number>,
 ): ReadonlySet<number> {
     if (ids.size === 0) return ids;
-    const existing = new Set(chart.notes.map((n) => n.id));
+    const existing = noteIdSet(chart.notes);
     let allPresent = true;
     for (const id of ids) {
         if (!existing.has(id)) {

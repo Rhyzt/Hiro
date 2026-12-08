@@ -1,13 +1,15 @@
 use crate::osu_db;
 use crate::ext_db;
 use crate::lazer_realm;
+use crate::path_guard::{self, PathGate};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::ipc::Channel;
+use tauri::AppHandle;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -156,13 +158,32 @@ fn relative_folder_name(path: &Path, root: &Path) -> String {
         .unwrap_or_else(|| "(root)".to_string())
 }
 
-fn resolve_sibling_file(map_path: &Path, rel: &str) -> Option<PathBuf> {
+fn resolve_sibling_file(map_path: &Path, rel: &str, gate: &PathGate) -> Option<PathBuf> {
     let cleaned = rel.trim().trim_matches('"').trim();
     if cleaned.is_empty() {
         return None;
     }
+    // Absolute, drive-letter and UNC references are never followed: a chart
+    // could otherwise make Hiro read any file or contact a network share
+    // (leaking the Windows credentials hash over SMB)
+    if path_guard::is_absolute_reference(cleaned) {
+        return None;
+    }
     let dir = map_path.parent()?;
-    let direct = dir.join(cleaned);
+    let rel_path = Path::new(cleaned);
+    let climbs = rel_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir));
+    let direct = if climbs {
+        // "../banner.png" (StepMania packs) only while it stays in an allowed folder
+        let joined = path_guard::join_lexically(dir, rel_path)?;
+        if !gate.allows(&joined) {
+            return None;
+        }
+        joined
+    } else {
+        dir.join(cleaned)
+    };
     if direct.is_file() {
         return Some(direct);
     }
@@ -428,10 +449,27 @@ fn scan_osu_dir(
         return Err(format!("Library folder does not exist: {root_path}"));
     }
 
-    // Fast path: read osu!.db next to Songs when available and valid
+    // Fast path: read osu!.db next to Songs when available and valid, then
+    // scan on disk only the set folders that changed since osu! wrote it
     if let Some(db_path) = osu_db::find_osu_db(root) {
         match osu_db::scan_from_osu_db(root, &db_path, on_progress) {
-            Ok(maps) => return Ok(maps),
+            Ok(db_scan) => {
+                if db_scan.stale_dirs.is_empty() {
+                    return Ok(db_scan.maps);
+                }
+                let mut state = ScanState {
+                    out: db_scan.maps,
+                    folders_scanned: 0,
+                    files_checked: 0,
+                    last_emit: Instant::now(),
+                    on_progress,
+                };
+                for dir in &db_scan.stale_dirs {
+                    walk_osu_dir(dir, &db_scan.songs_root, 1, &mut state);
+                }
+                state.maybe_emit(true);
+                return Ok(state.out);
+            }
             Err(err) => eprintln!("[hiro] osu!.db fallback: {err}"),
         }
     }
@@ -1927,7 +1965,7 @@ pub async fn read_osu_bt_thumbnail(
     tauri::ipc::Response::new(bytes)
 }
 
-fn find_bg_in_osu(map_path: &Path) -> Option<String> {
+fn find_bg_in_osu(map_path: &Path, gate: &PathGate) -> Option<String> {
     let file = File::open(map_path).ok()?;
     let mut reader = BufReader::with_capacity(4096, file);
     let mut buf: Vec<u8> = Vec::with_capacity(256);
@@ -1961,7 +1999,7 @@ fn find_bg_in_osu(map_path: &Path) -> Option<String> {
             let p2 = parts.next().map(str::trim);
             if p0 == Some("0") && p1 == Some("0") {
                 if let Some(raw_bg) = p2 {
-                    return resolve_sibling_file(map_path, raw_bg)
+                    return resolve_sibling_file(map_path, raw_bg, gate)
                         .map(|p| p.to_string_lossy().to_string());
                 }
             }
@@ -1970,7 +2008,7 @@ fn find_bg_in_osu(map_path: &Path) -> Option<String> {
     None
 }
 
-fn find_bg_in_qua(map_path: &Path) -> Option<String> {
+fn find_bg_in_qua(map_path: &Path, gate: &PathGate) -> Option<String> {
     let file = File::open(map_path).ok()?;
     let mut reader = BufReader::with_capacity(4096, file);
     let mut buf: Vec<u8> = Vec::with_capacity(256);
@@ -1997,7 +2035,7 @@ fn find_bg_in_qua(map_path: &Path) -> Option<String> {
                 match k.trim() {
                     "BackgroundFile" => {
                         let bg = unquote_yaml(v);
-                        return resolve_sibling_file(map_path, &bg)
+                        return resolve_sibling_file(map_path, &bg, gate)
                             .map(|p| p.to_string_lossy().to_string());
                     }
                     "TimingPoints" | "SliderVelocities" | "HitObjects" => break,
@@ -2009,14 +2047,14 @@ fn find_bg_in_qua(map_path: &Path) -> Option<String> {
     None
 }
 
-fn find_bg_in_sm(map_path: &Path) -> Option<String> {
+fn find_bg_in_sm(map_path: &Path, gate: &PathGate) -> Option<String> {
     let bytes = fs::read(map_path).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let mut banner = String::new();
     for (k, v) in parse_msd_tags_fast(&text, ext_lower(map_path) == "ssc", false) {
         match k.as_str() {
             "BACKGROUND" => {
-                if let Some(found) = resolve_sibling_file(map_path, &v) {
+                if let Some(found) = resolve_sibling_file(map_path, &v, gate) {
                     return Some(found.to_string_lossy().to_string());
                 }
             }
@@ -2026,27 +2064,28 @@ fn find_bg_in_sm(map_path: &Path) -> Option<String> {
         }
     }
     if !banner.is_empty() {
-        if let Some(found) = resolve_sibling_file(map_path, &banner) {
+        if let Some(found) = resolve_sibling_file(map_path, &banner, gate) {
             return Some(found.to_string_lossy().to_string());
         }
     }
     None
 }
 
-fn find_bg_for_map(map_path: &Path) -> Option<String> {
+fn find_bg_for_map(map_path: &Path, gate: &PathGate) -> Option<String> {
     if let Some(lazer_bg) = lazer_realm::resolve_lazer_background(map_path) {
         return Some(lazer_bg);
     }
     match ext_lower(map_path).as_str() {
-        "qua" => find_bg_in_qua(map_path),
-        "sm" | "ssc" => find_bg_in_sm(map_path),
-        _ => find_bg_in_osu(map_path),
+        "qua" => find_bg_in_qua(map_path, gate),
+        "sm" | "ssc" => find_bg_in_sm(map_path, gate),
+        _ => find_bg_in_osu(map_path, gate),
     }
 }
 
 #[tauri::command]
-pub async fn resolve_map_background(map_path: String) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || find_bg_for_map(Path::new(&map_path)))
+pub async fn resolve_map_background(app: AppHandle, map_path: String) -> Option<String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || find_bg_for_map(Path::new(&map_path), &gate))
         .await
         .ok()
         .flatten()
@@ -2059,7 +2098,7 @@ pub struct AudioPreviewInfo {
     pub preview_time_ms: i64,
 }
 
-fn find_audio_preview_in_osu(map_path: &Path) -> Option<AudioPreviewInfo> {
+fn find_audio_preview_in_osu(map_path: &Path, gate: &PathGate) -> Option<AudioPreviewInfo> {
     let file = File::open(map_path).ok()?;
     let mut reader = BufReader::with_capacity(4096, file);
     let mut buf: Vec<u8> = Vec::with_capacity(256);
@@ -2106,14 +2145,14 @@ fn find_audio_preview_in_osu(map_path: &Path) -> Option<AudioPreviewInfo> {
         }
     }
 
-    let candidate = resolve_sibling_file(map_path, &audio_file?)?;
+    let candidate = resolve_sibling_file(map_path, &audio_file?, gate)?;
     Some(AudioPreviewInfo {
         audio_path: candidate.to_string_lossy().to_string(),
         preview_time_ms,
     })
 }
 
-fn find_audio_preview_in_qua(map_path: &Path) -> Option<AudioPreviewInfo> {
+fn find_audio_preview_in_qua(map_path: &Path, gate: &PathGate) -> Option<AudioPreviewInfo> {
     let file = File::open(map_path).ok()?;
     let mut reader = BufReader::with_capacity(4096, file);
     let mut buf: Vec<u8> = Vec::with_capacity(256);
@@ -2160,14 +2199,14 @@ fn find_audio_preview_in_qua(map_path: &Path) -> Option<AudioPreviewInfo> {
         }
     }
 
-    let candidate = resolve_sibling_file(map_path, &audio_file?)?;
+    let candidate = resolve_sibling_file(map_path, &audio_file?, gate)?;
     Some(AudioPreviewInfo {
         audio_path: candidate.to_string_lossy().to_string(),
         preview_time_ms,
     })
 }
 
-fn find_audio_preview_in_sm(map_path: &Path) -> Option<AudioPreviewInfo> {
+fn find_audio_preview_in_sm(map_path: &Path, gate: &PathGate) -> Option<AudioPreviewInfo> {
     let bytes = fs::read(map_path).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let mut music = String::new();
@@ -2189,7 +2228,7 @@ fn find_audio_preview_in_sm(map_path: &Path) -> Option<AudioPreviewInfo> {
     }
 
     let resolved = if !music.is_empty() {
-        resolve_sibling_file(map_path, &music)
+        resolve_sibling_file(map_path, &music, gate)
     } else {
         None
     }
@@ -2211,20 +2250,21 @@ fn find_audio_preview_in_sm(map_path: &Path) -> Option<AudioPreviewInfo> {
     })
 }
 
-fn find_audio_preview_for_map(map_path: &Path) -> Option<AudioPreviewInfo> {
+fn find_audio_preview_for_map(map_path: &Path, gate: &PathGate) -> Option<AudioPreviewInfo> {
     if let Some(lazer_audio) = lazer_realm::resolve_lazer_audio_preview(map_path) {
         return Some(lazer_audio);
     }
     match ext_lower(map_path).as_str() {
-        "qua" => find_audio_preview_in_qua(map_path),
-        "sm" | "ssc" => find_audio_preview_in_sm(map_path),
-        _ => find_audio_preview_in_osu(map_path),
+        "qua" => find_audio_preview_in_qua(map_path, gate),
+        "sm" | "ssc" => find_audio_preview_in_sm(map_path, gate),
+        _ => find_audio_preview_in_osu(map_path, gate),
     }
 }
 
 #[tauri::command]
-pub async fn resolve_map_audio_preview(map_path: String) -> Option<AudioPreviewInfo> {
-    tauri::async_runtime::spawn_blocking(move || find_audio_preview_for_map(Path::new(&map_path)))
+pub async fn resolve_map_audio_preview(app: AppHandle, map_path: String) -> Option<AudioPreviewInfo> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || find_audio_preview_for_map(Path::new(&map_path), &gate))
         .await
         .ok()
         .flatten()
@@ -2233,6 +2273,142 @@ pub async fn resolve_map_audio_preview(map_path: String) -> Option<AudioPreviewI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn db_str(out: &mut Vec<u8>, s: &str) {
+        out.push(0x0b);
+        let mut len = s.len();
+        loop {
+            let mut byte = (len & 0x7f) as u8;
+            len >>= 7;
+            if len != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if len == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    // Minimal osu!.db (version 20250108) with one 4K mania entry per item
+    fn build_osu_db(entries: &[(&str, &str, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&20250108u32.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        out.push(1);
+        out.extend_from_slice(&0i64.to_le_bytes());
+        db_str(&mut out, "Player");
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (folder, file, title) in entries {
+            for s in ["Artist", "", title, "", "Mapper", "Diff", "audio.mp3", "md5", file] {
+                db_str(&mut out, s);
+            }
+            out.extend_from_slice(&[0u8; 7]);
+            out.extend_from_slice(&0i64.to_le_bytes());
+            out.extend_from_slice(&5f32.to_le_bytes()); // AR
+            out.extend_from_slice(&4f32.to_le_bytes()); // CS = key count
+            out.extend_from_slice(&[0u8; 8]); // HP, OD
+            out.extend_from_slice(&[0u8; 8]); // slider velocity
+            for _ in 0..4 {
+                out.extend_from_slice(&0i32.to_le_bytes()); // star ratings
+            }
+            out.extend_from_slice(&[0u8; 12]); // drain, total, preview
+            out.extend_from_slice(&0i32.to_le_bytes()); // timing points
+            out.extend_from_slice(&[0u8; 12]); // beatmap, set, thread ids
+            out.extend_from_slice(&[0u8; 10]); // grades, local offset, stack leniency
+            out.push(3); // mode: mania
+            db_str(&mut out, "");
+            db_str(&mut out, "");
+            out.extend_from_slice(&[0u8; 2]);
+            db_str(&mut out, "");
+            out.extend_from_slice(&[0u8; 10]);
+            db_str(&mut out, folder);
+            out.extend_from_slice(&[0u8; 13]);
+            out.extend_from_slice(&[0u8; 5]);
+        }
+        out.extend_from_slice(&[0u8; 4]); // user permissions
+        out
+    }
+
+    fn mania_osu(title: &str) -> String {
+        format!(
+            "osu file format v14\n\n[General]\nMode: 3\n\n[Metadata]\nTitle:{title}\nArtist:Artist\nCreator:Mapper\nVersion:Diff\n\n[Difficulty]\nCircleSize:4\n\n[HitObjects]\n"
+        )
+    }
+
+    #[test]
+    fn osu_db_scan_rescans_set_folders_changed_after_the_db() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("hiro_osu_db_reconcile_{nanos}"));
+        let songs = root.join("Songs");
+        let old_set = songs.join("1 Old Set");
+        let edited_set = songs.join("2 Edited Set");
+        fs::create_dir_all(&old_set).unwrap();
+        fs::create_dir_all(&edited_set).unwrap();
+        fs::write(old_set.join("a.osu"), mania_osu("Disk A")).unwrap();
+        fs::write(edited_set.join("b1.osu"), mania_osu("Disk B1")).unwrap();
+        fs::write(edited_set.join("gone.osu"), mania_osu("Disk Gone")).unwrap();
+
+        std::thread::sleep(Duration::from_millis(60));
+        let db = build_osu_db(&[
+            ("1 Old Set", "a.osu", "Db A"),
+            ("2 Edited Set", "b1.osu", "Db B1"),
+            ("2 Edited Set", "gone.osu", "Db Gone"),
+        ]);
+        fs::write(root.join("osu!.db"), db).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+
+        // After osu! wrote its db: a difficulty is created and another is
+        // deleted in one set, and a brand new set appears
+        fs::write(edited_set.join("b2.osu"), mania_osu("Disk B2")).unwrap();
+        fs::remove_file(edited_set.join("gone.osu")).unwrap();
+        let new_set = songs.join("3 New Set");
+        fs::create_dir_all(&new_set).unwrap();
+        fs::write(new_set.join("c.osu"), mania_osu("Disk C")).unwrap();
+
+        let channel = Channel::new(|_| Ok(()));
+        let maps = scan_osu_dir(&songs.to_string_lossy(), &channel).unwrap();
+        let mut titles: Vec<String> = maps.iter().map(|m| m.title.clone()).collect();
+        titles.sort();
+        // Untouched set comes from the db; changed and new sets from disk
+        assert_eq!(titles, vec!["Db A", "Disk B1", "Disk B2", "Disk C"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sibling_files_never_leave_allowed_folders() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("hiro_sibling_gate_{nanos}"));
+        let song_dir = root.join("Pack").join("Song");
+        fs::create_dir_all(&song_dir).unwrap();
+        fs::write(song_dir.join("bg.png"), b"x").unwrap();
+        fs::write(root.join("Pack").join("banner.png"), b"x").unwrap();
+        let map_path = song_dir.join("song.sm");
+
+        let gate = PathGate::with_roots(&[root.clone()]);
+        assert!(resolve_sibling_file(&map_path, "bg.png", &gate).is_some());
+        // StepMania packs share a banner one folder up
+        assert!(resolve_sibling_file(&map_path, "../banner.png", &gate).is_some());
+        // Rooted, drive-letter and UNC references are refused before any disk access
+        let abs = song_dir.join("bg.png").to_string_lossy().to_string();
+        assert!(resolve_sibling_file(&map_path, &abs, &gate).is_none());
+        assert!(resolve_sibling_file(&map_path, r"\\server\share\bg.png", &gate).is_none());
+
+        // ".." outside every allowed folder is refused even if the file exists
+        let other_gate = PathGate::with_roots(&[song_dir.clone()]);
+        assert!(resolve_sibling_file(&map_path, "../banner.png", &other_gate).is_none());
+        assert!(resolve_sibling_file(&map_path, "bg.png", &other_gate).is_some());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn deduplicates_identical_ssc_against_sm_and_keeps_unique_ssc_charts() {

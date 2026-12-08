@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import type { SVPoint } from "../core/model";
 import { clampSv, formatSv, type SvPatch } from "../core/svEdit";
 import { DEFAULT_LINE_SOUND, isKiaiEffect } from "../core/hitsounds";
@@ -10,7 +11,6 @@ const OVERSCAN = 8;
 
 interface SvPanelProps {
     svPoints: SVPoint[];
-    currentTime: number;
     svPreview: boolean;
     onToggleSvPreview: (enabled: boolean) => void;
     onSeek: (ms: number) => void;
@@ -104,7 +104,6 @@ function SvField({
 
 export function SvPanel({
     svPoints,
-    currentTime,
     svPreview,
     onToggleSvPreview,
     onSeek,
@@ -180,7 +179,10 @@ export function SvPanel({
     const safeIndex =
         svPoints.length > 0 ? Math.min(selectedIndex, svPoints.length - 1) : -1;
     const selected = safeIndex >= 0 ? svPoints[safeIndex] : undefined;
-    const playingIndex = activeSvIndexAt(svPoints, currentTime);
+    const playbackClock = usePlaybackClock();
+    const playingIndex = usePlaybackSelector((t) =>
+        activeSvIndexAt(svPoints, t),
+    );
 
     const totalHeight = svPoints.length * ROW_HEIGHT;
     const maxScroll = Math.max(0, totalHeight - viewportH);
@@ -195,7 +197,7 @@ export function SvPanel({
     );
 
     function handleAdd() {
-        const t = Math.round(currentTime);
+        const t = Math.round(playbackClock.getSnapshot());
         pendingFocusTimeRef.current = t;
         onAdd(t);
     }
@@ -393,7 +395,11 @@ export function SvPanel({
                             className="btn-compact"
                             title="Move offset to current playback time"
                             onClick={() =>
-                                handleUpdate({ time: Math.round(currentTime) })
+                                handleUpdate({
+                                    time: Math.round(
+                                        playbackClock.getSnapshot(),
+                                    ),
+                                })
                             }
                         >
                             Here

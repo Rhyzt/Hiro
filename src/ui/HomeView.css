@@ -64,13 +64,13 @@
     max-width: 1240px;
     margin: 0 auto;
     padding: 32px 32px 24px;
+    overflow-y: auto;
 }
 
 @media (max-width: 820px) {
     .home-layout {
         grid-template-columns: 1fr;
         grid-template-rows: auto minmax(320px, 1fr);
-        overflow-y: auto;
     }
 }
 
@@ -78,7 +78,7 @@
     display: flex;
     flex-direction: column;
     gap: 22px;
-    min-height: 0;
+    min-height: auto;
 }
 
 .home-brand {

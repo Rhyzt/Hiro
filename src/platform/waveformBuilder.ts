@@ -9,6 +9,7 @@ import {
     type WaveformFilterMode,
 } from "../core/waveform";
 import { recordOpenWork, traceOpenWork, traceOpenWorkAsync } from "./openTrace";
+import { yieldToMain } from "./yieldToMain";
 
 export function biquadTypeFor(
     mode: Exclude<WaveformFilterMode, "off">,
@@ -70,18 +71,6 @@ export function buildQuickWaveform(buffer: AudioBuffer): WaveformData {
 // Main-thread budget per slice before yielding to input, rendering and audio
 const SLICE_BUDGET_MS = 8;
 const BUCKETS_PER_STEP = 64;
-
-// Yields to the event loop without setTimeout's 4 ms nesting clamp
-function yieldToMain(): Promise<void> {
-    return new Promise((resolve) => {
-        const channel = new MessageChannel();
-        channel.port1.onmessage = () => {
-            channel.port1.close();
-            resolve();
-        };
-        channel.port2.postMessage(null);
-    });
-}
 
 // Same buckets as buildWaveformBuckets(mixToMono(channels)), computed in
 // ~8 ms slices. Returns null if `isCancelled` turns true midway.
@@ -241,11 +230,14 @@ export function setCachedWaveform(
     waveformCache.set(buffer, data);
 }
 
-// Renders a filtered waveform for LPF / HPF / BPF visualization.
+// Renders a filtered waveform for LPF / HPF / BPF visualization. The offline
+// render itself cannot be aborted, but the bucket pass runs in slices and
+// both stop (resolving null) once `isCancelled` turns true.
 export async function buildFilteredWaveform(
     buffer: AudioBuffer,
     config: WaveformFilterConfig,
-): Promise<WaveformData> {
+    isCancelled: () => boolean = () => false,
+): Promise<WaveformData | null> {
     if (config.mode === "off") return buildQuickWaveform(buffer);
 
     const pcm = await renderFilteredMono(
@@ -254,15 +246,18 @@ export async function buildFilteredWaveform(
         config.freqHz,
         config.q,
     );
-    const { peaks, rms } = buildWaveformBuckets(
-        pcm,
+    if (isCancelled()) return null;
+    const buckets = await buildBucketsSliced(
+        [pcm],
         buffer.sampleRate,
-        DEFAULT_WAVEFORM_BUCKET_MS,
+        "waveform: filtered buckets",
+        isCancelled,
     );
+    if (!buckets) return null;
     return {
         durationMs: buffer.duration * 1000,
         bucketMs: DEFAULT_WAVEFORM_BUCKET_MS,
-        peaks,
-        rms,
+        peaks: buckets.peaks,
+        rms: buckets.rms,
     };
 }

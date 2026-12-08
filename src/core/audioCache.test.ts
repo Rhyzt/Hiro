@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { decodedAudioKey, type DecodedAudioIdentity } from "./audioCache";
+import {
+    decodedAudioKey,
+    waveformCacheKey,
+    type DecodedAudioIdentity,
+} from "./audioCache";
 
 const base: DecodedAudioIdentity = {
     audioPath: "C:\\Songs\\Set\\audio.mp3",
@@ -28,6 +32,27 @@ describe("decodedAudioKey", () => {
             decodedAudioKey({ ...base, decoder: "rust:stepmania" }),
         ).not.toBe(key);
         expect(decodedAudioKey({ ...base, sampleRate: 44100 })).not.toBe(key);
+    });
+
+    it("shares the waveform key between decoders on the same timeline", () => {
+        const chromium = waveformCacheKey(base);
+        expect(chromium).not.toBeNull();
+        expect(waveformCacheKey({ ...base, decoder: "rust:chromium" })).toBe(
+            chromium,
+        );
+        // The in-memory audio key still tells the decoders apart
+        expect(decodedAudioKey({ ...base, decoder: "rust:chromium" })).not.toBe(
+            decodedAudioKey(base),
+        );
+        // StepMania alignment adds leading silence: its own timeline
+        expect(
+            waveformCacheKey({ ...base, decoder: "rust:stepmania" }),
+        ).not.toBe(chromium);
+        expect(waveformCacheKey({ ...base, sizeBytes: 1 })).not.toBe(chromium);
+        expect(waveformCacheKey({ ...base, sampleRate: 44100 })).not.toBe(
+            chromium,
+        );
+        expect(waveformCacheKey({ ...base, modifiedMs: null })).toBeNull();
     });
 
     it("refuses to build a key without reliable file metadata", () => {

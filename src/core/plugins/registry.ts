@@ -6,6 +6,7 @@ import { svCurvePlugin } from "./builtin/svCurve";
 import { svNormalizerPlugin } from "./builtin/svNormalizer";
 import { svScaleCleanupPlugin } from "./builtin/svScaleCleanup";
 import { svStutterPlugin } from "./builtin/svStutter";
+import { pendingPluginMeta } from "./trust";
 import type { HiroPlugin, LoadedUserPlugin, PluginCatalogEntry } from "./types";
 
 export const BUILTIN_PLUGINS: readonly HiroPlugin[] = [
@@ -59,6 +60,17 @@ export function mergePluginCatalog(
     }
 
     for (const up of userPlugins) {
+        if (up.pendingApproval) {
+            const meta = pendingPluginMeta(up.fileName);
+            usedIds.add(meta.id);
+            entries.push({
+                meta,
+                enabled: !disabled.has(meta.id),
+                user: up,
+                pendingApproval: true,
+            });
+            continue;
+        }
         if (!up.meta || up.loadError) continue;
         const id = usedIds.has(up.meta.id)
             ? `${up.meta.id}@${up.fileName}`

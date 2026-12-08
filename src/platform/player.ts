@@ -3,6 +3,16 @@ import { registerAudioSink } from "./audioOutput";
 import { createStretchWorklet } from "./stretchWorklet";
 import type { WaveformFilterMode } from "../core/waveform";
 import { biquadTypeFor } from "./waveformBuilder";
+import { totalChunkFrames, writePcmPlane } from "../core/pcmChunk";
+import { yieldToMain } from "./yieldToMain";
+import { VisualClock } from "../core/visualClock";
+
+// Main-thread budget per slice while building a buffer from decoded chunks
+const BUILD_SLICE_BUDGET_MS = 8;
+
+// Input event timestamps older than this (or in the future) are treated as
+// unreliable and the event is placed at the current time instead
+export const MAX_EVENT_AGE_MS = 1000;
 
 // Plays the song with the Web Audio API. The whole song is decoded to memory,
 // so jumping to any position is exact, and the music and the note clicks
@@ -28,12 +38,15 @@ export class Player {
     // Buffer whose samples were last sent to the worklet (copied lazily on
     // the first Keep Pitch playback instead of on every map open)
     private workletLoadedBuffer: AudioBuffer | null = null;
+    private currentKey: string | null = null;
 
     // Link between the song clock and the sound card's clock (valid while playing)
     private startCtxTime = 0; // ctx.currentTime (s) at which the music starts
     private startSongMs = 0; // song position (ms) at that moment
     private pausedAtMs = 0; // song position while stopped
     private playToken = 0; // invalidates stale resume / ended events
+    // Step-free audio clock for drawing (see visualTimeMs)
+    private visualClock = new VisualClock();
 
     rate = 1; // playback speed
     preservePitch = false;
@@ -41,12 +54,37 @@ export class Player {
     playing = false;
     durationMs = 0;
     onEnded: () => void = () => {};
+    // The audio output stopped while playing and could not be resumed;
+    // playback was paused at the position where the sound stopped
+    onStalled: () => void = () => {};
 
     constructor() {
         this.volume.connect(this.ctx.destination);
         this.workletReady = this.initWorklet();
         // Music, hitsounds, metronome and sample previews share this context
         registerAudioSink(this.ctx);
+        this.ctx.onstatechange = () => this.handleStateChange();
+    }
+
+    // The context left "running" on its own (device lost, OS interruption):
+    // try to resume it; if that fails, pause instead of pretending to play
+    // with a frozen clock. The clock is ctx.currentTime, so a successful
+    // resume continues in sync without re-anchoring.
+    private handleStateChange(): void {
+        const state: string = this.ctx.state;
+        if (state === "running" || !this.playing) return;
+        if (state === "closed") {
+            this.stall(this.playToken);
+            return;
+        }
+        const token = this.playToken;
+        this.ctx.resume().catch(() => this.stall(token));
+    }
+
+    private stall(token: number): void {
+        if (token !== this.playToken || !this.playing) return;
+        this.pause();
+        this.onStalled();
     }
 
     private async initWorklet(): Promise<void> {
@@ -102,34 +140,68 @@ export class Player {
     }
 
     // Installs an already decoded buffer (fresh, or reused when reopening the
-    // same song)
-    async loadBuffer(buffer: AudioBuffer): Promise<void> {
+    // same song). `key` identifies the song's samples (see waveformCacheKey in
+    // core/audioCache) for caches that outlive the buffer, such as the waveform
+    // on disk.
+    async loadBuffer(buffer: AudioBuffer, key: string | null = null): Promise<void> {
         if (buffer.sampleRate !== this.ctx.sampleRate) {
             throw new Error("The cached audio does not match the audio engine.");
         }
         await this.install(buffer);
+        this.currentKey = key;
     }
 
-    // Loads a song already decoded by Rust (see decodeAudioPcm). The sample rate must match
-    // the AudioContext, so the buffer plays exactly like a decodeAudioData result.
-    async loadPcm(pcm: ArrayBuffer): Promise<void> {
-        await this.install(this.bufferFromPcm(pcm));
+    // Identity of the loaded song, or null when unknown or nothing is loaded
+    get audioKey(): string | null {
+        return this.buffer === null ? null : this.currentKey;
     }
 
-    // Builds an AudioBuffer from Rust PCM without touching playback
-    bufferFromPcm(pcm: ArrayBuffer): AudioBuffer {
-        const header = new Uint32Array(pcm, 0, 3);
-        const [sampleRate, channels, frames] = header;
-        if (channels !== 2 || sampleRate !== this.ctx.sampleRate) {
+    // Builds an AudioBuffer from i16 planes streamed in chunks by Rust,
+    // without touching playback. Each chunk is converted straight into the
+    // buffer and then dropped from the arrays (they are consumed), so the
+    // peak is the buffer plus the i16 chunks still waiting, not two float
+    // copies of the song. Works in ~8 ms slices; resolves null if
+    // `isCancelled` turns true midway.
+    async bufferFromChunks(
+        left: Int16Array<ArrayBuffer>[],
+        right: Int16Array<ArrayBuffer>[],
+        frames: number,
+        sampleRate: number,
+        isCancelled: () => boolean = () => false,
+    ): Promise<AudioBuffer | null> {
+        if (sampleRate !== this.ctx.sampleRate) {
             throw new Error("The decoded audio does not match the audio device.");
         }
-        const planeBytes = frames * 4;
-        if (pcm.byteLength !== 12 + planeBytes * 2) {
+        if (frames <= 0) throw new Error("The decoded audio is empty.");
+        if (
+            left.length !== right.length ||
+            totalChunkFrames(left) !== frames ||
+            totalChunkFrames(right) !== frames
+        ) {
             throw new Error("The decoded audio is incomplete.");
         }
         const buffer = this.ctx.createBuffer(2, frames, sampleRate);
-        buffer.copyToChannel(new Float32Array(pcm, 12, frames), 0);
-        buffer.copyToChannel(new Float32Array(pcm, 12 + planeBytes, frames), 1);
+        const outLeft = buffer.getChannelData(0);
+        const outRight = buffer.getChannelData(1);
+        const empty = new Int16Array(0);
+        let offset = 0;
+        let sliceStart = performance.now();
+        for (let i = 0; i < left.length; i++) {
+            writePcmPlane(left[i], outLeft, offset);
+            writePcmPlane(right[i], outRight, offset);
+            offset += left[i].length;
+            // Release the chunk's bytes as soon as they are in the buffer
+            left[i] = empty;
+            right[i] = empty;
+            if (
+                i + 1 < left.length &&
+                performance.now() - sliceStart >= BUILD_SLICE_BUDGET_MS
+            ) {
+                await yieldToMain();
+                if (isCancelled()) return null;
+                sliceStart = performance.now();
+            }
+        }
         return buffer;
     }
 
@@ -137,8 +209,20 @@ export class Player {
         await this.workletReady;
 
         this.stop();
+        // The worklet's copy of the previous song is no longer needed
+        if (this.workletLoadedBuffer !== buffer) this.releaseWorkletBuffer();
         this.buffer = buffer;
+        this.currentKey = null;
         this.durationMs = buffer.duration * 1000;
+    }
+
+    // Drops the worklet's copy of the song (it is sent again lazily on the
+    // next Keep Pitch playback)
+    private releaseWorkletBuffer(): void {
+        if (this.workletLoadedBuffer !== null && this.workletNode !== null) {
+            this.workletNode.port.postMessage({ type: "load", channels: [] });
+        }
+        this.workletLoadedBuffer = null;
     }
 
     // Sends the current song to the WSOLA worklet if it does not have it yet.
@@ -256,13 +340,47 @@ export class Player {
         if (this.playing && Math.abs(this.rate - 1) > 1e-4) {
             this.play(current);
         }
+        // Keep Pitch off: the worklet's copy of the song is freed (after the
+        // "stop" above, messages on the port are ordered)
+        if (!preserve) this.releaseWorkletBuffer();
     }
 
-    // Song position in ms
+    // Song position in ms, on the sound card's clock. Used for scheduling
+    // (hitsounds, metronome) and for the published editor time.
     timeMs(): number {
         if (!this.clockReady) return this.pausedAtMs;
-        const elapsed =
-            (this.ctx.currentTime - this.startCtxTime) * 1000 * this.rate;
+        return this.songMsAtCtx(this.ctx.currentTime);
+    }
+
+    // Song position in ms for drawing: the same clock as timeMs() without
+    // its once-per-audio-callback steps, so scrolling is smooth at any
+    // refresh rate. Never behind timeMs(), and at most one callback ahead.
+    visualTimeMs(): number {
+        if (!this.clockReady) return this.pausedAtMs;
+        return this.songMsAtCtx(this.smoothCtxTime(performance.now()));
+    }
+
+    // Song position in ms at a past performance.now() timestamp, such as an
+    // input event's timeStamp, on the visualTimeMs() clock. Lets a key press
+    // be judged at the moment it happened instead of when its handler ran.
+    timeMsAtPerf(perfMs: number): number {
+        if (!this.clockReady) return this.pausedAtMs;
+        const nowPerf = performance.now();
+        const ageMs = nowPerf - perfMs;
+        const validAge =
+            Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= MAX_EVENT_AGE_MS;
+        const ctxSec =
+            this.smoothCtxTime(nowPerf) - (validAge ? ageMs / 1000 : 0);
+        return this.songMsAtCtx(ctxSec);
+    }
+
+    private smoothCtxTime(nowPerf: number): number {
+        return this.visualClock.at(this.ctx.currentTime, nowPerf);
+    }
+
+    // Song position (ms) heard at a given sound card time (s)
+    private songMsAtCtx(ctxSec: number): number {
+        const elapsed = (ctxSec - this.startCtxTime) * 1000 * this.rate;
         return Math.min(
             this.startSongMs + Math.max(elapsed, 0),
             this.durationMs,
@@ -288,10 +406,13 @@ export class Player {
         if (this.ctx.state === "suspended") {
             this.pausedAtMs = from;
             this.playing = true;
-            void this.ctx.resume().then(() => {
-                if (this.playToken !== token || !this.playing) return;
-                this.beginPlayback(from, token);
-            });
+            this.ctx.resume().then(
+                () => {
+                    if (this.playToken !== token || !this.playing) return;
+                    this.beginPlayback(from, token);
+                },
+                () => this.stall(token),
+            );
             return;
         }
 
@@ -317,11 +438,9 @@ export class Player {
     unload(): void {
         this.stop();
         this.buffer = null;
+        this.currentKey = null;
         this.durationMs = 0;
-        if (this.workletLoadedBuffer !== null && this.workletNode !== null) {
-            this.workletNode.port.postMessage({ type: "load", channels: [] });
-        }
-        this.workletLoadedBuffer = null;
+        this.releaseWorkletBuffer();
     }
 
     private beginPlayback(from: number, token: number): void {

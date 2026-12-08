@@ -235,27 +235,55 @@ function cancelPendingCacheSave(): void {
     pendingCacheMaps = null;
 }
 
+// Cache writes are chained so two never interleave on the temp file
+let cacheWriteChain: Promise<void> = Promise.resolve();
+
 export async function saveLibraryCache(
     maps: readonly LibraryMapEntry[],
     fingerprints?: Record<string, string>,
 ): Promise<void> {
     cancelPendingCacheSave();
-    try {
-        if (fingerprints) {
-            cachedFingerprints = { ...fingerprints };
+    if (fingerprints) {
+        cachedFingerprints = { ...fingerprints };
+    }
+    const payload: LibraryCacheFile = {
+        version: 3,
+        scannedAt: Date.now(),
+        maps: [...maps],
+        fingerprints: cachedFingerprints,
+    };
+    cacheWriteChain = cacheWriteChain.then(async () => {
+        try {
+            const dir = await appDataDir();
+            await tauriFs.makeDir(dir);
+            const path = await cacheFilePath();
+            // Temp file + rename: a crash leaves the old or the new cache,
+            // never a truncated one
+            const tempPath = `${path}.hiro-tmp`;
+            await tauriFs.writeText(tempPath, JSON.stringify(payload));
+            await tauriFs.rename(tempPath, path);
+        } catch {
+            // Cache persistence is best-effort
         }
-        const dir = await appDataDir();
-        await tauriFs.makeDir(dir);
-        const path = await cacheFilePath();
-        const payload: LibraryCacheFile = {
-            version: 3,
-            scannedAt: Date.now(),
-            maps: [...maps],
-            fingerprints: cachedFingerprints,
-        };
-        await tauriFs.writeText(path, JSON.stringify(payload));
-    } catch {
-        // Cache persistence is best-effort
+    });
+    return cacheWriteChain;
+}
+
+// Writes a delayed cache save right away and waits for writes in flight
+// (used when the window closes). Never waits longer than `timeoutMs`.
+export async function flushLibraryCache(
+    timeoutMs: number = 1500,
+): Promise<void> {
+    const snapshot = pendingCacheMaps;
+    const write = snapshot ? saveLibraryCache(snapshot) : cacheWriteChain;
+    let timer: number | null = null;
+    const timeout = new Promise<void>((resolve) => {
+        timer = window.setTimeout(resolve, timeoutMs);
+    });
+    try {
+        await Promise.race([write, timeout]);
+    } finally {
+        if (timer !== null) window.clearTimeout(timer);
     }
 }
 

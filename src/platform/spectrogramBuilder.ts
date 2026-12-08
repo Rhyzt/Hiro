@@ -73,10 +73,11 @@ export function buildSpectrogram(
     for (let c = 0; c < buffer.numberOfChannels; c++) {
         channels.push(buffer.getChannelData(c));
     }
-    // Copy to a transferable Float32Array so the AudioBuffer's own channel stays intact
+    // A transferable Float32Array the worker can own. mixToMono already
+    // returns a new array for 2+ channels; a mono song returns the
+    // AudioBuffer's own channel, which is copied so it stays intact.
     const mixed = mixToMono(channels);
-    const monoCopy = new Float32Array(mixed.length);
-    monoCopy.set(mixed);
+    const monoCopy = mixed === channels[0] ? mixed.slice() : mixed;
 
     const worker = getWorker();
     const promise: Promise<SpectrogramData> = worker

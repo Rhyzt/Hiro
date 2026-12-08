@@ -22,11 +22,24 @@ import type { BreakPatch } from "../core/breakEdit";
 import type { ChartIssue } from "../core/checks";
 import type { ChartSection, SectionPatch } from "../core/sections";
 import { clampZoom, MAX_ZOOM, MIN_ZOOM } from "../core/view";
+import { memo } from "react";
+import { createPortal } from "react-dom";
 import {
     dockBlockDef,
     type DockBlockId,
+    type DockSide,
     type DockWindowState,
 } from "../core/dockLayout";
+import {
+    DOCK_SIDES,
+    DOCK_SLOTS,
+    snapFieldAnchor,
+    type DockableBlockId,
+    type DockDropPreview,
+    type DockDropTarget,
+    type DockSlot,
+} from "../core/uiLayout";
+import { DEFAULT_FIELD_ANCHOR } from "../core/view";
 import { FloatingWindow } from "./FloatingWindow";
 import { MapPanel, type MapPanelView } from "./MapPanel";
 import { NumberField } from "./NumberField";
@@ -36,11 +49,17 @@ import { WaveformSection } from "./WaveformSection";
 
 const DEFAULT_DIFFICULTY: Difficulty = { hp: 5, od: 5 };
 
+// Panels skip renders when their own props did not change (App passes
+// stable callbacks, see app/editorViews.tsx)
+const MemoMapPanel = memo(MapPanel);
+const MemoTimingPanel = memo(TimingPanel);
+const MemoPatternsPanel = memo(PatternsPanel);
+const MemoWaveformSection = memo(WaveformSection);
+
 export interface InspectorEditorContext {
     chart: Chart;
     chartFormat: ChartFormat;
     hasSession: boolean;
-    currentTime: number;
     maxTime: number;
     currentDivisor: number;
     selectedIds: ReadonlySet<number>;
@@ -54,6 +73,9 @@ export interface InspectorViewProps {
     hidePlayfieldShortcut: string;
     canEditBackground: boolean;
     canBatchBackground: boolean;
+    // Editor playfield center as a fraction of the pane width (0.5 = centered)
+    fieldAnchor: number;
+    onChangeFieldAnchor: (anchor: number) => void;
     onChangeSetting: <K extends keyof Settings>(
         key: K,
         value: Settings[K],
@@ -162,10 +184,22 @@ export interface InspectorPatternsProps {
 
 export interface InspectorWindowsProps {
     open: readonly DockWindowState[];
+    // Layout customize mode: windows can be docked by dropping them at an edge
+    customizing: boolean;
     onFocus: (id: DockBlockId) => void;
     onMove: (id: DockBlockId, x: number, y: number) => void;
     onToggleCollapse: (id: DockBlockId) => void;
     onClose: (id: DockBlockId) => void;
+    onDock: (id: DockBlockId, target: DockDropTarget) => void;
+    // Dock group (and column area) a window dragged to this point would take
+    previewDock: (clientX: number, clientY: number) => DockDropPreview | null;
+}
+
+// Blocks docked into the side zones: the active one of each group is rendered
+// into that group's body element through a portal
+export interface InspectorDockedProps {
+    active: Record<DockSide, Record<DockSlot, DockableBlockId | null>>;
+    hosts: Record<DockSide, Record<DockSlot, HTMLElement | null>>;
 }
 
 export interface InspectorProps {
@@ -176,6 +210,7 @@ export interface InspectorProps {
     map: InspectorMapProps;
     patterns: InspectorPatternsProps;
     windows: InspectorWindowsProps;
+    docked: InspectorDockedProps;
 }
 
 // Hosts the floating windows opened from the editor dock strips
@@ -187,13 +222,14 @@ export function Inspector({
     map,
     patterns,
     windows,
+    docked,
 }: InspectorProps) {
     const { chart } = editor;
     const backgroundFile = chart.backgroundFile;
 
     function renderPatterns(panelView: PatternsPanelView) {
         return (
-            <PatternsPanel
+            <MemoPatternsPanel
                 view={panelView}
                 keyCount={chart.keyCount}
                 selectedCount={editor.selectedCount}
@@ -220,13 +256,12 @@ export function Inspector({
 
     function renderMap(panelView: MapPanelView) {
         return (
-            <MapPanel
+            <MemoMapPanel
                 view={panelView}
                 metadata={chart.metadata}
                 difficulty={chart.difficulty ?? DEFAULT_DIFFICULTY}
                 keyCount={chart.keyCount}
                 hasSession={editor.hasSession}
-                currentTime={editor.currentTime}
                 breaks={chart.breaks}
                 issues={map.issues}
                 breakConflictIndices={map.breakConflictIndices}
@@ -272,12 +307,11 @@ export function Inspector({
 
     function renderTiming() {
         return (
-            <TimingPanel
+            <MemoTimingPanel
                 chartFormat={editor.chartFormat}
                 smTiming={chart.smTiming}
                 timingPoints={chart.timingPoints}
                 svPoints={chart.svPoints}
-                currentTime={editor.currentTime}
                 svPreview={timing.svPreview}
                 selectedCount={editor.selectedCount}
                 pendingSscUpgrade={timing.pendingSscUpgrade}
@@ -475,6 +509,49 @@ export function Inspector({
                         />
                     </div>
 
+                    <div className="field-row">
+                        <div className="field-header">
+                            <span>Playfield position</span>
+                            <span className="field-value">
+                                {Math.round(view.fieldAnchor * 100)}%
+                            </span>
+                        </div>
+                        <div className="inline-row">
+                            <input
+                                type="range"
+                                style={{ flex: 1 }}
+                                title="Move the editor playfield left or right"
+                                min={0}
+                                max={1}
+                                step={0.01}
+                                value={view.fieldAnchor}
+                                onChange={(e) =>
+                                    view.onChangeFieldAnchor(
+                                        snapFieldAnchor(
+                                            Number(e.target.value),
+                                            0.015,
+                                        ),
+                                    )
+                                }
+                            />
+                            <button
+                                type="button"
+                                className="btn-compact"
+                                disabled={
+                                    view.fieldAnchor === DEFAULT_FIELD_ANCHOR
+                                }
+                                title="Center the playfield"
+                                onClick={() =>
+                                    view.onChangeFieldAnchor(
+                                        DEFAULT_FIELD_ANCHOR,
+                                    )
+                                }
+                            >
+                                Center
+                            </button>
+                        </div>
+                    </div>
+
                     <button
                         type="button"
                         className="full-btn"
@@ -497,7 +574,7 @@ export function Inspector({
                     </button>
                 </section>
 
-                <WaveformSection
+                <MemoWaveformSection
                     settings={view.settings}
                     filter={audio.waveformFilter}
                     auditionFilter={audio.auditionFilter}
@@ -575,6 +652,11 @@ export function Inspector({
                         className="dock-float-win"
                         bodyClassName="dock-float-body"
                         closeTitle={`Close ${def.name}`}
+                        dockDrop={{
+                            enabled: windows.customizing,
+                            preview: windows.previewDock,
+                            onDrop: (target) => windows.onDock(win.id, target),
+                        }}
                         onFocus={() => windows.onFocus(win.id)}
                         onMove={(x, y) => windows.onMove(win.id, x, y)}
                         onToggleCollapse={() =>
@@ -586,6 +668,18 @@ export function Inspector({
                     </FloatingWindow>
                 );
             })}
+            {DOCK_SIDES.flatMap((side) =>
+                DOCK_SLOTS.map((slot) => {
+                    const id = docked.active[side][slot];
+                    const host = docked.hosts[side][slot];
+                    if (!id || !host) return null;
+                    return createPortal(
+                        renderBlock(id),
+                        host,
+                        `${side}-${slot}-${id}`,
+                    );
+                }),
+            )}
         </>
     );
 }

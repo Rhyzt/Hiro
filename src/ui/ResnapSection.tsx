@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import type { Chart } from "../core/model";
 import {
     remapChartBpm,
@@ -16,7 +17,6 @@ type ToolSubMode = "resnap" | "remap" | "shift";
 
 interface ResnapSectionProps {
     chart: Chart;
-    currentTime: number;
     currentDivisor: number;
     selectedIds: ReadonlySet<number>;
     audioKey: number;
@@ -78,7 +78,6 @@ function BpmInlineField({
 
 export function ResnapSection({
     chart,
-    currentTime,
     currentDivisor,
     selectedIds,
     audioKey,
@@ -86,7 +85,12 @@ export function ResnapSection({
     selectedRedLineBpm,
     onApply,
 }: ResnapSectionProps) {
-    const activeTp = timingPointAt(chart.timingPoints, currentTime);
+    const playbackClock = usePlaybackClock();
+    // The timing point object keeps its identity, so this only re-renders
+    // when playback crosses into another timing point
+    const activeTp = usePlaybackSelector((t) =>
+        timingPointAt(chart.timingPoints, t),
+    );
     const defaultAnchor = Math.round(
         selectedRedLineTime ?? activeTp?.time ?? 0,
     );
@@ -376,7 +380,9 @@ export function ResnapSection({
                                 className="btn-compact"
                                 title="Set anchor to current playback cursor"
                                 onClick={() =>
-                                    setAnchorMs(Math.round(currentTime))
+                                    setAnchorMs(
+                                        Math.round(playbackClock.getSnapshot()),
+                                    )
                                 }
                             >
                                 Cursor

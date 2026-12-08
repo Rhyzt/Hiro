@@ -5,7 +5,9 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::UNIX_EPOCH;
-use tauri::Manager;
+use tauri::{AppHandle, Manager};
+use crate::lazer_realm;
+use crate::path_guard::PathGate;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -531,6 +533,12 @@ fn do_copy_audio_into_map_dir(
     if !source_audio_path.is_file() {
         return Err("The selected audio file does not exist.".to_string());
     }
+    let ext = ext_lower(&source_audio_path.to_string_lossy());
+    if !is_audio_ext(&ext) {
+        return Err(
+            "Unsupported audio format. Use .mp3, .ogg, .wav, .flac, or .m4a.".to_string(),
+        );
+    }
     let map_dir = map_path
         .parent()
         .ok_or_else(|| "Could not determine the beatmapset folder.".to_string())?;
@@ -570,10 +578,14 @@ fn do_copy_audio_into_map_dir(
 
 #[tauri::command]
 pub async fn copy_audio_into_map_dir(
+    app: AppHandle,
     map_path: String,
     source_audio_path: String,
 ) -> Result<CopiedMapAudio, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&map_path))?;
+        gate.check(Path::new(&source_audio_path))?;
         do_copy_audio_into_map_dir(Path::new(&map_path), Path::new(&source_audio_path))
     })
     .await
@@ -1366,7 +1378,9 @@ fn do_import_chart_source(
                 &mut audio_files,
             );
 
-            let canon_src_dir = fs::canonicalize(source_dir).ok();
+            // Containment below is only trustworthy with a resolved folder
+            let canon_src_dir = fs::canonicalize(source_dir)
+                .map_err(|e| format!("Could not resolve the source folder: {e}"))?;
             let mut copied_assets: HashSet<String> = HashSet::new();
             copied_assets.insert(source_file_name.to_ascii_lowercase());
 
@@ -1391,12 +1405,11 @@ fn do_import_chart_source(
                 if !src_path.is_file() {
                     continue;
                 }
-                if let (Some(base), Ok(canon_file)) =
-                    (canon_src_dir.as_ref(), fs::canonicalize(&src_path))
-                {
-                    if !canon_file.starts_with(base) {
-                        continue;
-                    }
+                let Ok(canon_file) = fs::canonicalize(&src_path) else {
+                    continue;
+                };
+                if !canon_file.starts_with(&canon_src_dir) {
+                    continue;
                 }
                 if let Some(parent) = dst_path.parent() {
                     fs::create_dir_all(parent)
@@ -1460,8 +1473,16 @@ pub async fn import_chart_source(
     .map_err(|e| format!("Import chart source task failed: {e}"))?
 }
 
+// Off the main thread: exists() on an offline network drive can block for a
+// long time and would freeze the UI
 #[tauri::command]
-pub fn open_in_file_manager(path: String) -> Result<(), String> {
+pub async fn open_in_file_manager(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || do_open_in_file_manager(path))
+        .await
+        .map_err(|e| format!("Open folder task failed: {e}"))?
+}
+
+fn do_open_in_file_manager(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let normalized = path.replace('/', "\\");
     #[cfg(not(target_os = "windows"))]
@@ -1522,7 +1543,52 @@ pub fn open_in_file_manager(path: String) -> Result<(), String> {
     }
 }
 
+// osu!lazer stores every file of every set side by side under files/<hash>,
+// so the "set folder" of a lazer map holds other maps' files too
+fn reject_lazer_paths(library_root: &Path, map_path: &Path) -> Result<(), String> {
+    if lazer_realm::find_lazer_root(library_root).is_some()
+        || lazer_realm::lazer_root_and_hash_from_map_path(map_path).is_some()
+    {
+        return Err("osu!lazer files cannot be deleted from Hiro.".to_string());
+    }
+    Ok(())
+}
+
+// True when a subfolder of `dir` holds chart files: `dir` is then a pack or
+// library folder holding other beatmapsets (e.g. a loose .osu sitting next to
+// set folders), not a dedicated beatmapset folder
+fn has_nested_charts(dir: &Path) -> bool {
+    const MAX_DEPTH: u8 = 4;
+    let mut stack: Vec<(PathBuf, u8)> = vec![(dir.to_path_buf(), 0)];
+    while let Some((current, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                if depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if depth > 0
+                && ft.is_file()
+                && is_chart_ext(&ext_lower(&path.to_string_lossy()))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn do_delete_beatmapset_folder(library_root: &Path, map_path: &Path) -> Result<(), String> {
+    reject_lazer_paths(library_root, map_path)?;
     let set_dir = map_path
         .parent()
         .ok_or_else(|| "Could not determine the beatmapset folder.".to_string())?;
@@ -1537,6 +1603,12 @@ fn do_delete_beatmapset_folder(library_root: &Path, map_path: &Path) -> Result<(
     if canon_set == canon_root || !canon_set.starts_with(&canon_root) {
         return Err("Refusing to delete a folder outside the selected library.".to_string());
     }
+    if has_nested_charts(&canon_set) {
+        return Err(
+            "This folder also contains other beatmapsets in its subfolders, so Hiro will not delete it. Remove the files manually if you really want to."
+                .to_string(),
+        );
+    }
 
     fs::remove_dir_all(&canon_set)
         .map_err(|e| format!("Could not delete beatmapset folder: {e}"))
@@ -1544,10 +1616,13 @@ fn do_delete_beatmapset_folder(library_root: &Path, map_path: &Path) -> Result<(
 
 #[tauri::command]
 pub async fn delete_beatmapset_folder(
+    app: AppHandle,
     library_root: String,
     map_path: String,
 ) -> Result<(), String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&library_root))?;
         do_delete_beatmapset_folder(Path::new(&library_root), Path::new(&map_path))
     })
     .await
@@ -1558,6 +1633,7 @@ fn do_delete_osu_file(library_root: &Path, map_path: &Path) -> Result<(), String
     if ext_lower(&map_path.to_string_lossy()) != "osu" {
         return Err("Only .osu chart files can be deleted individually.".to_string());
     }
+    reject_lazer_paths(library_root, map_path)?;
     let canon_root = fs::canonicalize(library_root)
         .map_err(|e| format!("Could not resolve library root: {e}"))?;
     let canon_file = fs::canonicalize(map_path)
@@ -1574,8 +1650,14 @@ fn do_delete_osu_file(library_root: &Path, map_path: &Path) -> Result<(), String
 }
 
 #[tauri::command]
-pub async fn delete_osu_file(library_root: String, map_path: String) -> Result<(), String> {
+pub async fn delete_osu_file(
+    app: AppHandle,
+    library_root: String,
+    map_path: String,
+) -> Result<(), String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&library_root))?;
         do_delete_osu_file(Path::new(&library_root), Path::new(&map_path))
     })
     .await
@@ -1663,7 +1745,13 @@ fn do_export_chart_package(
             files_written += 1;
         }
 
-        let canon_src_dir = fs::canonicalize(source_dir).ok();
+        // Containment below is only trustworthy with a resolved folder
+        let canon_src_dir = if asset_files.is_empty() {
+            PathBuf::new()
+        } else {
+            fs::canonicalize(source_dir)
+                .map_err(|e| format!("Could not resolve the source folder: {e}"))?
+        };
         for raw_rel in asset_files {
             let Some(segments) = sanitize_rel_segments(raw_rel) else {
                 continue;
@@ -1685,13 +1773,11 @@ fn do_export_chart_package(
                 missing_assets.push(rel_joined);
                 continue;
             }
-            if let (Some(base), Ok(canon_file)) =
-                (canon_src_dir.as_ref(), fs::canonicalize(&src_path))
-            {
-                if !canon_file.starts_with(base) {
-                    missing_assets.push(rel_joined);
-                    continue;
-                }
+            let contained = fs::canonicalize(&src_path)
+                .is_ok_and(|canon_file| canon_file.starts_with(&canon_src_dir));
+            if !contained {
+                missing_assets.push(rel_joined);
+                continue;
             }
 
             let ext = ext_lower(&rel_joined);
@@ -1735,13 +1821,17 @@ fn do_export_chart_package(
 
 #[tauri::command]
 pub async fn export_chart_package(
+    app: AppHandle,
     dest_path: String,
     source_dir: String,
     wrapper_folder: Option<String>,
     chart_files: Vec<ConvertedOsuFileInput>,
     asset_files: Vec<String>,
 ) -> Result<ExportPackageResult, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&dest_path))?;
+        gate.check(Path::new(&source_dir))?;
         do_export_chart_package(
             Path::new(&dest_path),
             Path::new(&source_dir),
@@ -1780,8 +1870,14 @@ fn do_write_export_file(dest_path: &Path, content: &str) -> Result<String, Strin
 }
 
 #[tauri::command]
-pub async fn write_export_file(dest_path: String, content: String) -> Result<String, String> {
+pub async fn write_export_file(
+    app: AppHandle,
+    dest_path: String,
+    content: String,
+) -> Result<String, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&dest_path))?;
         do_write_export_file(Path::new(&dest_path), &content)
     })
     .await
@@ -1791,9 +1887,11 @@ pub async fn write_export_file(dest_path: String, content: String) -> Result<Str
 const MAX_TEMPLATE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB
 
 #[tauri::command]
-pub async fn read_text_template(source_path: String) -> Result<String, String> {
+pub async fn read_text_template(app: AppHandle, source_path: String) -> Result<String, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let path = Path::new(&source_path);
+        gate.check(path)?;
         let meta = fs::metadata(path)
             .map_err(|e| format!("Could not access template file: {e}"))?;
         if !meta.is_file() {
@@ -2092,6 +2190,56 @@ mod import_source_tests {
         let dir = std::env::temp_dir().join(format!("hiro_{tag}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn refuses_to_delete_osu_lazer_files() {
+        let lazer_root = make_temp_dir("lazer_delete");
+        fs::write(lazer_root.join("client.realm"), b"T-DB").unwrap();
+        let hash = "ab".to_string() + &"c".repeat(62);
+        let hash_dir = lazer_root.join("files").join("a").join("ab");
+        fs::create_dir_all(&hash_dir).unwrap();
+        let map_path = hash_dir.join(&hash);
+        fs::write(&map_path, b"osu file").unwrap();
+        fs::write(hash_dir.join("other-map-asset"), b"x").unwrap();
+
+        assert!(super::do_delete_beatmapset_folder(&lazer_root, &map_path).is_err());
+        // Even when the library root does not look like osu!lazer
+        let elsewhere = make_temp_dir("lazer_delete_root");
+        assert!(super::do_delete_beatmapset_folder(&elsewhere, &map_path).is_err());
+        assert!(hash_dir.join("other-map-asset").is_file());
+
+        let osu_path = lazer_root.join("files").join("x.osu");
+        fs::write(&osu_path, b"x").unwrap();
+        assert!(super::do_delete_osu_file(&lazer_root, &osu_path).is_err());
+        assert!(osu_path.is_file());
+
+        let _ = fs::remove_dir_all(&lazer_root);
+        let _ = fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn refuses_to_delete_a_pack_folder_holding_other_sets() {
+        let root = make_temp_dir("pack_delete");
+        let pack = root.join("Pack");
+        let nested_set = pack.join("Nested Set");
+        fs::create_dir_all(&nested_set).unwrap();
+        let loose_map = pack.join("loose.osu");
+        fs::write(&loose_map, b"osu file").unwrap();
+        fs::write(nested_set.join("nested.osu"), b"osu file").unwrap();
+
+        assert!(super::do_delete_beatmapset_folder(&root, &loose_map).is_err());
+        assert!(nested_set.join("nested.osu").is_file());
+
+        // A dedicated set folder (subfolders without charts) is still deleted
+        fs::create_dir_all(nested_set.join("samples")).unwrap();
+        fs::write(nested_set.join("samples").join("kick.wav"), b"x").unwrap();
+        let nested_map = nested_set.join("nested.osu");
+        assert!(super::do_delete_beatmapset_folder(&root, &nested_map).is_ok());
+        assert!(!nested_set.exists());
+        assert!(loose_map.is_file());
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

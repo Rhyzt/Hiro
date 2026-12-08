@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import { NumberField } from "./NumberField";
 
 const NUDGE_STEPS = [-100, -10, 10, 100];
@@ -12,7 +13,6 @@ interface TimeRangeEditorProps {
     start: number;
     end: number;
     maxMs: number;
-    currentTime: number;
     onChange: (patch: TimeRangePatch) => void;
     onSeek: (ms: number) => void;
     // Extra buttons appended to the "Go Start / Go End" row
@@ -24,12 +24,15 @@ export function TimeRangeEditor({
     start,
     end,
     maxMs,
-    currentTime,
     onChange,
     onSeek,
     children,
 }: TimeRangeEditorProps) {
-    const now = Math.round(currentTime);
+    const playbackClock = usePlaybackClock();
+    // Re-renders only when a "Here" button becomes enabled or disabled
+    const startHereDisabled = usePlaybackSelector((t) => Math.round(t) >= end);
+    const endHereDisabled = usePlaybackSelector((t) => Math.round(t) <= start);
+    const now = () => Math.round(playbackClock.getSnapshot());
 
     return (
         <>
@@ -60,9 +63,9 @@ export function TimeRangeEditor({
                 ))}
                 <button
                     className="btn-compact"
-                    disabled={now >= end}
+                    disabled={startHereDisabled}
                     title="Set start to current playback time"
-                    onClick={() => onChange({ start: now })}
+                    onClick={() => onChange({ start: now() })}
                 >
                     Here
                 </button>
@@ -95,9 +98,9 @@ export function TimeRangeEditor({
                 ))}
                 <button
                     className="btn-compact"
-                    disabled={now <= start}
+                    disabled={endHereDisabled}
                     title="Set end to current playback time"
-                    onClick={() => onChange({ end: now })}
+                    onClick={() => onChange({ end: now() })}
                 >
                     Here
                 </button>

@@ -1,4 +1,3 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { readFile, stat } from "@tauri-apps/plugin-fs";
 
 export interface LoadedImage {
@@ -22,23 +21,6 @@ export async function readAudioBytes(path: string): Promise<ArrayBuffer> {
         bytes.byteOffset,
         bytes.byteOffset + bytes.byteLength,
     ) as ArrayBuffer;
-}
-
-// Reads a whole song for decoding. Streams it through the asset protocol
-// (no IPC serialization) and falls back to the fs plugin if that fails.
-export async function readSongBytes(
-    path: string,
-): Promise<{ bytes: ArrayBuffer; via: "asset" | "fs" }> {
-    try {
-        const res = await fetch(convertFileSrc(path));
-        if (res.ok) {
-            const bytes = await res.arrayBuffer();
-            if (bytes.byteLength > 0) return { bytes, via: "asset" };
-        }
-    } catch {
-        // Fall back to the fs plugin below
-    }
-    return { bytes: await readAudioBytes(path), via: "fs" };
 }
 
 // Size and modification time used to recognise an already decoded song.

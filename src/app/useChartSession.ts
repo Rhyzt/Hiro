@@ -9,11 +9,16 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
+    convertMapToUtf8,
+    previewLegacyMetadata,
+} from "../core/convertEncoding";
+import {
     detectChartFormat,
     parseChartText,
     resolvedChartIndex,
     type ChartParseOptions,
 } from "../core/formats/chartFormat";
+import { LEGACY_ENCODINGS, type LegacyEncoding } from "../core/textEncoding";
 import { parseSmCharts, replaceSmExtensionWithSsc } from "../core/formats/sm";
 import {
     breakMerge,
@@ -34,7 +39,13 @@ import {
     type RecentMapEntry,
 } from "../core/library";
 import { estimateDecodeLagMs } from "../core/decodeParity";
-import { chartFormat, isHoldNote, type Chart } from "../core/model";
+import { removeFakeNotes } from "../core/edit";
+import {
+    chartFormat,
+    isHoldNote,
+    type Chart,
+    type ChartFormat,
+} from "../core/model";
 import {
     dirName,
     MissingAudioError,
@@ -47,7 +58,11 @@ import {
     listSiblingsWithSameMissingAudio,
     type MissingAudioSibling,
 } from "../core/relocateAudio";
-import { ensureOriginal, saveMap } from "../core/saveMap";
+import {
+    countUnstorableFakes,
+    ensureOriginal,
+    saveMap,
+} from "../core/saveMap";
 import { normalizeMapSectionKey, type ChartSection } from "../core/sections";
 import type { Settings } from "../core/settings";
 import {
@@ -56,11 +71,16 @@ import {
     loadBackupVersion,
     type BackupVersionEntry,
 } from "../core/versionHistory";
-import { decodedAudioKey } from "../core/audioCache";
+import {
+    decodedAudioKey,
+    waveformCacheKey,
+    type DecodedAudioIdentity,
+} from "../core/audioCache";
+import type { WaveformData } from "../core/waveform";
+import { isWaveformCompatible } from "../core/waveformCache";
 import {
     loadBackgroundImage,
     readAudioBytes,
-    readSongBytes,
     statAudioFile,
     type LoadedImage,
 } from "../platform/media";
@@ -68,7 +88,6 @@ import type { Player } from "../platform/player";
 import {
     backupDirFor,
     copyAudioIntoMapDir,
-    decodeAudioPcm,
     detectAudioPrimingMs,
     resolveLazerMapMedia,
     tauriFs,
@@ -80,20 +99,32 @@ import {
     finishOpenTrace,
     markOpenStep,
     recordOpenWork,
-    traceOpenWork,
     traceOpenWorkAsync,
 } from "../platform/openTrace";
+import {
+    DecodeCancelToken,
+    DecodeCancelledError,
+    decodeAudioPcmStream,
+} from "../platform/pcmStream";
+import { flushLibraryCache } from "../platform/libraryScanner";
+import { flushMapData } from "../platform/mapDataStore";
+import { invalidateThumbnail } from "../platform/thumbnailCache";
+import { loadWaveformFromDisk } from "../platform/waveformDiskCache";
+import { setCachedWaveform } from "../platform/waveformBuilder";
 import type {
     MissingAudioModal,
     RelocateAudioChoice,
 } from "../ui/MissingAudioModal";
 import type { UnsavedChangesModal } from "../ui/UnsavedChangesModal";
+import type { ConvertEncodingModal } from "../ui/ConvertEncodingModal";
 import type { VersionHistoryModal } from "../ui/VersionHistoryModal";
 import {
     EMPTY_CHART,
     EMPTY_SECTIONS,
+    flushSettingsSave,
     formatClockHHMM,
     loadSavedSectionStore,
+    lookupSavedSections,
     mapSectionStoreKey,
     patchSmRawText,
     pruneSelectedIds,
@@ -101,6 +132,7 @@ import {
     saveSectionStoreToStorage,
     type AppView,
     type Session,
+    type StageToastAction,
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
 
@@ -161,6 +193,8 @@ interface PreparedSongAudio {
     buffer: AudioBuffer;
     // Identity for reuse on the next open; null when the file has no stat
     key: string | null;
+    // Identity for caches of data derived from the samples (the waveform)
+    waveformKey: string | null;
     alignedByRust: boolean;
     reused: boolean;
 }
@@ -214,7 +248,11 @@ export interface UseChartSessionOptions {
     };
     editor: ChartSessionEditorBridge;
     isAutosaveBlocked: () => boolean;
-    showStageToast: (text: string, kind?: "ok" | "warn") => void;
+    showStageToast: (
+        text: string,
+        kind?: "ok" | "warn",
+        action?: StageToastAction,
+    ) => void;
     onRequestLazerCopy: (library: LibrarySource, info: LazerActionInfo) => void;
 }
 
@@ -274,6 +312,9 @@ export interface UseChartSessionResult {
     unsavedModalProps: ComponentProps<typeof UnsavedChangesModal> | null;
     versionHistoryModalProps: ComponentProps<typeof VersionHistoryModal> | null;
     missingAudioModalProps: ComponentProps<typeof MissingAudioModal> | null;
+    convertEncodingModalProps: ComponentProps<
+        typeof ConvertEncodingModal
+    > | null;
 }
 
 export function useChartSession(
@@ -306,6 +347,8 @@ export function useChartSession(
     // Bumped whenever a map is shown or closed; a song that finishes decoding
     // for an older token is dropped instead of being installed
     const shownMapTokenRef = useRef(0);
+    // Cancels the Rust decode of the shown map while its song is still loading
+    const pendingAudioCancelRef = useRef<DecodeCancelToken | null>(null);
 
     const [missingAudio, setMissingAudio] = useState<{
         library: LibrarySource;
@@ -331,6 +374,13 @@ export function useChartSession(
         Record<string, ChartSection[]>
     >(loadSavedSectionStore);
 
+    // "Convert to UTF-8 and edit" dialog for maps opened read-only
+    const [convertEncodingOpen, setConvertEncodingOpen] = useState(false);
+    const [convertingEncoding, setConvertingEncoding] = useState(false);
+    const [convertEncodingError, setConvertEncodingError] = useState<
+        string | null
+    >(null);
+
     const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
     const versionHistoryOpenRef = useRef(versionHistoryOpen);
     versionHistoryOpenRef.current = versionHistoryOpen;
@@ -342,6 +392,82 @@ export function useChartSession(
     externalChangeRef.current = externalChange;
     const dismissedExternalTextRef = useRef<string | null>(null);
     const savingRef = useRef(false);
+    // Settles when the save or autosave in progress finishes
+    const savingDoneRef = useRef<Promise<void> | null>(null);
+    // Entry key of the map whose pending .sm -> .ssc conversion already got
+    // the "autosave paused" notice (shown once per pending conversion)
+    const sscAutosaveNoticeRef = useRef<string | null>(null);
+
+    // Mirrors the new disk state into sessionRef right away: a save that was
+    // waiting for this one must not compare against the previous text
+    function commitKnown(mapPath: string, known: Session["known"]) {
+        const current = sessionRef.current;
+        if (current && current.mapPath === mapPath) {
+            sessionRef.current = { ...current, known };
+        }
+        setSession((s) => (s && s.mapPath === mapPath ? { ...s, known } : s));
+    }
+
+    // StepMania cannot hold two notes on one row of a lane, so the writer
+    // moved some notes to the next free row: tell the mapper instead of
+    // letting the file drift silently from what the editor shows
+    function warnMovedNotes(movedNotes: number): boolean {
+        if (movedNotes <= 0) return false;
+        showStageToast(
+            `Saved, but ${movedNotes} overlapping ${movedNotes === 1 ? "note was" : "notes were"} moved to the next free row (.sm/.ssc)`,
+            "warn",
+        );
+        return true;
+    }
+
+    // .osu / .qua cannot mark a note as fake, so the writer stored fakes as
+    // normal notes: say so and offer to delete them from the open map
+    function warnStoredFakes(saved: Chart, format: ChartFormat): boolean {
+        const count = countUnstorableFakes(saved, format);
+        if (count === 0) return false;
+        showStageToast(
+            `Saved, but ${count} fake ${count === 1 ? "note was" : "notes were"} stored as normal ${count === 1 ? "note" : "notes"} (.${format} has no fake notes)`,
+            "warn",
+            { label: "Remove fakes", run: removeFakesFromOpenMap },
+        );
+        return true;
+    }
+
+    function removeFakesFromOpenMap() {
+        const active = sessionRef.current;
+        if (!active || active.readOnly) return;
+        const current = chartRef.current;
+        const { removed, locked } = removeFakeNotes(current, current.sections);
+        if (removed === 0) {
+            if (locked > 0) {
+                showStageToast(
+                    `${locked} fake ${locked === 1 ? "note is" : "notes are"} in locked sections and ${locked === 1 ? "was" : "were"} kept`,
+                    "warn",
+                );
+            }
+            return;
+        }
+        edit((c) => removeFakeNotes(c, c.sections).chart);
+        showStageToast(
+            locked > 0
+                ? `Removed ${removed} fake ${removed === 1 ? "note" : "notes"} (${locked} in locked sections kept) — Ctrl+Z to undo`
+                : `Removed ${removed} fake ${removed === 1 ? "note" : "notes"} — Ctrl+Z to undo`,
+            "ok",
+        );
+    }
+
+    function beginSaving(): () => void {
+        savingRef.current = true;
+        let done: () => void = () => {};
+        savingDoneRef.current = new Promise<void>((resolve) => {
+            done = resolve;
+        });
+        return () => {
+            savingRef.current = false;
+            savingDoneRef.current = null;
+            done();
+        };
+    }
 
     const [history, setHistory] = useState(() =>
         createEditorHistory(EMPTY_CHART),
@@ -425,9 +551,7 @@ export function useChartSession(
             currentSections && currentSections.length > 0
                 ? { ...parsed, sections: currentSections }
                 : parsed;
-        setSession((s) =>
-            s && s.mapPath === active.mapPath ? { ...s, known: { text } } : s,
-        );
+        commitKnown(active.mapPath, { text });
         setHistory(createEditorHistory(reloaded));
         setSavedChart(reloaded);
     }
@@ -443,11 +567,7 @@ export function useChartSession(
 
         dismissedExternalTextRef.current = null;
         setExternalChange(null);
-        setSession((s) =>
-            s && s.mapPath === mapPath
-                ? { ...s, known: { text: updatedText } }
-                : s,
-        );
+        commitKnown(mapPath, { text: updatedText });
         setSavedChart(patchedSaved);
         setHistory((h) => ({
             ...h,
@@ -494,8 +614,24 @@ export function useChartSession(
         );
     }
 
+    // Change BG / Remove BG only reach the disk when the map is saved: drop the
+    // Library thumbnail then, so it is rebuilt from the new background
+    function invalidateThumbnailIfBackgroundChanged(
+        mapPath: string,
+        saved: Chart,
+    ) {
+        if (saved.backgroundFile !== savedChartRef.current.backgroundFile) {
+            invalidateThumbnail(mapPath);
+        }
+    }
+
     // Returns true if the map is safely on disk
     async function save(): Promise<boolean> {
+        // Ctrl+S during a save or autosave waits for it instead of being
+        // dropped, then saves what changed since. The refs (not the render
+        // closure) hold what that save committed.
+        if (savingRef.current) await savingDoneRef.current;
+        const session = sessionRef.current;
         if (session === null) {
             await message("Open a map from your library first.", {
                 title: "Hiro",
@@ -518,15 +654,20 @@ export function useChartSession(
                 }
                 return false;
             }
+            if (session.nonUtf8) {
+                setConvertEncodingError(null);
+                setConvertEncodingOpen(true);
+                return false;
+            }
             await message(
-                "This .ssc chart is open in read-only mode to preserve unsupported gimmicks (#WARPS, #SCROLLS, split timing).",
+                "This map is open in read-only mode and cannot be saved.",
                 { title: "Hiro — Read-only", kind: "info" },
             );
             return false;
         }
         if (savingRef.current) return false;
-        savingRef.current = true;
-        const toSave = history.present.chart;
+        const endSaving = beginSaving();
+        const toSave = chartRef.current;
         const { mapPath, backupDir, known } = session;
         const upgradingSmToSsc =
             session.format === "sm" && chartFormat(toSave) === "ssc";
@@ -668,10 +809,12 @@ export function useChartSession(
                     openedAt: Date.now(),
                     chartIndex: session.chartIndex,
                 });
-                showStageToast(
-                    `Saved as ${folderBaseName(targetPath)} (original .sm kept)`,
-                    "ok",
-                );
+                if (!warnMovedNotes(result.movedNotes)) {
+                    showStageToast(
+                        `Saved as ${folderBaseName(targetPath)} (original .sm kept)`,
+                        "ok",
+                    );
+                }
                 return true;
             }
 
@@ -701,12 +844,13 @@ export function useChartSession(
                 );
             }
             if (result.status === "saved" || result.status === "unchanged") {
-                const nextKnown = result.known;
-                setSession((s) =>
-                    s && s.mapPath === mapPath ? { ...s, known: nextKnown } : s,
-                );
+                commitKnown(mapPath, result.known);
+                invalidateThumbnailIfBackgroundChanged(mapPath, toSave);
                 dismissedExternalTextRef.current = null;
                 setExternalChange(null);
+                if (!warnMovedNotes(result.movedNotes)) {
+                    warnStoredFakes(toSave, session.format);
+                }
             }
             persistSectionsForMap(
                 mapSectionStoreKey(mapPath, session.chartIndex),
@@ -722,7 +866,7 @@ export function useChartSession(
             });
             return false;
         } finally {
-            savingRef.current = false;
+            endSaving();
         }
     }
 
@@ -741,10 +885,19 @@ export function useChartSession(
         const toSave = chartRef.current;
         if (toSave === savedChartRef.current) return;
         if (activeSession.format === "sm" && chartFormat(toSave) === "ssc") {
+            // The conversion writes a new .ssc file, so only a manual save does it
+            if (sscAutosaveNoticeRef.current !== activeSession.entryKey) {
+                sscAutosaveNoticeRef.current = activeSession.entryKey;
+                showStageToast(
+                    "Autosave paused — save manually (Ctrl+S) to write the .ssc conversion",
+                    "warn",
+                );
+            }
             return;
         }
+        sscAutosaveNoticeRef.current = null;
 
-        savingRef.current = true;
+        const endSaving = beginSaving();
         const { mapPath, backupDir, known } = activeSession;
         const now = new Date();
         try {
@@ -766,22 +919,26 @@ export function useChartSession(
                 return;
             }
             if (result.status === "saved" || result.status === "unchanged") {
-                const nextKnown = result.known;
-                setSession((s) =>
-                    s && s.mapPath === mapPath ? { ...s, known: nextKnown } : s,
-                );
+                commitKnown(mapPath, result.known);
+                invalidateThumbnailIfBackgroundChanged(mapPath, toSave);
                 persistSectionsForMap(
                     mapSectionStoreKey(mapPath, activeSession.chartIndex),
                     chartRef.current.sections,
                 );
                 setSavedChart(toSave);
                 setHistory((h) => breakMerge(h));
-                showStageToast(`Autosaved · ${formatClockHHMM(now)}`, "ok");
+                if (
+                    !warnMovedNotes(result.movedNotes) &&
+                    !warnStoredFakes(toSave, activeSession.format)
+                ) {
+                    showStageToast(`Autosaved · ${formatClockHHMM(now)}`, "ok");
+                }
             }
-        } catch {
+        } catch (e) {
+            console.error("Autosave failed:", e);
             showStageToast("Autosave failed — save manually (Ctrl+S)", "warn");
         } finally {
-            savingRef.current = false;
+            endSaving();
         }
     }
     const runAutosaveRef = useRef(runAutosave);
@@ -796,13 +953,32 @@ export function useChartSession(
         ) {
             return;
         }
+        const startedPath = activeSession.mapPath;
+        const startedKnown = activeSession.known;
         try {
             const res = await checkExternalDiskChange(
                 tauriFs,
-                activeSession.mapPath,
-                activeSession.known,
+                startedPath,
+                startedKnown,
             );
+            // A save, reload or map switch while we were reading makes this
+            // result stale: it compared the disk against an outdated text
+            const current = sessionRef.current;
+            if (
+                savingRef.current ||
+                !current ||
+                current.mapPath !== startedPath ||
+                current.known !== startedKnown
+            ) {
+                return;
+            }
             if (res.status === "unchanged") {
+                if (res.stamp) {
+                    commitKnown(startedPath, {
+                        ...startedKnown,
+                        stamp: res.stamp,
+                    });
+                }
                 dismissedExternalTextRef.current = null;
                 setExternalChange(null);
             } else if (res.status === "missing") {
@@ -839,11 +1015,7 @@ export function useChartSession(
                 currentSections && currentSections.length > 0
                     ? { ...parsed, sections: currentSections }
                     : parsed;
-            setSession((s) =>
-                s && s.mapPath === activeSession.mapPath
-                    ? { ...s, known: { text } }
-                    : s,
-            );
+            commitKnown(activeSession.mapPath, { text });
             setHistory(createEditorHistory(reloaded));
             editor.onMapReloaded(activeSession.mapPath, reloaded);
             setSavedChart(reloaded);
@@ -914,6 +1086,9 @@ export function useChartSession(
 
     function closeActiveMap(returnToHub: boolean = true) {
         shownMapTokenRef.current++;
+        // Stop a song that is still decoding for the map being closed
+        pendingAudioCancelRef.current?.cancel();
+        pendingAudioCancelRef.current = null;
         setAudioLoading(false);
         editor.resetForClose();
         setExternalChange(null);
@@ -980,16 +1155,24 @@ export function useChartSession(
         };
     }, [session?.mapPath]);
 
-    // Closing the window with unsaved changes asks first
+    // Closing the window with unsaved changes asks first. Per-map data and the
+    // library cache are written asynchronously, so pending changes are flushed before closing
+    // (bounded by a timeout so a stuck disk never blocks the close).
     useEffect(() => {
         const win = getCurrentWindow();
-        const unlisten = win.onCloseRequested((event) => {
+        const unlisten = win.onCloseRequested(async (event) => {
+            flushSettingsSave();
             if (dirtyRef.current) {
                 event.preventDefault();
                 setPending(() => () => {
-                    void win.destroy();
+                    void Promise.all([
+                        flushMapData(),
+                        flushLibraryCache(),
+                    ]).finally(() => win.destroy());
                 });
+                return;
             }
+            await Promise.all([flushMapData(), flushLibraryCache()]);
         });
         return () => {
             void unlisten.then((stop) => stop());
@@ -1004,6 +1187,7 @@ export function useChartSession(
     async function prepareSongAudio(
         audioPath: string,
         isStepMania: boolean,
+        cancel: DecodeCancelToken,
     ): Promise<PreparedSongAudio> {
         const useRust = audioDecoderRef.current === "rust";
         const profile: AudioDecodeProfile = isStepMania
@@ -1012,24 +1196,29 @@ export function useChartSession(
         // Captured before any await: the open may unload the player while
         // this song is still being prepared
         const loaded = loadedAudioRef.current;
-        const current = player.audioBuffer;
+        let current: AudioBuffer | null = player.audioBuffer;
         const fileInfo = await traceOpenWorkAsync("audio: stat file", () =>
             statAudioFile(audioPath),
         );
-        const key = fileInfo
-            ? decodedAudioKey({
+        const identity: DecodedAudioIdentity | null = fileInfo
+            ? {
                   audioPath,
                   sizeBytes: fileInfo.sizeBytes,
                   modifiedMs: fileInfo.modifiedMs,
                   decoder: useRust ? `rust:${profile}` : "chromium",
                   sampleRate: player.ctx.sampleRate,
-              })
+              }
             : null;
+        // The audio key tells decoders apart; the waveform key is shared by
+        // the decoders that put the song on the same timeline
+        const key = identity ? decodedAudioKey(identity) : null;
+        const waveformKey = identity ? waveformCacheKey(identity) : null;
 
         if (key !== null && loaded?.key === key && current !== null) {
             return {
                 buffer: current,
                 key,
+                waveformKey,
                 alignedByRust: loaded.alignedByRust,
                 reused: true,
             };
@@ -1043,40 +1232,75 @@ export function useChartSession(
             )})`,
             performance.now(),
         );
+        // Not reused: this function must not keep the previous song alive
+        // while the new one decodes (the open releases it from the player)
+        current = null;
+
+        // Looked up while the song decodes, so a cached waveform is ready
+        // together with the audio
+        const diskWaveform: Promise<WaveformData | null> =
+            waveformKey === null
+                ? Promise.resolve(null)
+                : traceOpenWorkAsync("waveform: disk cache lookup", () =>
+                      loadWaveformFromDisk(waveformKey),
+                  );
+        const attachCachedWaveform = async (buffer: AudioBuffer) => {
+            const data = await diskWaveform;
+            if (
+                data &&
+                isWaveformCompatible(data, buffer.length, buffer.sampleRate)
+            ) {
+                setCachedWaveform(buffer, data);
+            }
+        };
 
         if (useRust) {
             try {
                 const start = performance.now();
-                const pcm = await decodeAudioPcm(
+                const streamed = await decodeAudioPcmStream(
                     audioPath,
                     player.ctx.sampleRate,
                     profile,
+                    cancel,
                 );
                 recordOpenWork(
-                    `audio: rust decode + PCM transfer (${(pcm.byteLength / 1048576).toFixed(0)} MB @ ${player.ctx.sampleRate} Hz)`,
+                    `audio: rust streamed decode (${((streamed.frames * 4) / 1048576).toFixed(0)} MB i16 @ ${streamed.sampleRate} Hz, ${streamed.left.length} chunks)`,
                     start,
                 );
-                const buffer = traceOpenWork("audio: build buffer from PCM", () =>
-                    player.bufferFromPcm(pcm),
+                const buffer = await traceOpenWorkAsync(
+                    "audio: build buffer from chunks",
+                    () =>
+                        player.bufferFromChunks(
+                            streamed.left,
+                            streamed.right,
+                            streamed.frames,
+                            streamed.sampleRate,
+                            () => cancel.cancelled,
+                        ),
                 );
+                if (buffer === null) throw new DecodeCancelledError();
+                await attachCachedWaveform(buffer);
                 if (isDecoderParityEnabled()) {
                     void logDecoderParity(buffer, player, audioPath, profile);
                 }
                 return {
                     buffer,
                     key,
+                    waveformKey,
                     alignedByRust: isStepMania,
                     reused: false,
                 };
-            } catch {
-                // Fall back to Chromium below
+            } catch (e) {
+                // A cancelled decode must not fall back to decoding again
+                if (e instanceof DecodeCancelledError) throw e;
+                // Otherwise fall back to Chromium below
             }
         }
 
         const readStart = performance.now();
-        const { bytes, via } = await readSongBytes(audioPath);
+        const bytes = await readAudioBytes(audioPath);
         recordOpenWork(
-            `audio: read file via ${via} (${(bytes.byteLength / 1048576).toFixed(1)} MB)`,
+            `audio: read file (${(bytes.byteLength / 1048576).toFixed(1)} MB)`,
             readStart,
         );
         try {
@@ -1085,7 +1309,14 @@ export function useChartSession(
                 `audio: chromium decode @ ${player.ctx.sampleRate} Hz`,
                 () => player.decode(bytes),
             );
-            return { buffer, key, alignedByRust: false, reused: false };
+            await attachCachedWaveform(buffer);
+            return {
+                buffer,
+                key,
+                waveformKey,
+                alignedByRust: false,
+                reused: false,
+            };
         } catch {
             throw new Error(
                 "The audio could not be decoded. The format may not be supported.",
@@ -1113,7 +1344,7 @@ export function useChartSession(
         }
         const song = outcome.value;
         const installStart = performance.now();
-        await player.loadBuffer(song.buffer);
+        await player.loadBuffer(song.buffer, song.waveformKey);
         if (token !== shownMapTokenRef.current) return;
         recordOpenWork("audio: install into player (editor shown)", installStart);
         loadedAudioRef.current =
@@ -1153,6 +1384,8 @@ export function useChartSession(
 
         setOpeningPath(mapPath);
         beginOpenTrace(`${relative} (${audioDecoderRef.current} decoder)`);
+        // Stops this map's Rust decode if the open fails or is superseded
+        const audioCancel = new DecodeCancelToken();
         try {
             const lazerMedia =
                 library.kind === "osu-lazer"
@@ -1193,7 +1426,11 @@ export function useChartSession(
                     return dir;
                 },
             );
-            const audioTask = prepareSongAudio(opened.audioPath, isStepMania);
+            const audioTask = prepareSongAudio(
+                opened.audioPath,
+                isStepMania,
+                audioCancel,
+            );
             // A missing or unreadable image just falls back to black
             const backgroundTask: Promise<LoadedImage | null> =
                 opened.backgroundPath
@@ -1230,6 +1467,7 @@ export function useChartSession(
                 bgResult.status === "fulfilled" ? bgResult.value : null;
             if (backupResult.status === "rejected") {
                 loadedBg?.dispose();
+                audioCancel.cancel();
                 throw backupResult.reason;
             }
             const backupDir = backupResult.value;
@@ -1245,7 +1483,7 @@ export function useChartSession(
             const readySong =
                 readyAudio?.status === "fulfilled" ? readyAudio.value : null;
             if (readySong) {
-                await player.loadBuffer(readySong.buffer);
+                await player.loadBuffer(readySong.buffer, readySong.waveformKey);
                 loadedAudioRef.current =
                     readySong.key === null
                         ? null
@@ -1264,6 +1502,10 @@ export function useChartSession(
             }
             const audioAlignedByRust = readySong?.alignedByRust ?? false;
             const shownToken = ++shownMapTokenRef.current;
+            // The previously shown map no longer needs its song
+            pendingAudioCancelRef.current?.cancel();
+            pendingAudioCancelRef.current =
+                readySong === null ? audioCancel : null;
             setAudioLoading(readySong === null);
 
             // Everything worked: now replace what was open and switch to editor
@@ -1288,15 +1530,17 @@ export function useChartSession(
                 known: opened.known,
                 format: opened.format,
                 readOnly: opened.readOnly,
+                nonUtf8: opened.nonUtf8,
                 chartIndex: resolvedIdx,
                 entryKey: effectiveEntryKey,
                 autoAudioOffsetMs,
                 audioAlignedByRust,
             });
-            const savedSections =
-                sectionStoreRef.current[
-                    mapSectionStoreKey(mapPath, resolvedIdx)
-                ];
+            const savedSections = lookupSavedSections(
+                sectionStoreRef.current,
+                mapPath,
+                resolvedIdx,
+            );
             const initialChart: Chart =
                 savedSections && savedSections.length > 0
                     ? { ...opened.chart, sections: savedSections }
@@ -1327,15 +1571,18 @@ export function useChartSession(
             }
             if (opened.readOnly) {
                 showStageToast(
-                    library.kind === "osu-lazer"
-                        ? "Read-only (osu!lazer) — press Ctrl+S to copy to Workspace"
-                        : "Read-only (.ssc) — saving disabled to preserve gimmicks",
+                    opened.nonUtf8 && library.kind !== "osu-lazer"
+                        ? "Read-only — file is not UTF-8 (older encoding). Press Ctrl+S to convert"
+                        : library.kind === "osu-lazer"
+                          ? "Read-only (osu!lazer) — press Ctrl+S to copy to Workspace"
+                          : "Read-only (.ssc) — saving disabled to preserve gimmicks",
                     "warn",
                 );
             }
             return opened.chart;
         } catch (e) {
             abortOpenTrace();
+            audioCancel.cancel();
             if (e instanceof MissingAudioError) {
                 if (detectChartFormat(mapPath) !== "osu") {
                     await message(e.message, { title: "Hiro", kind: "error" });
@@ -1437,6 +1684,101 @@ export function useChartSession(
         }
     }
 
+    async function loadEncodingPreviews() {
+        const active = sessionRef.current;
+        if (!active || !tauriFs.readBytes) return [];
+        const bytes = await tauriFs.readBytes(active.mapPath);
+        return LEGACY_ENCODINGS.map((enc) => ({
+            encoding: enc.id,
+            label: enc.label,
+            preview: previewLegacyMetadata(bytes, active.mapPath, enc.id),
+        }));
+    }
+
+    // Rewrites the open non-UTF-8 file as UTF-8 and reloads it editable
+    async function handleConvertEncoding(encoding: LegacyEncoding) {
+        const active = sessionRef.current;
+        if (!active || !active.nonUtf8 || savingRef.current) return;
+        setConvertingEncoding(true);
+        setConvertEncodingError(null);
+        const endSaving = beginSaving();
+        try {
+            const text = await convertMapToUtf8(
+                tauriFs,
+                active.mapPath,
+                active.backupDir,
+                savedChartRef.current,
+                encoding,
+                new Date(),
+            );
+            const parsed = parseChartText(active.format, text, {
+                chartIndex: active.chartIndex,
+                keyCount: chartRef.current.keyCount,
+                diffName: chartRef.current.metadata.diffName,
+            });
+            const currentSections = chartRef.current.sections;
+            const reloaded: Chart =
+                currentSections && currentSections.length > 0
+                    ? { ...parsed, sections: currentSections }
+                    : parsed;
+            const nextSession: Session = {
+                ...active,
+                nonUtf8: false,
+                readOnly: false,
+                known: { text },
+            };
+            sessionRef.current = nextSession;
+            setSession((s) =>
+                s && s.mapPath === active.mapPath ? nextSession : s,
+            );
+            dismissedExternalTextRef.current = null;
+            setExternalChange(null);
+            setHistory(createEditorHistory(reloaded));
+            setSavedChart(reloaded);
+
+            // Library rows still show the mis-decoded title and artist
+            const lib = libraryAccess
+                .getLibraries()
+                .find((l) => l.id === active.libraryId);
+            if (lib) {
+                const setFolder = folderBaseName(dirName(active.mapPath));
+                const entries: LibraryMapEntry[] =
+                    active.format === "sm" || active.format === "ssc"
+                        ? parseSmCharts(text).map((item) => ({
+                              ...chartToLibraryEntry(
+                                  lib,
+                                  active.mapPath,
+                                  setFolder,
+                                  item.chart,
+                              ),
+                              chartIndex: item.chartIndex,
+                          }))
+                        : [
+                              chartToLibraryEntry(
+                                  lib,
+                                  active.mapPath,
+                                  setFolder,
+                                  parsed,
+                              ),
+                          ];
+                libraryAccess.upsertLibraryEntries(entries, {
+                    immediate: true,
+                });
+            }
+
+            setConvertEncodingOpen(false);
+            showStageToast(
+                "Converted to UTF-8 — original kept in backups",
+                "ok",
+            );
+        } catch (e) {
+            setConvertEncodingError(e instanceof Error ? e.message : String(e));
+        } finally {
+            endSaving();
+            setConvertingEncoding(false);
+        }
+    }
+
     // Closes the dialog and runs the action that was waiting
     function continuePending() {
         const action = pending;
@@ -1522,6 +1864,19 @@ export function useChartSession(
               }
             : null;
 
+    const convertEncodingModalProps: UseChartSessionResult["convertEncodingModalProps"] =
+        convertEncodingOpen && session !== null && session.nonUtf8
+            ? {
+                  fileName: folderBaseName(session.mapPath),
+                  hasUnsavedEdits: chart !== savedChart,
+                  busy: convertingEncoding,
+                  error: convertEncodingError,
+                  onLoadPreviews: loadEncodingPreviews,
+                  onCancel: () => setConvertEncodingOpen(false),
+                  onConvert: (encoding) => void handleConvertEncoding(encoding),
+              }
+            : null;
+
     return {
         session,
         history,
@@ -1558,5 +1913,6 @@ export function useChartSession(
         unsavedModalProps,
         versionHistoryModalProps,
         missingAudioModalProps,
+        convertEncodingModalProps,
     };
 }

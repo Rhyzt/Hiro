@@ -1,10 +1,18 @@
 use serde::Serialize;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::AppHandle;
 use zip::ZipArchive;
+use crate::path_guard;
+
+// Hiro's own skins folder, resolved here instead of trusting a path from JS
+fn hiro_skins_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(path_guard::app_data_root(app)?.join("skins"))
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,15 +124,38 @@ enum SlotResolution {
     Missing,
 }
 
+// Limits for skins coming from untrusted folders and .osk archives. Only
+// skin.ini and the sprites it references are ever read, never every entry.
+const MAX_SKIN_ENTRIES: usize = 20_000;
+const MAX_SKIN_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_SKIN_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const SKIN_SPRITE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
 enum SkinSource {
     Folder {
         root: PathBuf,
         files: HashMap<String, PathBuf>,
+        used: Cell<u64>,
     },
     Zip {
         zip_path: PathBuf,
         entries: HashMap<String, String>,
+        used: Cell<u64>,
     },
+}
+
+// Adds `bytes` to what this import already read, failing past the total limit
+fn charge_skin_bytes(used: &Cell<u64>, bytes: u64) -> Result<(), String> {
+    let total = used.get().saturating_add(bytes);
+    if total > MAX_SKIN_TOTAL_BYTES {
+        return Err("This skin is too large to import (over 512 MB of images).".to_string());
+    }
+    used.set(total);
+    Ok(())
+}
+
+fn skin_file_too_large(name: &str) -> String {
+    format!("Skin file \"{name}\" is too large (limit 32 MB).")
 }
 
 impl SkinSource {
@@ -132,6 +163,9 @@ impl SkinSource {
         if source_path.is_dir() {
             let mut files = HashMap::new();
             collect_dir_files(source_path, source_path, &mut files, 0);
+            if files.len() > MAX_SKIN_ENTRIES {
+                return Err("This skin folder has too many files to import.".to_string());
+            }
             if let Some(prefix) = find_skin_ini_prefix(files.keys().map(|s| s.as_str())) {
                 let mut rebased = HashMap::new();
                 for (k, v) in files {
@@ -142,11 +176,13 @@ impl SkinSource {
                 return Ok(SkinSource::Folder {
                     root: source_path.to_path_buf(),
                     files: rebased,
+                    used: Cell::new(0),
                 });
             }
             return Ok(SkinSource::Folder {
                 root: source_path.to_path_buf(),
                 files,
+                used: Cell::new(0),
             });
         }
 
@@ -165,6 +201,9 @@ impl SkinSource {
                 File::open(source_path).map_err(|e| format!("Could not open .osk file: {e}"))?;
             let mut archive =
                 ZipArchive::new(file).map_err(|e| format!("Invalid .osk archive: {e}"))?;
+            if archive.len() > MAX_SKIN_ENTRIES {
+                return Err("This .osk archive has too many files to import.".to_string());
+            }
             let mut raw_entries = HashMap::new();
             for i in 0..archive.len() {
                 if let Ok(entry) = archive.by_index(i) {
@@ -191,6 +230,7 @@ impl SkinSource {
             return Ok(SkinSource::Zip {
                 zip_path: source_path.to_path_buf(),
                 entries,
+                used: Cell::new(0),
             });
         }
 
@@ -206,13 +246,24 @@ impl SkinSource {
 
     fn read_bytes(&self, norm_key: &str) -> Result<Vec<u8>, String> {
         match self {
-            SkinSource::Folder { files, .. } => {
+            SkinSource::Folder { files, used, .. } => {
                 let path = files
                     .get(norm_key)
                     .ok_or_else(|| format!("Asset not found: {norm_key}"))?;
+                let len = fs::metadata(path)
+                    .map_err(|e| format!("Failed to read {norm_key}: {e}"))?
+                    .len();
+                if len > MAX_SKIN_FILE_BYTES {
+                    return Err(skin_file_too_large(norm_key));
+                }
+                charge_skin_bytes(used, len)?;
                 fs::read(path).map_err(|e| format!("Failed to read {norm_key}: {e}"))
             }
-            SkinSource::Zip { zip_path, entries } => {
+            SkinSource::Zip {
+                zip_path,
+                entries,
+                used,
+            } => {
                 let exact = entries
                     .get(norm_key)
                     .ok_or_else(|| format!("Asset not found in .osk: {norm_key}"))?;
@@ -223,10 +274,19 @@ impl SkinSource {
                 let mut entry = archive
                     .by_name(exact)
                     .map_err(|e| format!("Could not extract {exact}: {e}"))?;
+                // The declared size can lie: read at most one byte past the limit
+                if entry.size() > MAX_SKIN_FILE_BYTES {
+                    return Err(skin_file_too_large(exact));
+                }
                 let mut buf = Vec::with_capacity(entry.size() as usize);
-                entry
+                (&mut entry)
+                    .take(MAX_SKIN_FILE_BYTES + 1)
                     .read_to_end(&mut buf)
                     .map_err(|e| format!("Could not read {exact}: {e}"))?;
+                if buf.len() as u64 > MAX_SKIN_FILE_BYTES {
+                    return Err(skin_file_too_large(exact));
+                }
+                charge_skin_bytes(used, buf.len() as u64)?;
                 Ok(buf)
             }
         }
@@ -270,6 +330,10 @@ fn collect_dir_files(root: &Path, dir: &Path, out: &mut HashMap<String, PathBuf>
         return;
     };
     for entry in rd.flatten() {
+        // One past the limit is enough for SkinSource::open to refuse it
+        if out.len() > MAX_SKIN_ENTRIES {
+            return;
+        }
         let path = entry.path();
         if path.is_dir() {
             collect_dir_files(root, &path, out, depth + 1);
@@ -742,6 +806,11 @@ fn emit_variant(
                 .and_then(|e| e.to_str())
                 .unwrap_or("png")
                 .to_ascii_lowercase();
+            // Only image extensions reach the skin folder; anything else is
+            // treated like a missing sprite (native drawing is used instead)
+            if !SKIN_SPRITE_EXTENSIONS.contains(&ext.as_str()) {
+                return Ok(None);
+            }
             let file_stem = Path::new(src_key)
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -1013,9 +1082,10 @@ fn do_import_osu_skin(
 
 #[tauri::command]
 pub async fn import_osu_skin(
+    app: AppHandle,
     source_path: String,
-    skins_dir: String,
 ) -> Result<Vec<ImportedSkinResult>, String> {
+    let skins_dir = hiro_skins_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         do_import_osu_skin(Path::new(&source_path), Path::new(&skins_dir))
     })
@@ -1025,11 +1095,12 @@ pub async fn import_osu_skin(
 
 #[tauri::command]
 pub async fn import_skin_asset(
-    skins_dir: String,
+    app: AppHandle,
     skin_id: String,
     source_file: String,
     slot_hint: String,
 ) -> Result<String, String> {
+    let skins_dir = hiro_skins_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let safe_id = validate_skin_id(&skin_id)?;
         let src = Path::new(&source_file);
@@ -1065,7 +1136,8 @@ pub async fn import_skin_asset(
 }
 
 #[tauri::command]
-pub async fn list_native_skins(skins_dir: String) -> Result<Vec<String>, String> {
+pub async fn list_native_skins(app: AppHandle) -> Result<Vec<String>, String> {
+    let skins_dir = hiro_skins_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let dir = Path::new(&skins_dir);
         if !dir.is_dir() {
@@ -1093,10 +1165,11 @@ pub async fn list_native_skins(skins_dir: String) -> Result<Vec<String>, String>
 
 #[tauri::command]
 pub async fn save_native_skin(
-    skins_dir: String,
+    app: AppHandle,
     skin_id: String,
     skin_json: String,
 ) -> Result<(), String> {
+    let skins_dir = hiro_skins_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let safe_id = validate_skin_id(&skin_id)?;
         let dir = Path::new(&skins_dir).join(safe_id);
@@ -1110,7 +1183,8 @@ pub async fn save_native_skin(
 }
 
 #[tauri::command]
-pub async fn delete_native_skin(skins_dir: String, skin_id: String) -> Result<(), String> {
+pub async fn delete_native_skin(app: AppHandle, skin_id: String) -> Result<(), String> {
+    let skins_dir = hiro_skins_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let safe_id = validate_skin_id(&skin_id)?;
         let dir = Path::new(&skins_dir).join(safe_id);
@@ -1125,11 +1199,13 @@ pub async fn delete_native_skin(skins_dir: String, skin_id: String) -> Result<()
 
 #[tauri::command]
 pub async fn read_skin_asset(
-    skins_dir: String,
+    app: AppHandle,
     skin_id: String,
     asset_rel: String,
 ) -> tauri::ipc::Response {
+    let skins_dir = hiro_skins_dir(&app).ok();
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Option<Vec<u8>> {
+        let skins_dir = skins_dir?;
         let safe_id = validate_skin_id(&skin_id).ok()?;
         let rel = safe_relative_path(&asset_rel)?;
         let full = Path::new(&skins_dir).join(safe_id).join(rel);
@@ -1145,4 +1221,64 @@ pub async fn read_skin_asset(
     .unwrap_or_default();
 
     tauri::ipc::Response::new(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    fn temp_osk(tag: &str, write: impl FnOnce(&mut ZipWriter<File>)) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("hiro_{tag}_{nanos}.osk"));
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        write(&mut zip);
+        zip.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn refuses_oversized_osk_entries() {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let path = temp_osk("osk_big", |zip| {
+            zip.start_file("skin.ini", opts).unwrap();
+            zip.write_all(b"[General]\nName: Big\n").unwrap();
+            zip.start_file("huge.png", opts).unwrap();
+            let chunk = vec![0u8; 1024 * 1024];
+            for _ in 0..=32 {
+                zip.write_all(&chunk).unwrap();
+            }
+        });
+        let source = SkinSource::open(&path).unwrap();
+        assert!(source.read_skin_ini().is_some());
+        let err = source.read_bytes("huge.png").unwrap_err();
+        assert!(err.contains("too large"));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn refuses_osk_with_too_many_entries() {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let path = temp_osk("osk_many", |zip| {
+            for i in 0..=MAX_SKIN_ENTRIES {
+                zip.start_file(format!("f{i}.png"), opts).unwrap();
+            }
+        });
+        assert!(SkinSource::open(&path).is_err());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn caps_the_total_bytes_read_per_import() {
+        let used = Cell::new(0);
+        assert!(charge_skin_bytes(&used, MAX_SKIN_TOTAL_BYTES - 10).is_ok());
+        assert!(charge_skin_bytes(&used, 10).is_ok());
+        assert!(charge_skin_bytes(&used, 1).is_err());
+        assert_eq!(used.get(), MAX_SKIN_TOTAL_BYTES);
+    }
 }

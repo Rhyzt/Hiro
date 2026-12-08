@@ -37,6 +37,35 @@ describe("minimap conversions", () => {
         expect(computeMinimapPlacement(600, 500, 18, "right")).toBeNull();
     });
 
+    it("falls back to the other side when the moved playfield leaves no room", () => {
+        const atLeftEdge = computeMinimapPlacement(
+            960,
+            600,
+            4,
+            "left",
+            undefined,
+            0,
+        );
+        expect(atLeftEdge).not.toBeNull();
+        expect(atLeftEdge!.side).toBe("right");
+
+        const atRightEdge = computeMinimapPlacement(
+            960,
+            600,
+            4,
+            "right",
+            undefined,
+            1,
+        );
+        expect(atRightEdge!.side).toBe("left");
+
+        // Centered playfields keep the preferred side
+        expect(computeMinimapPlacement(960, 600, 4)!.side).toBe("left");
+        expect(computeMinimapPlacement(960, 600, 4, "right")!.side).toBe(
+            "right",
+        );
+    });
+
     it("clamps minimap span to maxTime on short songs and follows currentTime", () => {
         expect(minimapSpanMs(600, 0.025, 5000, 8)).toBe(5000);
         expect(minimapSpanMs(600, 0.025, 120000, 8)).toBeCloseTo(

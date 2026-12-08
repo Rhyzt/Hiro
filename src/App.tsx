@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useDeferredValue,
+    useState,
+    type ReactNode,
+} from "react";
+import { message } from "@tauri-apps/plugin-dialog";
 import { useAudioVisuals } from "./app/useAudioVisuals";
 import { useLibrary } from "./app/useLibrary";
 import { useSkins } from "./app/useSkins";
@@ -18,6 +27,15 @@ import {
 } from "./app/useReferencePlaytest";
 import { useStageMedia } from "./app/useStageMedia";
 import { useWorkspaceFlows } from "./app/useWorkspaceFlows";
+import { PlaybackClock } from "./app/playbackClock";
+import { PlaybackClockContext, PlaybackTime } from "./app/playbackTime";
+import {
+    StableInspector,
+    StablePluginsPanel,
+    StableToolRail,
+    StableTopBar,
+    StableTransportBar,
+} from "./app/editorViews";
 import {
     EMPTY_CHECK_PREFS,
     loadSavedCheckPrefsStore,
@@ -29,8 +47,10 @@ import {
     saveCheckPrefsStoreToStorage,
     saveMapAudioOffsetsToStorage,
     saveRecentCommandsToStorage,
-    saveSettingsToStorage,
+    flushSettingsSave,
+    scheduleSaveSettings,
     type AppView,
+    type StageToastAction,
 } from "./app/storage";
 import { buildPaletteCommands } from "./app/buildPaletteCommands";
 import { NewDifficultyModal } from "./ui/NewDifficultyModal";
@@ -45,7 +65,6 @@ import { ExportModal } from "./ui/ExportModal";
 import { ImportTargetModal } from "./ui/ImportTargetModal";
 import { UnsavedChangesModal } from "./ui/UnsavedChangesModal";
 import { LazerCopyModal } from "./ui/LazerCopyModal";
-import { PluginsPanel } from "./ui/PluginsPanel";
 import {
     recordRecentCommand,
     type PaletteCommand,
@@ -54,16 +73,32 @@ import { MENU_COMMAND_PALETTE_ID, MENU_OPEN_IMPORT_ID } from "./core/menuBar";
 import {
     clampDockWindows,
     closeDockWindow,
+    dockBlockDef,
     patchDockWindow,
-    restoreDockWindows,
     sameDockLayout,
     toggleDockWindow,
-    toSavedDockWindows,
     type DockBlockId,
     type DockLayoutSettings,
+    type DockSide,
     type DockWindowState,
 } from "./core/dockLayout";
+import {
+    DOCK_CHROME_WIDTH,
+    DOCK_SIDES,
+    DOCK_SLOTS,
+    dockDropPreview,
+    dockedTabs,
+    floatingWindowsFromLayout,
+    MAX_ZONE_WIDTH,
+    MIN_STAGE_WIDTH,
+    type DockSlot,
+} from "./core/uiLayout";
+import { useUiLayout } from "./app/useUiLayout";
 import { DockStrip, type DockBadgeTone } from "./ui/DockStrip";
+import { DockZone, type DockZoneStack } from "./ui/DockZone";
+import { CustomizeBar } from "./ui/CustomizeBar";
+import { FieldAnchorHandle } from "./ui/FieldAnchorHandle";
+import { LayoutPresetsModal } from "./ui/LayoutPresetsModal";
 import { SelectionToolbar } from "./ui/SelectionToolbar";
 import { currentFloatingZ, nextFloatingZ } from "./ui/FloatingWindow";
 import { CommandPalette } from "./ui/CommandPalette";
@@ -91,6 +126,7 @@ import {
 } from "./core/model";
 import { PlaytestBar, PlaytestPane } from "./ui/PlaytestPane";
 import { VersionHistoryModal } from "./ui/VersionHistoryModal";
+import { ConvertEncodingModal } from "./ui/ConvertEncodingModal";
 import { NewChartModal } from "./ui/NewChartModal";
 import { Minimap } from "./ui/Minimap";
 import { addCustomSnap, removeCustomSnap } from "./core/snaps";
@@ -135,12 +171,9 @@ import { ChartWorkTimer } from "./app/chartWorkTimer";
 import { traceOpenWork } from "./platform/openTrace";
 import { Player } from "./platform/player";
 import { requestAppExit } from "./platform/appWindow";
+import { onMapDataError } from "./platform/mapDataStore";
 import { RateCreatorModal } from "./ui/RateCreatorModal";
 import { MissingAudioModal } from "./ui/MissingAudioModal";
-import { TopBar } from "./ui/TopBar";
-import { ToolRail } from "./ui/ToolRail";
-import { Inspector } from "./ui/Inspector";
-import { TransportBar } from "./ui/TransportBar";
 import { HomeView } from "./ui/HomeView";
 import { LibraryView } from "./ui/LibraryView";
 import {
@@ -179,7 +212,6 @@ import {
 export default function App() {
     const [view, setView] = useState<AppView>("home");
 
-    const [time, setTime] = useState(0); // ms
     const [divisor, setDivisor] = useState(4);
     const [settings, setSettings] = useState<Settings>(loadSavedSettings);
     const [checkPrefsStore, setCheckPrefsStore] = useState<
@@ -194,6 +226,19 @@ export default function App() {
         Record<string, number>
     >(loadSavedMapAudioOffsets);
 
+    // Per-map data (sections, check prefs, offsets, work time) is saved in the
+    // background: a failure is shown once per failure streak, in any view
+    useEffect(
+        () =>
+            onMapDataError((text) => {
+                void message(text, {
+                    title: "Hiro — Per-map data",
+                    kind: "warning",
+                });
+            }),
+        [],
+    );
+
     const [mode, setMode] = useState<ToolMode>("rice");
     // "Docks" toggle: shows/hides both dock strips and their floating windows.
     // Both are restored from settings.dockLayout and persisted on change.
@@ -201,8 +246,8 @@ export default function App() {
         () => settings.dockLayout.visible,
     );
     const [dockWindows, setDockWindows] = useState<DockWindowState[]>(() =>
-        restoreDockWindows(
-            settings.dockLayout.windows,
+        floatingWindowsFromLayout(
+            settings.uiLayout,
             { width: window.innerWidth, height: window.innerHeight },
             nextFloatingZ,
         ),
@@ -218,13 +263,46 @@ export default function App() {
         [],
     );
 
+    // Dock window positions now live in settings.uiLayout (useUiLayout); the
+    // legacy dockLayout.windows list is only read to migrate old settings
     useEffect(() => {
         updateDockLayout((prev) => ({
             ...prev,
             visible: inspectorOpen,
-            windows: toSavedDockWindows(dockWindows),
+            windows: [],
         }));
-    }, [inspectorOpen, dockWindows, updateDockLayout]);
+    }, [inspectorOpen, updateDockLayout]);
+
+    const uiLayoutState = useUiLayout({
+        settings,
+        setSettings,
+        dockWindows,
+        setDockWindows,
+        setInspectorOpen,
+    });
+    // Elements that host the docked block content, one per zone group
+    const [zoneHosts, setZoneHosts] = useState<
+        Record<DockSide, Record<DockSlot, HTMLElement | null>>
+    >({
+        left: { top: null, bottom: null },
+        right: { top: null, bottom: null },
+    });
+    // Stable ref callbacks (a new function per render would re-attach the ref)
+    const zoneHostRefs = useMemo(() => {
+        const make = (side: DockSide, slot: DockSlot) => (el: HTMLElement | null) =>
+            setZoneHosts((prev) =>
+                prev[side][slot] === el
+                    ? prev
+                    : { ...prev, [side]: { ...prev[side], [slot]: el } },
+            );
+        return {
+            left: { top: make("left", "top"), bottom: make("left", "bottom") },
+            right: {
+                top: make("right", "top"),
+                bottom: make("right", "bottom"),
+            },
+        };
+    }, []);
 
     // Keep dock windows reachable when the viewport shrinks
     useEffect(() => {
@@ -266,6 +344,7 @@ export default function App() {
     const [autosaveToast, setAutosaveToast] = useState<{
         text: string;
         kind: "ok" | "warn";
+        action?: StageToastAction;
     } | null>(null);
     const autosaveToastTimerRef = useRef<number | null>(null);
 
@@ -304,7 +383,9 @@ export default function App() {
     const playfieldHiddenRef = useRef(playfieldHidden);
     playfieldHiddenRef.current = playfieldHidden;
     const isEditingLocked = () =>
-        notesHiddenRef.current || playfieldHiddenRef.current;
+        notesHiddenRef.current ||
+        playfieldHiddenRef.current ||
+        uiLayoutState.customizingRef.current;
 
     const [selectAnchor, setSelectAnchor] = useState<SelectionAnchor | null>(
         null,
@@ -348,6 +429,8 @@ export default function App() {
 
     // Sound: the player is the master clock; the editor follows its time
     const [player] = useState(() => new Player());
+    // Editor time lives outside React state: only subscribers re-render
+    const [clock] = useState(() => new PlaybackClock(player));
     const [clicker] = useState(() => new ClickScheduler(player));
     const [metronome] = useState(() => new MetronomeScheduler(player));
     const [workTimer] = useState(() => new ChartWorkTimer());
@@ -371,7 +454,7 @@ export default function App() {
         },
         onMapOpened: (mapPath, openedChart, lazerFileMap) => {
             loadHitsoundsForOpenedMap(mapPath, openedChart, lazerFileMap);
-            setTime(0);
+            clock.publish(0);
         },
         onMapReloaded: (mapPath, reloaded) => {
             reloadHitsoundsForMap(mapPath, reloaded);
@@ -394,12 +477,12 @@ export default function App() {
             setAutosaveToast(null);
             cancelRangeSelect();
             resetReferenceForClose();
-            setTime(0);
+            clock.publish(0);
         },
         onEntryKeyChanged: (fromKey, toKey) =>
             workTimer.renameKey(fromKey, toKey),
         onAudioReady: () => {
-            clicker.reset(timeRef.current);
+            clicker.reset(clock.getNow());
             metronome.reset();
             setDuration(player.durationMs);
             setAudioVersion((v) => v + 1);
@@ -442,6 +525,7 @@ export default function App() {
         unsavedModalProps,
         versionHistoryModalProps,
         missingAudioModalProps,
+        convertEncodingModalProps,
     } = useChartSession({
         view,
         setView,
@@ -605,8 +689,6 @@ export default function App() {
     chartRef.current = chart;
     const notesRef = useRef(chart.notes);
     notesRef.current = chart.notes;
-    const timeRef = useRef(0);
-    timeRef.current = time;
     const divisorRef = useRef(divisor);
     divisorRef.current = divisor;
     const playingRef = useRef(playing);
@@ -627,7 +709,7 @@ export default function App() {
             setPlayfieldHidden(false);
             if (player.playing) {
                 player.pause();
-                setTime(player.timeMs());
+                clock.publish(player.timeMs());
                 setPlaying(false);
             }
         }
@@ -758,9 +840,9 @@ export default function App() {
     });
 
     // The slider covers the song (or the notes, while there is no audio)
-    const lastTime = chart.notes.reduce(
-        (max, n) => Math.max(max, noteEnd(n)),
-        0,
+    const lastTime = useMemo(
+        () => chart.notes.reduce((max, n) => Math.max(max, noteEnd(n)), 0),
+        [chart.notes],
     );
     const maxTime = duration > 0 ? duration : Math.ceil(lastTime) + 5000;
 
@@ -774,17 +856,16 @@ export default function App() {
         pluginCatalog,
         pluginsHydrated,
         handleRunPlugin,
+        handleApproveUserPlugin,
         pluginsModalProps,
     } = usePlugins({
-        player,
         settings,
         setSettings,
         libraries,
         session,
         chart,
         selectedIds: validSelectedIds,
-        playing,
-        time,
+        clock,
         divisor,
         maxTime,
         getPluginWaveformData,
@@ -847,19 +928,23 @@ export default function App() {
         });
     }
 
+    // Checks run on a deferred copy of the chart: React finishes the edit
+    // first and recomputes them when it is idle. The active divisor is not an
+    // allowed snap (custom snaps used for placing are recorded per map).
+    const checksChart = useDeferredValue(chart);
+
     const autoDetectedSnaps = useMemo(
         () =>
             traceOpenWork("checks: detect snap divisors", () =>
-                detectChartSnapDivisors(chart),
+                detectChartSnapDivisors(checksChart),
             ),
-        [chart],
+        [checksChart],
     );
 
     const { active: chartIssues, ignored: ignoredChartIssues } = useMemo(() => {
         const all = traceOpenWork("checks: run chart checks", () =>
-            runChartChecks(chart, {
+            runChartChecks(checksChart, {
                 extraDivisors: [
-                    divisor,
                     ...currentCheckPrefs.allowedSnaps,
                     ...settings.customSnaps,
                 ],
@@ -871,8 +956,7 @@ export default function App() {
             new Set(currentCheckPrefs.ignoredKeys),
         );
     }, [
-        chart,
-        divisor,
+        checksChart,
         currentCheckPrefs.allowedSnaps,
         currentCheckPrefs.disabledAutoSnaps,
         currentCheckPrefs.ignoredKeys,
@@ -911,7 +995,7 @@ export default function App() {
         referenceRangeSelectPoint,
         selectAllReferenceNotes,
     } = useEditorActions({
-        player,
+        clock,
         settings,
         isEditingLocked,
         edit,
@@ -928,23 +1012,37 @@ export default function App() {
             chartRef,
             selectedIdsRef,
             divisorRef,
-            playingRef,
-            timeRef,
             refMapRef,
             refSelectedIdsRef,
             selectAnchorRef,
             refSelectAnchorRef,
         },
     });
-    function showStageToast(text: string, kind: "ok" | "warn" = "ok") {
-        setAutosaveToast({ text, kind });
+    function hideStageToast() {
+        if (autosaveToastTimerRef.current !== null) {
+            window.clearTimeout(autosaveToastTimerRef.current);
+            autosaveToastTimerRef.current = null;
+        }
+        setAutosaveToast(null);
+    }
+
+    function showStageToast(
+        text: string,
+        kind: "ok" | "warn" = "ok",
+        action?: StageToastAction,
+    ) {
+        setAutosaveToast(action ? { text, kind, action } : { text, kind });
         if (autosaveToastTimerRef.current !== null) {
             window.clearTimeout(autosaveToastTimerRef.current);
         }
-        autosaveToastTimerRef.current = window.setTimeout(() => {
-            setAutosaveToast(null);
-            autosaveToastTimerRef.current = null;
-        }, 3600);
+        // A toast with a button stays longer so there is time to click it
+        autosaveToastTimerRef.current = window.setTimeout(
+            () => {
+                setAutosaveToast(null);
+                autosaveToastTimerRef.current = null;
+            },
+            action ? 8000 : 3600,
+        );
     }
 
     saveRef.current = save;
@@ -972,16 +1070,20 @@ export default function App() {
         maxTime,
         divisor,
         invertScroll: settings.invertScroll,
-        setTime,
+        clock,
         setPlaying,
         setNotesHidden,
         setPlayfieldHidden,
         seek: (ms) => seek(ms),
         clearHeldLanes: () => clearHeldLanes(),
-        refs: { timeRef, playingRef },
     });
     // Persist user settings whenever any preference changes
-    useEffect(() => saveSettingsToStorage(settings), [settings]);
+    // (debounced; flushed when the window closes or the page is hidden)
+    useEffect(() => scheduleSaveSettings(settings), [settings]);
+    useEffect(() => {
+        window.addEventListener("pagehide", flushSettingsSave);
+        return () => window.removeEventListener("pagehide", flushSettingsSave);
+    }, []);
 
     useEffect(
         () => saveMapAudioOffsetsToStorage(mapAudioOffsets),
@@ -1032,8 +1134,7 @@ export default function App() {
         chart,
         settings,
         setSettings,
-        time,
-        setTime,
+        clock,
         playing,
         setPlaying,
         duration,
@@ -1044,9 +1145,9 @@ export default function App() {
         setPlaytestRun,
         edit,
         startPlaytest,
+        showStageToast,
         refs: {
             sideModeRef,
-            timeRef,
             chartRef,
             clicksOnRef,
             mapHitsoundsOnRef,
@@ -1162,11 +1263,10 @@ export default function App() {
         keyboardGhosts,
         activeLanes,
     } = useEditorShortcuts({
-        player,
         settings,
         chart,
         sections,
-        time,
+        clock,
         divisor,
         mode,
         playing,
@@ -1178,7 +1278,6 @@ export default function App() {
             shortcutsRef,
             keybindsRef,
             playingRef,
-            timeRef,
             chartRef,
             divisorRef,
             modeRef,
@@ -1190,6 +1289,7 @@ export default function App() {
             activePaneRef,
             notesHiddenRef,
             playfieldHiddenRef,
+            customizingRef: uiLayoutState.customizingRef,
             rangeSelectArmedRef,
             selectionToolbarOpenRef,
             optionsOpenRef,
@@ -1206,6 +1306,7 @@ export default function App() {
             isVersionHistoryOpen,
             isUnsavedPromptOpen,
             isMissingAudioOpen,
+            isLayoutPresetsOpen: () => uiLayoutState.presetsModalOpen,
             isVolumeHudHovered,
         },
         actions: {
@@ -1216,12 +1317,12 @@ export default function App() {
             armRangeSelect,
             cancelRangeSelect,
             closeSelectionToolbar,
+            exitCustomize: uiLayoutState.exitCustomize,
             setMode,
             setDivisor,
             setRefSelectedIds,
             isEditingLocked,
             requestNewChart,
-            requestExit: requestAppExit,
             edit,
             changeSelection,
             recordActiveSnapIfCustom,
@@ -1239,6 +1340,7 @@ export default function App() {
             handleRedo,
             togglePlay,
             scrollStep,
+            setPlaybackRate: (rate) => setSetting("playbackRate", rate),
             seek,
             startPlaytest,
             toggleReferenceMode,
@@ -1280,8 +1382,12 @@ export default function App() {
         : null;
 
     // Built for the Command Palette and for the editor menu bar
+    // (also while quick action buttons are pinned, so they can be resolved)
+    const hasPinnedQuickActions = uiLayoutState.hasQuickActions;
     const paletteCommands = useMemo(() => {
-        if (!commandPaletteOpen && !menuBarOpen) return [];
+        if (!commandPaletteOpen && !menuBarOpen && !hasPinnedQuickActions) {
+            return [];
+        }
         return buildPaletteCommands({
             view,
             shortcuts,
@@ -1312,6 +1418,9 @@ export default function App() {
             inspectorOpen,
             pluginsOpen,
             pluginCatalog,
+            customizingLayout: uiLayoutState.customizing,
+            layoutPresets: uiLayoutState.presets,
+            activeLayoutPresetId: settings.activeLayoutPresetId,
             actions: {
                 navigateTo,
                 resumeEditor: () => setView("editor"),
@@ -1346,7 +1455,7 @@ export default function App() {
                 },
                 requestCloseMap: () => requestCloseMap(true),
                 togglePlay,
-                startPlaytestFromCursor: () => startPlaytest(timeRef.current),
+                startPlaytestFromCursor: () => startPlaytest(clock.getNow()),
                 startPlaytestFromStart: () => startPlaytest(0),
                 toggleReferenceMode,
                 openReferencePicker: () => setRefPickerOpen(true),
@@ -1412,27 +1521,17 @@ export default function App() {
                 toggleSvPreview: () => setSvPreview((v) => !v),
                 addTimingPointAtCursor: () =>
                     edit((c) =>
-                        addTimingPoint(
-                            c,
-                            playingRef.current
-                                ? player.timeMs()
-                                : timeRef.current,
-                        ),
+                        addTimingPoint(c, clock.getNow()),
                     ),
                 addSvPointAtCursor: () =>
                     edit((c) =>
-                        addSvPoint(
-                            c,
-                            playingRef.current
-                                ? player.timeMs()
-                                : timeRef.current,
-                        ),
+                        addSvPoint(c, clock.getNow()),
                     ),
                 addBreakAtCursor: () =>
                     edit((c) => {
                         const suggested = suggestBreakAt(
                             c,
-                            timeRef.current,
+                            clock.getNow(),
                             maxTime,
                         );
                         return addBreak(c, suggested.start, suggested.end);
@@ -1449,7 +1548,7 @@ export default function App() {
                     const range = suggestSectionRange(
                         chartRef.current,
                         selectedIdsRef.current,
-                        timeRef.current,
+                        clock.getNow(),
                         maxTime,
                     );
                     updateCurrentSections((prev) => addSection(prev, range));
@@ -1481,6 +1580,14 @@ export default function App() {
                     setSetting("metronomeOn", !settings.metronomeOn);
                     metronome.reset();
                 },
+                toggleCustomizeLayout: () =>
+                    uiLayoutState.customizing
+                        ? uiLayoutState.exitCustomize()
+                        : uiLayoutState.enterCustomize(),
+                resetLayout: uiLayoutState.resetLayout,
+                openLayoutPresets: () =>
+                    uiLayoutState.setPresetsModalOpen(true),
+                applyLayoutPreset: uiLayoutState.applyPresetById,
                 openPlugin: (pluginId) =>
                     pluginsPanelRef.current?.openPlugin(pluginId),
                 runPluginNow: (pluginId) =>
@@ -1490,6 +1597,9 @@ export default function App() {
     }, [
         commandPaletteOpen,
         menuBarOpen,
+        hasPinnedQuickActions,
+        uiLayoutState.customizing,
+        uiLayoutState.presets,
         view,
         shortcuts,
         scanning,
@@ -1536,9 +1646,16 @@ export default function App() {
     // Dock strips: the plugins block maps to the plugins catalog window
     const openDockIds = useMemo(() => {
         const ids = new Set<DockBlockId>(dockWindows.map((w) => w.id));
+        for (const side of DOCK_SIDES) {
+            for (const slot of DOCK_SLOTS) {
+                for (const id of dockedTabs(uiLayoutState.uiLayout, side, slot)) {
+                    ids.add(id);
+                }
+            }
+        }
         if (pluginsOpen) ids.add("plugins");
         return ids;
-    }, [dockWindows, pluginsOpen]);
+    }, [dockWindows, uiLayoutState.uiLayout, pluginsOpen]);
 
     const dockBadges = useMemo<Partial<Record<DockBlockId, DockBadgeTone>>>(
         () =>
@@ -1555,13 +1672,146 @@ export default function App() {
             setPluginsOpen((o) => !o);
             return;
         }
+        if (uiLayoutState.isDocked(id)) {
+            uiLayoutState.toggleDocked(id);
+            return;
+        }
         const topZ = currentFloatingZ();
         const z = nextFloatingZ();
+        const stripSide = uiLayoutState.stripSideFor(id);
         setDockWindows((prev) =>
-            toggleDockWindow(prev, id, topZ, z, {
-                width: window.innerWidth,
-                height: window.innerHeight,
-            }),
+            toggleDockWindow(
+                prev,
+                id,
+                topZ,
+                z,
+                {
+                    width: window.innerWidth,
+                    height: window.innerHeight,
+                },
+                stripSide,
+            ),
+        );
+    }
+
+    function runQuickCommand(commandId: string) {
+        const cmd = paletteCommands.find((c) => c.id === commandId);
+        if (!cmd || cmd.disabled) {
+            showStageToast("Quick action is not available right now", "warn");
+            return;
+        }
+        cmd.run();
+    }
+
+    function quickCommandTitle(commandId: string): string {
+        const cmd = paletteCommands.find((c) => c.id === commandId);
+        if (!cmd) return commandId;
+        return cmd.shortcut ? `${cmd.title} (${cmd.shortcut})` : cmd.title;
+    }
+
+    // Leaving the editor ends layout customization
+    useEffect(() => {
+        if (view !== "editor" && uiLayoutState.customizing) {
+            uiLayoutState.exitCustomize();
+        }
+    }, [view, uiLayoutState.customizing]);
+
+    const editorFieldAnchor = uiLayoutState.uiLayout.fieldAnchor.editor;
+
+    // Zone data for rendering: open tabs and active tab of each group
+    const zoneStacks = useMemo(() => {
+        const out = {} as Record<DockSide, Record<DockSlot, DockZoneStack>>;
+        for (const side of DOCK_SIDES) {
+            out[side] = {} as Record<DockSlot, DockZoneStack>;
+            for (const slot of DOCK_SLOTS) {
+                out[side][slot] = {
+                    tabs: dockedTabs(uiLayoutState.uiLayout, side, slot).map(
+                        (id) => {
+                            const def = dockBlockDef(id);
+                            return { id, name: def.name, icon: def.icon };
+                        },
+                    ),
+                    activeId:
+                        uiLayoutState.uiLayout.zones[side].stacks[slot]
+                            .activeId,
+                };
+            }
+        }
+        return out;
+    }, [uiLayoutState.uiLayout]);
+    // Memoized: it is part of the Inspector props, which skip renders when unchanged
+    const zoneActive = useMemo(
+        () => ({
+            left: {
+                top: zoneStacks.left.top.activeId,
+                bottom: zoneStacks.left.bottom.activeId,
+            },
+            right: {
+                top: zoneStacks.right.top.activeId,
+                bottom: zoneStacks.right.bottom.activeId,
+            },
+        }),
+        [zoneStacks],
+    );
+    function zoneMaxWidth(side: DockSide): number {
+        const other = side === "left" ? "right" : "left";
+        const otherWidth = uiLayoutState.zoneWidths[other];
+        return Math.min(
+            MAX_ZONE_WIDTH,
+            uiLayoutState.viewportWidth -
+                DOCK_CHROME_WIDTH -
+                MIN_STAGE_WIDTH -
+                otherWidth,
+        );
+    }
+    function renderDockZone(side: DockSide) {
+        const width = uiLayoutState.zoneWidths[side];
+        if (!inspectorOpen || width <= 0) return null;
+        return (
+            <DockZone
+                side={side}
+                width={width}
+                maxWidth={zoneMaxWidth(side)}
+                collapsed={uiLayoutState.zoneWidths.collapsed[side]}
+                split={uiLayoutState.uiLayout.zones[side].split}
+                stacks={zoneStacks[side]}
+                onActivate={uiLayoutState.activateTab}
+                onClose={uiLayoutState.closeTab}
+                onFloat={uiLayoutState.floatDocked}
+                onResize={uiLayoutState.resizeZone}
+                onResizeSplit={uiLayoutState.resizeZoneSplit}
+                onSwap={uiLayoutState.swapZoneGroups}
+                hostRefs={zoneHostRefs[side]}
+            />
+        );
+    }
+    function renderDockStrip(side: DockSide, badges?: typeof dockBadges) {
+        return (
+            <DockStrip
+                side={side}
+                items={uiLayoutState.uiLayout.strips[side]}
+                openIds={openDockIds}
+                badges={badges}
+                customizing={uiLayoutState.customizing}
+                dropMarker={uiLayoutState.stripDropMarker}
+                canAddQuickAction={uiLayoutState.canAddQuickAction}
+                commandTitle={quickCommandTitle}
+                onToggle={toggleDockBlock}
+                onRunCommand={runQuickCommand}
+                onDragHover={uiLayoutState.setStripDropMarker}
+                onMoveItem={uiLayoutState.moveStrip}
+                onMoveToOtherSide={(index) =>
+                    uiLayoutState.moveStripToOtherSide(side, index)
+                }
+                onRemoveItem={(index) =>
+                    uiLayoutState.removeStrip(side, index)
+                }
+                onRenameCommand={uiLayoutState.renameQuickLabel}
+                onAddQuickAction={() => {
+                    uiLayoutState.beginQuickActionPick(side);
+                    setCommandPaletteOpen(true);
+                }}
+            />
         );
     }
 
@@ -1594,6 +1844,14 @@ export default function App() {
         ];
     }, [menuBarOpen, paletteCommands, shortcuts]);
 
+    // A palette closed by any route (Esc, Ctrl+P, backdrop) ends quick action picking
+    const quickPickSide = uiLayoutState.quickActionPickSide;
+    useEffect(() => {
+        if (!commandPaletteOpen && quickPickSide !== null) {
+            uiLayoutState.cancelQuickActionPick();
+        }
+    }, [commandPaletteOpen, quickPickSide]);
+
     const commandPaletteModal = commandPaletteOpen && (
         <CommandPalette
             commands={paletteCommands}
@@ -1608,8 +1866,33 @@ export default function App() {
                       }
                     : undefined
             }
+            pick={
+                quickPickSide !== null
+                    ? {
+                          onPick: (cmd) =>
+                              uiLayoutState.addQuickActionFromCommand(
+                                  quickPickSide,
+                                  cmd,
+                              ),
+                      }
+                    : undefined
+            }
             onRecordRecent={handleRecordRecentCommand}
             onClose={() => setCommandPaletteOpen(false)}
+        />
+    );
+
+    const layoutPresetsModal = uiLayoutState.presetsModalOpen && (
+        <LayoutPresetsModal
+            presets={uiLayoutState.presets}
+            activeId={settings.activeLayoutPresetId}
+            modified={uiLayoutState.presetModified}
+            onSave={uiLayoutState.savePresetAs}
+            onApply={uiLayoutState.applyPresetById}
+            onUpdate={() => uiLayoutState.updateActivePreset()}
+            onRename={uiLayoutState.renamePresetById}
+            onDelete={uiLayoutState.deletePresetById}
+            onClose={() => uiLayoutState.setPresetsModalOpen(false)}
         />
     );
 
@@ -1686,6 +1969,10 @@ export default function App() {
         <VersionHistoryModal {...versionHistoryModalProps} />
     );
 
+    const convertEncodingModal = convertEncodingModalProps !== null && (
+        <ConvertEncodingModal {...convertEncodingModalProps} />
+    );
+
     const exportModal = exportModalProps !== null && (
         <ExportModal {...exportModalProps} />
     );
@@ -1700,8 +1987,17 @@ export default function App() {
         </div>
     );
 
-    if (view === "home") {
+    // Panels and bars read the playback time from this context
+    function withClock(node: ReactNode) {
         return (
+            <PlaybackClockContext.Provider value={clock}>
+                {node}
+            </PlaybackClockContext.Provider>
+        );
+    }
+
+    if (view === "home") {
+        return withClock(
             <>
                 <HomeView
                     {...homeViewLibraryProps}
@@ -1710,7 +2006,6 @@ export default function App() {
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
                     newChartShortcut={formatShortcut(shortcuts.newChart)}
-                    exitShortcut={formatShortcut(shortcuts.exitApp)}
                     keyboardNavEnabled={
                         !optionsOpen &&
                         !commandPaletteOpen &&
@@ -1757,7 +2052,7 @@ export default function App() {
     }
 
     if (view === "library") {
-        return (
+        return withClock(
             <>
                 <LibraryView
                     {...libraryViewProps}
@@ -1791,9 +2086,9 @@ export default function App() {
         );
     }
 
-    return (
+    return withClock(
         <main className="app">
-            <TopBar
+            <StableTopBar
                 dirty={dirty}
                 hasSession={session !== null}
                 libraryName={
@@ -1820,8 +2115,8 @@ export default function App() {
                 workTimer={workTimer}
                 onMenuOpenChange={setMenuBarOpen}
                 onTogglePlaytest={() => {
-                    if (sideMode === "playtest") exitPlaytest(timeRef.current);
-                    else startPlaytest(timeRef.current);
+                    if (sideMode === "playtest") exitPlaytest(clock.getNow());
+                    else startPlaytest(clock.getNow());
                 }}
                 referenceActive={sideMode === "reference"}
                 onToggleReference={toggleReferenceMode}
@@ -1833,7 +2128,7 @@ export default function App() {
             />
 
             <div className="workspace">
-                <ToolRail
+                <StableToolRail
                     mode={mode}
                     supportedTypes={allowedNoteTypes}
                     keyboardMode={keyboardMode}
@@ -1844,31 +2139,44 @@ export default function App() {
                     onToggleKeyboard={() => setKeyboardMode((on) => !on)}
                 />
 
-                {inspectorOpen && (
-                    <DockStrip
-                        side="left"
-                        openIds={openDockIds}
-                        onToggle={toggleDockBlock}
-                    />
-                )}
+                {inspectorOpen && renderDockStrip("left")}
+                {renderDockZone("left")}
 
                 <div className="stage">
-                    <StageBackdrop
-                        background={background}
-                        videoPath={videoPath}
-                        videoEnabled={settings.videoEnabled}
-                        videoAvailable={videoAvailable}
-                        videoOffsetMs={chart.videoOffsetMs ?? 0}
-                        backgroundDim={settings.backgroundDim}
-                        playfieldHidden={playfieldHidden}
-                        player={player}
-                        time={time}
-                        playing={playing}
-                        playtestActive={sideMode === "playtest"}
-                        playbackRate={settings.playbackRate}
-                        seekVersion={seekVersion}
-                        onVideoAvailabilityChange={setVideoAvailable}
-                    />
+                    {uiLayoutState.customizing && (
+                        <CustomizeBar
+                            presetName={
+                                uiLayoutState.activePreset?.name ?? null
+                            }
+                            presetModified={uiLayoutState.presetModified}
+                            onUpdatePreset={uiLayoutState.updateActivePreset}
+                            onReset={uiLayoutState.resetLayout}
+                            onOpenPresets={() =>
+                                uiLayoutState.setPresetsModalOpen(true)
+                            }
+                            onDone={uiLayoutState.exitCustomize}
+                        />
+                    )}
+                    <PlaybackTime>
+                        {(time) => (
+                            <StageBackdrop
+                                background={background}
+                                videoPath={videoPath}
+                                videoEnabled={settings.videoEnabled}
+                                videoAvailable={videoAvailable}
+                                videoOffsetMs={chart.videoOffsetMs ?? 0}
+                                backgroundDim={settings.backgroundDim}
+                                playfieldHidden={playfieldHidden}
+                                player={player}
+                                time={time}
+                                playing={playing}
+                                playtestActive={sideMode === "playtest"}
+                                playbackRate={settings.playbackRate}
+                                seekVersion={seekVersion}
+                                onVideoAvailabilityChange={setVideoAvailable}
+                            />
+                        )}
+                    </PlaybackTime>
                     {sideMode === "playtest" && (
                         <PlaytestBar
                             playbackRate={settings.playbackRate}
@@ -1895,39 +2203,43 @@ export default function App() {
                                 setSetting("playtestCustomWindows", w)
                             }
                             onRestart={(fromMs) => startPlaytest(fromMs)}
-                            onExit={() => exitPlaytest(timeRef.current)}
+                            onExit={() => exitPlaytest(clock.getNow())}
                         />
                     )}
                     {sideMode === "reference" && !playfieldHidden && (
-                        <ReferenceBar
-                            refMap={refMap}
-                            sync={refSync}
-                            effectiveTimeMs={effectiveReferenceTime(
-                                refSync,
-                                time,
-                                refAutoOffset,
+                        <PlaybackTime>
+                            {(time) => (
+                                <ReferenceBar
+                                    refMap={refMap}
+                                    sync={refSync}
+                                    effectiveTimeMs={effectiveReferenceTime(
+                                        refSync,
+                                        time,
+                                        refAutoOffset,
+                                    )}
+                                    autoOffsetMs={refAutoOffset}
+                                    selectedCount={refSelectedIds.size}
+                                    svOn={settings.referenceSvOn}
+                                    opacity={settings.referenceOpacity}
+                                    loading={refLoading}
+                                    shortcuts={shortcuts}
+                                    onOpenPicker={() => setRefPickerOpen(true)}
+                                    onToggleSync={toggleReferenceSync}
+                                    onChangeOffset={(ms) =>
+                                        setRefSync((prev) =>
+                                            setReferenceOffset(prev, ms),
+                                        )
+                                    }
+                                    onAlignRedLine={alignReferenceRedLine}
+                                    onToggleSv={(on) => setSetting("referenceSvOn", on)}
+                                    onChangeOpacity={(v) =>
+                                        setSetting("referenceOpacity", v)
+                                    }
+                                    onCopySelected={copyReferenceNotes}
+                                    onClose={toggleReferenceMode}
+                                />
                             )}
-                            autoOffsetMs={refAutoOffset}
-                            selectedCount={refSelectedIds.size}
-                            svOn={settings.referenceSvOn}
-                            opacity={settings.referenceOpacity}
-                            loading={refLoading}
-                            shortcuts={shortcuts}
-                            onOpenPicker={() => setRefPickerOpen(true)}
-                            onToggleSync={toggleReferenceSync}
-                            onChangeOffset={(ms) =>
-                                setRefSync((prev) =>
-                                    setReferenceOffset(prev, ms),
-                                )
-                            }
-                            onAlignRedLine={alignReferenceRedLine}
-                            onToggleSv={(on) => setSetting("referenceSvOn", on)}
-                            onChangeOpacity={(v) =>
-                                setSetting("referenceOpacity", v)
-                            }
-                            onCopySelected={copyReferenceNotes}
-                            onClose={toggleReferenceMode}
-                        />
+                        </PlaybackTime>
                     )}
 
                     {notesHidden && !playfieldHidden && (
@@ -1998,143 +2310,171 @@ export default function App() {
                                     activePaneRef.current = "editor";
                                 }}
                             >
-                                <Field
-                                    chart={chart}
-                                    currentTime={time}
-                                    pxPerMs={settings.pxPerMs}
-                                    snapDivisor={divisor}
-                                    waveform={waveformState}
-                                    mode={mode}
-                                    skin={editorSkinCtx}
-                                    upscroll={settings.upscroll}
-                                    selectedIds={validSelectedIds}
-                                    selectionAnchor={selectAnchor ?? undefined}
-                                    rangeSelectArmed={rangeSelectArmed}
-                                    background={background?.image}
-                                    svTrack={svTrack}
-                                    preferredLaneWidth={editorLaneWidth}
-                                    backgroundDim={settings.backgroundDim}
-                                    spectrogram={spectrogramState}
-                                    transparentBackdrop
-                                    extraGhosts={
-                                        notesHidden ? undefined : keyboardGhosts
-                                    }
-                                    sections={sections}
-                                    hideNotes={notesHidden}
-                                    fieldOpacity={settings.fieldOpacity}
-                                    player={player}
-                                    snapColors={settings.snapColors}
-                                    showTimingLines={settings.showTimingLines}
-                                    playing={
-                                        playing ||
-                                        (sideMode === "playtest" &&
-                                            session !== null)
-                                    }
-                                    onPlace={(lane, start, end, noteType) => {
-                                        recordActiveSnapIfCustom();
-                                        edit((c) =>
-                                            addNote(
-                                                c,
-                                                lane,
-                                                start,
-                                                end,
-                                                c.sections,
-                                                noteType,
-                                            ),
-                                        );
-                                    }}
-                                    onPlaceRices={(lane, times, noteType) => {
-                                        recordActiveSnapIfCustom();
-                                        edit((c) =>
-                                            addRices(
-                                                c,
-                                                lane,
-                                                times,
-                                                c.sections,
-                                                noteType,
-                                            ),
-                                        );
-                                    }}
-                                    onResize={(id, release, holdType) => {
-                                        recordActiveSnapIfCustom();
-                                        edit((c) =>
-                                            resizeNote(
-                                                c,
-                                                id,
-                                                release,
-                                                c.sections,
-                                                holdType,
-                                            ),
-                                        );
-                                    }}
-                                    onMoveNotes={(
-                                        ids,
-                                        deltaLane,
-                                        deltaTime,
-                                    ) => {
-                                        recordActiveSnapIfCustom();
-                                        edit((c) =>
-                                            moveNotes(
-                                                c,
+                                <PlaybackTime>
+                                    {(time) => (
+                                        <Field
+                                            chart={chart}
+                                            currentTime={time}
+                                            pxPerMs={settings.pxPerMs}
+                                            snapDivisor={divisor}
+                                            waveform={waveformState}
+                                            mode={mode}
+                                            skin={editorSkinCtx}
+                                            upscroll={settings.upscroll}
+                                            selectedIds={validSelectedIds}
+                                            selectionAnchor={selectAnchor ?? undefined}
+                                            rangeSelectArmed={rangeSelectArmed}
+                                            background={background?.image}
+                                            svTrack={svTrack}
+                                            preferredLaneWidth={editorLaneWidth}
+                                            fieldAnchor={editorFieldAnchor}
+                                            interactionLocked={uiLayoutState.customizing}
+                                            backgroundDim={settings.backgroundDim}
+                                            spectrogram={spectrogramState}
+                                            transparentBackdrop
+                                            breakConflictIndices={
+                                                breakConflictsSet
+                                            }
+                                            extraGhosts={
+                                                notesHidden ? undefined : keyboardGhosts
+                                            }
+                                            sections={sections}
+                                            hideNotes={notesHidden}
+                                            fieldOpacity={settings.fieldOpacity}
+                                            player={player}
+                                            snapColors={settings.snapColors}
+                                            showTimingLines={settings.showTimingLines}
+                                            playing={
+                                                playing ||
+                                                (sideMode === "playtest" &&
+                                                    session !== null)
+                                            }
+                                            onPlace={(lane, start, end, noteType) => {
+                                                recordActiveSnapIfCustom();
+                                                edit((c) =>
+                                                    addNote(
+                                                        c,
+                                                        lane,
+                                                        start,
+                                                        end,
+                                                        c.sections,
+                                                        noteType,
+                                                    ),
+                                                );
+                                            }}
+                                            onPlaceRices={(lane, times, noteType) => {
+                                                recordActiveSnapIfCustom();
+                                                edit((c) =>
+                                                    addRices(
+                                                        c,
+                                                        lane,
+                                                        times,
+                                                        c.sections,
+                                                        noteType,
+                                                    ),
+                                                );
+                                            }}
+                                            onResize={(id, release, holdType) => {
+                                                recordActiveSnapIfCustom();
+                                                edit((c) =>
+                                                    resizeNote(
+                                                        c,
+                                                        id,
+                                                        release,
+                                                        c.sections,
+                                                        holdType,
+                                                    ),
+                                                );
+                                            }}
+                                            onMoveNotes={(
                                                 ids,
                                                 deltaLane,
                                                 deltaTime,
-                                                c.sections,
-                                            ),
-                                        );
-                                    }}
-                                    onRemove={(lane, t, halfMs) =>
-                                        edit((c) => {
-                                            const note = noteAt(
-                                                c.notes,
-                                                lane,
-                                                t,
-                                                halfMs,
-                                            );
-                                            return note
-                                                ? removeNote(
-                                                      c,
-                                                      note.id,
-                                                      c.sections,
-                                                  )
-                                                : c;
-                                        })
-                                    }
-                                    onBeginAnchorSelect={beginAnchorSelect}
-                                    onCompleteAnchorSelect={
-                                        completeAnchorSelect
-                                    }
-                                    onOpenSelectionToolbar={(x, y) =>
-                                        setSelectionToolbar({ x, y })
-                                    }
-                                    onDraggingChange={setFieldDragging}
-                                    keyLabels={keyboardKeyLabels}
-                                    activeLanes={activeLanes}
-                                    onSelect={selectEditorNotes}
-                                    onScroll={wheelScroll}
-                                    onZoom={zoomStep}
-                                />
-                                <Minimap
-                                    chart={chart}
-                                    currentTime={time}
-                                    maxTime={maxTime}
-                                    pxPerMs={settings.pxPerMs}
-                                    upscroll={settings.upscroll}
-                                    sections={sections}
-                                    skin={editorSkinCtx}
-                                    player={player}
-                                    playing={
-                                        playing ||
-                                        (sideMode === "playtest" &&
-                                            session !== null)
-                                    }
-                                    invertScroll={settings.invertScroll}
-                                    selectedIds={validSelectedIds}
-                                    seekVersion={seekVersion}
-                                    preferredLaneWidth={editorLaneWidth}
-                                    ignorePointer={fieldDragging}
-                                    onSeek={seek}
-                                />
+                                            ) => {
+                                                recordActiveSnapIfCustom();
+                                                edit((c) =>
+                                                    moveNotes(
+                                                        c,
+                                                        ids,
+                                                        deltaLane,
+                                                        deltaTime,
+                                                        c.sections,
+                                                    ),
+                                                );
+                                            }}
+                                            onRemove={(lane, t, halfMs) =>
+                                                edit((c) => {
+                                                    const note = noteAt(
+                                                        c.notes,
+                                                        lane,
+                                                        t,
+                                                        halfMs,
+                                                    );
+                                                    return note
+                                                        ? removeNote(
+                                                              c,
+                                                              note.id,
+                                                              c.sections,
+                                                          )
+                                                        : c;
+                                                })
+                                            }
+                                            onBeginAnchorSelect={beginAnchorSelect}
+                                            onCompleteAnchorSelect={
+                                                completeAnchorSelect
+                                            }
+                                            onOpenSelectionToolbar={(x, y) =>
+                                                setSelectionToolbar({ x, y })
+                                            }
+                                            onDraggingChange={setFieldDragging}
+                                            keyLabels={keyboardKeyLabels}
+                                            activeLanes={activeLanes}
+                                            onSelect={selectEditorNotes}
+                                            onScroll={wheelScroll}
+                                            onZoom={zoomStep}
+                                        />
+                                    )}
+                                </PlaybackTime>
+                                <PlaybackTime>
+                                    {(time) => (
+                                        <Minimap
+                                            chart={chart}
+                                            currentTime={time}
+                                            maxTime={maxTime}
+                                            pxPerMs={settings.pxPerMs}
+                                            upscroll={settings.upscroll}
+                                            sections={sections}
+                                            skin={editorSkinCtx}
+                                            player={player}
+                                            playing={
+                                                playing ||
+                                                (sideMode === "playtest" &&
+                                                    session !== null)
+                                            }
+                                            invertScroll={settings.invertScroll}
+                                            selectedIds={validSelectedIds}
+                                            seekVersion={seekVersion}
+                                            preferredLaneWidth={editorLaneWidth}
+                                            fieldAnchor={editorFieldAnchor}
+                                            ignorePointer={fieldDragging}
+                                            onSeek={seek}
+                                        />
+                                    )}
+                                </PlaybackTime>
+                                {uiLayoutState.customizing && (
+                                    <FieldAnchorHandle
+                                        keyCount={chart.keyCount}
+                                        upscroll={settings.upscroll}
+                                        preferredLaneWidth={editorLaneWidth}
+                                        anchor={editorFieldAnchor}
+                                        onChange={(anchor) =>
+                                            uiLayoutState.setFieldAnchorFor(
+                                                "editor",
+                                                anchor,
+                                            )
+                                        }
+                                    />
+                                )}
 
                                 {(autosaveToast !== null ||
                                     externalChange !== null ||
@@ -2205,13 +2545,29 @@ export default function App() {
                                         )}
                                         {autosaveToast !== null && (
                                             <div
-                                                className={`stage-toast ${autosaveToast.kind}`}
+                                                className={`stage-toast ${autosaveToast.kind}${autosaveToast.action ? " has-action" : ""}`}
                                                 role="status"
                                             >
                                                 <span className="stage-toast-dot" />
                                                 <span>
                                                     {autosaveToast.text}
                                                 </span>
+                                                {autosaveToast.action && (
+                                                    <button
+                                                        className="btn-compact"
+                                                        onClick={() => {
+                                                            const action =
+                                                                autosaveToast.action;
+                                                            hideStageToast();
+                                                            action?.run();
+                                                        }}
+                                                    >
+                                                        {
+                                                            autosaveToast
+                                                                .action.label
+                                                        }
+                                                    </button>
+                                                )}
                                             </div>
                                         )}
                                     </div>
@@ -2238,6 +2594,17 @@ export default function App() {
                                     keybinds={keybinds}
                                     shortcuts={shortcuts}
                                     preferredLaneWidth={playtestLaneWidth}
+                                    fieldAnchor={
+                                        uiLayoutState.uiLayout.fieldAnchor
+                                            .playtest
+                                    }
+                                    customizing={uiLayoutState.customizing}
+                                    onFieldAnchorChange={(anchor) =>
+                                        uiLayoutState.setFieldAnchorFor(
+                                            "playtest",
+                                            anchor,
+                                        )
+                                    }
                                     autoOn={playtestAuto}
                                     fieldOpacity={settings.fieldOpacity}
                                     onToggleAuto={() =>
@@ -2260,73 +2627,81 @@ export default function App() {
                                     onRestart={(fromMs) =>
                                         startPlaytest(fromMs)
                                     }
-                                    onSyncEditorTime={(ms) => {
-                                        timeRef.current = ms;
-                                        setTime(ms);
-                                    }}
+                                    onSyncEditorTime={(ms) =>
+                                        clock.publish(ms)
+                                    }
                                     onExit={(finalMs) => exitPlaytest(finalMs)}
                                 />
                             )}
                             {sideMode === "reference" && (
-                                <ReferencePane
-                                    refMap={refMap}
-                                    currentTime={effectiveReferenceTime(
-                                        refSync,
-                                        time,
-                                        refAutoOffset,
+                                <PlaybackTime>
+                                    {(time) => (
+                                        <ReferencePane
+                                            refMap={refMap}
+                                            currentTime={effectiveReferenceTime(
+                                                refSync,
+                                                time,
+                                                refAutoOffset,
+                                            )}
+                                            pxPerMs={settings.pxPerMs}
+                                            snapDivisor={divisor}
+                                            upscroll={settings.upscroll}
+                                            invertScroll={settings.invertScroll}
+                                            synced={refSync.synced}
+                                            skin={referenceSkinCtx}
+                                            svOn={settings.referenceSvOn}
+                                            opacity={settings.referenceOpacity}
+                                            selectedIds={refSelectedIds}
+                                            preferredLaneWidth={referenceLaneWidth}
+                                            fieldAnchor={
+                                                uiLayoutState.uiLayout.fieldAnchor
+                                                    .reference
+                                            }
+                                            customizing={uiLayoutState.customizing}
+                                            onFieldAnchorChange={(anchor) =>
+                                                uiLayoutState.setFieldAnchorFor(
+                                                    "reference",
+                                                    anchor,
+                                                )
+                                            }
+                                            seekVersion={
+                                                refSync.synced
+                                                    ? seekVersion
+                                                    : refSeekVersion
+                                            }
+                                            player={player}
+                                            playing={playing}
+                                            offsetMs={refSync.offsetMs + refAutoOffset}
+                                            rangeSelectArmed={
+                                                rangeSelectArmed ||
+                                                refSelectAnchor !== null
+                                            }
+                                            rangeSelectAnchor={refSelectAnchor}
+                                            onRangeSelectPoint={
+                                                referenceRangeSelectPoint
+                                            }
+                                            onPaneMouseDown={() => {
+                                                activePaneRef.current = "reference";
+                                            }}
+                                            onSelect={selectReferenceNotes}
+                                            onSeek={seekReference}
+                                            onEditorScroll={wheelScroll}
+                                            fieldOpacity={settings.fieldOpacity}
+                                            onStepIndependent={stepReferenceIndependent}
+                                            onZoom={zoomStep}
+                                            onOpenPicker={() => setRefPickerOpen(true)}
+                                        />
                                     )}
-                                    pxPerMs={settings.pxPerMs}
-                                    snapDivisor={divisor}
-                                    upscroll={settings.upscroll}
-                                    invertScroll={settings.invertScroll}
-                                    synced={refSync.synced}
-                                    skin={referenceSkinCtx}
-                                    svOn={settings.referenceSvOn}
-                                    opacity={settings.referenceOpacity}
-                                    selectedIds={refSelectedIds}
-                                    preferredLaneWidth={referenceLaneWidth}
-                                    seekVersion={
-                                        refSync.synced
-                                            ? seekVersion
-                                            : refSeekVersion
-                                    }
-                                    player={player}
-                                    playing={playing}
-                                    offsetMs={refSync.offsetMs + refAutoOffset}
-                                    rangeSelectArmed={
-                                        rangeSelectArmed ||
-                                        refSelectAnchor !== null
-                                    }
-                                    rangeSelectAnchor={refSelectAnchor}
-                                    onRangeSelectPoint={
-                                        referenceRangeSelectPoint
-                                    }
-                                    onPaneMouseDown={() => {
-                                        activePaneRef.current = "reference";
-                                    }}
-                                    onSelect={selectReferenceNotes}
-                                    onSeek={seekReference}
-                                    onEditorScroll={wheelScroll}
-                                    fieldOpacity={settings.fieldOpacity}
-                                    onStepIndependent={stepReferenceIndependent}
-                                    onZoom={zoomStep}
-                                    onOpenPicker={() => setRefPickerOpen(true)}
-                                />
+                                </PlaybackTime>
                             )}
                         </div>
                     )}
                 </div>
 
-                {inspectorOpen && (
-                    <DockStrip
-                        side="right"
-                        openIds={openDockIds}
-                        badges={dockBadges}
-                        onToggle={toggleDockBlock}
-                    />
-                )}
+                {renderDockZone("right")}
+                {inspectorOpen && renderDockStrip("right", dockBadges)}
 
-                <PluginsPanel
+                <StablePluginsPanel
                     drawerOpen={pluginsOpen}
                     catalog={pluginCatalog}
                     catalogReady={pluginsHydrated}
@@ -2350,12 +2725,12 @@ export default function App() {
                                 : { ...prev, pluginParams: store },
                         )
                     }
-                    currentTime={time}
                     keyCount={chart.keyCount}
                     selectedCount={validSelectedIds.size}
                     hasSession={session !== null}
                     actionsRef={pluginsPanelRef}
                     onRunPlugin={handleRunPlugin}
+                    onApprovePlugin={handleApproveUserPlugin}
                     onOpenManager={() => setPluginsModalOpen(true)}
                     onSeek={seek}
                     onSelectNotes={(ids) => changeSelection(new Set(ids))}
@@ -2373,9 +2748,28 @@ export default function App() {
                 />
 
                 {inspectorOpen && (
-                    <Inspector
+                    <StableInspector
+                        docked={{
+                            active: zoneActive,
+                            hosts: zoneHosts,
+                        }}
                         windows={{
                             open: dockWindows,
+                            customizing: uiLayoutState.customizing,
+                            onDock: (id, target) => {
+                                if (id !== "plugins") {
+                                    uiLayoutState.dockFloating(
+                                        id,
+                                        target.side,
+                                        target.slot,
+                                    );
+                                }
+                            },
+                            previewDock: (x, y) =>
+                                dockDropPreview(uiLayoutState.uiLayout, x, y, {
+                                    width: window.innerWidth,
+                                    height: window.innerHeight,
+                                }),
                             onFocus: focusDockWindow,
                             onMove: (id, x, y) =>
                                 setDockWindows((prev) =>
@@ -2399,10 +2793,9 @@ export default function App() {
                             chart,
                             chartFormat: activeFormat,
                             hasSession: session !== null,
-                            currentTime: time,
                             maxTime,
                             currentDivisor: divisor,
-                            selectedIds,
+                            selectedIds: validSelectedIds,
                             selectedCount: validSelectedIds.size,
                             onSeek: seek,
                         }}
@@ -2418,6 +2811,12 @@ export default function App() {
                             canBatchBackground:
                                 activeFormat === "osu" ||
                                 activeFormat === "qua",
+                            fieldAnchor: editorFieldAnchor,
+                            onChangeFieldAnchor: (anchor) =>
+                                uiLayoutState.setFieldAnchorFor(
+                                    "editor",
+                                    anchor,
+                                ),
                             onChangeSetting: setSetting,
                             onToggleHidePlayfield: () =>
                                 setPlayfieldHidden((h) => {
@@ -2549,7 +2948,7 @@ export default function App() {
                                 edit((c) => {
                                     const suggested = suggestBreakAt(
                                         c,
-                                        timeRef.current,
+                                        clock.getNow(),
                                         maxTime,
                                     );
                                     return addBreak(
@@ -2573,7 +2972,7 @@ export default function App() {
                                 const range = suggestSectionRange(
                                     chartRef.current,
                                     selectedIdsRef.current,
-                                    timeRef.current,
+                                    clock.getNow(),
                                     maxTime,
                                 );
                                 updateCurrentSections((prev) =>
@@ -2750,11 +3149,11 @@ export default function App() {
                 )}
             </div>
 
-            <TransportBar
+            <StableTransportBar
                 chart={chart}
                 playing={playing}
+                player={player}
                 canPlay={session !== null && !audioLoading}
-                time={time}
                 maxTime={maxTime}
                 divisor={divisor}
                 playbackRate={settings.playbackRate}
@@ -2809,7 +3208,9 @@ export default function App() {
             {referencePickerModal}
             {skinsModal}
             {versionHistoryModal}
+            {convertEncodingModal}
             {pluginsModal}
+            {layoutPresetsModal}
             {missingAudioModal}
             {addLibraryModal}
             {exportModal}
