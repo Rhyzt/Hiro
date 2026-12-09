@@ -110,6 +110,8 @@ import { DockStrip, type DockBadgeTone } from "./ui/DockStrip";
 import { DockZone, type DockZoneStack } from "./ui/DockZone";
 import { CustomizeBar } from "./ui/CustomizeBar";
 import { FieldAnchorHandle } from "./ui/FieldAnchorHandle";
+import { MinimapHandle } from "./ui/MinimapHandle";
+import type { MinimapLayout } from "./core/minimap";
 import { LayoutPresetsModal } from "./ui/LayoutPresetsModal";
 import { SelectionToolbar } from "./ui/SelectionToolbar";
 import { currentFloatingZ, nextFloatingZ } from "./ui/FloatingWindow";
@@ -1936,6 +1938,9 @@ export default function App() {
     const editorFieldPane = sideMode === "none" ? "editor" : "editorSplit";
     const editorFieldAnchor =
         uiLayoutState.uiLayout.fieldAnchor[editorFieldPane];
+    // The minimap keeps one layout per editor pane width too
+    const editorMinimapLayout =
+        uiLayoutState.uiLayout.minimap[editorFieldPane];
 
     // Zone data for rendering: open tabs and active tab of each group
     const zoneStacks = useMemo(() => {
@@ -2694,6 +2699,7 @@ export default function App() {
                                             seekVersion={seekVersion}
                                             preferredLaneWidth={editorLaneWidth}
                                             fieldAnchor={editorFieldAnchor}
+                                            layout={editorMinimapLayout}
                                             ignorePointer={fieldDragging}
                                             onSeek={seek}
                                         />
@@ -2713,6 +2719,21 @@ export default function App() {
                                         }
                                     />
                                 )}
+                                {uiLayoutState.customizing &&
+                                    !editorMinimapLayout.hidden && (
+                                        <MinimapHandle
+                                            keyCount={chart.keyCount}
+                                            preferredLaneWidth={editorLaneWidth}
+                                            fieldAnchor={editorFieldAnchor}
+                                            layout={editorMinimapLayout}
+                                            onChange={(patch) =>
+                                                uiLayoutState.setMinimapLayoutFor(
+                                                    editorFieldPane,
+                                                    patch,
+                                                )
+                                            }
+                                        />
+                                    )}
 
                                 {(autosaveToast !== null ||
                                     externalChange !== null ||
@@ -2903,6 +2924,16 @@ export default function App() {
                                                     anchor,
                                                 )
                                             }
+                                            minimapLayout={
+                                                uiLayoutState.uiLayout.minimap
+                                                    .reference
+                                            }
+                                            onMinimapLayoutChange={(patch) =>
+                                                uiLayoutState.setMinimapLayoutFor(
+                                                    "reference",
+                                                    patch,
+                                                )
+                                            }
                                             seekVersion={
                                                 refSync.synced
                                                     ? seekVersion
@@ -3061,6 +3092,38 @@ export default function App() {
                                     editorFieldPane,
                                     anchor,
                                 ),
+                            minimaps: [
+                                {
+                                    key: "editor",
+                                    label:
+                                        editorFieldPane === "editorSplit"
+                                            ? "Editor minimap (split view)"
+                                            : "Editor minimap",
+                                    layout: editorMinimapLayout,
+                                    onChange: (patch) =>
+                                        uiLayoutState.setMinimapLayoutFor(
+                                            editorFieldPane,
+                                            patch,
+                                        ),
+                                },
+                                ...(sideMode === "reference"
+                                    ? [
+                                          {
+                                              key: "reference",
+                                              label: "Reference minimap",
+                                              layout: uiLayoutState.uiLayout
+                                                  .minimap.reference,
+                                              onChange: (
+                                                  patch: Partial<MinimapLayout>,
+                                              ) =>
+                                                  uiLayoutState.setMinimapLayoutFor(
+                                                      "reference",
+                                                      patch,
+                                                  ),
+                                          },
+                                      ]
+                                    : []),
+                            ],
                             onChangeSetting: setSetting,
                             onToggleHidePlayfield: () =>
                                 setPlayfieldHidden((h) => {

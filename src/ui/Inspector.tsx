@@ -33,6 +33,13 @@ import {
     type DockSlot,
 } from "../core/uiLayout";
 import { DEFAULT_FIELD_ANCHOR } from "../core/view";
+import {
+    clampMinimapWidth,
+    DEFAULT_MINIMAP_WIDTH,
+    MAX_MINIMAP_WIDTH,
+    MIN_MINIMAP_WIDTH,
+    type MinimapLayout,
+} from "../core/minimap";
 import { FloatingWindow } from "./FloatingWindow";
 import { MapPanel, type MapPanelView } from "./MapPanel";
 import { NumberField } from "./NumberField";
@@ -72,6 +79,8 @@ export interface InspectorViewProps {
     // The position shown is the split view one (reference / playtest open)
     fieldAnchorSplit: boolean;
     onChangeFieldAnchor: (anchor: number) => void;
+    // Minimap controls of the visible panes (editor, plus reference when open)
+    minimaps: readonly InspectorMinimapControl[];
     onChangeSetting: <K extends keyof Settings>(
         key: K,
         value: Settings[K],
@@ -81,6 +90,13 @@ export interface InspectorViewProps {
     onRemoveBackground: () => void;
     onApplyBackgroundToSiblings: () => void;
     onOpenVersionHistory: () => void;
+}
+
+export interface InspectorMinimapControl {
+    key: string;
+    label: string;
+    layout: MinimapLayout;
+    onChange: (patch: Partial<MinimapLayout>) => void;
 }
 
 export interface InspectorAudioProps {
@@ -472,6 +488,95 @@ export function Inspector({
         );
     }
 
+    function renderMinimapControls(mm: InspectorMinimapControl) {
+        const { layout } = mm;
+        const free = typeof layout.position === "number";
+        const isDefault =
+            layout.position === "left" &&
+            layout.width === DEFAULT_MINIMAP_WIDTH &&
+            !layout.hidden;
+        return (
+            <div className="field-row" key={mm.key}>
+                <div className="field-header">
+                    <span>{mm.label}</span>
+                    <span className="field-value">
+                        {layout.hidden ? "Hidden" : `${layout.width} px`}
+                    </span>
+                </div>
+                <label
+                    className="check-row"
+                    title="Show or hide this pane's minimap"
+                >
+                    <input
+                        type="checkbox"
+                        checked={!layout.hidden}
+                        onChange={(e) =>
+                            mm.onChange({ hidden: !e.target.checked })
+                        }
+                    />
+                    <span>Show minimap</span>
+                </label>
+                {!layout.hidden && (
+                    <>
+                        <div className="inline-row">
+                            <span>Position</span>
+                            <select
+                                title="Side of the playfield the minimap is attached to (Customize layout also allows a free spot)"
+                                value={free ? "free" : String(layout.position)}
+                                onChange={(e) => {
+                                    const v = e.target.value;
+                                    if (v === "left" || v === "right") {
+                                        mm.onChange({ position: v });
+                                    }
+                                }}
+                            >
+                                <option value="left">Left of playfield</option>
+                                <option value="right">
+                                    Right of playfield
+                                </option>
+                                {free && (
+                                    <option value="free" disabled>
+                                        Free (set in Customize layout)
+                                    </option>
+                                )}
+                            </select>
+                        </div>
+                        <input
+                            type="range"
+                            title="Minimap width"
+                            min={MIN_MINIMAP_WIDTH}
+                            max={MAX_MINIMAP_WIDTH}
+                            step={1}
+                            value={layout.width}
+                            onChange={(e) =>
+                                mm.onChange({
+                                    width: clampMinimapWidth(
+                                        Number(e.target.value),
+                                    ),
+                                })
+                            }
+                        />
+                    </>
+                )}
+                <button
+                    type="button"
+                    className="btn-compact"
+                    disabled={isDefault}
+                    title="Attach the minimap left of the playfield at the default width"
+                    onClick={() =>
+                        mm.onChange({
+                            position: "left",
+                            width: DEFAULT_MINIMAP_WIDTH,
+                            hidden: false,
+                        })
+                    }
+                >
+                    Reset minimap
+                </button>
+            </div>
+        );
+    }
+
     function renderView() {
         return (
             <>
@@ -549,6 +654,8 @@ export function Inspector({
                             </button>
                         </div>
                     </div>
+
+                    {view.minimaps.map((mm) => renderMinimapControls(mm))}
 
                     <button
                         type="button"

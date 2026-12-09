@@ -13,6 +13,12 @@ import {
     type DockViewport,
     type DockWindowState,
 } from "./dockLayout";
+import {
+    clampMinimapPositionFraction,
+    clampMinimapWidth,
+    defaultMinimapLayout,
+    type MinimapLayout,
+} from "./minimap";
 import { DEFAULT_FIELD_ANCHOR } from "./view";
 
 export type DockPlacement = "floating" | DockSide;
@@ -20,6 +26,8 @@ export type DockableBlockId = Exclude<DockBlockId, "plugins">;
 // "editor": editor pane alone; "editorSplit": editor pane while the
 // reference or playtest pane is open beside it
 export type FieldPane = "editor" | "editorSplit" | "reference" | "playtest";
+// Panes with a minimap (the playtest pane has none)
+export type MinimapPane = Exclude<FieldPane, "playtest">;
 // A zone column holds up to two stacked tab groups
 export type DockSlot = "top" | "bottom";
 
@@ -62,6 +70,8 @@ export interface UiLayout {
     // FPS counter top-left corner as fractions of the editor stage;
     // null keeps the default spot (top right of the stage)
     fpsPosition: FpsPosition | null;
+    // Minimap position, width and visibility per pane
+    minimap: Record<MinimapPane, MinimapLayout>;
 }
 
 export interface FpsPosition {
@@ -82,6 +92,11 @@ export const FIELD_PANES: readonly FieldPane[] = [
     "editorSplit",
     "reference",
     "playtest",
+];
+export const MINIMAP_PANES: readonly MinimapPane[] = [
+    "editor",
+    "editorSplit",
+    "reference",
 ];
 
 export const MIN_ZONE_WIDTH = 240;
@@ -169,7 +184,48 @@ export function defaultUiLayout(): UiLayout {
             playtest: DEFAULT_FIELD_ANCHOR,
         },
         fpsPosition: null,
+        minimap: {
+            editor: defaultMinimapLayout(),
+            editorSplit: defaultMinimapLayout(),
+            reference: defaultMinimapLayout(),
+        },
     };
+}
+
+// Validates a stored minimap layout (missing or invalid fields fall back to
+// the default: attached left of the playfield, 54 px wide, visible)
+export function sanitizeMinimapLayout(raw: unknown): MinimapLayout {
+    const fallback = defaultMinimapLayout();
+    if (!isRecord(raw)) return fallback;
+    const { position, width, hidden } = raw;
+    return {
+        position:
+            position === "left" || position === "right"
+                ? position
+                : typeof position === "number" && Number.isFinite(position)
+                  ? clampMinimapPositionFraction(position)
+                  : fallback.position,
+        width:
+            typeof width === "number" ? clampMinimapWidth(width) : fallback.width,
+        hidden: typeof hidden === "boolean" ? hidden : fallback.hidden,
+    };
+}
+
+export function setMinimapLayout(
+    layout: UiLayout,
+    pane: MinimapPane,
+    patch: Partial<MinimapLayout>,
+): UiLayout {
+    const prev = layout.minimap[pane];
+    const next = sanitizeMinimapLayout({ ...prev, ...patch });
+    if (
+        next.position === prev.position &&
+        next.width === prev.width &&
+        next.hidden === prev.hidden
+    ) {
+        return layout;
+    }
+    return { ...layout, minimap: { ...layout.minimap, [pane]: next } };
 }
 
 // Keeps a stored FPS position inside the stage (fractions 0…1)
@@ -549,12 +605,20 @@ export function sanitizeUiLayout(
         );
     }
 
+    // Layouts saved before the minimap was movable keep the default
+    const minimapRaw = isRecord(raw.minimap) ? raw.minimap : {};
+    const minimap = {} as Record<MinimapPane, MinimapLayout>;
+    for (const pane of MINIMAP_PANES) {
+        minimap[pane] = sanitizeMinimapLayout(minimapRaw[pane]);
+    }
+
     return normalizeZones({
         strips: sanitizeStrips(raw.strips),
         zones,
         blocks: sanitizeBlocks(raw.blocks),
         fieldAnchor,
         fpsPosition: sanitizeFpsPosition(raw.fpsPosition),
+        minimap,
     });
 }
 

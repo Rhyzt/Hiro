@@ -42,6 +42,8 @@ import {
     type SelectionBox,
 } from "../render/field";
 import { FieldAnchorHandle } from "./FieldAnchorHandle";
+import { MinimapHandle } from "./MinimapHandle";
+import type { MinimapLayout } from "../core/minimap";
 import { Minimap } from "./Minimap";
 import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
@@ -631,6 +633,9 @@ interface ReferencePaneProps {
     // Layout customize mode: shows the playfield position handle
     customizing?: boolean;
     onFieldAnchorChange?: (anchor: number) => void;
+    // Minimap position, width and visibility of this pane
+    minimapLayout?: MinimapLayout;
+    onMinimapLayoutChange?: (patch: Partial<MinimapLayout>) => void;
     fieldOpacity?: number;
     player?: Player;
     playing?: boolean;
@@ -679,6 +684,8 @@ export function ReferencePane({
     fieldAnchor,
     customizing = false,
     onFieldAnchorChange,
+    minimapLayout,
+    onMinimapLayoutChange,
     fieldOpacity,
     player,
     playing = false,
@@ -1224,6 +1231,7 @@ export function ReferencePane({
                         pxPerMs={pxPerMs}
                         preferredLaneWidth={preferredLaneWidth}
                         fieldAnchor={fieldAnchor}
+                        layout={minimapLayout}
                         upscroll={upscroll}
                         invertScroll={invertScroll}
                         selectedIds={selectedIds}
@@ -1243,6 +1251,18 @@ export function ReferencePane({
                             onChange={onFieldAnchorChange}
                         />
                     )}
+                    {customizing &&
+                        minimapLayout &&
+                        !minimapLayout.hidden &&
+                        onMinimapLayoutChange && (
+                            <MinimapHandle
+                                keyCount={chart.keyCount}
+                                preferredLaneWidth={preferredLaneWidth}
+                                fieldAnchor={fieldAnchor}
+                                layout={minimapLayout}
+                                onChange={onMinimapLayoutChange}
+                            />
+                        )}
                 </>
             ) : (
                 <div className="ref-empty-pane">

@@ -25,6 +25,7 @@ import {
     minimapTimeToY,
     minimapVisibleRange,
     minimapYToTime,
+    type MinimapLayout,
     type MinimapSide,
 } from "../core/minimap";
 
@@ -64,7 +65,8 @@ interface MinimapProps {
     playing?: boolean;
     timeOffsetMs?: number;
     sections?: readonly ChartSection[];
-    side?: MinimapSide;
+    // Position, width and visibility from the layout (default: attached left)
+    layout?: MinimapLayout;
     skin?: SkinRenderContext;
 }
 
@@ -83,7 +85,7 @@ export function Minimap({
     sections,
     player,
     playing = false,
-    side = "left",
+    layout,
     skin,
     timeOffsetMs = 0,
     onSeek,
@@ -130,16 +132,18 @@ export function Minimap({
         return () => observer.disconnect();
     }, []);
 
-    const placement = computeMinimapPlacement(
-        stageSize.width,
-        stageSize.height,
-        chart.keyCount,
-        side,
-        preferredLaneWidth,
-        fieldAnchor,
-    );
+    const placement = layout?.hidden
+        ? null
+        : computeMinimapPlacement(
+              stageSize.width,
+              stageSize.height,
+              chart.keyCount,
+              layout ?? "left",
+              preferredLaneWidth,
+              fieldAnchor,
+          );
     // The minimap flips to the other side of the field when it has no room
-    const effectiveSide = placement?.side ?? side;
+    const effectiveSide: MinimapSide = placement?.side ?? "left";
     const height = stageSize.height;
     const spanMs = minimapSpanMs(height, scale, maxTime);
     const placementWidth = placement?.width ?? 0;

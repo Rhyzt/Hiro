@@ -28,7 +28,7 @@ export function CustomizeBar({
                 <span className="side-pane-meta">
                     {presetName
                         ? `Preset: ${presetName}${presetModified ? " (modified)" : ""}`
-                        : "Drag strip buttons, dock windows at an edge, move the playfield"}
+                        : "Drag strip buttons, dock windows at an edge, move the playfield and minimap"}
                 </span>
             </div>
             <div className="side-pane-controls">

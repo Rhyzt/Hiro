@@ -40,6 +40,7 @@ import {
     savePreset,
     setFieldAnchor,
     setFpsPosition,
+    setMinimapLayout,
     setZoneSplit,
     setZoneWidth,
     stripSideOf,
@@ -54,10 +55,12 @@ import {
     type FieldPane,
     type FpsPosition,
     type LayoutPreset,
+    type MinimapPane,
     type ResolvedZoneWidths,
     type StripSlot,
     type UiLayout,
 } from "../core/uiLayout";
+import type { MinimapLayout } from "../core/minimap";
 import { nextFloatingZ } from "../ui/FloatingWindow";
 import type { StripDropMarker } from "../ui/DockStrip";
 
@@ -113,6 +116,10 @@ export interface UseUiLayoutResult {
     resizeZoneSplit: (side: DockSide, split: number) => void;
     swapZoneGroups: (side: DockSide) => void;
     setFieldAnchorFor: (pane: FieldPane, anchor: number) => void;
+    setMinimapLayoutFor: (
+        pane: MinimapPane,
+        patch: Partial<MinimapLayout>,
+    ) => void;
     // Editor FPS counter position (null = default spot)
     setFpsPositionInLayout: (position: FpsPosition | null) => void;
     savePresetAs: (name: string) => void;
@@ -284,6 +291,13 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         update((prev) => setFieldAnchor(prev, pane, anchor));
     }
 
+    function setMinimapLayoutFor(
+        pane: MinimapPane,
+        patch: Partial<MinimapLayout>,
+    ) {
+        update((prev) => setMinimapLayout(prev, pane, patch));
+    }
+
     function setFpsPositionInLayout(position: FpsPosition | null) {
         update((prev) => setFpsPosition(prev, position));
     }
@@ -414,6 +428,7 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         resizeZoneSplit,
         swapZoneGroups,
         setFieldAnchorFor,
+        setMinimapLayoutFor,
         setFpsPositionInLayout,
         savePresetAs,
         applyPresetById,

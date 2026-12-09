@@ -39,8 +39,10 @@ import {
     sanitizeUiLayout,
     savePreset,
     sanitizeFpsPosition,
+    sanitizeMinimapLayout,
     setFieldAnchor,
     setFpsPosition,
+    setMinimapLayout,
     setZoneWidth,
     snapFieldAnchor,
     stripDropIndex,
@@ -534,6 +536,72 @@ describe("playfield position", () => {
         expect(dockDropSide(40, 1600)).toBe("left");
         expect(dockDropSide(1590, 1600)).toBe("right");
         expect(dockDropSide(800, 1600)).toBeNull();
+    });
+});
+
+describe("minimap layout", () => {
+    const DEFAULT_MM = { position: "left", width: 54, hidden: false };
+
+    it("starts attached left at 54 px on every minimap pane", () => {
+        expect(defaultUiLayout().minimap).toEqual({
+            editor: DEFAULT_MM,
+            editorSplit: DEFAULT_MM,
+            reference: DEFAULT_MM,
+        });
+    });
+
+    it("gives layouts saved before the movable minimap the default", () => {
+        const legacy = { ...defaultUiLayout() } as Record<string, unknown>;
+        delete legacy.minimap;
+        const layout = sanitizeUiLayout(legacy);
+        expect(layout.minimap.editor).toEqual(DEFAULT_MM);
+        expect(layout.minimap.reference).toEqual(DEFAULT_MM);
+        expect(sameUiLayout(layout, defaultUiLayout())).toBe(true);
+    });
+
+    it("sanitizes stored minimap layouts", () => {
+        const layout = sanitizeUiLayout({
+            ...defaultUiLayout(),
+            minimap: {
+                editor: { position: "right", width: 400, hidden: true },
+                editorSplit: { position: 1.7, width: "a" },
+                reference: { position: "top", width: 10, hidden: "yes" },
+            },
+        });
+        expect(layout.minimap).toEqual({
+            editor: { position: "right", width: 160, hidden: true },
+            editorSplit: { position: 1, width: 54, hidden: false },
+            reference: { position: "left", width: 26, hidden: false },
+        });
+        expect(sanitizeMinimapLayout(null)).toEqual(DEFAULT_MM);
+        expect(
+            sanitizeMinimapLayout({ position: Number.NaN }).position,
+        ).toBe("left");
+        expect(sanitizeMinimapLayout({ position: 0.12345 }).position).toBe(
+            0.123,
+        );
+    });
+
+    it("patches one pane at a time and keeps identity when unchanged", () => {
+        const layout = defaultUiLayout();
+        const moved = setMinimapLayout(layout, "reference", {
+            position: 0.2,
+            width: 80,
+        });
+        expect(moved.minimap.reference).toEqual({
+            position: 0.2,
+            width: 80,
+            hidden: false,
+        });
+        expect(moved.minimap.editor).toBe(layout.minimap.editor);
+        expect(moved.minimap.editorSplit).toBe(layout.minimap.editorSplit);
+        expect(setMinimapLayout(moved, "reference", { width: 80 })).toBe(moved);
+
+        const hidden = setMinimapLayout(moved, "editorSplit", { hidden: true });
+        expect(hidden.minimap.editorSplit.hidden).toBe(true);
+        expect(hidden.minimap.editor.hidden).toBe(false);
+        // Moving the minimap counts as a layout change (marks presets modified)
+        expect(sameUiLayout(hidden, layout)).toBe(false);
     });
 });
 
