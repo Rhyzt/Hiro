@@ -1344,6 +1344,28 @@ export function OptionsModal({
                                     </div>
                                 )}
                             </div>
+
+                            <div className="inline-row">
+                                <label
+                                    className="check-row"
+                                    title="StepMania stores 48 rows per beat, so snaps like 1/5 or 1/11 need a BPM change. When on, Hiro shows what it will insert before doing it."
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={!settings.smSnapBpmSkipPrompt}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "smSnapBpmSkipPrompt",
+                                                !e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>
+                                        Ask before inserting a BPM change for
+                                        .sm / .ssc snaps
+                                    </span>
+                                </label>
+                            </div>
                         </section>
 
                         <section className="options-section">

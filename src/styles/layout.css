@@ -797,6 +797,14 @@
     line-height: 1.35;
 }
 
+/* .sm / .ssc: snaps that need a BPM change to be stored (◆ marker) */
+.snap-cell.sm-bpm > span:first-child::after,
+.snap-chip.sm-bpm .snap-chip-btn::after {
+    content: " ◆";
+    color: var(--selection);
+    font-size: 9px;
+}
+
 /* FPS counter (Options → FPS counter) */
 .fps-overlay {
     z-index: 9999;

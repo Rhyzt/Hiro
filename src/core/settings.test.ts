@@ -71,6 +71,7 @@ describe("settings", () => {
             clickVolume: 0.8,
             clicksOn: false,
             customSnaps: [1.5, 5],
+            smSnapBpmSkipPrompt: true,
             clickOffsetMs: -12,
             stableAudioOffsetMs: 24,
             upscroll: true,

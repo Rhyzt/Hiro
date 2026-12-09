@@ -140,6 +140,9 @@ export interface Settings {
     waveformGain: number; // 0.5 to 8
     waveformThreshold: number; // 0 to 0.6
     customSnaps: number[];
+    // .sm / .ssc: insert the BPM segment for snaps StepMania cannot store
+    // (1/5, 1/11...) without asking first
+    smSnapBpmSkipPrompt: boolean;
     upscroll: boolean;
     editorSkinId: string;
     playtestSkinId: string;
@@ -272,6 +275,7 @@ export const DEFAULT_SETTINGS: Settings = {
     playtestJudgmentMode: "default",
     playtestCustomWindows: { ...DEFAULT_PLAYTEST_WINDOWS },
     customSnaps: [],
+    smSnapBpmSkipPrompt: false,
     waveformPresets: [],
     laneKeybinds: {},
     shortcuts: {},
@@ -836,6 +840,11 @@ export function parseSettings(raw: string | null): Settings {
             ),
             upscroll: readBoolean(obj, "upscroll", DEFAULT_SETTINGS.upscroll),
             customSnaps: sanitizeCustomSnaps(obj.customSnaps),
+            smSnapBpmSkipPrompt: readBoolean(
+                obj,
+                "smSnapBpmSkipPrompt",
+                DEFAULT_SETTINGS.smSnapBpmSkipPrompt,
+            ),
             waveformGain: clampWaveformGain(
                 readNumber(obj, "waveformGain", DEFAULT_SETTINGS.waveformGain),
             ),

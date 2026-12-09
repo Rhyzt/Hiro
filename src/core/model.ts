@@ -94,6 +94,10 @@ export interface SmTimingData {
     combos: SmComboSegment[];
     timeSignatures: SmTimeSignature[];
     splitTiming?: boolean;
+    // #DISPLAYBPM ("120", "120:180") that Hiro writes after inserting a snap
+    // BPM segment into a file without one. Never read from files: undefined
+    // leaves the file's own tag (if any) exactly as it is.
+    displayBpm?: string;
 }
 
 export type OriginalData =

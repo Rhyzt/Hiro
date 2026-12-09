@@ -180,7 +180,10 @@ export function useEditorActions(
         const notes = chartRef.current.notes;
         setClipboard(copyNotes(notes, ids));
         void writeClipboardText(
-            formatModTimestamp(notes.filter((n) => ids.has(n.id))),
+            formatModTimestamp(
+                notes.filter((n) => ids.has(n.id)),
+                chartFormat(chartRef.current) === "osu",
+            ),
         );
     }
 

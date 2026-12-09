@@ -141,7 +141,15 @@ import { VersionHistoryModal } from "./ui/VersionHistoryModal";
 import { ConvertEncodingModal } from "./ui/ConvertEncodingModal";
 import { NewChartModal } from "./ui/NewChartModal";
 import { Minimap } from "./ui/Minimap";
-import { addCustomSnap, removeCustomSnap } from "./core/snaps";
+import {
+    addCustomSnap,
+    cycleCommonSnap,
+    formatSnapDivisor,
+    isSmExactSnap,
+    nearestSmExactSnap,
+    removeCustomSnap,
+} from "./core/snaps";
+import { SmSnapBpmModal, type SmSnapBpmChoice } from "./ui/SmSnapBpmModal";
 import { updateDifficulty, updateMetadata } from "./core/mapMeta";
 import { AddLibraryModal } from "./ui/AddLibraryModal";
 import { BatchMetadataModal } from "./ui/BatchMetadataModal";
@@ -171,7 +179,13 @@ import {
     resizeNote,
 } from "./core/edit";
 import { addSvPoint, removeSvPoint, updateSvPoint } from "./core/svEdit";
-import { addSmRangeFromSelection } from "./core/smTimingEdit";
+import {
+    addSmRangeFromSelection,
+    applySmSnapBpmSegment,
+    planSmSnapBpmSegment,
+    setSmSplitTiming,
+    smChartSupportsScrolls,
+} from "./core/smTimingEdit";
 import {
     resolveLaneKeybinds,
     resolveShortcuts,
@@ -204,7 +218,11 @@ import {
     type Settings,
 } from "./core/settings";
 import { buildChartSvTrack } from "./core/smTiming";
-import { convertSmChartToSsc } from "./core/formats/sm";
+import {
+    convertSmChartToSsc,
+    countSmFileCharts,
+    smTextHasDisplayBpm,
+} from "./core/formats/sm";
 import { VolumeOverlay } from "./ui/VolumeOverlay";
 import { MetronomeScheduler } from "./platform/metronome";
 import {
@@ -225,6 +243,12 @@ export default function App() {
     const [view, setView] = useState<AppView>("home");
 
     const [divisor, setDivisor] = useState(4);
+    // .sm / .ssc snap that needs a BPM segment, waiting for the user's answer
+    const [snapBpmPrompt, setSnapBpmPrompt] = useState<{
+        divisor: number;
+        cursorMs: number;
+        fileChartCount: number;
+    } | null>(null);
     const [settings, setSettings] = useState<Settings>(loadSavedSettings);
     const [checkPrefsStore, setCheckPrefsStore] = useState<
         Record<string, MapCheckPrefs>
@@ -1072,6 +1096,98 @@ export default function App() {
         );
     }
 
+    // --- Snaps on .sm / .ssc charts ---
+    // StepMania stores 48 rows per beat. Exact snaps are set directly; any
+    // other snap is reached by inserting a BPM segment (asked first unless the
+    // user chose "don't ask again"), so its notes save exactly.
+
+    function openSmFormat(): "sm" | "ssc" | null {
+        if (!sessionRef.current) return null;
+        const fmt = chartFormat(chartRef.current);
+        return fmt === "sm" || fmt === "ssc" ? fmt : null;
+    }
+
+    function smFileText(c: typeof chart): string | undefined {
+        const o = c.original;
+        return o && (o.format === "sm" || o.format === "ssc")
+            ? o.rawText
+            : undefined;
+    }
+
+    function insertSnapBpmSegment(choice: SmSnapBpmChoice) {
+        const { plan } = choice;
+        edit((c) => {
+            const base = choice.enableSplitTiming ? setSmSplitTiming(c, true) : c;
+            return applySmSnapBpmSegment(base, plan, {
+                compensateScroll: smChartSupportsScrolls(base),
+                setDisplayBpm: !smTextHasDisplayBpm(smFileText(base)),
+            });
+        });
+        if (choice.dontAskAgain) setSetting("smSnapBpmSkipPrompt", true);
+        setDivisor(plan.placeDivisor);
+        const span = `${plan.measures} ${plan.measures === 1 ? "measure" : "measures"}`;
+        showStageToast(
+            `Inserted ${Math.round(plan.newBpm * 1000) / 1000} BPM for ${span} — place ${formatSnapDivisor(plan.divisor)} notes with ${formatSnapDivisor(plan.placeDivisor)}`,
+        );
+    }
+
+    // Every snap change from the UI goes through here
+    function requestSnap(next: number) {
+        const fmt = openSmFormat();
+        if (fmt === null || isSmExactSnap(next)) {
+            setDivisor(next);
+            return;
+        }
+        const label = formatSnapDivisor(next);
+        const active = sessionRef.current;
+        if (!active || active.readOnly || isEditingLocked()) {
+            showStageToast(`${label} can't be stored in .${fmt} files`, "warn");
+            return;
+        }
+        const cursorMs = clock.getNow();
+        const current = chartRef.current;
+        const res = planSmSnapBpmSegment(current, cursorMs, next, 1);
+        if (!res.ok) {
+            showStageToast(res.reason, "warn");
+            return;
+        }
+        const fileChartCount = countSmFileCharts(smFileText(current));
+        if (settings.smSnapBpmSkipPrompt) {
+            const shared =
+                fileChartCount > 1 && !(current.smTiming?.splitTiming ?? false);
+            insertSnapBpmSegment({
+                plan: res.plan,
+                // Recommended choice of the dialog: own timing for .ssc
+                enableSplitTiming: fmt === "ssc" && shared,
+                dontAskAgain: false,
+            });
+            if (fmt === "sm" && shared) {
+                showStageToast(
+                    `Inserted a BPM change for ${label}: the other ${fileChartCount - 1} charts of this .sm share its timing and will drift`,
+                    "warn",
+                );
+            }
+            return;
+        }
+        setSnapBpmPrompt({ divisor: next, cursorMs, fileChartCount });
+    }
+
+    // Shift + Wheel / picker wheel: only through snaps the chart can store
+    function cycleSnap(direction: 1 | -1) {
+        const allowed = openSmFormat() !== null ? isSmExactSnap : undefined;
+        setDivisor((prev) => cycleCommonSnap(prev, direction, allowed));
+    }
+
+    // Opening a .sm / .ssc with a snap it cannot store falls back to the
+    // nearest exact one (the snap is global across maps)
+    const openFormat = session ? chartFormat(chart) : null;
+    useEffect(() => {
+        if (openFormat !== "sm" && openFormat !== "ssc") return;
+        setDivisor((prev) =>
+            isSmExactSnap(prev) ? prev : nearestSmExactSnap(prev),
+        );
+    }, [session?.mapPath, openFormat]);
+
     saveRef.current = save;
 
     // Reads refs: the palette commands are memoized and may outlive a render
@@ -1079,7 +1195,10 @@ export default function App() {
         const ids = selectedIdsRef.current;
         const notes = chartRef.current.notes.filter((n) => ids.has(n.id));
         if (notes.length === 0) return;
-        const text = formatModTimestamp(notes);
+        const text = formatModTimestamp(
+            notes,
+            chartFormat(chartRef.current) === "osu",
+        );
         if (await writeClipboardText(text)) {
             showStageToast(
                 `Copied timestamp ${text.slice(0, 9)} (${notes.length} ${notes.length === 1 ? "note" : "notes"})`,
@@ -1371,7 +1490,8 @@ export default function App() {
             closeSelectionToolbar,
             exitCustomize: uiLayoutState.exitCustomize,
             setMode,
-            setDivisor,
+            requestSnap,
+            cycleSnap,
             setRefSelectedIds,
             isEditingLocked,
             requestNewChart,
@@ -1961,7 +2081,7 @@ export default function App() {
                           maxTimeMs: maxTime,
                           onSeek: seek,
                           onSelectTimestampNotes: selectTimestampNotes,
-                          onSetSnap: setDivisor,
+                          onSetSnap: requestSnap,
                           onSetRate: (r) => setSetting("playbackRate", r),
                       }
                     : undefined
@@ -1999,6 +2119,23 @@ export default function App() {
     const unsavedModal = unsavedModalProps !== null && (
         <UnsavedChangesModal {...unsavedModalProps} />
     );
+
+    const smSnapFormat = session ? chartFormat(chart) : null;
+    const smSnapBpmModal = snapBpmPrompt !== null &&
+        (smSnapFormat === "sm" || smSnapFormat === "ssc") && (
+            <SmSnapBpmModal
+                chart={chart}
+                format={smSnapFormat}
+                divisor={snapBpmPrompt.divisor}
+                cursorMs={snapBpmPrompt.cursorMs}
+                fileChartCount={snapBpmPrompt.fileChartCount}
+                onCancel={() => setSnapBpmPrompt(null)}
+                onInsert={(choice) => {
+                    setSnapBpmPrompt(null);
+                    insertSnapBpmSegment(choice);
+                }}
+            />
+        );
 
     const rateCreatorModal = rateCreatorModalProps !== null && (
         <RateCreatorModal {...rateCreatorModalProps} />
@@ -3291,7 +3428,7 @@ export default function App() {
                 onToggleBookmark={toggleBookmarkAt}
                 onPrevBookmark={() => jumpBookmark(-1)}
                 onNextBookmark={() => jumpBookmark(1)}
-                onDivisorChange={setDivisor}
+                onDivisorChange={requestSnap}
                 onRateChange={(rate) => setSetting("playbackRate", rate)}
             />
             {selectionToolbar !== null && validSelectedIds.size > 0 && (
@@ -3312,6 +3449,7 @@ export default function App() {
             )}
             {volumeOverlay}
             {unsavedModal}
+            {smSnapBpmModal}
             {importModal}
             {dropOverlay}
             {newChartModal}

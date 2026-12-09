@@ -3,7 +3,7 @@ import { usePlaybackTime } from "../app/playbackTime";
 import { parseSeekInput, type ParsedModTimestamp } from "../core/modTimestamp";
 import { clampRate, MAX_RATE, MIN_RATE } from "../core/settings";
 import { NumberField } from "./NumberField";
-import type { Chart } from "../core/model";
+import { chartFormat, type Chart } from "../core/model";
 import type { Player } from "../platform/player";
 import { type ChartSection } from "../core/sections";
 import {
@@ -213,6 +213,9 @@ export function TransportBar({
             <SnapPicker
                 divisor={divisor}
                 customSnaps={customSnaps}
+                smGrid={
+                    chartFormat(chart) === "sm" || chartFormat(chart) === "ssc"
+                }
                 onChange={onDivisorChange}
                 onAddCustom={onAddCustomSnap}
                 onRemoveCustom={onRemoveCustomSnap}

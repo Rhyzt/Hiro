@@ -212,7 +212,9 @@ export function parseOsu(text: string): Chart {
         );
     }
 
-    return {
+    // Files saved by osu!lazer can carry fractional times: on whole ms like
+    // the rest of a .osu chart (see osuWholeMsNotes)
+    return osuWholeMsNotes({
         keyCount,
         metadata: {
             title: meta.get("Title") ?? "",
@@ -237,7 +239,7 @@ export function parseOsu(text: string): Chart {
         svPoints,
         ...(bookmarks.length > 0 ? { bookmarks } : {}),
         notes: parseHitObjects(sections.get("HitObjects") ?? [], keyCount),
-    };
+    });
 }
 
 // X position written for a lane: the center of its column.
@@ -253,13 +255,49 @@ const DEFAULT_LINE_SOUND = {
     effects: 0,
 };
 
-// One line of [HitObjects]. Times are rounded here, because .osu stores
-// integer ms while the model keeps decimals. The sound is stored apart from
-// the note type, so converting a note never touches it: only here is the
-// release time put in front of it (long notes).
+// Float noise allowed below a whole ms (299.9999999 still means 300)
+const OSU_TIME_EPS_MS = 1e-6;
+
+// Whole-ms time as osu! stores it: truncated, not rounded. osu! keeps snap
+// lines at fractional times (e.g. 567.568 ms at 185 BPM) and writes notes
+// with Math.Floor (osu!lazer's stable exporter does exactly this), so
+// rounding instead would put Hiro's notes 1 ms after osu!'s on the same line
+// and osu!'s checks would report them as unsnapped.
+export function osuTimeMs(time: number): number {
+    return Math.floor(time + OSU_TIME_EPS_MS);
+}
+
+// Every note of a .osu chart on the whole ms osu! itself would use (heads
+// and LN tails truncated, see osuTimeMs). Keeps notes placed in Hiro on the
+// exact same time as osu!'s notes on that snap line, instead of up to 1 ms
+// after them. LN tails stay at least 1 ms after their head. Returns the same
+// chart when every time is already whole.
+export function osuWholeMsNotes(chart: Chart): Chart {
+    let changed = false;
+    const notes = chart.notes.map((n) => {
+        const time = osuTimeMs(n.time);
+        if (isHoldNote(n)) {
+            const release = Math.max(time + 1, osuTimeMs(n.release));
+            if (time === n.time && release === n.release) return n;
+            changed = true;
+            return { ...n, time, release };
+        }
+        if (time === n.time) return n;
+        changed = true;
+        return { ...n, time };
+    });
+    if (!changed) return chart;
+    notes.sort((a, b) => a.time - b.time || a.lane - b.lane || a.id - b.id);
+    return { ...chart, notes };
+}
+
+// One line of [HitObjects]. Times are truncated here (see osuTimeMs), because
+// .osu stores integer ms while the model keeps decimals. The sound is stored
+// apart from the note type, so converting a note never touches it: only here
+// is the release time put in front of it (long notes).
 export function formatHitObject(note: Note, keyCount: number): string {
     const x = laneToX(note.lane, keyCount);
-    const time = Math.round(note.time);
+    const time = osuTimeMs(note.time);
     // hitSound is a 0-15 bit field; anything else would corrupt the line
     const rawHitSound = note.hitSound ?? 0;
     const hitSound =
@@ -268,7 +306,7 @@ export function formatHitObject(note: Note, keyCount: number): string {
             : 0;
     const sound = singleLine(note.sound ?? "") || DEFAULT_SOUND;
     if (isHoldNote(note)) {
-        return `${x},192,${time},128,${hitSound},${Math.round(note.release)}:${sound}`;
+        return `${x},192,${time},128,${hitSound},${osuTimeMs(note.release)}:${sound}`;
     }
     return `${x},192,${time},1,${hitSound},${sound}`;
 }

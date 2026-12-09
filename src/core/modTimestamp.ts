@@ -1,3 +1,4 @@
+import { osuTimeMs } from "./formats/osu";
 import type { Note } from "./model";
 
 // osu! modding timestamps, as copied from the osu! editor:
@@ -71,20 +72,25 @@ function pad(value: number, length: number): string {
     return String(value).padStart(length, "0");
 }
 
-// Timestamp of the earliest note, listing every note by time then column
-export function formatModTimestamp(notes: readonly ModTimestampNote[]): string {
+// Timestamp of the earliest note, listing every note by time then column.
+// `osuTimes`: the open map is a .osu, so times are truncated like the file
+// stores them (see osuTimeMs); other formats keep rounding.
+export function formatModTimestamp(
+    notes: readonly ModTimestampNote[],
+    osuTimes: boolean = false,
+): string {
     if (notes.length === 0) return "";
+    const toMs = (t: number) =>
+        Math.max(0, osuTimes ? osuTimeMs(t) : Math.round(t));
     const sorted = [...notes].sort(
         (a, b) => a.time - b.time || a.lane - b.lane,
     );
-    const first = Math.max(0, Math.round(sorted[0].time));
+    const first = toMs(sorted[0].time);
     const stamp = `${pad(Math.floor(first / 60000), 2)}:${pad(
         Math.floor((first % 60000) / 1000),
         2,
     )}:${pad(first % 1000, 3)}`;
-    const list = sorted
-        .map((n) => `${Math.max(0, Math.round(n.time))}|${n.lane}`)
-        .join(",");
+    const list = sorted.map((n) => `${toMs(n.time)}|${n.lane}`).join(",");
     return `${stamp} (${list}) - `;
 }
 

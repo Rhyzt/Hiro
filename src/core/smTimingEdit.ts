@@ -1,4 +1,5 @@
 import {
+    chartFormat,
     isHoldNote,
     noteEnd,
     type Chart,
@@ -9,6 +10,7 @@ import {
     type SmTimeSignature,
     type SmTimingData,
 } from "./model";
+import { formatSnapDivisor, smSnapBpmFactor, SM_ROWS_PER_BEAT } from "./snaps";
 import {
     buildSmBeatClock,
     cloneSmTiming,
@@ -843,4 +845,333 @@ export function addSmRangeFromSelection(
             : 1;
 
     return addSmBeatValue(chart, field, startBeat, lengthBeats);
+}
+
+// --- Snap BPM segments ---
+//
+// StepMania stores 48 rows per beat, so snaps like 1/11 cannot be saved. A
+// segment of N measures at BPM * (divisor / r) puts the exact 1/r grid on the
+// old 1/divisor lines (see smSnapBpmFactor). Every note and timing event keeps
+// its real time: beats inside the segment are stretched and everything after
+// it moves by a whole number of beats.
+
+export const SNAP_BPM_MAX_MEASURES = 64;
+const SEG_EPS = 1e-6;
+
+export interface SmSnapBpmPlan {
+    divisor: number;
+    placeDivisor: number;
+    multiplier: number;
+    measures: number;
+    startBeat: number; // segment start (original beats)
+    endBeat: number; // segment end (original beats)
+    baseBpm: number;
+    newBpm: number;
+    startMs: number;
+    endMs: number;
+    // Notes inside the segment that would no longer sit on a 1/192 row
+    offGridNotes: number;
+}
+
+export type SmSnapBpmPlanResult =
+    | { ok: true; plan: SmSnapBpmPlan }
+    | { ok: false; reason: string };
+
+function round6(value: number): number {
+    const r = Math.round(value * 1e6) / 1e6;
+    return Object.is(r, -0) ? 0 : r;
+}
+
+function formatBeatLabel(beat: number): string {
+    return String(Math.round(beat * 1000) / 1000);
+}
+
+// Beat a note head / tail sits on: the beat read from disk while it still
+// matches the note's time (warped rows share one time), else its time's beat
+function noteBeatOn(
+    clock: SmBeatClock,
+    savedBeat: number | undefined,
+    ms: number,
+): number {
+    if (
+        savedBeat !== undefined &&
+        Math.abs(clock.beatToMs(savedBeat) - ms) <= 1
+    ) {
+        return savedBeat;
+    }
+    return clock.msToBeat(ms);
+}
+
+function isOnSmRow(beat: number): boolean {
+    const rows = beat * SM_ROWS_PER_BEAT;
+    return Math.abs(rows - Math.round(rows)) < 1e-4;
+}
+
+// Plans a snap BPM segment of `measures` measures (4 beats each) starting at
+// the row under `timeMs`. Refused when the range is not a plain stretch of
+// one BPM (BPM changes, stops, delays or warps inside), so the times of
+// everything can be kept exactly.
+export function planSmSnapBpmSegment(
+    chart: Chart,
+    timeMs: number,
+    divisor: number,
+    measures: number,
+): SmSnapBpmPlanResult {
+    const label = formatSnapDivisor(divisor);
+    const factor = smSnapBpmFactor(divisor);
+    if (!factor) {
+        return {
+            ok: false,
+            reason: `${label} cannot be reached with a BPM change. Use a whole divisor such as 1/5 or 1/11.`,
+        };
+    }
+    const timing = ensureSmTiming(chart);
+    const clock = buildSmBeatClock(timing, 0);
+    const count = Math.min(
+        SNAP_BPM_MAX_MEASURES,
+        Math.max(1, Math.round(Number.isFinite(measures) ? measures : 1)),
+    );
+
+    const rawBeat = Math.max(0, clock.msToBeat(timeMs));
+    const startBeat = Math.round(rawBeat * TICKS_PER_BEAT) / TICKS_PER_BEAT;
+    const endBeat = startBeat + count * 4;
+    const inside = (beat: number) =>
+        beat > startBeat + SEG_EPS && beat < endBeat - SEG_EPS;
+
+    const bpmInside = timing.bpms.find((b) => inside(b.beat));
+    if (bpmInside) {
+        return {
+            ok: false,
+            reason: `The segment crosses a BPM change at beat ${formatBeatLabel(bpmInside.beat)}. Move the cursor or use fewer measures.`,
+        };
+    }
+    const stopInside = [...timing.stops, ...timing.delays].find((s) =>
+        inside(s.beat),
+    );
+    if (stopInside) {
+        return {
+            ok: false,
+            reason: `The segment crosses a stop or delay at beat ${formatBeatLabel(stopInside.beat)}. Move the cursor or use fewer measures.`,
+        };
+    }
+    const warpInside = timing.warps.find(
+        (w) =>
+            w.value > 0 &&
+            w.beat < endBeat - SEG_EPS &&
+            w.beat + w.value > startBeat + SEG_EPS,
+    );
+    if (warpInside) {
+        return {
+            ok: false,
+            reason: `The segment overlaps a warp at beat ${formatBeatLabel(warpInside.beat)}. Move the cursor or use fewer measures.`,
+        };
+    }
+
+    let baseBpm = timing.bpms[0]?.value ?? 120;
+    for (const b of timing.bpms) {
+        if (b.beat <= startBeat + SEG_EPS) baseBpm = b.value;
+        else break;
+    }
+    if (!(baseBpm > 0)) {
+        return {
+            ok: false,
+            reason: "The BPM at the cursor is not positive, so no snap segment can start there.",
+        };
+    }
+    const newBpm = round6(baseBpm * factor.multiplier);
+    if (newBpm > 100_000) {
+        return {
+            ok: false,
+            reason: `${label} would need ${newBpm} BPM here, which StepMania cannot handle.`,
+        };
+    }
+
+    // Existing notes inside the segment whose stretched beat falls between rows
+    let offGridNotes = 0;
+    const stretched = (beat: number) =>
+        startBeat + (beat - startBeat) * factor.multiplier;
+    for (const n of chart.notes) {
+        const head = noteBeatOn(clock, n.smBeat, n.time);
+        let off = inside(head) && !isOnSmRow(stretched(head));
+        if (!off && isHoldNote(n)) {
+            const tail = noteBeatOn(clock, n.smEndBeat, n.release);
+            off = inside(tail) && !isOnSmRow(stretched(tail));
+        }
+        if (off) offGridNotes++;
+    }
+
+    return {
+        ok: true,
+        plan: {
+            divisor,
+            placeDivisor: factor.placeDivisor,
+            multiplier: factor.multiplier,
+            measures: count,
+            startBeat,
+            endBeat,
+            baseBpm,
+            newBpm,
+            startMs: clock.beatToMs(startBeat),
+            endMs: clock.beatToMs(endBeat),
+            offGridNotes,
+        },
+    };
+}
+
+export interface ApplySmSnapBpmOptions {
+    // .ssc: add #SCROLLS so XMod players see the segment at the old speed
+    compensateScroll?: boolean;
+    // The file has no #DISPLAYBPM: write the original BPM range so the song
+    // select does not show the segment's BPM
+    setDisplayBpm?: boolean;
+}
+
+function formatBpmLabel(bpm: number): string {
+    return String(Math.round(bpm * 1000) / 1000);
+}
+
+// Value of the last entry at or before `beat` (entries sorted by beat)
+function activeValueAt(
+    items: readonly SmBeatValue[],
+    beat: number,
+    fallback: number,
+    strict = false,
+): number {
+    let value = fallback;
+    for (const item of items) {
+        const before = strict
+            ? item.beat < beat - SEG_EPS
+            : item.beat <= beat + SEG_EPS;
+        if (before) value = item.value;
+        else break;
+    }
+    return value;
+}
+
+// Drops the entry at `beat` when it repeats the value of the entry before it
+// (two contiguous segments of the same snap become one)
+function dropRedundantAt(items: SmBeatValue[], beat: number): SmBeatValue[] {
+    const idx = items.findIndex((x) => Math.abs(x.beat - beat) < SEG_EPS);
+    if (idx <= 0) return items;
+    if (Math.abs(items[idx].value - items[idx - 1].value) > SEG_EPS) {
+        return items;
+    }
+    return items.filter((_, i) => i !== idx);
+}
+
+// Inserts the segment planned by planSmSnapBpmSegment. Notes keep their
+// times; their saved beats follow the new timing.
+export function applySmSnapBpmSegment(
+    chart: Chart,
+    plan: SmSnapBpmPlan,
+    options: ApplySmSnapBpmOptions = {},
+): Chart {
+    const prev = ensureSmTiming(chart);
+    const S = plan.startBeat;
+    const E = plan.endBeat;
+    const k = plan.multiplier;
+    const shift = (E - S) * (k - 1);
+    const newEnd = round6(E + shift);
+    const f = (beat: number): number => {
+        if (beat <= S + SEG_EPS) return beat;
+        if (beat >= E - SEG_EPS) return round6(beat + shift);
+        return round6(S + (beat - S) * k);
+    };
+    const moveAll = <T extends { beat: number }>(items: readonly T[]): T[] =>
+        items.map((x) => ({ ...x, beat: f(x.beat) }));
+
+    const next = cloneSmTiming(prev);
+
+    // #BPMS: the segment BPM at its start, the old BPM back at its end
+    let bpms = moveAll(prev.bpms);
+    const atStart = bpms.find((b) => Math.abs(b.beat - S) < SEG_EPS);
+    if (atStart) atStart.value = plan.newBpm;
+    else bpms.push({ beat: S, value: plan.newBpm });
+    if (!bpms.some((b) => Math.abs(b.beat - newEnd) < SEG_EPS)) {
+        bpms.push({ beat: newEnd, value: plan.baseBpm });
+    }
+    bpms.sort((a, b) => a.beat - b.beat);
+    bpms = dropRedundantAt(bpms, newEnd);
+    bpms = dropRedundantAt(bpms, S);
+    next.bpms = bpms;
+
+    // Clock events sit outside the segment (the plan refused any inside)
+    next.stops = moveAll(prev.stops);
+    next.delays = moveAll(prev.delays);
+    next.warps = moveAll(prev.warps);
+    // Ranges measured in beats keep their real length
+    next.fakes = prev.fakes.map((x) => ({
+        beat: f(x.beat),
+        value: round6(f(x.beat + x.value) - f(x.beat)),
+    }));
+    next.speeds = prev.speeds.map((x) => ({
+        ...x,
+        beat: f(x.beat),
+        ...(x.unit === "beats"
+            ? { duration: round6(f(x.beat + x.duration) - f(x.beat)) }
+            : {}),
+    }));
+    next.tickcounts = moveAll(prev.tickcounts);
+    next.combos = moveAll(prev.combos);
+    next.timeSignatures = moveAll(prev.timeSignatures);
+
+    // #SCROLLS: unchanged unless compensating the faster / slower scroll
+    let scrolls = moveAll(prev.scrolls);
+    if (options.compensateScroll) {
+        const startValue = activeValueAt(prev.scrolls, S, 1);
+        const endValue = activeValueAt(prev.scrolls, E, 1, true);
+        const hadEnd = prev.scrolls.some((x) => Math.abs(x.beat - E) < SEG_EPS);
+        scrolls = scrolls.map((x) =>
+            x.beat >= S - SEG_EPS && x.beat < newEnd - SEG_EPS
+                ? { ...x, value: round6(x.value / k) }
+                : x,
+        );
+        if (!scrolls.some((x) => Math.abs(x.beat - S) < SEG_EPS)) {
+            scrolls.push({ beat: S, value: round6(startValue / k) });
+        }
+        if (!hadEnd) scrolls.push({ beat: newEnd, value: endValue });
+        scrolls.sort((a, b) => a.beat - b.beat);
+        scrolls = dropRedundantAt(scrolls, newEnd);
+        scrolls = dropRedundantAt(scrolls, S);
+    }
+    next.scrolls = scrolls;
+
+    // #DISPLAYBPM: the BPM range before the first segment
+    if (options.setDisplayBpm && prev.displayBpm === undefined) {
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (const b of prev.bpms) {
+            if (!(b.value > 0)) continue;
+            if (b.value < lo) lo = b.value;
+            if (b.value > hi) hi = b.value;
+        }
+        if (Number.isFinite(lo)) {
+            next.displayBpm =
+                Math.abs(hi - lo) < 1e-3
+                    ? formatBpmLabel(lo)
+                    : `${formatBpmLabel(lo)}:${formatBpmLabel(hi)}`;
+        }
+    }
+
+    const notes = chart.notes.map((n) => {
+        if (n.smBeat === undefined && n.smEndBeat === undefined) return n;
+        return {
+            ...n,
+            ...(n.smBeat !== undefined ? { smBeat: f(n.smBeat) } : {}),
+            ...(n.smEndBeat !== undefined ? { smEndBeat: f(n.smEndBeat) } : {}),
+        };
+    });
+
+    const clock = buildSmBeatClock(next, 0);
+    return {
+        ...chart,
+        smTiming: next,
+        timingPoints: clock.timingPoints,
+        notes,
+    };
+}
+
+// True when the chart scrolls with .ssc tags (#SCROLLS is .ssc only)
+export function smChartSupportsScrolls(chart: Chart): boolean {
+    return chartFormat(chart) === "ssc";
 }

@@ -88,6 +88,7 @@ export function cloneSmTiming(t: SmTimingData): SmTimingData {
         combos: t.combos.map((x) => ({ ...x })),
         timeSignatures: t.timeSignatures.map((x) => ({ ...x })),
         ...(t.splitTiming !== undefined ? { splitTiming: t.splitTiming } : {}),
+        ...(t.displayBpm !== undefined ? { displayBpm: t.displayBpm } : {}),
     };
 }
 

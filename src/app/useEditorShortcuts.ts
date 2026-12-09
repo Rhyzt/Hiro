@@ -31,7 +31,7 @@ import {
     type ChartSection,
 } from "../core/sections";
 import { stepRateOnGrid, type Settings } from "../core/settings";
-import { cycleCommonSnap, directSnapForKeyCode } from "../core/snaps";
+import { directSnapForKeyCode } from "../core/snaps";
 import { snapTime } from "../core/timing";
 import {
     nextBookmark,
@@ -106,7 +106,11 @@ export interface UseEditorShortcutsOptions {
         closeSelectionToolbar: () => void;
         exitCustomize: () => void;
         setMode: Dispatch<SetStateAction<ToolMode>>;
-        setDivisor: Dispatch<SetStateAction<number>>;
+        // Snap changes go through the app: on .sm / .ssc a snap StepMania
+        // cannot store asks to insert a BPM segment
+        requestSnap: (divisor: number) => void;
+        // Must only read refs: the wheel listener keeps the first render's copy
+        cycleSnap: (direction: 1 | -1) => void;
         setRefSelectedIds: Dispatch<SetStateAction<ReadonlySet<number>>>;
         isEditingLocked: () => boolean;
         requestNewChart: () => void;
@@ -200,7 +204,8 @@ export function useEditorShortcuts(
         closeSelectionToolbar,
         exitCustomize,
         setMode,
-        setDivisor,
+        requestSnap,
+        cycleSnap,
         setRefSelectedIds,
         isEditingLocked,
         requestNewChart,
@@ -318,7 +323,7 @@ export function useEditorShortcuts(
             accumulated += delta;
             while (Math.abs(accumulated) >= 100) {
                 const dir: 1 | -1 = accumulated < 0 ? 1 : -1;
-                setDivisor((prev) => cycleCommonSnap(prev, dir));
+                cycleSnap(dir);
                 accumulated -= Math.sign(accumulated) * 100;
             }
         }
@@ -894,7 +899,7 @@ export function useEditorShortcuts(
             const snapTarget = directSnapForKeyCode(e.code);
             if (snapTarget !== null) {
                 e.preventDefault();
-                setDivisor(snapTarget);
+                requestSnap(snapTarget);
             }
         }
     }

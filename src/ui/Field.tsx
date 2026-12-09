@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
+    chartFormat,
     isHoldNote,
     type Chart,
     type Note,
     type NoteType,
 } from "../core/model";
+import { osuTimeMs } from "../core/formats/osu";
 import type { SnapColorConfig } from "../core/snapColors";
 import {
     drawField,
@@ -51,6 +53,21 @@ import { selectionContextAction } from "../core/selectionMenu";
 
 const EPS = 1;
 const NO_GHOSTS: FieldGhost[] = [];
+
+// Same truncation osuWholeMsNotes applies to the note once it is placed
+function osuWholeMsGhosts(ghosts: FieldGhost[]): FieldGhost[] {
+    if (ghosts.length === 0) return ghosts;
+    return ghosts.map((g) => {
+        const time = osuTimeMs(g.time);
+        if (g.release === undefined) {
+            return time === g.time ? g : { ...g, time };
+        }
+        const release = Math.max(time + 1, osuTimeMs(g.release));
+        return time === g.time && release === g.release
+            ? g
+            : { ...g, time, release };
+    });
+}
 
 function sameGhosts(
     a: readonly FieldGhost[],
@@ -283,7 +300,10 @@ export function Field({
     // Ghost previews live outside React state: hovering redraws the canvas
     // directly, and only when the ghosts actually changed
     const ghostsRef = useRef<FieldGhost[]>(NO_GHOSTS);
-    function setGhosts(next: FieldGhost[]) {
+    function setGhosts(raw: FieldGhost[]) {
+        // .osu: the preview sits on the whole ms the note will get (see
+        // osuWholeMsNotes), so it shows exactly where the note lands
+        const next = chartFormat(chart) === "osu" ? osuWholeMsGhosts(raw) : raw;
         if (sameGhosts(ghostsRef.current, next)) return;
         ghostsRef.current = next;
         requestCanvasRedraw();

@@ -20,6 +20,7 @@ import {
 } from "../core/formats/chartFormat";
 import { LEGACY_ENCODINGS, type LegacyEncoding } from "../core/textEncoding";
 import { parseSmCharts, replaceSmExtensionWithSsc } from "../core/formats/sm";
+import { osuWholeMsNotes } from "../core/formats/osu";
 import {
     breakMerge,
     commitChart,
@@ -630,13 +631,19 @@ export function useChartSession(
         }));
     }
 
+    // .osu charts keep every note on the whole ms osu! uses, so notes placed,
+    // moved or pasted in Hiro line up exactly with the map's own notes
+    function wholeMsForOsu(c: Chart): Chart {
+        return chartFormat(c) === "osu" ? osuWholeMsNotes(c) : c;
+    }
+
     function edit(
         change: (c: Chart) => Chart,
         mergeKey?: string,
         nextSelectedIds?: ReadonlySet<number>,
     ) {
         setHistory((h) => {
-            const nextChart = change(h.present.chart);
+            const nextChart = wholeMsForOsu(change(h.present.chart));
             if (nextChart === h.present.chart) return h;
             const resolvedIds =
                 nextSelectedIds !== undefined
@@ -1884,18 +1891,20 @@ export function useChartSession(
     }
 
     function commitChartWithSelection(
-        nextChart: Chart,
+        rawChart: Chart,
         nextSelectedIds: ReadonlySet<number>,
     ) {
+        const nextChart = wholeMsForOsu(rawChart);
         setHistory((h) =>
             commitChart(h, nextChart, { selectedIds: nextSelectedIds }),
         );
     }
 
     function commitPluginChart(
-        nextChart: Chart,
+        rawChart: Chart,
         nextSelectedIds?: readonly number[],
     ) {
+        const nextChart = wholeMsForOsu(rawChart);
         setHistory((h) => {
             const resolvedIds = nextSelectedIds
                 ? pruneSelectedIds(nextChart, new Set(nextSelectedIds))

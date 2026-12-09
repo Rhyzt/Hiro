@@ -547,6 +547,25 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
     return header;
 }
 
+// True when the file already declares a #DISPLAYBPM (song header or any
+// chart): Hiro then never writes its own
+export function smTextHasDisplayBpm(text: string | undefined): boolean {
+    if (!text) return false;
+    return findSmTagSpans(text).some(
+        (sp) => sp.name === "DISPLAYBPM" && sp.value.trim() !== "",
+    );
+}
+
+// Number of playable charts in a .sm / .ssc text (0 when unreadable)
+export function countSmFileCharts(text: string | undefined): number {
+    if (!text) return 0;
+    try {
+        return parseSmCharts(text).length;
+    } catch {
+        return 0;
+    }
+}
+
 export function parseSmCharts(
     text: string,
     options?: SmParseOptions,
@@ -1561,6 +1580,17 @@ function applySmTimingToPatcher(
     patcher.setTag("BPMS", formatSmBpms(timing.bpms), false, (v) =>
         sameBeatValues(v, timing.bpms),
     );
+    // Only written when Hiro set it (e.g. after a snap BPM segment); an
+    // untouched file keeps whatever it had
+    if (timing.displayBpm !== undefined) {
+        const display = cleanDisplayBpm(timing.displayBpm);
+        patcher.setTag(
+            "DISPLAYBPM",
+            display,
+            true,
+            (v) => v.trim() === display,
+        );
+    }
     // Old files may still say #FREEZES: keep it when it is the only stops tag
     // and nothing changed
     const freezesValue = patcher.hasTag("STOPS")
@@ -1715,6 +1745,7 @@ export function writeSm(
                 : []),
             `#OFFSET:${formatSmOffset(writeTiming.offsetSec)};`,
             `#BPMS:${formatSmBpms(writeTiming.bpms)};`,
+            ...formatSmDisplayBpmLines(writeTiming),
             ...(writeTiming.stops.length > 0
                 ? [`#STOPS:${formatSmBeatValueList(writeTiming.stops)};`]
                 : []),
@@ -1817,10 +1848,23 @@ export function writeSm(
     return applyRangeEdits(baseText, edits);
 }
 
+// #DISPLAYBPM uses ":" as its range separator ("120:180"), so it is not
+// escaped like other values; only line breaks and ";" are removed
+function cleanDisplayBpm(value: string): string {
+    return singleLine(value).replace(/;/g, "").trim();
+}
+
+function formatSmDisplayBpmLines(timing: SmTimingData): string[] {
+    const display =
+        timing.displayBpm !== undefined ? cleanDisplayBpm(timing.displayBpm) : "";
+    return display !== "" ? [`#DISPLAYBPM:${display};`] : [];
+}
+
 function formatSscTimingLines(timing: SmTimingData): string[] {
     const lines: string[] = [
         `#OFFSET:${formatSmOffset(timing.offsetSec)};`,
         `#BPMS:${formatSmBpms(timing.bpms)};`,
+        ...formatSmDisplayBpmLines(timing),
     ];
     if (timing.stops.length > 0) {
         lines.push(`#STOPS:${formatSmBeatValueList(timing.stops)};`);
@@ -2241,6 +2285,7 @@ export function exportSmCharts(charts: readonly Chart[]): string {
             : []),
         `#OFFSET:${formatSmOffset(headerTiming.offsetSec)};`,
         `#BPMS:${formatSmBpms(headerTiming.bpms)};`,
+        ...formatSmDisplayBpmLines(headerTiming),
         ...(headerTiming.stops.length > 0
             ? [`#STOPS:${formatSmBeatValueList(headerTiming.stops)};`]
             : []),

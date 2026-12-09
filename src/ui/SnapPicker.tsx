@@ -5,6 +5,7 @@ import {
     formatSnapDivisor,
     initialSnapDraft,
     isCommonSnap,
+    isSmExactSnap,
     resolveSnapDraft,
     directShortcutForSnap,
 } from "../core/snaps";
@@ -12,18 +13,26 @@ import {
 interface SnapPickerProps {
     divisor: number;
     customSnaps: readonly number[];
+    // .sm / .ssc chart: snaps StepMania cannot store are marked (choosing one
+    // asks to insert a BPM change) and skipped when cycling
+    smGrid?: boolean;
     onChange: (divisor: number) => void;
     onAddCustom: (divisor: number) => void;
     onRemoveCustom: (divisor: number) => void;
 }
 
+const SM_BPM_SNAP_TIP =
+    "StepMania stores 48 rows per beat: this snap needs a BPM change";
+
 export function SnapPicker({
     divisor,
     customSnaps,
+    smGrid = false,
     onChange,
     onAddCustom,
     onRemoveCustom,
 }: SnapPickerProps) {
+    const needsBpm = (d: number) => smGrid && !isSmExactSnap(d);
     const [open, setOpen] = useState(false);
     const [draft, setDraft] = useState("");
     const anchorRef = useRef<HTMLDivElement>(null);
@@ -82,7 +91,13 @@ export function SnapPicker({
                         if (delta === 0) return;
                         e.preventDefault();
                         e.stopPropagation();
-                        onChange(cycleCommonSnap(divisor, delta < 0 ? 1 : -1));
+                        onChange(
+                            cycleCommonSnap(
+                                divisor,
+                                delta < 0 ? 1 : -1,
+                                smGrid ? isSmExactSnap : undefined,
+                            ),
+                        );
                     }}
                 >
                     <span>{formatSnapDivisor(divisor)}</span>
@@ -98,14 +113,18 @@ export function SnapPicker({
                             {COMMON_SNAP_DIVISORS.map((d) => {
                                 const active = Math.abs(divisor - d) < 1e-4;
                                 const key = directShortcutForSnap(d);
+                                const bpm = needsBpm(d);
+                                const base = key
+                                    ? `1/${d} (Shift + ${key})`
+                                    : `1/${d}`;
                                 return (
                                     <button
                                         key={d}
-                                        className={`snap-cell${active ? " active" : ""}`}
+                                        className={`snap-cell${active ? " active" : ""}${bpm ? " sm-bpm" : ""}`}
                                         title={
-                                            key
-                                                ? `1/${d} (Shift + ${key})`
-                                                : `1/${d}`
+                                            bpm
+                                                ? `${base} — ${SM_BPM_SNAP_TIP}`
+                                                : base
                                         }
                                         onClick={() => {
                                             onChange(d);
@@ -160,13 +179,19 @@ export function SnapPicker({
                             <div className="snap-chips">
                                 {customSnaps.map((d) => {
                                     const active = Math.abs(divisor - d) < 1e-4;
+                                    const bpm = needsBpm(d);
                                     return (
                                         <div
                                             key={d}
-                                            className={`snap-chip${active ? " active" : ""}`}
+                                            className={`snap-chip${active ? " active" : ""}${bpm ? " sm-bpm" : ""}`}
                                         >
                                             <button
                                                 className="snap-chip-btn"
+                                                title={
+                                                    bpm
+                                                        ? SM_BPM_SNAP_TIP
+                                                        : undefined
+                                                }
                                                 onClick={() => {
                                                     onChange(d);
                                                     setOpen(false);
@@ -194,6 +219,12 @@ export function SnapPicker({
                         Shift + Wheel cycles common snaps · Shift + 1–9, 0 sets
                         1/1–1/10
                     </div>
+                    {smGrid && (
+                        <div className="snap-pop-hint">
+                            .sm / .ssc store 48 rows per beat: marked snaps
+                            (◆) insert a BPM change so their notes save exactly
+                        </div>
+                    )}
                 </div>
             )}
         </div>
