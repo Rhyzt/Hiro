@@ -203,6 +203,9 @@ export interface Settings {
     activeLayoutPresetId: string | null;
     // Last used parameters per plugin id
     pluginParams: PluginParamStore;
+    // Discord Rich Presence; map details hide the title and difficulty
+    discordPresenceEnabled: boolean;
+    discordShowMapDetails: boolean;
 }
 
 export type PluginParamValue = string | number | boolean;
@@ -279,6 +282,8 @@ export const DEFAULT_SETTINGS: Settings = {
     layoutPresets: [],
     activeLayoutPresetId: null,
     pluginParams: {},
+    discordPresenceEnabled: true,
+    discordShowMapDetails: true,
 };
 
 // Keeps only JSON-safe primitive values (booleans, finite numbers, strings)
@@ -760,6 +765,16 @@ export function parseSettings(raw: string | null): Settings {
                 layoutPresets,
             ),
             pluginParams: sanitizePluginParams(obj.pluginParams),
+            discordPresenceEnabled: readBoolean(
+                obj,
+                "discordPresenceEnabled",
+                DEFAULT_SETTINGS.discordPresenceEnabled,
+            ),
+            discordShowMapDetails: readBoolean(
+                obj,
+                "discordShowMapDetails",
+                DEFAULT_SETTINGS.discordShowMapDetails,
+            ),
             editorSkinId: readString(
                 obj,
                 "editorSkinId",

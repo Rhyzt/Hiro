@@ -184,6 +184,8 @@ describe("settings", () => {
             pluginParams: {
                 "sv-normalizer": { mode: "average", keepKiai: true, bpm: 180 },
             },
+            discordPresenceEnabled: false,
+            discordShowMapDetails: false,
             waveformPresets: [
                 {
                     id: "wf-quiet-hats",
@@ -195,6 +197,16 @@ describe("settings", () => {
             ],
         };
         expect(parseSettings(serializeSettings(custom))).toEqual(custom);
+    });
+
+    it("enables Discord presence with map details by default", () => {
+        const parsed = parseSettings(
+            JSON.stringify({
+                discordPresenceEnabled: "no", // wrong type -> fallback
+            }),
+        );
+        expect(parsed.discordPresenceEnabled).toBe(true);
+        expect(parsed.discordShowMapDetails).toBe(true);
     });
 
     it("clamps out-of-range numbers and fills missing fields", () => {

@@ -6,7 +6,12 @@ import {
 } from "../core/playtest";
 import { svTimeToY, type SvScrollTrack } from "../core/svEdit";
 import { computeFieldLayout, fieldLeft, timeToY } from "../core/view";
-import { ACCENT_HI_RGB, ACCENT_RGB } from "../ui/theme";
+import {
+    ACCENT_HI_RGB,
+    ACCENT_RGB,
+    ACCENT_TEXT,
+    BG_APP_RGB,
+} from "../ui/theme";
 import {
     DEFAULT_SKIN_RENDER_CONTEXT,
     drawSkinNote,
@@ -219,7 +224,7 @@ export function drawPlaytestField(
             "700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillStyle = "#b8d0ff";
+        ctx.fillStyle = ACCENT_TEXT;
         ctx.fillText("AUTO", 34, 19);
     }
 
@@ -229,7 +234,7 @@ export function drawPlaytestField(
     ctx.font =
         "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     const pillW = Math.max(110, ctx.measureText(countersText).width + 16);
-    ctx.fillStyle = "rgba(15, 16, 22, 0.72)";
+    ctx.fillStyle = `rgba(${BG_APP_RGB}, 0.72)`;
     ctx.fillRect(width - pillW - 8, 8, pillW, 42);
 
     ctx.font =
@@ -284,7 +289,7 @@ export function drawPlaytestField(
     const halfBar = barW / 2;
     const maxWindow = Math.max(1, state.windows.w50);
 
-    ctx.fillStyle = "rgba(15, 16, 22, 0.72)";
+    ctx.fillStyle = `rgba(${BG_APP_RGB}, 0.72)`;
     ctx.fillRect(centerX - halfBar - 2, barY - 6, barW + 4, 12);
 
     const bands: [number, string][] = [

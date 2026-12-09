@@ -32,6 +32,7 @@ import type { ScanProgress } from "../platform/libraryScanner";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { LibrarySidebar } from "./LibrarySidebar";
 import { OptionsIcon } from "./homeIcons";
+import { HiroMark } from "./HiroMark";
 import "./LibraryView.css";
 
 const SET_ROW_HEIGHT = 62;
@@ -1308,10 +1309,14 @@ export function LibraryView({
         <main className="hub-page">
             <header className="hub-topbar">
                 <div className="hub-topbar-left">
-                    <button className="hub-btn" onClick={onGoHome}>
-                        ← Home
+                    <button
+                        className="brand-btn"
+                        title="Back to Home"
+                        aria-label="Back to Home"
+                        onClick={onGoHome}
+                    >
+                        <HiroMark size={24} />
                     </button>
-                    <span className="brand">HIRO</span>
                     <span className="hub-title">Library Explorer</span>
                 </div>
 

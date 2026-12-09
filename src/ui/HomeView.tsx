@@ -22,6 +22,7 @@ import {
     SkipIcon,
     VolumeIcon,
 } from "./homeIcons";
+import { HiroMark } from "./HiroMark";
 import { useCardThumbnail } from "./useCardThumbnail";
 import { useAmbientBackgrounds, useHomeMusic } from "./useHomeAmbient";
 import "./LibraryView.css";
@@ -502,7 +503,10 @@ export function HomeView({
 
             <div className="home-layout">
                 <aside className="home-left">
-                    <h1 className="home-brand">HIRO</h1>
+                    <h1 className="home-brand">
+                        <HiroMark size={56} className="home-brand-mark" />
+                        HIRO
+                    </h1>
 
                     <nav className="home-menu">
                         {activeSession ? (

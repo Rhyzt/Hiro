@@ -27,6 +27,7 @@ import {
 } from "./app/useReferencePlaytest";
 import { useStageMedia } from "./app/useStageMedia";
 import { useWorkspaceFlows } from "./app/useWorkspaceFlows";
+import { useDiscordPresence } from "./app/useDiscordPresence";
 import { PlaybackClock } from "./app/playbackClock";
 import { PlaybackClockContext, PlaybackTime } from "./app/playbackTime";
 import {
@@ -792,6 +793,18 @@ export default function App() {
     useEffect(() => {
         workTimer.setPlaying(playing);
     }, [workTimer, playing]);
+
+    useDiscordPresence({
+        enabled: settings.discordPresenceEnabled,
+        showMapDetails: settings.discordShowMapDetails,
+        view,
+        sideMode,
+        entryKey: session?.entryKey ?? null,
+        metadata: chart.metadata,
+        keyCount: chart.keyCount,
+        format: activeFormat,
+        workTimer,
+    });
 
     function pruneMapAudioOffsets(mapPaths: readonly string[]) {
         setMapAudioOffsets((prev) => {

@@ -10,6 +10,7 @@ mod plugins;
 mod audio_decode;
 mod audio_rate;
 mod path_guard;
+mod discord;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -61,9 +62,15 @@ pub fn run() {
             audio_rate::create_rate_audio_mp3,
             audio_rate::create_rate_audios_mp3,
             path_guard::authorize_library_roots,
+            discord::set_discord_presence,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                discord::shutdown();
+            }
+        });
 }
 
 

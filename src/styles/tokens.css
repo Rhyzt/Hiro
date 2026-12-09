@@ -1,15 +1,19 @@
 :root {
-    --bg-app: #0f1015;
-    --bg-surface: #16171f;
+    /* Warm neutrals: dark grays with a faint crimson tint. Canvas code
+       mirrors the *-rgb values in ui/theme.ts */
+    --bg-app: #110e10;
+    --bg-app-rgb: 17, 14, 16;
+    --bg-surface: #191416;
+    --bg-surface-rgb: 25, 20, 22;
     /* Dock strips: a shade darker than the tool rail and the docked panels */
-    --bg-dock: #111218;
-    --bg-elevated: #1e202b;
-    --bg-control: #242634;
-    --bg-control-hover: #2d3042;
-    --border-subtle: #272938;
-    --border-strong: #373a4e;
+    --bg-dock: #130f11;
+    --bg-elevated: #221b1e;
+    --bg-control: #2a2125;
+    --bg-control-hover: #352a2f;
+    --border-subtle: #30262a;
+    --border-strong: #46373d;
     --text-primary: #e8eaf2;
-    --text-muted: #8f94ab;
+    --text-muted: #a8979d;
     /* Accent (crimson). Canvas code mirrors these in ui/theme.ts */
     --accent: #d93a55;
     --accent-rgb: 217, 58, 85;

@@ -4,6 +4,7 @@ import {
     countableWorkMs,
     renameWorkTimeKey,
     resetWorkTimeKey,
+    WORK_IDLE_LIMIT_MS,
     type WorkTimeStore,
 } from "../core/workTimer";
 import { addMapDataFlushHook } from "../platform/mapDataStore";
@@ -18,6 +19,9 @@ export interface WorkTimerSnapshot {
     totalMs: number;
     sessionMs: number;
     counting: boolean;
+    // Editor open on a chart with no input for WORK_IDLE_LIMIT_MS and paused
+    // (window focus does not matter, unlike `counting`)
+    idle: boolean;
 }
 
 // Tracks active editing time per difficulty outside React state, so the
@@ -32,6 +36,7 @@ export class ChartWorkTimer {
     private lastPersistMs = Date.now();
     private sessionMs = 0;
     private counting = false;
+    private idle = false;
     private dirty = false;
     private timer: number | null = null;
     private removeFlushHook: (() => void) | null = null;
@@ -130,6 +135,7 @@ export class ChartWorkTimer {
             totalMs: this.key ? (this.store[this.key] ?? 0) : 0,
             sessionMs: this.sessionMs,
             counting: this.counting,
+            idle: this.idle,
         };
     }
 
@@ -157,14 +163,20 @@ export class ChartWorkTimer {
                       now,
                   );
         const counting = gained > 0;
+        const idle =
+            this.key !== null &&
+            this.active &&
+            !this.playing &&
+            now - this.lastActivityMs >= WORK_IDLE_LIMIT_MS;
         if (gained > 0 && this.key) {
             this.store = addWorkTime(this.store, this.key, gained);
             this.sessionMs += gained;
             this.dirty = true;
         }
         if (now - this.lastPersistMs >= PERSIST_EVERY_MS) this.flush();
-        if (gained > 0 || counting !== this.counting) {
+        if (gained > 0 || counting !== this.counting || idle !== this.idle) {
             this.counting = counting;
+            this.idle = idle;
             this.emit();
         }
     }

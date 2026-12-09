@@ -245,7 +245,7 @@
 }
 
 .analysis-metric.accent .analysis-metric-val {
-    color: #9bb8ff;
+    color: var(--accent-hi);
 }
 
 .analysis-metric.ok .analysis-metric-val {
@@ -561,7 +561,7 @@
     border: 1px solid var(--border-subtle);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 10.5px;
-    color: #c8d3f5;
+    color: #d4c6cb;
     overflow-x: auto;
     user-select: text;
 }
@@ -575,7 +575,7 @@
     max-height: calc(100vh - 96px);
     display: flex;
     flex-direction: column;
-    background: rgba(22, 23, 31, 0.96);
+    background: rgba(var(--bg-surface-rgb), 0.96);
     border: 1px solid var(--border-strong);
     border-radius: 8px;
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.58);

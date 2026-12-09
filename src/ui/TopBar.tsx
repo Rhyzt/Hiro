@@ -8,6 +8,7 @@ import {
 import { EDITOR_MENUS, resolveMenuItems } from "../core/menuBar";
 import type { ChartWorkTimer } from "../app/chartWorkTimer";
 import { WorkTimerPill } from "./WorkTimerPill";
+import { HiroMark } from "./HiroMark";
 
 interface TopBarProps {
     dirty: boolean;
@@ -107,11 +108,12 @@ export function TopBar({
         <header className="topbar">
             <div className="topbar-left">
                 <button
-                    className="btn-ghost brand"
+                    className="brand-btn"
                     title="Back to Home"
+                    aria-label="Back to Home"
                     onClick={onGoHome}
                 >
-                    HIRO
+                    <HiroMark size={22} />
                 </button>
 
                 <div className="menu-bar" ref={menuBarRef} role="menubar">

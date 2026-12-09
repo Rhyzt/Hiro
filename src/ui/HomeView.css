@@ -82,12 +82,19 @@
 }
 
 .home-brand {
+    display: flex;
+    align-items: center;
+    gap: 16px;
     font-size: 64px;
     line-height: 1;
     font-weight: 800;
     letter-spacing: 0.14em;
     margin: 0;
     color: #f4f6ff;
+}
+
+.home-brand-mark {
+    flex-shrink: 0;
 }
 
 .home-menu {
@@ -107,9 +114,9 @@
     padding: 12px 14px;
     text-align: left;
     border-radius: 10px;
-    background: #14161d;
+    background: var(--bg-dock);
     border: 1px solid rgba(82, 209, 140, 0.45);
-    color: var(--text-primary, #e8e8f0);
+    color: var(--text-primary);
     cursor: pointer;
     transition:
         border-color 0.12s ease,
@@ -146,12 +153,12 @@
     inset: 0;
     pointer-events: none;
     background:
-        linear-gradient(0deg, rgba(16, 18, 24, 0.7) 0%, transparent 75%),
+        linear-gradient(0deg, rgba(var(--bg-app-rgb), 0.7) 0%, transparent 75%),
         linear-gradient(
             90deg,
-            rgba(16, 18, 24, 0.94) 0%,
-            rgba(16, 18, 24, 0.72) 60%,
-            rgba(16, 18, 24, 0.45) 100%
+            rgba(var(--bg-app-rgb), 0.94) 0%,
+            rgba(var(--bg-app-rgb), 0.72) 60%,
+            rgba(var(--bg-app-rgb), 0.45) 100%
         );
 }
 
@@ -257,7 +264,7 @@
     border-radius: 12px;
     background: rgba(var(--accent-rgb), 0.28);
     border: 1px solid rgba(var(--accent-hi-rgb), 0.5);
-    color: #dce6ff;
+    color: var(--accent-text);
 }
 
 .home-hero .home-menu-text {
@@ -272,7 +279,7 @@
 .home-hero-desc {
     font-size: 12px;
     line-height: 1.35;
-    color: #b7c4ec;
+    color: var(--accent-text);
     font-variant-numeric: tabular-nums;
 }
 
@@ -287,9 +294,9 @@
     text-align: left;
     padding: 6px 14px;
     border-radius: 8px;
-    background: var(--bg-surface, #181820);
-    border: 1px solid var(--border-subtle, #2b2b38);
-    color: var(--text-primary, #e8e8f0);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
     cursor: pointer;
     transition:
         border-color 0.12s ease,
@@ -299,13 +306,13 @@
 .home-menu-btn:hover,
 .home-menu-btn:focus-visible {
     border-color: var(--accent);
-    background: #1f1f2b;
+    background: var(--bg-elevated);
     outline: none;
 }
 
 .home-menu-icon {
     flex-shrink: 0;
-    color: var(--text-muted, #9494ad);
+    color: var(--text-muted);
     transition: color 0.12s ease;
 }
 
@@ -332,7 +339,7 @@
 
 .home-menu-desc {
     font-size: 12px;
-    color: var(--text-muted, #9494ad);
+    color: var(--text-muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -344,9 +351,9 @@
     border-radius: 4px;
     font-family: inherit;
     font-size: 11px;
-    color: var(--text-muted, #9494ad);
-    background: var(--bg-app, #111116);
-    border: 1px solid var(--border-subtle, #2b2b38);
+    color: var(--text-muted);
+    background: var(--bg-app);
+    border: 1px solid var(--border-subtle);
 }
 
 /* Now playing chip (Home background music) */
@@ -358,8 +365,8 @@
     min-width: 0;
     padding: 5px 6px 5px 12px;
     border-radius: 999px;
-    background: rgba(24, 24, 32, 0.72);
-    border: 1px solid var(--border-subtle, #2b2b38);
+    background: rgba(var(--bg-surface-rgb), 0.72);
+    border: 1px solid var(--border-subtle);
     backdrop-filter: blur(6px);
     font-size: 11px;
 }
@@ -399,12 +406,12 @@
 
 .home-now-playing-title {
     font-weight: 600;
-    color: var(--text-primary, #e8e8f0);
+    color: var(--text-primary);
 }
 
 .home-now-playing-artist {
     font-size: 10px;
-    color: var(--text-muted, #9494ad);
+    color: var(--text-muted);
 }
 
 .home-chip-btn {
@@ -417,7 +424,7 @@
     border-radius: 50%;
     border: 1px solid transparent;
     background: transparent;
-    color: var(--text-muted, #9494ad);
+    color: var(--text-muted);
     cursor: pointer;
     transition:
         color 0.12s ease,
@@ -427,7 +434,7 @@
 
 .home-chip-btn:hover,
 .home-chip-btn:focus-visible {
-    color: var(--text-primary, #e8e8f0);
+    color: var(--text-primary);
     border-color: var(--accent);
     background: rgba(var(--accent-rgb), 0.16);
     outline: none;
@@ -444,7 +451,7 @@
     justify-content: space-between;
     gap: 12px;
     font-size: 11px;
-    color: var(--text-muted, #9494ad);
+    color: var(--text-muted);
     font-variant-numeric: tabular-nums;
 }
 
@@ -457,7 +464,7 @@
     font-size: 11px;
     background: transparent;
     border: 1px solid transparent;
-    color: var(--text-muted, #9494ad);
+    color: var(--text-muted);
     cursor: pointer;
     transition:
         color 0.12s ease,
@@ -479,8 +486,8 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    background: var(--bg-surface, #181820);
-    border: 1px solid var(--border-subtle, #2b2b38);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
     border-radius: 8px;
     padding: 14px 16px;
 }
@@ -518,7 +525,7 @@
     font-size: 12px;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: var(--text-muted, #9494ad);
+    color: var(--text-muted);
 }
 
 .recent-group {
@@ -530,13 +537,13 @@
     gap: 6px;
     padding: 4px 4px 8px;
     border-radius: 7px;
-    background: var(--bg-app, #111116);
-    border: 1px solid var(--border-subtle, #262634);
+    background: var(--bg-app);
+    border: 1px solid var(--border-subtle);
 }
 
 .recent-group:hover,
 .recent-group:focus-within {
-    border-color: #4b5d99;
+    border-color: var(--accent-hi);
 }
 
 .recent-group.missing {
@@ -563,8 +570,8 @@
     inset: 0;
     background: linear-gradient(
         90deg,
-        rgba(16, 18, 24, 0.96) 45%,
-        rgba(16, 18, 24, 0.55) 100%
+        rgba(var(--bg-app-rgb), 0.96) 45%,
+        rgba(var(--bg-app-rgb), 0.55) 100%
     );
     pointer-events: none;
 }
@@ -582,7 +589,7 @@
     border-radius: 5px;
     background: transparent;
     border: 1px solid transparent;
-    color: var(--text-primary, #e8e8f0);
+    color: var(--text-primary);
     cursor: pointer;
 }
 
@@ -614,9 +621,9 @@
     padding: 3px 4px 3px 9px;
     border-radius: 999px;
     font-size: 11px;
-    background: rgba(17, 17, 22, 0.75);
-    border: 1px solid var(--border-subtle, #2b2b38);
-    color: var(--text-primary, #e8e8f0);
+    background: rgba(var(--bg-app-rgb), 0.75);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
     cursor: pointer;
 }
 
@@ -659,7 +666,7 @@
 
 .recent-meta {
     font-size: 11px;
-    color: var(--text-muted, #9494ad);
+    color: var(--text-muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

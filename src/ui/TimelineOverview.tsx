@@ -12,6 +12,7 @@ import {
 } from "../core/timelineOverview";
 import { sectionAtTime, type ChartSection } from "../core/sections";
 import { useFrameThrottle } from "./useFrameThrottle";
+import { BG_APP } from "./theme";
 
 interface TimelineOverviewProps {
     chart: Chart;
@@ -118,7 +119,7 @@ export function TimelineOverview({
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
             // Recessed track backdrop
-            ctx.fillStyle = "#101118";
+            ctx.fillStyle = BG_APP;
             ctx.fillRect(0, 0, width, height);
 
             const usableW = Math.max(1, width - OVERVIEW_PAD_X * 2);

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+    <title>Red lily icon - simplified for small sizes</title>
+    <defs>
+        <g id="petal">
+            <path d="M0 0 C-36 -20 -28 -64 0 -100 C30 -64 38 -22 0 0 Z" fill="#EE2F57"/>
+            <path d="M0 0 C-36 -20 -28 -64 0 -100 Z" fill="#B80F3A" stroke="none"/>
+        </g>
+        <g id="stamen">
+            <path d="M256 256 C264 200 259 130 239 64" fill="none" stroke="#F25054" stroke-width="15" stroke-linecap="round"/>
+            <circle cx="238" cy="58" r="25" fill="#0A0709" stroke="#FF7A7A" stroke-width="8"/>
+            <circle cx="230" cy="50" r="6" fill="#FFFFFF" fill-opacity="0.4"/>
+        </g>
+    </defs>
+
+    <rect width="512" height="512" rx="112" fill="#14101C"/>
+
+    <g stroke="#14101C" stroke-width="4" stroke-linejoin="round" transform="translate(256 256)">
+        <use href="#petal" transform="scale(1.9 1.85)"/>
+        <use href="#petal" transform="rotate(60) scale(1.9 1.85)"/>
+        <use href="#petal" transform="rotate(120) scale(1.9 1.85)"/>
+        <use href="#petal" transform="rotate(180) scale(1.9 1.85)"/>
+        <use href="#petal" transform="rotate(240) scale(1.9 1.85)"/>
+        <use href="#petal" transform="rotate(300) scale(1.9 1.85)"/>
+    </g>
+
+    <use href="#stamen" transform="rotate(30 256 256)"/>
+    <use href="#stamen" transform="rotate(90 256 256)"/>
+    <use href="#stamen" transform="rotate(150 256 256)"/>
+    <use href="#stamen" transform="rotate(210 256 256)"/>
+    <use href="#stamen" transform="rotate(270 256 256)"/>
+    <use href="#stamen" transform="rotate(330 256 256)"/>
+
+    <circle cx="256" cy="256" r="26" fill="#3A1830" stroke="#14101C" stroke-width="8"/>
+</svg>

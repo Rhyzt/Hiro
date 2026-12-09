@@ -755,7 +755,7 @@
 }
 
 .version-delta {
-    color: #9bb8ff;
+    color: var(--accent-hi);
 }
 
 /* Export & Template Modal */
@@ -785,8 +785,8 @@
     gap: 4px;
     padding: 6px 8px;
     border-radius: 6px;
-    background: #14141b;
-    border: 1px solid #2b2b38;
+    background: var(--bg-dock);
+    border: 1px solid var(--border-subtle);
 }
 
 .export-diff-name {
@@ -809,8 +809,8 @@
     gap: 2px;
     padding: 8px 10px;
     border-radius: 6px;
-    background: #161620;
-    border: 1px solid #2c2c3c;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
     font-size: 12px;
     color: #c4c4d8;
 }
@@ -873,8 +873,8 @@
     gap: 8px 12px;
     padding: 8px 10px;
     border-radius: 6px;
-    background: #14141b;
-    border: 1px solid #2b2b38;
+    background: var(--bg-dock);
+    border: 1px solid var(--border-subtle);
     font-size: 11px;
     color: #c4c4d8;
     max-height: 165px;
@@ -902,8 +902,8 @@
     margin: 0;
     padding: 8px;
     border-radius: 6px;
-    border: 1px solid #2c2c3c;
-    background: #121218;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-app);
     color: #e2e2f0;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11px;
@@ -917,7 +917,7 @@
 .template-preview {
     white-space: pre;
     resize: none;
-    color: #b7c4e8;
+    color: #d4c6cb;
 }
 
 .template-options-row {
@@ -1205,7 +1205,7 @@
     max-height: min(68vh, 520px);
     display: flex;
     flex-direction: column;
-    background: rgba(24, 26, 36, 0.98);
+    background: rgba(var(--bg-surface-rgb), 0.98);
     border: 1px solid var(--border-strong);
     border-radius: 10px;
     box-shadow: 0 22px 54px rgba(0, 0, 0, 0.68);

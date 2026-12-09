@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useFrameThrottle } from "./useFrameThrottle";
+import { BG_APP_RGB } from "./theme";
 import { noteEnd, isHoldNote, type Chart } from "../core/model";
 import { getCachedSmGimmickMarkers } from "../core/smTiming";
 import { type ChartSection } from "../core/sections";
@@ -30,7 +31,7 @@ import {
 // View spans covered by the offscreen static buffer (one before the view,
 // the view, one after)
 const MINIMAP_BUFFER_SPANS = 3;
-const MINIMAP_BACKGROUND = "rgba(16, 17, 24, 0.86)";
+const MINIMAP_BACKGROUND = `rgba(${BG_APP_RGB}, 0.86)`;
 
 function lowerBoundTime<T extends { time: number }>(
     items: readonly T[],

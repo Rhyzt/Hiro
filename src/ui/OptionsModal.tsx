@@ -352,6 +352,48 @@ export function OptionsModal({
                                 </select>
                             </label>
                         </section>
+
+                        <section className="options-section">
+                            <h4 className="section-title">Discord</h4>
+                            <label
+                                className="check-row"
+                                title="Show what you are doing in Hiro on your Discord profile (Discord must be running)"
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.discordPresenceEnabled}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "discordPresenceEnabled",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Show activity in Discord (Rich Presence)</span>
+                            </label>
+                            <label
+                                className="check-row"
+                                title="When off, Discord only shows the keymode and format of the open map"
+                                style={
+                                    settings.discordPresenceEnabled
+                                        ? undefined
+                                        : { opacity: 0.5, cursor: "default" }
+                                }
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.discordShowMapDetails}
+                                    disabled={!settings.discordPresenceEnabled}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "discordShowMapDetails",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Show map title and difficulty</span>
+                            </label>
+                        </section>
                     </>
                 )}
 

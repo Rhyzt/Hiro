@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WORK_IDLE_LIMIT_MS } from "../core/workTimer";
 import { ChartWorkTimer } from "./chartWorkTimer";
 
 describe("ChartWorkTimer", () => {
@@ -47,5 +48,36 @@ describe("ChartWorkTimer", () => {
         // Its own chart removed: no target left
         timer.shiftAfterChartRemoval("C:/s/song.ssc", 1);
         expect(timer.snapshot().key).toBeNull();
+    });
+
+    it("reports idle after the inactivity limit only while paused", () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("window", {
+            setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+            clearInterval: (id: number) => clearInterval(id),
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        });
+        try {
+            const timer = new ChartWorkTimer();
+            timer.start();
+            timer.setTarget("c:/s/song.osu#0", true);
+            vi.advanceTimersByTime(WORK_IDLE_LIMIT_MS - 1000);
+            expect(timer.snapshot().idle).toBe(false);
+            vi.advanceTimersByTime(2000);
+            expect(timer.snapshot().idle).toBe(true);
+            // Playback counts as activity
+            timer.setPlaying(true);
+            vi.advanceTimersByTime(1000);
+            expect(timer.snapshot().idle).toBe(false);
+            // Leaving the editor is never idle
+            timer.setPlaying(false);
+            timer.setTarget("c:/s/song.osu#0", false);
+            vi.advanceTimersByTime(1000);
+            expect(timer.snapshot().idle).toBe(false);
+            timer.stop();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
