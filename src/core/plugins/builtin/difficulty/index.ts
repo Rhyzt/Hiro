@@ -1,22 +1,80 @@
+import type { Chart } from "../../../model";
 import type {
     AnalysisBlock,
     AnalysisMetricItem,
     AnalysisTableRow,
     HiroPlugin,
 } from "../../types";
+import { etternaCalculator } from "./etterna";
 import { osuManiaCalculator } from "./osuMania";
 import { quaverCalculator } from "./quaver";
-import type { DifficultyCalculator, DifficultyReport } from "./types";
+import { SUNNY_DEFAULT_OD, sunnyCalculator } from "./sunny";
+import type {
+    DifficultyCalcOptions,
+    DifficultyCalculator,
+    DifficultyReport,
+} from "./types";
+import { unsupportedDifficultyReport } from "./types";
 
-// Add future VSRG difficulty calculators (Etterna/MSD, BMS, o2jam, etc.) here.
+// Add future VSRG difficulty calculators (BMS, o2jam, etc.) here.
 export const DIFFICULTY_CALCULATORS: readonly DifficultyCalculator[] = [
     osuManiaCalculator,
     quaverCalculator,
+    sunnyCalculator,
+    etternaCalculator,
 ];
 
 const QUICK_RATES = [0.75, 1.0, 1.25, 1.5] as const;
 
 type RateMode = "editor" | "1.0" | "0.75" | "1.5" | "custom";
+type OdMode = "chart" | "custom";
+
+// Runs worker-safe calculators off the main thread (set by the platform
+// layer). Without it every calculator runs inline, as in tests.
+export type DifficultyWorkerExecutor = (
+    calcId: string,
+    chart: Chart,
+    options: DifficultyCalcOptions,
+) => Promise<DifficultyReport>;
+
+let workerExecutor: DifficultyWorkerExecutor | null = null;
+
+export function setDifficultyWorkerExecutor(
+    fn: DifficultyWorkerExecutor | null,
+): void {
+    workerExecutor = fn;
+}
+
+// Computes one report, refusing keymodes the calculator can't rate
+export async function computeDifficulty(
+    calc: DifficultyCalculator,
+    chart: Chart,
+    options: DifficultyCalcOptions,
+): Promise<DifficultyReport> {
+    if (calc.supports && !calc.supports(chart)) {
+        return unsupportedDifficultyReport(
+            calc,
+            options.rate,
+            `${calc.shortName} only supports ${calc.supportedKeysLabel ?? "other"} charts; this chart is ${chart.keyCount}K.`,
+        );
+    }
+    if (workerExecutor && calc.workerSafe) {
+        return workerExecutor(calc.id, chart, options);
+    }
+    return calc.compute(chart, options);
+}
+
+function formatRating(
+    calc: DifficultyCalculator,
+    report: DifficultyReport,
+    withUnit = true,
+): string {
+    if (report.unsupported) return "N/A";
+    if (calc.unit === "★") return `${report.rating.toFixed(2)}★`;
+    return withUnit
+        ? `${report.rating.toFixed(2)} ${calc.unit}`
+        : report.rating.toFixed(2);
+}
 
 function formatMsShort(ms: number): string {
     const safe = Math.max(0, Math.round(ms));
@@ -46,7 +104,7 @@ function resolveRate(
     }
 }
 
-function getDifficultyCalculator(
+export function getDifficultyCalculator(
     id: string,
 ): DifficultyCalculator | undefined {
     return DIFFICULTY_CALCULATORS.find((c) => c.id === id);
@@ -58,6 +116,30 @@ function buildSingleCalculatorBlocks(
     maxTimeMs: number,
     rateTableRows: AnalysisTableRow[] | null,
 ): AnalysisBlock[] {
+    if (report.unsupported) {
+        const notice: AnalysisBlock[] = [
+            {
+                type: "notice",
+                tone: "warn",
+                text: report.unsupported,
+            },
+        ];
+        // Rates the calculator does support are still listed (e.g. MinaCalc
+        // outside 0.70x–2.00x)
+        const hasSupportedRate = rateTableRows?.some(
+            (r) => r.cells[1] !== "N/A",
+        );
+        if (rateTableRows && hasSupportedRate) {
+            notice.push({
+                type: "table",
+                title: "Rate scaling (HT / NM / DT)",
+                columns: ["Rate", "Rating", "Avg NPS"],
+                rows: rateTableRows,
+            });
+        }
+        return notice;
+    }
+
     const blocks: AnalysisBlock[] = [
         {
             type: "metrics",
@@ -119,10 +201,10 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
     meta: {
         id: "builtin.difficulty-calculator",
         name: "Difficulty Calculator (SR)",
-        version: "1.0.0",
+        version: "1.1.0",
         author: "Hiro",
         description:
-            "Computes Star Rating and strain breakdown for osu!mania and extensible VSRG calculators, supporting custom playback rates.",
+            "Computes Star Rating and strain breakdown for osu!mania, Quaver, Sunny's Star Rating and Etterna MinaCalc, supporting custom playback rates.",
         category: "analysis",
         kind: "analysis",
         source: "builtin",
@@ -135,7 +217,9 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
                 options: [
                     ...DIFFICULTY_CALCULATORS.map((c) => ({
                         value: c.id,
-                        label: c.name,
+                        label: c.supportedKeysLabel
+                            ? `${c.name} · ${c.supportedKeysLabel}`
+                            : c.name,
                     })),
                     { value: "compare", label: "Compare all calculators" },
                 ],
@@ -165,6 +249,32 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
                 visibleWhen: { key: "rateMode", equals: "custom" },
             },
             {
+                key: "odMode",
+                label: "OD (Sunny's SR)",
+                type: "select",
+                default: "chart",
+                options: [
+                    {
+                        value: "chart",
+                        label: `Chart OD (${SUNNY_DEFAULT_OD} if not .osu)`,
+                    },
+                    { value: "custom", label: "Custom OD" },
+                ],
+                description:
+                    "Sunny's Star Rating depends on the hit window. Non-osu! charts use OD 8 unless overridden.",
+                visibleWhen: { key: "ruleset", in: ["sunny", "compare"] },
+            },
+            {
+                key: "customOd",
+                label: "Custom OD",
+                type: "number",
+                default: SUNNY_DEFAULT_OD,
+                min: 0,
+                max: 10,
+                step: 0.1,
+                visibleWhen: { key: "odMode", equals: "custom" },
+            },
+            {
                 key: "showRateTable",
                 label: "Include HT / DT rate table",
                 type: "boolean",
@@ -174,7 +284,7 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
             },
         ],
     },
-    run(ctx, params) {
+    async run(ctx, params) {
         const playableCount = ctx.chart.notes.reduce(
             (count, n) => (n.type === "mine" ? count : count + 1),
             0,
@@ -201,22 +311,43 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
             typeof params.customRate === "number" ? params.customRate : 1.25;
         const showRateTable = Boolean(params.showRateTable);
         const rate = resolveRate(rateMode, customRate, ctx.playbackRate);
+        const odMode = (params.odMode as OdMode) ?? "chart";
+        const customOd =
+            typeof params.customOd === "number"
+                ? params.customOd
+                : SUNNY_DEFAULT_OD;
+
+        const baseOptions: Omit<DifficultyCalcOptions, "rate"> = {
+            ...(ctx.chart.original
+                ? { format: ctx.chart.original.format }
+                : {}),
+            ...(odMode === "custom" ? { odOverride: customOd } : {}),
+        };
+        const optionsAt = (r: number): DifficultyCalcOptions => ({
+            ...baseOptions,
+            rate: r,
+        });
 
         if (ruleset === "compare") {
-            const reports = DIFFICULTY_CALCULATORS.map((calc) => ({
-                calc,
-                report: calc.compute(ctx.chart, { rate }),
-            }));
+            const reports = await Promise.all(
+                DIFFICULTY_CALCULATORS.map(async (calc) => ({
+                    calc,
+                    report: await computeDifficulty(
+                        calc,
+                        ctx.chart,
+                        optionsAt(rate),
+                    ),
+                })),
+            );
 
             const metricItems: AnalysisMetricItem[] = reports.map(
                 ({ calc, report }) => ({
                     label: calc.shortName,
-                    value:
-                        calc.unit === "★"
-                            ? `${report.rating.toFixed(2)}★`
-                            : `${report.rating.toFixed(2)} ${calc.unit}`,
-                    hint: `${calc.name} at ${rate.toFixed(2)}x`,
-                    accent: "accent",
+                    value: formatRating(calc, report),
+                    hint: report.unsupported
+                        ? report.unsupported
+                        : `${calc.name} at ${rate.toFixed(2)}x`,
+                    accent: report.unsupported ? "default" : "accent",
                 }),
             );
 
@@ -226,10 +357,12 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
                     return {
                         cells: [
                             calc.shortName,
-                            calc.unit === "★"
-                                ? `${report.rating.toFixed(2)}★`
-                                : report.rating.toFixed(2),
-                            report.peakStrain.toFixed(1),
+                            report.unsupported
+                                ? "Not supported"
+                                : formatRating(calc, report, false),
+                            report.unsupported
+                                ? "—"
+                                : report.peakStrain.toFixed(1),
                             topSec ? formatMsShort(topSec.startMs) : "—",
                         ],
                         ...(topSec
@@ -277,17 +410,30 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
                     "Rate",
                     ...DIFFICULTY_CALCULATORS.map((c) => c.shortName),
                 ];
-                const rateRows: AnalysisTableRow[] = QUICK_RATES.map((r) => ({
-                    cells: [
-                        `${r.toFixed(2)}x`,
-                        ...DIFFICULTY_CALCULATORS.map((calc) => {
-                            const rep = calc.compute(ctx.chart, { rate: r });
-                            return calc.unit === "★"
-                                ? `${rep.rating.toFixed(2)}★`
-                                : rep.rating.toFixed(2);
-                        }),
-                    ],
-                }));
+                const rateRows: AnalysisTableRow[] = await Promise.all(
+                    QUICK_RATES.map(async (r) => ({
+                        cells: [
+                            `${r.toFixed(2)}x`,
+                            ...(await Promise.all(
+                                DIFFICULTY_CALCULATORS.map(async (calc) => {
+                                    const rep =
+                                        Math.abs(r - rate) < 1e-4
+                                            ? reports.find(
+                                                  (x) => x.calc === calc,
+                                              )!.report
+                                            : await computeDifficulty(
+                                                  calc,
+                                                  ctx.chart,
+                                                  optionsAt(r),
+                                              );
+                                    return rep.unsupported
+                                        ? "—"
+                                        : formatRating(calc, rep, false);
+                                }),
+                            )),
+                        ],
+                    })),
+                );
                 blocks.push({
                     type: "table",
                     title: "Rate scaling across calculators",
@@ -296,12 +442,16 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
                 });
             }
 
-            const warnings = reports.flatMap((r) => r.report.warnings ?? []);
+            const warnings = reports.flatMap(({ calc, report }) => [
+                ...(report.unsupported
+                    ? [`${calc.shortName}: ${report.unsupported}`]
+                    : []),
+                ...(report.warnings ?? []),
+            ]);
             const summaryText = reports
-                .map(({ calc, report }) =>
-                    calc.unit === "★"
-                        ? `${calc.shortName}: ${report.rating.toFixed(2)}★`
-                        : `${calc.shortName}: ${report.rating.toFixed(2)}`,
+                .map(
+                    ({ calc, report }) =>
+                        `${calc.shortName}: ${formatRating(calc, report, false)}`,
                 )
                 .join(" · ");
 
@@ -315,24 +465,34 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
 
         const calc =
             getDifficultyCalculator(ruleset) ?? DIFFICULTY_CALCULATORS[0];
-        const report = calc.compute(ctx.chart, { rate });
+        const report = await computeDifficulty(
+            calc,
+            ctx.chart,
+            optionsAt(rate),
+        );
 
         const rateTableRows: AnalysisTableRow[] | null = showRateTable
-            ? QUICK_RATES.map((r) => {
-                  const rep =
-                      Math.abs(r - rate) < 1e-4
-                          ? report
-                          : calc.compute(ctx.chart, { rate: r });
-                  return {
-                      cells: [
-                          `${r.toFixed(2)}x`,
-                          calc.unit === "★"
-                              ? `${rep.rating.toFixed(2)}★`
-                              : `${rep.rating.toFixed(2)} ${calc.unit}`,
-                          `${rep.overallNps.toFixed(1)}/s`,
-                      ],
-                  };
-              })
+            ? await Promise.all(
+                  QUICK_RATES.map(async (r) => {
+                      const rep =
+                          Math.abs(r - rate) < 1e-4
+                              ? report
+                              : await computeDifficulty(
+                                    calc,
+                                    ctx.chart,
+                                    optionsAt(r),
+                                );
+                      return {
+                          cells: [
+                              `${r.toFixed(2)}x`,
+                              formatRating(calc, rep),
+                              rep.unsupported
+                                  ? "—"
+                                  : `${rep.overallNps.toFixed(1)}/s`,
+                          ],
+                      };
+                  }),
+              )
             : null;
 
         const blocks = buildSingleCalculatorBlocks(
@@ -342,14 +502,17 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
             rateTableRows,
         );
 
-        const formattedRating =
-            calc.unit === "★"
-                ? `${report.rating.toFixed(2)}★`
-                : `${report.rating.toFixed(2)} ${calc.unit}`;
+        if (report.unsupported) {
+            return {
+                type: "analysis",
+                summary: `${calc.shortName}: not supported for this chart at ${rate.toFixed(2)}x.`,
+                blocks,
+            };
+        }
 
         return {
             type: "analysis",
-            summary: `${calc.shortName}: ${formattedRating} at ${rate.toFixed(2)}x (${report.overallNps.toFixed(1)} NPS).`,
+            summary: `${calc.shortName}: ${formatRating(calc, report)} at ${rate.toFixed(2)}x (${report.overallNps.toFixed(1)} NPS).`,
             blocks,
             ...(report.warnings && report.warnings.length > 0
                 ? { warnings: report.warnings }
@@ -358,7 +521,12 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
     },
 };
 
-export { osuManiaCalculator, quaverCalculator };
+export {
+    etternaCalculator,
+    osuManiaCalculator,
+    quaverCalculator,
+    sunnyCalculator,
+};
 export type {
     DifficultyCalculator,
     DifficultyCalcOptions,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
     activeLineSoundAt,
     chordClickGain,
+    chordSampleGain,
     collectChartSampleKeys,
     fallbackClickGain,
     parseHitSample,
@@ -69,6 +70,27 @@ describe("hitsounds core", () => {
         expect(chordClickGain(4)).toBe(1.0);
         expect(chordClickGain(7)).toBeGreaterThan(1.0);
         expect(chordClickGain(18)).toBeLessThanOrEqual(1.3);
+    });
+
+    it("scales the custom default hitsound by chord size with a softer curve", () => {
+        expect(chordSampleGain(1)).toBe(0.35);
+        expect(chordSampleGain(2)).toBe(0.55);
+        expect(chordSampleGain(3)).toBe(0.8);
+        expect(chordSampleGain(4)).toBe(1.0);
+        expect(chordSampleGain(5)).toBe(1.08);
+        expect(chordSampleGain(18)).toBe(1.3);
+
+        // Monotonic, and single notes louder than the synthesized click
+        for (let n = 1; n <= 18; n++) {
+            expect(chordSampleGain(n + 1)).toBeGreaterThanOrEqual(
+                chordSampleGain(n),
+            );
+        }
+        expect(chordSampleGain(1)).toBeGreaterThan(chordClickGain(1));
+
+        for (const bad of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+            expect(chordSampleGain(bad)).toBe(0);
+        }
     });
 
     it("keeps the map-hitsounds fallback click as loud as the plain click", () => {

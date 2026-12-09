@@ -1,5 +1,6 @@
 import {
     chordClickGain,
+    chordSampleGain,
     fallbackClickGain,
     generalSampleSet,
     HITSOUND_CLAP,
@@ -436,11 +437,15 @@ export class ClickScheduler {
         src.start(when);
     }
 
-    // Default click for one chord moment. A custom sample plays once at its
-    // natural level; the synthesized click is scaled by chord size.
+    // Default click for one chord moment, played once and scaled by chord
+    // size (custom samples and the synthesized click use their own curves).
     private click(when: number, chordSize: number): void {
         if (this.defaultSample) {
-            this.playBuffer(this.defaultSample, when, 1);
+            this.playBuffer(
+                this.defaultSample,
+                when,
+                chordSampleGain(chordSize),
+            );
             return;
         }
         const gainScale = chordClickGain(chordSize);

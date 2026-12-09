@@ -86,6 +86,54 @@ function drawCroppedMaybeFlipped(
     ctx.restore();
 }
 
+// Draws a region of a skin sprite given in natural pixels. Oversized sprites
+// are drawn from their downscaled copy so the GPU never samples an image
+// larger than its texture limit.
+function drawSpriteRegion(
+    ctx: CanvasRenderingContext2D,
+    sprite: LoadedSkinSprite,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+    flipY: boolean,
+): void {
+    const ds = sprite.drawSource;
+    if (!ds) {
+        drawCroppedMaybeFlipped(
+            ctx,
+            sprite.image,
+            sx,
+            sy,
+            sw,
+            sh,
+            dx,
+            dy,
+            dw,
+            dh,
+            flipY,
+        );
+        return;
+    }
+    drawCroppedMaybeFlipped(
+        ctx,
+        ds.source,
+        sx * ds.scaleX,
+        sy * ds.scaleY,
+        sw * ds.scaleX,
+        sh * ds.scaleY,
+        dx,
+        dy,
+        dw,
+        dh,
+        flipY,
+    );
+}
+
 const croppedTileCache = new WeakMap<
     HTMLImageElement,
     Map<string, HTMLCanvasElement>
@@ -93,18 +141,20 @@ const croppedTileCache = new WeakMap<
 
 // Returns a tightly cropped offscreen canvas so Canvas 2D bilinear filtering
 // never bleeds transparent pixels from outside [srcY, srcY + srcH] when tiling.
+// Returns null when the sprite itself should be drawn (via drawSpriteRegion).
 function getTileSource(
-    img: HTMLImageElement,
+    sprite: LoadedSkinSprite,
     srcY: number,
     srcH: number,
-): CanvasImageSource {
+): HTMLCanvasElement | null {
+    const img = sprite.image;
     if (
         (srcY === 0 && srcH === img.naturalHeight) ||
         img.naturalWidth > 1024 ||
         srcH > 1024 ||
         srcH <= 0
     ) {
-        return img;
+        return null;
     }
     let byKey = croppedTileCache.get(img);
     if (!byKey) {
@@ -120,8 +170,9 @@ function getTileSource(
     c.height = srcH;
     const cctx = c.getContext("2d");
     if (cctx) {
-        cctx.drawImage(
-            img,
+        drawSpriteRegion(
+            cctx,
+            sprite,
             0,
             srcY,
             img.naturalWidth,
@@ -130,6 +181,7 @@ function getTileSource(
             0,
             img.naturalWidth,
             srcH,
+            false,
         );
     }
     byKey.set(key, c);
@@ -191,9 +243,9 @@ function drawLnBodySprite(
             const shaftH = bodyH - capPx;
             if (upscroll) {
                 if (shaftH > 0.5) {
-                    drawCroppedMaybeFlipped(
+                    drawSpriteRegion(
                         ctx,
-                        img,
+                        sprite,
                         0,
                         srcY + capH,
                         natW,
@@ -205,9 +257,9 @@ function drawLnBodySprite(
                         flipY,
                     );
                 }
-                drawCroppedMaybeFlipped(
+                drawSpriteRegion(
                     ctx,
-                    img,
+                    sprite,
                     0,
                     srcY,
                     natW,
@@ -219,9 +271,9 @@ function drawLnBodySprite(
                     flipY,
                 );
             } else {
-                drawCroppedMaybeFlipped(
+                drawSpriteRegion(
                     ctx,
-                    img,
+                    sprite,
                     0,
                     srcY,
                     natW,
@@ -233,9 +285,9 @@ function drawLnBodySprite(
                     flipY,
                 );
                 if (shaftH > 0.5) {
-                    drawCroppedMaybeFlipped(
+                    drawSpriteRegion(
                         ctx,
-                        img,
+                        sprite,
                         0,
                         srcY + capH,
                         natW,
@@ -250,9 +302,9 @@ function drawLnBodySprite(
             }
             return;
         }
-        drawCroppedMaybeFlipped(
+        drawSpriteRegion(
             ctx,
-            img,
+            sprite,
             0,
             srcY,
             natW,
@@ -283,9 +335,9 @@ function drawLnBodySprite(
             : laneWidth * (tileSrcH / natW);
 
     if (tileH <= 2) {
-        drawCroppedMaybeFlipped(
+        drawSpriteRegion(
             ctx,
-            img,
+            sprite,
             0,
             tileSrcY,
             natW,
@@ -303,8 +355,38 @@ function drawLnBodySprite(
     const visBottom = Math.min(bodyBottom, viewportHeight);
     if (visBottom <= visTop) return;
 
-    const tileSource = getTileSource(img, tileSrcY, tileSrcH);
-    const drawSrcY = tileSource === img ? tileSrcY : 0;
+    const tileSource = getTileSource(sprite, tileSrcY, tileSrcH);
+    const drawTile = (dy: number, dh: number) => {
+        if (tileSource) {
+            drawCroppedMaybeFlipped(
+                ctx,
+                tileSource,
+                0,
+                0,
+                natW,
+                tileSrcH,
+                laneX,
+                dy,
+                laneWidth,
+                dh,
+                flipY,
+            );
+        } else {
+            drawSpriteRegion(
+                ctx,
+                sprite,
+                0,
+                tileSrcY,
+                natW,
+                tileSrcH,
+                laneX,
+                dy,
+                laneWidth,
+                dh,
+                flipY,
+            );
+        }
+    };
 
     // Snap tile boundaries to exact physical device pixels so adjacent tiles
     // meet seamlessly with zero subpixel Porter-Duff background bleed.
@@ -330,21 +412,7 @@ function drawLnBodySprite(
             if (y0 >= visBottom) break;
             const py0 = snapPx(y0);
             const py1 = snapPx(y0 + tileH);
-            if (py1 > py0) {
-                drawCroppedMaybeFlipped(
-                    ctx,
-                    tileSource,
-                    0,
-                    drawSrcY,
-                    natW,
-                    tileSrcH,
-                    laneX,
-                    py0,
-                    laneWidth,
-                    py1 - py0,
-                    flipY,
-                );
-            }
+            if (py1 > py0) drawTile(py0, py1 - py0);
         }
     } else {
         const startIdx = Math.max(
@@ -356,21 +424,7 @@ function drawLnBodySprite(
             if (yEnd <= visTop) break;
             const py1 = snapPx(yEnd);
             const py0 = snapPx(yEnd - tileH);
-            if (py1 > py0) {
-                drawCroppedMaybeFlipped(
-                    ctx,
-                    tileSource,
-                    0,
-                    drawSrcY,
-                    natW,
-                    tileSrcH,
-                    laneX,
-                    py0,
-                    laneWidth,
-                    py1 - py0,
-                    flipY,
-                );
-            }
+            if (py1 > py0) drawTile(py0, py1 - py0);
         }
     }
 
@@ -901,9 +955,9 @@ export function drawSkinNote(
                 const tailFlipY = resolved.flipUpsideDown
                     ? resolved.flipLnTail !== visualUpscroll
                     : resolved.flipLnTail;
-                drawCroppedMaybeFlipped(
+                drawSpriteRegion(
                     ctx,
-                    tailSp.image,
+                    tailSp,
                     0,
                     tailSp.trim.sy,
                     natW,
@@ -978,9 +1032,9 @@ export function drawSkinNote(
     // 3. Note head (Rice or LN head)
     if (headInSafeRange) {
         if (activeHeadSp && activeHeadSp.trim) {
-            drawCroppedMaybeFlipped(
+            drawSpriteRegion(
                 ctx,
-                activeHeadSp.image,
+                activeHeadSp,
                 activeHeadSp.trim.sx,
                 activeHeadSp.trim.sy,
                 activeHeadSp.trim.sw,
@@ -1237,9 +1291,9 @@ export function drawSkinReceptor(
         const rw = Math.max(2, laneWidth - recPad * 2);
         const keyH = trimmedHeadHeight(sprite, rw, resolved.noteHeightScale);
         const topY = upscroll ? hitY : hitY - keyH;
-        drawCroppedMaybeFlipped(
+        drawSpriteRegion(
             ctx,
-            sprite.image,
+            sprite,
             sprite.trim.sx,
             sprite.trim.sy,
             sprite.trim.sw,
@@ -1384,9 +1438,9 @@ export function drawMinimapLnBody(
 
         ctx.save();
         ctx.globalAlpha = 0.85;
-        drawCroppedMaybeFlipped(
+        drawSpriteRegion(
             ctx,
-            bodySp.image,
+            bodySp,
             0,
             srcY,
             bodySp.image.naturalWidth,
@@ -1434,9 +1488,9 @@ export function drawMinimapLnTail(
         const baseFlip = style?.flipLnTail ?? false;
         const tailFlipY = flipUd ? baseFlip !== upscroll : baseFlip;
 
-        drawCroppedMaybeFlipped(
+        drawSpriteRegion(
             ctx,
-            tailSp.image,
+            tailSp,
             0,
             tailSp.trim.sy,
             natW,
@@ -1464,9 +1518,9 @@ export function drawMinimapLnTail(
         const top = upscroll ? yTail : yTail - h;
         ctx.save();
         ctx.globalAlpha = selected ? 1 : 0.9;
-        drawCroppedMaybeFlipped(
+        drawSpriteRegion(
             ctx,
-            bodySp.image,
+            bodySp,
             0,
             bodySp.trim.sy,
             natW,
@@ -1556,9 +1610,9 @@ export function drawMinimapNoteHead(
     if (sprite && sprite.trim && w >= 2.5) {
         const h = minimapNoteHeadHeight(style, w, isLn);
         const top = upscroll ? yHead : yHead - h;
-        drawCroppedMaybeFlipped(
+        drawSpriteRegion(
             ctx,
-            sprite.image,
+            sprite,
             sprite.trim.sx,
             sprite.trim.sy,
             sprite.trim.sw,

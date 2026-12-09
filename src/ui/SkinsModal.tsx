@@ -229,11 +229,18 @@ export function SkinsModal({
         existingCoversAll,
     ]);
 
-    const previewImages = existingCoversAll
-        ? existingAtlas?.images
+    const previewAtlas = existingCoversAll
+        ? existingAtlas
         : tempAtlas && tempAtlas.sig === previewAssetSig
-          ? tempAtlas.atlas.images
-          : existingAtlas?.images;
+          ? tempAtlas.atlas
+          : existingAtlas;
+    const previewImages = previewAtlas?.images;
+    // Only flag sprites the preview skin still references
+    const previewOversized = useMemo(() => {
+        if (!previewAtlas) return [];
+        const used = new Set(previewAssetPaths);
+        return previewAtlas.oversized.filter((o) => used.has(o.assetRel));
+    }, [previewAtlas, previewAssetPaths]);
 
     // Render live canvas preview
     useEffect(() => {
@@ -626,6 +633,25 @@ export function SkinsModal({
             </div>
 
             {statusMsg && <div className="panel-hint ok-hint">{statusMsg}</div>}
+
+            {previewAtlas && previewOversized.length > 0 && (
+                <div className="panel-hint active">
+                    {previewOversized.length === 1
+                        ? "1 sprite exceeds"
+                        : `${previewOversized.length} sprites exceed`}{" "}
+                    your GPU texture limit ({previewAtlas.maxTextureSize} px)
+                    and {previewOversized.length === 1 ? "is" : "are"} drawn
+                    from a downscaled copy to keep the editor smooth:{" "}
+                    {previewOversized
+                        .map(
+                            (o) =>
+                                `${o.assetRel.split("/").pop() ?? o.assetRel} (${o.width}×${o.height})`,
+                        )
+                        .join(", ")}
+                    . Consider resizing {previewOversized.length === 1 ? "it" : "them"}{" "}
+                    in the skin for full detail.
+                </div>
+            )}
 
             <div className="skins-layout">
                 <div className="skins-list">

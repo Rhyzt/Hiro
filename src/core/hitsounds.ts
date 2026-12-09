@@ -50,6 +50,19 @@ export function chordClickGain(chordSize: number): number {
     return Math.min(1.3, Math.round((1.0 + (n - 4) * 0.08) * 100) / 100);
 }
 
+// Scales the user's custom default hitsound by chord size. Real samples are
+// much fuller than the synthesized click, so single notes stay clearly
+// audible (0.35 -> 0.55 -> 0.80 -> 1.00, gently capped at 1.30 for 5K+).
+export function chordSampleGain(chordSize: number): number {
+    if (!Number.isFinite(chordSize) || chordSize <= 0) return 0;
+    const n = Math.round(chordSize);
+    if (n === 1) return 0.35;
+    if (n === 2) return 0.55;
+    if (n === 3) return 0.8;
+    if (n === 4) return 1.0;
+    return Math.min(1.3, Math.round((1.0 + (n - 4) * 0.08) * 100) / 100);
+}
+
 // Default click gain for notes that have no map sample while "Use map
 // hitsounds" is on. Timing-line volume only scales real map samples and
 // synthesized additions, so the fallback is exactly as loud as with map

@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
     collectSkinAssetPaths,
+    fitSpriteDrawSize,
+    MAX_SKIN_SPRITE_DIM,
     parseHiroSkin,
     type HiroSkin,
 } from "../core/skin";
@@ -39,12 +41,79 @@ export interface LoadedSkinSprite {
     avgColor?: string;
     // Height in natural pixels of any tapered/pointed cap at the top edge.
     topCapH?: number;
+    // Downscaled copy used for drawing when the image exceeds the GPU texture
+    // limit. All metrics above stay in natural pixels; source rectangles are
+    // multiplied by scaleX/scaleY when drawing from `source`.
+    drawSource?: {
+        source: CanvasImageSource;
+        scaleX: number;
+        scaleY: number;
+    };
+}
+
+export interface OversizedSkinSprite {
+    assetRel: string;
+    width: number;
+    height: number;
 }
 
 export interface LoadedSkinAtlas {
     skinId: string;
     images: ReadonlyMap<string, LoadedSkinSprite>;
+    // Sprites larger than the GPU texture limit (drawn from a downscaled copy)
+    oversized: readonly OversizedSkinSprite[];
+    // Texture limit the atlas was prepared for
+    maxTextureSize: number;
     dispose: () => void;
+}
+
+let cachedMaxTextureSize: number | null = null;
+
+// Largest texture side the GPU accepts, queried once through WebGL (Canvas 2D
+// rasterizes with the same GPU limits). Falls back to MAX_SKIN_SPRITE_DIM.
+export function detectMaxTextureSize(): number {
+    if (cachedMaxTextureSize !== null) return cachedMaxTextureSize;
+    let size = MAX_SKIN_SPRITE_DIM;
+    try {
+        const canvas = document.createElement("canvas");
+        const gl =
+            canvas.getContext("webgl2") ?? canvas.getContext("webgl") ?? null;
+        if (gl) {
+            const raw = gl.getParameter(gl.MAX_TEXTURE_SIZE) as unknown;
+            if (typeof raw === "number" && Number.isFinite(raw) && raw >= 2048) {
+                size = Math.floor(raw);
+            }
+            gl.getExtension("WEBGL_lose_context")?.loseContext();
+        }
+    } catch {
+        // Keep the fallback limit
+    }
+    cachedMaxTextureSize = size;
+    return size;
+}
+
+// Bakes a downscaled copy of an image that exceeds the texture limit
+function bakeDrawSource(
+    img: HTMLImageElement,
+    maxDim: number,
+): LoadedSkinSprite["drawSource"] {
+    const natW = img.naturalWidth;
+    const natH = img.naturalHeight;
+    const fit = fitSpriteDrawSize(natW, natH, maxDim);
+    if (!fit) return undefined;
+    const canvas = document.createElement("canvas");
+    canvas.width = fit.width;
+    canvas.height = fit.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return undefined;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, natW, natH, 0, 0, fit.width, fit.height);
+    return {
+        source: canvas,
+        scaleX: fit.width / natW,
+        scaleY: fit.height / natH,
+    };
 }
 
 export async function listUserSkins(): Promise<HiroSkin[]> {
@@ -302,15 +371,19 @@ function measureSpriteMetrics(img: HTMLImageElement): {
 // Call `dispose()` when switching skins or unmounting to release Object URLs.
 export async function loadSkinAtlas(skin: HiroSkin): Promise<LoadedSkinAtlas> {
     const assetPaths = collectSkinAssetPaths(skin);
+    const maxTextureSize = detectMaxTextureSize();
     if (assetPaths.length === 0) {
         return {
             skinId: skin.id,
             images: new Map(),
+            oversized: [],
+            maxTextureSize,
             dispose: () => {},
         };
     }
 
     const images = new Map<string, LoadedSkinSprite>();
+    const oversized: OversizedSkinSprite[] = [];
     const urls: string[] = [];
 
     await Promise.all(
@@ -323,13 +396,25 @@ export async function loadSkinAtlas(skin: HiroSkin): Promise<LoadedSkinAtlas> {
                 const decoded = await decodeBytes(raw, assetMime(assetRel));
                 if (decoded) {
                     const metrics = measureSpriteMetrics(decoded.image);
+                    const drawSource = bakeDrawSource(
+                        decoded.image,
+                        maxTextureSize,
+                    );
                     images.set(assetRel, {
                         image: decoded.image,
                         trim: metrics.trim,
                         topCapH: metrics.topCapH,
                         avgColor: metrics.avgColor,
                         solidTrim: metrics.solidTrim,
+                        ...(drawSource ? { drawSource } : {}),
                     });
+                    if (drawSource) {
+                        oversized.push({
+                            assetRel,
+                            width: decoded.image.naturalWidth,
+                            height: decoded.image.naturalHeight,
+                        });
+                    }
                     urls.push(decoded.url);
                 }
             } catch {
@@ -338,9 +423,13 @@ export async function loadSkinAtlas(skin: HiroSkin): Promise<LoadedSkinAtlas> {
         }),
     );
 
+    oversized.sort((a, b) => a.assetRel.localeCompare(b.assetRel));
+
     return {
         skinId: skin.id,
         images,
+        oversized,
+        maxTextureSize,
         dispose: () => {
             for (const url of urls) URL.revokeObjectURL(url);
         },

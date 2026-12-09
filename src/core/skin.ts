@@ -5,6 +5,43 @@ export const INHERIT_SKIN_ID = "inherit";
 export const MIN_NOTE_HEIGHT_SCALE = 0.5;
 export const MAX_NOTE_HEIGHT_SCALE = 2.5;
 
+// Fallback GPU texture limit for skin sprites when the real one can't be
+// queried. Sprites larger than the limit can't live in a single GPU texture,
+// which makes every Canvas 2D drawImage of them take a very slow path.
+export const MAX_SKIN_SPRITE_DIM = 16384;
+
+export interface SpriteDrawSize {
+    width: number;
+    height: number;
+}
+
+// Returns the size a sprite must be baked to so both sides fit within
+// `maxDim`, or null when it already fits. Each axis is clamped on its own:
+// sprites are always drawn into explicit destination rectangles, so only the
+// overflowing axis loses detail (e.g. 128x40000 -> 128x16384).
+export function fitSpriteDrawSize(
+    natW: number,
+    natH: number,
+    maxDim: number,
+): SpriteDrawSize | null {
+    if (
+        !Number.isFinite(natW) ||
+        !Number.isFinite(natH) ||
+        !Number.isFinite(maxDim) ||
+        natW <= 0 ||
+        natH <= 0 ||
+        maxDim <= 0
+    ) {
+        return null;
+    }
+    const limit = Math.floor(maxDim);
+    if (natW <= limit && natH <= limit) return null;
+    return {
+        width: Math.max(1, Math.min(limit, Math.round(natW))),
+        height: Math.max(1, Math.min(limit, Math.round(natH))),
+    };
+}
+
 export type SkinKind = "builtin" | "native" | "imported";
 export type SkinNoteShape = "bar" | "rounded" | "circle";
 export type SkinResolution = "vector" | "sd" | "hd";

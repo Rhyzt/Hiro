@@ -3,9 +3,11 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { initMapDataStorage } from "./app/storage";
 import { installGlobalErrorLogging } from "./app/crashRecovery";
+import { installDifficultyBackends } from "./platform/difficultyBackends";
 import { CrashBoundary } from "./ui/CrashBoundary";
 
 installGlobalErrorLogging();
+installDifficultyBackends();
 
 // Per-map data is read before the first render so every store starts from
 // what is on disk (loading never throws; errors are shown once App listens)

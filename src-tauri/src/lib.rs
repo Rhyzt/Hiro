@@ -12,6 +12,7 @@ mod audio_rate;
 mod path_guard;
 mod discord;
 mod fs_util;
+mod minacalc;
 
 use std::io::Write;
 use tauri::Manager;
@@ -100,6 +101,7 @@ pub fn run() {
             audio_rate::create_rate_audios_mp3,
             path_guard::authorize_library_roots,
             discord::set_discord_presence,
+            minacalc::compute_minacalc,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

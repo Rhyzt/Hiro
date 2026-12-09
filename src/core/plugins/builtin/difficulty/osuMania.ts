@@ -511,5 +511,6 @@ export const osuManiaCalculator: DifficultyCalculator = {
     unit: "★",
     description:
         "Exact port of osu!lazer ManiaDifficultyCalculator v20241007 (individual + overall strain decay, chord max-strain, LN holdFactor, and 30ms sigmoid release bonus).",
+    workerSafe: true,
     compute: calculateOsuManiaDifficulty,
 };

@@ -1004,5 +1004,6 @@ export const quaverCalculator: DifficultyCalculator = {
     unit: "QSR",
     description:
         "Exact port of Quaver.API's DifficultyProcessorKeys v0.0.5 (finger actions, chords, LN layering, roll/vibro manipulation, continuity, and short-map scaling).",
+    workerSafe: true,
     compute: calculateQuaverDifficulty,
 };

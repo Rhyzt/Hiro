@@ -5,7 +5,9 @@ import {
     createCustomNativeSkin,
     DEFAULT_EDITOR_SKIN_ID,
     DEFAULT_REFERENCE_SKIN_ID,
+    fitSpriteDrawSize,
     INHERIT_SKIN_ID,
+    MAX_SKIN_SPRITE_DIM,
     laneRoleFor,
     parseHiroSkin,
     resolveContextSkin,
@@ -201,5 +203,33 @@ describe("Hiro native skin system", () => {
 
         const updated = setSkinKeymodeLnBodyStyle(parsed!, 7, 2);
         expect(updated.keymodes[7].lnBodyStyle).toBe(2);
+    });
+
+    it("downscales only the axis that exceeds the GPU texture limit", () => {
+        expect(fitSpriteDrawSize(128, 16384, MAX_SKIN_SPRITE_DIM)).toBeNull();
+        expect(fitSpriteDrawSize(128, 64, MAX_SKIN_SPRITE_DIM)).toBeNull();
+
+        // Tall LN body keeps its full width
+        expect(fitSpriteDrawSize(128, 40000, MAX_SKIN_SPRITE_DIM)).toEqual({
+            width: 128,
+            height: 16384,
+        });
+        expect(fitSpriteDrawSize(20000, 100, 8192)).toEqual({
+            width: 8192,
+            height: 100,
+        });
+        expect(fitSpriteDrawSize(30000, 20000, 16384)).toEqual({
+            width: 16384,
+            height: 16384,
+        });
+
+        for (const bad of [
+            [0, 100, 16384],
+            [100, -1, 16384],
+            [100, 100, 0],
+            [Number.NaN, 100, 16384],
+        ] as const) {
+            expect(fitSpriteDrawSize(bad[0], bad[1], bad[2])).toBeNull();
+        }
     });
 });
