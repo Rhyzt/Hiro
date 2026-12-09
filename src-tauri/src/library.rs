@@ -615,10 +615,10 @@ fn unquote_yaml(raw: &str) -> String {
 
 pub(crate) fn parse_qua_mode_keys(mode: &str, has_scratch: bool) -> Option<u8> {
     let trimmed = mode.trim();
-    let rest = if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("keys") {
-        &trimmed[4..]
-    } else {
-        return None;
+    // `get` instead of slicing: byte 4 may fall inside a multi-byte character
+    let rest = match (trimmed.get(..4), trimmed.get(4..)) {
+        (Some(prefix), Some(rest)) if prefix.eq_ignore_ascii_case("keys") => rest,
+        _ => return None,
     };
     let base: u8 = rest.parse().ok()?;
     let total = base.saturating_add(if has_scratch { 1 } else { 0 });
@@ -1562,16 +1562,16 @@ fn hash_sm_notedata(notedata: &str, key_count: u8) -> u64 {
     let k = key_count as usize;
 
     for measure in notedata.split(',') {
-        let mut rows: Vec<&str> = Vec::new();
+        let mut rows: Vec<&[u8]> = Vec::new();
         let mut all_zero = true;
 
         for raw_line in measure.lines() {
-            let trimmed = raw_line.trim();
-            if trimmed.len() < k {
+            // Work on bytes: a non-ASCII character in a row must not split
+            // a char boundary (slicing a &str there panics)
+            let Some(row) = raw_line.trim().as_bytes().get(..k) else {
                 continue;
-            }
-            let row = &trimmed[..k];
-            if row.bytes().any(|b| b != b'0') {
+            };
+            if row.iter().any(|&b| b != b'0') {
                 all_zero = false;
             }
             rows.push(row);
@@ -1582,7 +1582,7 @@ fn hash_sm_notedata(notedata: &str, key_count: u8) -> u64 {
         } else {
             fnv1a_update(&mut h, b"M:");
             for row in rows {
-                for b in row.bytes() {
+                for &b in row {
                     let up = b.to_ascii_uppercase();
                     fnv1a_update(&mut h, &[up]);
                 }
@@ -2362,6 +2362,28 @@ pub async fn resolve_map_audio_preview(app: AppHandle, map_path: String) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qua_mode_with_multibyte_chars_does_not_panic() {
+        assert_eq!(parse_qua_mode_keys("Keys7", false), Some(7));
+        assert_eq!(parse_qua_mode_keys("Keys4", true), Some(5));
+        // Byte 4 falls inside "é": must be rejected, not panic
+        assert_eq!(parse_qua_mode_keys("aéé", false), None);
+        assert_eq!(parse_qua_mode_keys("Keyé7", false), None);
+        assert_eq!(parse_qua_mode_keys("", false), None);
+    }
+
+    #[test]
+    fn sm_notedata_hash_tolerates_non_ascii_rows() {
+        // Full-width digits are 3 bytes each: cutting at k bytes must not panic
+        let weird = "\n１２３４\n0000\n,\n1000\n";
+        let _ = hash_sm_notedata(weird, 4);
+        // ASCII rows keep hashing exactly as before (cache fingerprints)
+        let a = hash_sm_notedata("\n1000\n0100\n,\n0000\n", 4);
+        let b = hash_sm_notedata("\n1000\n0100\n,\n0000\n", 4);
+        assert_eq!(a, b);
+        assert_ne!(a, hash_sm_notedata("\n0100\n1000\n,\n0000\n", 4));
+    }
 
     fn db_str(out: &mut Vec<u8>, s: &str) {
         out.push(0x0b);

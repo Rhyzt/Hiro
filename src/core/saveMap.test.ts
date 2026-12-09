@@ -94,6 +94,39 @@ describe("saveMap safety", () => {
         expect(res.status !== "conflict" && res.movedNotes).toBe(1);
     });
 
+    it("checks .sm note times on read-back (snapped to the row grid)", async () => {
+        const smPath = "lib/Sm/times.sm";
+        const smText = `#TITLE:Times;\n#ARTIST:Tester;\n#MUSIC:song.ogg;\n#OFFSET:0;\n#BPMS:0=120;\n#NOTES:\n     dance-single:\n     :\n     Hard:\n     5:\n     0,0,0,0,0:\n1000\n0100\n0010\n0001\n;\n`;
+        const chart = parseSmCharts(smText)[0].chart;
+        // An off-grid note (503 ms) snaps to its row and still saves
+        const offGrid = {
+            ...chart,
+            notes: chart.notes.map((n, i) => (i === 1 ? { ...n, time: 503 } : n)),
+        };
+        const okFs = createFs();
+        okFs.files.set(smPath, smText);
+        const ok = await saveMap(okFs.ops, smPath, BACKUP_DIR, offGrid, NOW, {
+            text: smText,
+        });
+        expect(ok.status).toBe("saved");
+
+        // A read-back whose notes landed elsewhere is refused
+        const shifted = smText.replace("#BPMS:0=120;", "#BPMS:0=121;");
+        const badFs = createFs();
+        badFs.files.set(smPath, smText);
+        const real = badFs.ops.readText;
+        badFs.ops.readText = async (p) =>
+            p.endsWith(".hiro-tmp") ? shifted : real(p);
+        const edited = {
+            ...chart,
+            notes: chart.notes.map((n, i) => (i === 0 ? { ...n, lane: 0 } : n)),
+            metadata: { ...chart.metadata, title: "Times 2" },
+        };
+        await expect(
+            saveMap(badFs.ops, smPath, BACKUP_DIR, edited, NOW, { text: smText }),
+        ).rejects.toThrow(/did not read back/);
+    });
+
     it("rejects a read-back with the same note count but different lanes", async () => {
         const wrong = writeOsu({
             ...demoChart,
@@ -179,6 +212,37 @@ describe("saveMap safety", () => {
                 text: demoText,
             }),
         ).rejects.toThrow("locked");
+        expect(leftovers(fs.files)).toEqual([]);
+    });
+
+    it("still reports saved when an old backup cannot be deleted", async () => {
+        const fs = createFs();
+        const realRemove = fs.ops.remove;
+        let blockedRemovals = 0;
+        fs.ops.remove = async (p) => {
+            if (p.startsWith(`${BACKUP_DIR}/`)) {
+                blockedRemovals++;
+                throw new Error("locked by antivirus");
+            }
+            return realRemove(p);
+        };
+        let known = { text: demoText } as { text: string | undefined };
+        let chart = demoChart;
+        // Enough saves (one minute apart) for rotation to drop old backups
+        for (let i = 0; i < 14; i++) {
+            chart = {
+                ...chart,
+                notes: chart.notes.map((n, j) =>
+                    j === 0 ? { ...n, time: n.time + 10 } : n,
+                ),
+            };
+            const at = new Date(NOW.getTime() + i * 60_000);
+            const res = await saveMap(fs.ops, MAP_PATH, BACKUP_DIR, chart, at, known);
+            expect(res.status).toBe("saved");
+            if (res.status === "conflict") return;
+            known = res.known;
+        }
+        expect(blockedRemovals).toBeGreaterThan(0);
         expect(leftovers(fs.files)).toEqual([]);
     });
 

@@ -1025,6 +1025,51 @@ export function buildExplorerRows(
     return rows;
 }
 
+// Applies a rescan of `scannedIds` to the library list as it is *now*.
+// `snapshot` is the list when the scan started: sets imported while it ran
+// (in `current`, not in `snapshot`) are kept, and sets deleted while it ran
+// (in `snapshot`, gone from `current`) stay deleted even if the scanner still
+// saw them. Libraries that were not scanned come from `current` untouched.
+export function mergeRescannedLibraries(
+    snapshot: readonly LibraryMapEntry[],
+    current: readonly LibraryMapEntry[],
+    rescanned: readonly LibraryMapEntry[],
+    scannedIds: ReadonlySet<string>,
+): LibraryMapEntry[] {
+    const keyOf = (m: LibraryMapEntry) => `${m.libraryId}::${mapEntryKey(m)}`;
+    const snapshotKeys = new Set<string>();
+    for (const m of snapshot) {
+        if (scannedIds.has(m.libraryId)) snapshotKeys.add(keyOf(m));
+    }
+    const currentKeys = new Set<string>();
+    const addedDuringScan: LibraryMapEntry[] = [];
+    for (const m of current) {
+        if (!scannedIds.has(m.libraryId)) continue;
+        const key = keyOf(m);
+        currentKeys.add(key);
+        if (!snapshotKeys.has(key)) addedDuringScan.push(m);
+    }
+
+    const out: LibraryMapEntry[] = current.filter(
+        (m) => !scannedIds.has(m.libraryId),
+    );
+    const outKeys = new Set<string>();
+    for (const m of rescanned) {
+        const key = keyOf(m);
+        const deletedDuringScan = snapshotKeys.has(key) && !currentKeys.has(key);
+        if (deletedDuringScan || outKeys.has(key)) continue;
+        outKeys.add(key);
+        out.push(m);
+    }
+    for (const m of addedDuringScan) {
+        const key = keyOf(m);
+        if (outKeys.has(key)) continue;
+        outKeys.add(key);
+        out.push(m);
+    }
+    return out;
+}
+
 export function computeLibraryDelta(
     previous: readonly LibraryMapEntry[],
     next: readonly LibraryMapEntry[],

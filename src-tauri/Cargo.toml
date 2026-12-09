@@ -1,8 +1,8 @@
 [package]
 name = "hiro"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Multi-format VSRG chart editor"
+authors = ["rhyzt"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -31,6 +31,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 rubato = "5.1.0"
 discord-rich-presence = "1.1"
+trash = "5"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -49,5 +50,6 @@ opt-level = 3
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# Keep the default "unwind": a panic inside a blocking task (e.g. a decoder
+# choking on a corrupt file) is caught as a JoinError instead of killing Hiro
 strip = true

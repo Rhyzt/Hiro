@@ -436,6 +436,14 @@ const WORKER_LOCKDOWN_SOURCE = `
 `;
 
 const WORKER_BOOTSTRAP = `
+// Only Hiro's bootstrap may answer the editor: plugin code (which runs later,
+// when the factory is called) cannot post its own messages, so every reply
+// goes through the JSON size check on the main thread
+const __hiroPost = self.postMessage.bind(self);
+try {
+    Object.defineProperty(self, "postMessage", { value: undefined, writable: false, configurable: false });
+} catch (_) {}
+
 function loadPluginModule() {
     const module = { exports: {} };
     const exports = module.exports;
@@ -455,7 +463,7 @@ self.onmessage = async (event) => {
             if (typeof plugin.run !== "function") {
                 throw new Error("Plugin must define a run(ctx, params) function.");
             }
-            self.postMessage({
+            __hiroPost({
                 ok: true,
                 meta: {
                     id: plugin.id,
@@ -479,10 +487,11 @@ self.onmessage = async (event) => {
             }
             const ctx = Object.assign({}, msg.ctx, { helpers: HIRO_HELPERS });
             const result = await plugin.run(ctx, msg.params);
-            self.postMessage({ ok: true, result });
+            // Sent as text: the editor measures it before parsing anything
+            __hiroPost({ ok: true, resultJson: JSON.stringify(result === undefined ? null : result) });
         }
     } catch (err) {
-        self.postMessage({
+        __hiroPost({
             ok: false,
             error: err instanceof Error ? err.message : String(err),
         });
@@ -510,6 +519,9 @@ ${WORKER_BOOTSTRAP}
 })();
 `;
 }
+
+// JSON text size a plugin run may return (chars ≈ bytes for this data)
+const MAX_PLUGIN_RESULT_CHARS = 64_000_000;
 
 function runWorkerRequest<T>(
     code: string,
@@ -556,9 +568,42 @@ function runWorkerRequest<T>(
             if (settled) return;
             settled = true;
             cleanup();
-            const data = e.data as { ok?: boolean; error?: string } & T;
+            const data = e.data as {
+                ok?: boolean;
+                error?: string;
+                resultJson?: unknown;
+            } & T;
             if (!data || !data.ok) {
-                reject(new Error(data?.error || "Plugin execution failed."));
+                reject(
+                    new Error(
+                        typeof data?.error === "string"
+                            ? data.error.slice(0, 2000)
+                            : "Plugin execution failed.",
+                    ),
+                );
+                return;
+            }
+            if (data.resultJson !== undefined) {
+                // Run results arrive as JSON text: refuse oversized output
+                // before parsing it on the main thread
+                if (typeof data.resultJson !== "string") {
+                    reject(new Error("Plugin returned an invalid result."));
+                    return;
+                }
+                if (data.resultJson.length > MAX_PLUGIN_RESULT_CHARS) {
+                    reject(
+                        new Error(
+                            `Plugin output is too large (${Math.round(data.resultJson.length / 1_000_000)} MB, limit ${MAX_PLUGIN_RESULT_CHARS / 1_000_000} MB).`,
+                        ),
+                    );
+                    return;
+                }
+                try {
+                    const result: unknown = JSON.parse(data.resultJson);
+                    resolve({ ...data, result } as T);
+                } catch {
+                    reject(new Error("Plugin returned a result that is not valid data."));
+                }
                 return;
             }
             resolve(data);

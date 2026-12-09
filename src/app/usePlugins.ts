@@ -120,9 +120,7 @@ export function usePlugins(options: UsePluginsOptions) {
             const disabledIds = optionsRef.current.settings.disabledPluginIds;
             const inspected: LoadedUserPlugin[] = await Promise.all(
                 stored.map(async (item): Promise<LoadedUserPlugin> => {
-                    if (
-                        !isPluginTrusted(trust, item.fileName, item.modifiedMs)
-                    ) {
+                    if (!isPluginTrusted(trust, item.fileName, item)) {
                         return { ...item, pendingApproval: true };
                     }
                     const cached = cachedMetaForDisabled(
@@ -152,7 +150,7 @@ export function usePlugins(options: UsePluginsOptions) {
                     nextTrust = rememberPluginMeta(
                         nextTrust,
                         p.fileName,
-                        p.modifiedMs,
+                        p,
                         p.meta,
                     );
                 }
@@ -176,11 +174,7 @@ export function usePlugins(options: UsePluginsOptions) {
     ): Promise<string | null> {
         const item = entry.user;
         if (!item) return null;
-        const changed = wasPluginChanged(
-            trustRef.current,
-            item.fileName,
-            item.modifiedMs,
-        );
+        const changed = wasPluginChanged(trustRef.current, item.fileName, item);
         const ok = await ask(
             `${changed ? `"${item.fileName}" changed since you approved it.` : `Hiro has not run "${item.fileName}" before.`}\n\n` +
                 "Plugins are code written by other people and run inside Hiro. " +
@@ -193,9 +187,7 @@ export function usePlugins(options: UsePluginsOptions) {
             },
         );
         if (!ok) return null;
-        commitTrust(
-            approvePlugin(trustRef.current, item.fileName, item.modifiedMs),
-        );
+        commitTrust(approvePlugin(trustRef.current, item.fileName, item));
         const list = await hydrateUserPlugins();
         const loaded = list?.find((p) => p.fileName === item.fileName);
         if (!loaded || loaded.loadError || !loaded.meta) {
@@ -246,18 +238,14 @@ export function usePlugins(options: UsePluginsOptions) {
     // The user confirmed the trust warning before picking the file
     async function handleImportUserPlugin(sourcePath: string) {
         const stored = await importUserPlugin(sourcePath);
-        commitTrust(
-            approvePlugin(trustRef.current, stored.fileName, stored.modifiedMs),
-        );
+        commitTrust(approvePlugin(trustRef.current, stored.fileName, stored));
         await hydrateUserPlugins();
     }
 
     // The sample is Hiro's own code, so it is trusted right away
     async function handleCreateSamplePlugin() {
         const stored = await createSamplePlugin();
-        commitTrust(
-            approvePlugin(trustRef.current, stored.fileName, stored.modifiedMs),
-        );
+        commitTrust(approvePlugin(trustRef.current, stored.fileName, stored));
         await hydrateUserPlugins();
     }
 
@@ -307,6 +295,18 @@ export function usePlugins(options: UsePluginsOptions) {
 
         if (result.type === "chart") {
             const latest = optionsRef.current;
+            // The result was built from the chart as it was when the run
+            // started: applying it now would silently undo edits made while
+            // the plugin was running
+            if (latest.chart !== input.chart) {
+                return {
+                    result: {
+                        type: "error",
+                        message:
+                            "The chart changed while the plugin was running, so nothing was applied. Run it again.",
+                    },
+                };
+            }
             latest.commitPluginChart(result.chart, result.selectedIds);
             if (result.seekTo !== undefined) {
                 latest.seek(

@@ -9,6 +9,35 @@ type ThumbVariant = "card" | "banner";
 const bgPathCache = new Map<string, string | null>();
 const urlCache = new Map<string, string | null>();
 
+// Object URLs currently shown by a mounted <img> (via useRetainedThumbnail).
+// Evicting or invalidating one of those only drops it from the cache; the
+// URL is revoked once the last viewer lets go, so a banner that stays on
+// screen while the list scrolls past 140 cards never turns into a broken image.
+const retainCounts = new Map<string, number>();
+const revokeWhenReleased = new Set<string>();
+
+function revokeUnlessShown(url: string): void {
+    if ((retainCounts.get(url) ?? 0) > 0) {
+        revokeWhenReleased.add(url);
+    } else {
+        URL.revokeObjectURL(url);
+    }
+}
+
+export function retainThumbnailUrl(url: string): void {
+    retainCounts.set(url, (retainCounts.get(url) ?? 0) + 1);
+}
+
+export function releaseThumbnailUrl(url: string): void {
+    const next = (retainCounts.get(url) ?? 0) - 1;
+    if (next > 0) {
+        retainCounts.set(url, next);
+        return;
+    }
+    retainCounts.delete(url);
+    if (revokeWhenReleased.delete(url)) URL.revokeObjectURL(url);
+}
+
 interface QueueItem {
     run: () => Promise<void>;
     cancel: () => void;
@@ -96,7 +125,7 @@ export function invalidateThumbnails(mapPaths: readonly string[]): void {
         if (!lower.has(path.toLowerCase())) continue;
         const url = urlCache.get(key);
         urlCache.delete(key);
-        if (url) URL.revokeObjectURL(url);
+        if (url) revokeUnlessShown(url);
     }
     for (const listener of invalidationListeners) listener(lower);
 }
@@ -129,7 +158,7 @@ function touchUrlCache(key: string, value: string | null) {
         if (oldestKey === undefined) break;
         const oldestVal = urlCache.get(oldestKey);
         urlCache.delete(oldestKey);
-        if (oldestVal) URL.revokeObjectURL(oldestVal);
+        if (oldestVal) revokeUnlessShown(oldestVal);
     }
 }
 

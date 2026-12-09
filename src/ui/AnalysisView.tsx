@@ -123,8 +123,13 @@ function WindowBarsExplorer({
         : Math.min(frames.length - 1, Math.max(0, manualIdx));
 
     const frame = frames[activeIdx];
-    const frameMax = Math.max(0, ...frame.values);
-    const frameMin = frame.values.length > 0 ? Math.min(...frame.values) : 0;
+    // Loops, not Math.max(...values): spreading a huge plugin array throws
+    let frameMax = 0;
+    let frameMin = frame.values.length > 0 ? Infinity : 0;
+    for (const v of frame.values) {
+        if (v > frameMax) frameMax = v;
+        if (v < frameMin) frameMin = v;
+    }
     const frameSpread = Math.max(0, frameMax - frameMin);
     const frameSum = frame.values.reduce((acc, v) => acc + v, 0);
 
@@ -540,9 +545,12 @@ export function AnalysisView({
                 }
 
                 if (block.type === "bars") {
-                    const maxVal =
-                        block.maxValue ??
-                        Math.max(0.001, ...block.items.map((it) => it.value));
+                    let maxVal = block.maxValue ?? 0.001;
+                    if (block.maxValue === undefined) {
+                        for (const it of block.items) {
+                            if (it.value > maxVal) maxVal = it.value;
+                        }
+                    }
                     return (
                         <div key={idx} className="analysis-block">
                             {block.title && (

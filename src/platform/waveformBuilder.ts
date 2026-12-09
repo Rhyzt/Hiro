@@ -20,24 +20,28 @@ export function biquadTypeFor(
 }
 
 // Runs a single mono BiquadFilter pass over `buffer` using Web Audio's
-// OfflineAudioContext (non-blocking, hardware-accelerated).
+// OfflineAudioContext (non-blocking, hardware-accelerated). `outputRate`
+// (default: the song's rate) lets bands that carry no high frequencies render
+// with far fewer samples.
 async function renderFilteredMono(
     buffer: AudioBuffer,
     type: BiquadFilterType,
     freqHz: number,
     q: number,
-): Promise<Float32Array> {
-    const offline = new OfflineAudioContext(
-        1,
-        buffer.length,
-        buffer.sampleRate,
-    );
+    outputRate: number = buffer.sampleRate,
+): Promise<{ pcm: Float32Array; sampleRate: number }> {
+    const sampleRate = Math.min(buffer.sampleRate, outputRate);
+    const length =
+        sampleRate === buffer.sampleRate
+            ? buffer.length
+            : Math.max(1, Math.ceil(buffer.duration * sampleRate));
+    const offline = new OfflineAudioContext(1, length, sampleRate);
     const source = offline.createBufferSource();
     source.buffer = buffer;
 
     const filter = offline.createBiquadFilter();
     filter.type = type;
-    filter.frequency.value = Math.min(freqHz, buffer.sampleRate * 0.45);
+    filter.frequency.value = Math.min(freqHz, sampleRate * 0.45);
     filter.Q.value = q;
 
     source.connect(filter);
@@ -45,7 +49,7 @@ async function renderFilteredMono(
     source.start(0);
 
     const rendered = await offline.startRendering();
-    return rendered.getChannelData(0);
+    return { pcm: rendered.getChannelData(0), sampleRate };
 }
 
 // Fast synchronous pass: gives a usable waveform immediately when a map opens.
@@ -150,67 +154,95 @@ export async function buildQuickWaveformSliced(
     };
 }
 
-// Non-blocking version of buildRgbBands (identical data)
+// The three RGB bands. Low and mid hold nothing above a few kHz, so they
+// render at 16 kHz (a third of the samples at 48 kHz); high keeps the song's
+// rate so its content above 8 kHz still counts. Buckets are ms-wide RMS, so
+// the lower rate changes nothing visible.
+const RGB_BANDS = [
+    { name: "low", type: "lowpass", freqHz: 250, q: 0.707, rate: 16_000 },
+    { name: "mid", type: "bandpass", freqHz: 1000, q: 0.7, rate: 16_000 },
+    { name: "high", type: "highpass", freqHz: 2800, q: 0.707, rate: Infinity },
+] as const;
+
+// Bucket count of the song itself: a band rendered at another rate can round
+// to one bucket more or less, and every band must line up with the waveform
+function fitBuckets(values: Uint8Array, count: number): Uint8Array {
+    if (values.length === count) return values;
+    const out = new Uint8Array(count);
+    out.set(values.subarray(0, Math.min(count, values.length)));
+    return out;
+}
+
+// Non-blocking version of buildRgbBands (identical data). Bands are rendered
+// one after another and each PCM array is dropped after its bucket pass:
+// three full-length renders at once could take ~1 GB on long songs.
 export async function buildRgbBandsSliced(
     buffer: AudioBuffer,
     isCancelled: () => boolean,
 ): Promise<{ low: Uint8Array; mid: Uint8Array; high: Uint8Array } | null> {
-    const [lowPcm, midPcm, highPcm] = await traceOpenWorkAsync(
-        "waveform: RGB offline renders (off main thread)",
-        () => renderRgbBandPcm(buffer),
+    const count = waveformBucketCount(
+        buffer.length,
+        buffer.sampleRate,
+        DEFAULT_WAVEFORM_BUCKET_MS,
     );
-    if (isCancelled()) return null;
     const bands: Uint8Array[] = [];
-    for (const [name, pcm] of [
-        ["low", lowPcm],
-        ["mid", midPcm],
-        ["high", highPcm],
-    ] as const) {
+    for (const band of RGB_BANDS) {
+        const { pcm, sampleRate } = await traceOpenWorkAsync(
+            `waveform: RGB ${band.name} offline render (off main thread)`,
+            () =>
+                renderFilteredMono(
+                    buffer,
+                    band.type,
+                    band.freqHz,
+                    band.q,
+                    band.rate,
+                ),
+        );
+        if (isCancelled()) return null;
         const buckets = await buildBucketsSliced(
             [pcm],
-            buffer.sampleRate,
-            `waveform: RGB ${name} band buckets`,
+            sampleRate,
+            `waveform: RGB ${band.name} band buckets`,
             isCancelled,
         );
         if (!buckets) return null;
-        bands.push(buckets.rms);
+        bands.push(fitBuckets(buckets.rms, count));
     }
     return { low: bands[0], mid: bands[1], high: bands[2] };
-}
-
-function renderRgbBandPcm(
-    buffer: AudioBuffer,
-): Promise<[Float32Array, Float32Array, Float32Array]> {
-    return Promise.all([
-        renderFilteredMono(buffer, "lowpass", 250, 0.707),
-        renderFilteredMono(buffer, "bandpass", 1000, 0.7),
-        renderFilteredMono(buffer, "highpass", 2800, 0.707),
-    ]);
 }
 
 // Computes the 3 frequency bands (low / mid / high) used by RGB color mode.
 export async function buildRgbBands(
     buffer: AudioBuffer,
 ): Promise<{ low: Uint8Array; mid: Uint8Array; high: Uint8Array }> {
-    const [lowPcm, midPcm, highPcm] = await renderRgbBandPcm(buffer);
-
-    return traceOpenWork("waveform: RGB bucket passes (main thread)", () => ({
-        low: buildWaveformBuckets(
-            lowPcm,
-            buffer.sampleRate,
-            DEFAULT_WAVEFORM_BUCKET_MS,
-        ).rms,
-        mid: buildWaveformBuckets(
-            midPcm,
-            buffer.sampleRate,
-            DEFAULT_WAVEFORM_BUCKET_MS,
-        ).rms,
-        high: buildWaveformBuckets(
-            highPcm,
-            buffer.sampleRate,
-            DEFAULT_WAVEFORM_BUCKET_MS,
-        ).rms,
-    }));
+    const count = waveformBucketCount(
+        buffer.length,
+        buffer.sampleRate,
+        DEFAULT_WAVEFORM_BUCKET_MS,
+    );
+    const bands: Uint8Array[] = [];
+    for (const band of RGB_BANDS) {
+        const { pcm, sampleRate } = await renderFilteredMono(
+            buffer,
+            band.type,
+            band.freqHz,
+            band.q,
+            band.rate,
+        );
+        bands.push(
+            traceOpenWork(`waveform: RGB ${band.name} bucket pass`, () =>
+                fitBuckets(
+                    buildWaveformBuckets(
+                        pcm,
+                        sampleRate,
+                        DEFAULT_WAVEFORM_BUCKET_MS,
+                    ).rms,
+                    count,
+                ),
+            ),
+        );
+    }
+    return { low: bands[0], mid: bands[1], high: bands[2] };
 }
 
 // Waveforms already built per decoded song, so reopening a chart that reuses
@@ -240,7 +272,7 @@ export async function buildFilteredWaveform(
 ): Promise<WaveformData | null> {
     if (config.mode === "off") return buildQuickWaveform(buffer);
 
-    const pcm = await renderFilteredMono(
+    const { pcm } = await renderFilteredMono(
         buffer,
         biquadTypeFor(config.mode),
         config.freqHz,

@@ -1,5 +1,10 @@
 // Backup retention tiers. A dated backup is kept if any tier keeps it:
-// - the MAX_BACKUPS newest ones
+// - the MAX_BACKUPS newest ones made by manual saves
+// - autosave backups (tag ends in AUTOSAVE_SUFFIX), thinned out: the
+//   AUTO_KEEP_NEWEST newest, plus the newest one of every AUTO_BUCKET_MS slot
+//   within AUTO_WINDOW_MS of the newest autosave. Autosaves run every couple
+//   of minutes, so counting them against MAX_BACKUPS would leave only the
+//   last ~20 minutes of a long session.
 // - the newest one of each of the last KEEP_SESSIONS editing sessions
 // - the newest one of each of the last KEEP_DAYS days that have backups
 // A session ends when two consecutive backups are more than SESSION_GAP_MS apart.
@@ -7,7 +12,22 @@ const MAX_BACKUPS = 10;
 const KEEP_SESSIONS = 10;
 const KEEP_DAYS = 30;
 const SESSION_GAP_MS = 30 * 60 * 1000;
+const AUTO_KEEP_NEWEST = 3;
+const AUTO_BUCKET_MS = 10 * 60 * 1000;
+const AUTO_WINDOW_MS = 6 * 60 * 60 * 1000;
 export const ORIGINAL_TAG = "original";
+export const AUTOSAVE_SUFFIX = "-auto";
+
+export type BackupKind = "manual" | "auto";
+
+export function isAutosaveTag(tag: string): boolean {
+    return tag.endsWith(AUTOSAVE_SUFFIX);
+}
+
+// The timestamp part of a dated backup tag (autosave suffix removed)
+export function backupStamp(tag: string): string {
+    return isAutosaveTag(tag) ? tag.slice(0, -AUTOSAVE_SUFFIX.length) : tag;
+}
 
 // Replaces characters Windows does not allow in file names.
 function sanitize(text: string): string {
@@ -74,22 +94,46 @@ export function backupsToDelete(
     fileNames: string[],
     max: number = MAX_BACKUPS,
 ): string[] {
-    const dated: { name: string; stamp: string; time: number | null }[] = [];
+    const dated: {
+        name: string;
+        stamp: string;
+        time: number | null;
+        auto: boolean;
+    }[] = [];
     for (const name of fileNames) {
         const tag = backupTag(name);
         if (tag !== undefined && tag !== ORIGINAL_TAG) {
+            const stamp = backupStamp(tag);
             dated.push({
                 name,
-                stamp: tag,
-                time: parseStamp(tag)?.getTime() ?? null,
+                stamp,
+                time: parseStamp(stamp)?.getTime() ?? null,
+                auto: isAutosaveTag(tag),
             });
         }
     }
     dated.sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : 0));
 
     const keep = new Set<string>();
-    for (const b of dated.slice(Math.max(0, dated.length - max))) {
+    const manual = dated.filter((b) => !b.auto);
+    for (const b of manual.slice(Math.max(0, manual.length - max))) {
         keep.add(b.name);
+    }
+
+    // Autosaves: the newest few, then one per time slot over the last hours
+    const autos = dated.filter((b) => b.auto);
+    for (const b of autos.slice(Math.max(0, autos.length - AUTO_KEEP_NEWEST))) {
+        keep.add(b.name);
+    }
+    const newestAuto = autos.length > 0 ? autos[autos.length - 1].time : null;
+    if (newestAuto !== null) {
+        const bucketKeepers = new Map<number, string>();
+        for (const b of autos) {
+            if (b.time === null || newestAuto - b.time > AUTO_WINDOW_MS) continue;
+            // Walking oldest to newest: the last one seen in a slot is its newest
+            bucketKeepers.set(Math.floor(b.time / AUTO_BUCKET_MS), b.name);
+        }
+        for (const name of bucketKeepers.values()) keep.add(name);
     }
 
     // Newest backup of each session and of each day (walking oldest to newest,
@@ -160,12 +204,14 @@ export function planBackup(
     diffName: string,
     now: Date,
     ext: string = ".osu",
+    kind: BackupKind = "manual",
 ): BackupPlan {
+    const stamp = formatStamp(now);
     const create = backupFileName(
         mapper,
         title,
         diffName,
-        formatStamp(now),
+        kind === "auto" ? `${stamp}${AUTOSAVE_SUFFIX}` : stamp,
         ext,
     );
     return { create, remove: backupsToDelete([...existing, create]) };

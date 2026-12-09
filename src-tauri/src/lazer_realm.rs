@@ -12,6 +12,8 @@ use tauri::ipc::Channel;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(60);
 const COL_ATTR_LIST: i64 = 32;
 const COL_ATTR_NULLABLE: i64 = 16;
+// Node headers store the element count in 24 bits
+const MAX_REALM_NODE_SIZE: usize = (1 << 24) - 1;
 
 // ---------------------------------------------------------------------------
 // Minimal read-only Realm Core (v20-v24) binary reader
@@ -822,8 +824,15 @@ impl<'a> RealmReader<'a> {
         }
         let raw0 = self.get_u64(cluster_h, 0)?;
         if (raw0 & 1) != 0 {
+            // The count comes straight from the file (which lazer may be
+            // writing while we read it): a torn value must not trigger a
+            // multi-GB allocation. Realm node sizes are 24-bit, so a larger
+            // compact key count can only be corruption.
             let count = (raw0 >> 1) as usize;
-            let mut keys = Vec::with_capacity(count);
+            if count > MAX_REALM_NODE_SIZE {
+                return Err(format!("Realm cluster key count out of range: {count}"));
+            }
+            let mut keys = Vec::with_capacity(count.min(4096));
             for i in 0..count {
                 keys.push(base_offset + i as i64);
             }
@@ -1127,14 +1136,11 @@ pub fn find_lazer_root(root: &Path) -> Option<PathBuf> {
 
 pub fn lazer_hash_path(lazer_root: &Path, hash: &str) -> PathBuf {
     let lower = hash.to_ascii_lowercase();
-    if lower.len() < 2 {
-        return lazer_root.join("files").join(lower);
+    // `get` instead of slicing: a non-ASCII hash must not split a char
+    match (lower.get(0..1), lower.get(0..2)) {
+        (Some(h0), Some(h01)) => lazer_root.join("files").join(h0).join(h01).join(&lower),
+        _ => lazer_root.join("files").join(lower),
     }
-    lazer_root
-        .join("files")
-        .join(&lower[0..1])
-        .join(&lower[0..2])
-        .join(&lower)
 }
 
 // Detects whether `map_path` points to a hashed file inside `<lazer_root>/files/<h0>/<h0h1>/<sha256>`.
@@ -1496,11 +1502,37 @@ fn load_fast_mania_beatmaps(
     Ok(Some(fast_maps))
 }
 
+// Reads a whole file with a fallible allocation: client.realm can be hundreds
+// of MB to GB, and a failed infallible allocation aborts the process. Not a
+// memory map on purpose: on Windows a mapped view would stop osu!lazer from
+// shrinking its own database (compaction) while Hiro holds it.
+fn read_file_fallible(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut file =
+        File::open(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let len = file
+        .metadata()
+        .map(|m| m.len())
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let len = usize::try_from(len)
+        .map_err(|_| format!("{} is too large to read.", path.display()))?;
+    let mut data: Vec<u8> = Vec::new();
+    data.try_reserve_exact(len).map_err(|_| {
+        format!(
+            "Not enough memory to read {} ({} MB).",
+            path.display(),
+            len / (1024 * 1024)
+        )
+    })?;
+    file.read_to_end(&mut data)
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    Ok(data)
+}
+
 fn load_lazer_index_fresh(lazer_root: &Path) -> Result<LazerIndex, String> {
     let parse_started = Instant::now();
     let realm_path = lazer_root.join("client.realm");
-    let data = fs::read(&realm_path)
-        .map_err(|e| format!("Could not read {}: {e}", realm_path.display()))?;
+    let data = read_file_fallible(&realm_path)?;
     let reader = RealmReader::open(&data)?;
     let tables = reader.list_tables()?;
 
@@ -1528,7 +1560,9 @@ fn load_lazer_index_fresh(lazer_root: &Path) -> Result<LazerIndex, String> {
                 reader.read_string_at(col_ref, row, col_file_hash.enum_keys_ref)?
             {
                 let clean = hash.trim().to_ascii_lowercase();
-                if !clean.is_empty() {
+                // Only real SHA-256 names: anything else (e.g. "..\x") would
+                // escape `files/` when the set is cloned from these hashes
+                if is_sha256_hex(&clean) {
                     file_hashes.insert(obj_key, clean);
                 }
             }
@@ -2371,10 +2405,14 @@ fn do_clone_lazer_beatmapset(
 
 #[tauri::command]
 pub async fn clone_lazer_beatmapset(
+    app: tauri::AppHandle,
     lazer_map_path: String,
     target_library_root: String,
 ) -> Result<ClonedLazerBeatmapSet, String> {
+    let gate = crate::path_guard::PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&lazer_map_path))?;
+        gate.check(Path::new(&target_library_root))?;
         do_clone_lazer_beatmapset(Path::new(&lazer_map_path), Path::new(&target_library_root))
     })
     .await
@@ -2388,6 +2426,18 @@ pub async fn clone_lazer_beatmapset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_path_tolerates_non_ascii_hashes() {
+        let root = Path::new("lazer");
+        assert_eq!(
+            lazer_hash_path(root, "ABcd"),
+            root.join("files").join("a").join("ab").join("abcd")
+        );
+        // A first char that is multi-byte must not panic
+        let _ = lazer_hash_path(root, "éabc");
+        let _ = lazer_hash_path(root, "é");
+    }
 
     struct RealmBuilder {
         buf: Vec<u8>,

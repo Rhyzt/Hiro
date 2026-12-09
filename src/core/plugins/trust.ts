@@ -1,17 +1,39 @@
 import type { PluginCategory, PluginKind, PluginMeta } from "./types";
 
-// A user plugin (.js) only runs once the user approved that exact file
-// version. Editing the file (or copying a new one into the plugins folder)
+// A user plugin (.js) only runs once the user approved that exact code.
+// Approval is tied to a SHA-256 of the file's content: copying or unzipping
+// a different file with the same name keeps its modification time, so the
+// time alone could not tell a swapped file apart. Any change to the code
 // makes it untrusted again until the user approves it on first use.
 
 export interface PluginTrustRecord {
-    // Modification time of the approved file version
-    modifiedMs: number;
+    // SHA-256 (hex) of the approved code
+    codeHash?: string;
+    // Records saved before hashes existed: the approved modification time.
+    // Accepted once and upgraded to a hash when the plugin loads.
+    modifiedMs?: number;
     // Last inspected metadata: lets disabled plugins stay listed without running
     meta?: PluginMeta;
 }
 
+// Identity of one plugin file version
+export interface PluginVersion {
+    codeHash: string;
+    modifiedMs: number;
+}
+
 export type PluginTrustStore = Readonly<Record<string, PluginTrustRecord>>;
+
+// SHA-256 of the plugin code, as lowercase hex
+export async function hashPluginCode(code: string): Promise<string> {
+    const digest = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(code),
+    );
+    return [...new Uint8Array(digest)]
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+}
 
 const KINDS: readonly PluginKind[] = [
     "transform",
@@ -70,15 +92,22 @@ export function parsePluginTrustStore(
         )) {
             if (!value || typeof value !== "object") continue;
             const rec = value as Record<string, unknown>;
-            if (
-                typeof rec.modifiedMs !== "number" ||
-                !Number.isFinite(rec.modifiedMs)
-            ) {
-                continue;
-            }
+            const codeHash =
+                typeof rec.codeHash === "string" &&
+                /^[0-9a-f]{64}$/.test(rec.codeHash)
+                    ? rec.codeHash
+                    : undefined;
+            const modifiedMs =
+                typeof rec.modifiedMs === "number" &&
+                Number.isFinite(rec.modifiedMs)
+                    ? rec.modifiedMs
+                    : undefined;
+            if (codeHash === undefined && modifiedMs === undefined) continue;
             const meta = parseCachedMeta(rec.meta);
             out[fileName] = {
-                modifiedMs: rec.modifiedMs,
+                ...(codeHash !== undefined
+                    ? { codeHash }
+                    : { modifiedMs: modifiedMs as number }),
                 ...(meta ? { meta } : {}),
             };
         }
@@ -95,38 +124,44 @@ export function serializePluginTrustStore(store: PluginTrustStore): string {
 export function isPluginTrusted(
     store: PluginTrustStore,
     fileName: string,
-    modifiedMs: number,
+    version: PluginVersion,
 ): boolean {
-    return store[fileName]?.modifiedMs === modifiedMs;
+    const rec = store[fileName];
+    if (!rec) return false;
+    if (rec.codeHash !== undefined) return rec.codeHash === version.codeHash;
+    return rec.modifiedMs === version.modifiedMs;
 }
 
 // True when this file was approved before but changed on disk since then
 export function wasPluginChanged(
     store: PluginTrustStore,
     fileName: string,
-    modifiedMs: number,
+    version: PluginVersion,
 ): boolean {
-    const rec = store[fileName];
-    return rec !== undefined && rec.modifiedMs !== modifiedMs;
+    return (
+        store[fileName] !== undefined &&
+        !isPluginTrusted(store, fileName, version)
+    );
 }
 
 export function approvePlugin(
     store: PluginTrustStore,
     fileName: string,
-    modifiedMs: number,
+    version: PluginVersion,
 ): PluginTrustStore {
-    if (isPluginTrusted(store, fileName, modifiedMs)) return store;
-    return { ...store, [fileName]: { modifiedMs } };
+    if (store[fileName]?.codeHash === version.codeHash) return store;
+    return { ...store, [fileName]: { codeHash: version.codeHash } };
 }
 
+// Also upgrades a record saved before hashes existed to the code's hash
 export function rememberPluginMeta(
     store: PluginTrustStore,
     fileName: string,
-    modifiedMs: number,
+    version: PluginVersion,
     meta: PluginMeta,
 ): PluginTrustStore {
-    if (!isPluginTrusted(store, fileName, modifiedMs)) return store;
-    return { ...store, [fileName]: { modifiedMs, meta } };
+    if (!isPluginTrusted(store, fileName, version)) return store;
+    return { ...store, [fileName]: { codeHash: version.codeHash, meta } };
 }
 
 // Drops records of plugin files that no longer exist
@@ -147,10 +182,10 @@ export function prunePluginTrust(
 // when they collide with another plugin.
 export function cachedMetaForDisabled(
     store: PluginTrustStore,
-    plugin: { fileName: string; modifiedMs: number },
+    plugin: { fileName: string } & PluginVersion,
     disabledIds: readonly string[],
 ): PluginMeta | undefined {
-    if (!isPluginTrusted(store, plugin.fileName, plugin.modifiedMs)) {
+    if (!isPluginTrusted(store, plugin.fileName, plugin)) {
         return undefined;
     }
     const meta = store[plugin.fileName]?.meta;

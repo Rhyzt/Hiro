@@ -32,8 +32,11 @@ import {
 import { convertToFullLn, convertToRice, shortenLns } from "./patterns";
 import { addSection } from "./sections";
 
+// Also drops the StepMania beats every parsed .sm note now carries
 function stripIds(notes: readonly Note[]) {
-    return notes.map(({ id: _id, ...rest }) => rest);
+    return notes.map(
+        ({ id: _id, smBeat: _beat, smEndBeat: _endBeat, ...rest }) => rest,
+    );
 }
 
 function makeChart(

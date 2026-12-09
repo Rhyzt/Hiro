@@ -197,12 +197,19 @@ export function parseSmCombos(raw: string): SmComboSegment[] {
     return [...byBeat.values()].sort((a, b) => a.beat - b.beat);
 }
 
+// Written with 6 decimals (StepMania 5 does the same): 3 decimals would round
+// short stops / warps and drift every later note
+const SM_DECIMALS = 6;
+
 export function formatSmBeatValueList(
     items: readonly SmBeatValue[],
-    decimals: number = 3,
+    decimals: number = SM_DECIMALS,
 ): string {
     return items
-        .map((x) => `${x.beat.toFixed(3)}=${x.value.toFixed(decimals)}`)
+        .map(
+            (x) =>
+                `${x.beat.toFixed(SM_DECIMALS)}=${x.value.toFixed(decimals)}`,
+        )
         .join(",");
 }
 
@@ -210,7 +217,10 @@ export function formatSmTimeSignatures(
     items: readonly SmTimeSignature[],
 ): string {
     return items
-        .map((x) => `${x.beat.toFixed(3)}=${x.numerator}=${x.denominator}`)
+        .map(
+            (x) =>
+                `${x.beat.toFixed(SM_DECIMALS)}=${x.numerator}=${x.denominator}`,
+        )
         .join(",");
 }
 
@@ -218,7 +228,7 @@ export function formatSmSpeeds(items: readonly SmSpeedSegment[]): string {
     return items
         .map(
             (x) =>
-                `${x.beat.toFixed(3)}=${x.ratio.toFixed(3)}=${x.duration.toFixed(3)}=${x.unit === "seconds" ? 1 : 0}`,
+                `${x.beat.toFixed(SM_DECIMALS)}=${x.ratio.toFixed(SM_DECIMALS)}=${x.duration.toFixed(SM_DECIMALS)}=${x.unit === "seconds" ? 1 : 0}`,
         )
         .join(",");
 }
@@ -227,10 +237,52 @@ export function formatSmCombos(items: readonly SmComboSegment[]): string {
     return items
         .map((x) =>
             x.hit === x.miss
-                ? `${x.beat.toFixed(3)}=${x.hit}`
-                : `${x.beat.toFixed(3)}=${x.hit}=${x.miss}`,
+                ? `${x.beat.toFixed(SM_DECIMALS)}=${x.hit}`
+                : `${x.beat.toFixed(SM_DECIMALS)}=${x.hit}=${x.miss}`,
         )
         .join(",");
+}
+
+// --- Search helpers ---
+
+// Last index i in [0, n) where `pred(i)` holds, for a predicate that is true
+// on a prefix and false after it; -1 when it holds nowhere
+function lastIndexWhere(n: number, pred: (i: number) => boolean): number {
+    let lo = 0;
+    let hi = n - 1;
+    let result = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (pred(mid)) {
+            result = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return result;
+}
+
+// beat -> true when some range r has r.beat - EPS <= beat < r.beat + r.value - EPS
+// (warps, fakes). Ranges sorted by start plus a running max of their ends:
+// one binary search per query instead of scanning every range.
+function rangeMembership(
+    ranges: readonly SmBeatValue[],
+): (beat: number) => boolean {
+    const sorted = [...ranges].sort((a, b) => a.beat - b.beat);
+    const maxEnd: number[] = [];
+    let running = -Infinity;
+    for (const r of sorted) {
+        running = Math.max(running, r.beat + r.value - SM_BEAT_EPS);
+        maxEnd.push(running);
+    }
+    return (beat: number) => {
+        const i = lastIndexWhere(
+            sorted.length,
+            (k) => sorted[k].beat - SM_BEAT_EPS <= beat,
+        );
+        return i >= 0 && beat < maxEnd[i];
+    };
 }
 
 // --- Beat <-> Millisecond clock ---
@@ -250,40 +302,20 @@ export function buildSmBeatClock(
     const warps = timing.warps.filter((w) => w.value > 0);
     const fakes = timing.fakes.filter((f) => f.value > 0);
 
+    // All lookups below are binary searches or forward sweeps: gimmick charts
+    // with thousands of BPM / stop / warp entries made the old linear scans
+    // quadratic on every open and timing edit
+    const sigs = timing.timeSignatures;
     const meterAt = (beat: number): number => {
-        let m = 4;
-        for (const sig of timing.timeSignatures) {
-            if (sig.beat <= beat + SM_BEAT_EPS) m = sig.numerator;
-            else break;
-        }
-        return m;
+        const i = lastIndexWhere(
+            sigs.length,
+            (k) => sigs[k].beat <= beat + SM_BEAT_EPS,
+        );
+        return i < 0 ? 4 : sigs[i].numerator;
     };
 
-    const isBeatWarped = (beat: number): boolean =>
-        warps.some(
-            (w) =>
-                beat >= w.beat - SM_BEAT_EPS &&
-                beat < w.beat + w.value - SM_BEAT_EPS,
-        );
-
-    const isBeatFake = (beat: number): boolean =>
-        fakes.some(
-            (f) =>
-                beat >= f.beat - SM_BEAT_EPS &&
-                beat < f.beat + f.value - SM_BEAT_EPS,
-        );
-
-    const isMidWarped = (midBeat: number): boolean =>
-        warps.some((w) => midBeat > w.beat && midBeat < w.beat + w.value);
-
-    const bpmAt = (beat: number): number => {
-        let active = bpms[0].value;
-        for (const b of bpms) {
-            if (b.beat <= beat + SM_BEAT_EPS) active = b.value;
-            else break;
-        }
-        return active;
-    };
+    const isBeatWarped = rangeMembership(warps);
+    const isBeatFake = rangeMembership(fakes);
 
     const pointSet = new Set<number>([0]);
     for (const b of bpms) pointSet.add(b.beat);
@@ -303,6 +335,35 @@ export function buildSmBeatClock(
     for (const d of delays) {
         delayMap.set(d.beat, (delayMap.get(d.beat) ?? 0) + d.value);
     }
+
+    // Knots ascend, so the active BPM and the warps covering each knot's
+    // midpoint are found with forward sweeps
+    let bpmPrefix = 0; // leading BPM entries already at or before the beat
+    const sortedWarps = [...warps].sort((a, b) => a.beat - b.beat);
+    let warpIdx = 0;
+    let startedWarpMaxEnd = -Infinity;
+    // Same as scanning from the start until the first later BPM: that prefix
+    // only grows as the beat grows
+    const bpmAt = (beat: number): number => {
+        while (
+            bpmPrefix < bpms.length &&
+            bpms[bpmPrefix].beat <= beat + SM_BEAT_EPS
+        ) {
+            bpmPrefix++;
+        }
+        return bpms[Math.max(0, bpmPrefix - 1)].value;
+    };
+    // Some warp w has w.beat < mid < w.beat + w.value
+    const isMidWarped = (midBeat: number): boolean => {
+        while (
+            warpIdx < sortedWarps.length &&
+            sortedWarps[warpIdx].beat < midBeat
+        ) {
+            const w = sortedWarps[warpIdx++];
+            startedWarpMaxEnd = Math.max(startedWarpMaxEnd, w.beat + w.value);
+        }
+        return startedWarpMaxEnd > midBeat;
+    };
 
     const states: SmKnotState[] = [];
     let tSec = 0;
@@ -420,17 +481,28 @@ export function buildSmBeatClock(
         });
     };
 
+    // First knot within SM_BEAT_EPS of `beat` (states ascend by beat), as
+    // states.find(...) did, by binary search
+    const stateNear = (beat: number): SmKnotState | undefined => {
+        const i = lastIndexWhere(
+            states.length,
+            (k) => states[k].beat <= beat - SM_BEAT_EPS,
+        );
+        const st = states[i + 1];
+        return st && Math.abs(st.beat - beat) < SM_BEAT_EPS ? st : undefined;
+    };
+
     for (const b of bpms) {
-        const st = states.find((s) => Math.abs(s.beat - b.beat) < SM_BEAT_EPS);
+        const st = stateNear(b.beat);
         const ms = st ? st.departSec * 1000 : beatToMs(b.beat);
         addTp(ms, b.value, b.beat);
     }
     for (const s of stops) {
-        const st = states.find((k) => Math.abs(k.beat - s.beat) < SM_BEAT_EPS);
+        const st = stateNear(s.beat);
         if (st) addTp(st.departSec * 1000, st.bpmAfter, s.beat);
     }
     for (const d of delays) {
-        const st = states.find((k) => Math.abs(k.beat - d.beat) < SM_BEAT_EPS);
+        const st = stateNear(d.beat);
         if (st) addTp(st.noteSec * 1000, st.bpmAfter, d.beat);
     }
 
@@ -492,35 +564,31 @@ function buildSpeedRamps(
     return ramps;
 }
 
+// Only the last ramp that started by `ms` decides the ratio (ramps start in
+// beat order, so their start times never decrease): found by binary search
 function speedRatioAtMs(
     ramps: readonly ResolvedSpeedRamp[],
     ms: number,
 ): number {
-    if (ramps.length === 0) return 1;
-    let ratio = 1;
-    for (const r of ramps) {
-        if (ms < r.startMs - 1e-4) break;
-        if (r.endMs <= r.startMs + 1e-4 || ms >= r.endMs - 1e-4) {
-            ratio = r.toRatio;
-        } else {
-            const frac = (ms - r.startMs) / (r.endMs - r.startMs);
-            ratio = r.fromRatio + (r.toRatio - r.fromRatio) * frac;
-        }
+    const i = lastIndexWhere(ramps.length, (k) => ms >= ramps[k].startMs - 1e-4);
+    if (i < 0) return 1;
+    const r = ramps[i];
+    if (r.endMs <= r.startMs + 1e-4 || ms >= r.endMs - 1e-4) {
+        return r.toRatio;
     }
-    return ratio;
+    const frac = (ms - r.startMs) / (r.endMs - r.startMs);
+    return r.fromRatio + (r.toRatio - r.fromRatio) * frac;
 }
 
 function scrollMultAtBeat(
     scrolls: readonly SmBeatValue[],
     beat: number,
 ): number {
-    if (scrolls.length === 0) return 1;
-    let mult = 1;
-    for (const sc of scrolls) {
-        if (sc.beat <= beat + SM_BEAT_EPS) mult = sc.value;
-        else break;
-    }
-    return mult;
+    const i = lastIndexWhere(
+        scrolls.length,
+        (k) => scrolls[k].beat <= beat + SM_BEAT_EPS,
+    );
+    return i < 0 ? 1 : scrolls[i].value;
 }
 
 // Builds a Hiro SvScrollTrack from StepMania/Etterna timing data, honoring
@@ -573,27 +641,28 @@ export function buildSmSvTrack(
         }
     }
 
+    // Knot times never decrease (arrive <= note <= depart <= next arrive),
+    // so the pause windows are disjoint and sorted: only the last one that
+    // starts before `midSec` can contain it. Binary searches instead of
+    // scanning every knot for every boundary.
+    const states = clock.states;
     const isPausedInterval = (midSec: number): boolean => {
-        for (const st of clock.states) {
-            if (
-                st.departSec > st.arriveSec + 1e-6 &&
-                midSec > st.arriveSec + 1e-6 &&
-                midSec < st.departSec - 1e-6
-            ) {
-                return true;
-            }
-        }
-        return false;
+        const i = lastIndexWhere(
+            states.length,
+            (k) => states[k].arriveSec + 1e-6 < midSec,
+        );
+        if (i < 0) return false;
+        const st = states[i];
+        return st.departSec > st.arriveSec + 1e-6 && midSec < st.departSec - 1e-6;
     };
 
     const bpmAtTimeMs = (midMs: number): number => {
         const midSec = midMs / 1000;
-        let bpm = clock.states[0]?.bpmAfter ?? baseBpm;
-        for (const st of clock.states) {
-            if (st.departSec <= midSec + 1e-6) bpm = st.bpmAfter;
-            else break;
-        }
-        return bpm;
+        const i = lastIndexWhere(
+            states.length,
+            (k) => states[k].departSec <= midSec + 1e-6,
+        );
+        return i < 0 ? (states[0]?.bpmAfter ?? baseBpm) : states[i].bpmAfter;
     };
 
     const effectiveSpeedAtMid = (midMs: number): number => {

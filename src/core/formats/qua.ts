@@ -4,11 +4,15 @@ import {
     type SVPoint,
     type TimingPoint,
     type OriginalData,
+    type QuaCustomSample,
+    type QuaEmptyFields,
+    type QuaKeySound,
     isHoldNote,
 } from "../model";
 import { dominantBpm, MAX_ABS_SV } from "../svEdit";
 import { timingPointAt } from "../timing";
 import { roundBpm, sanitizeBpm } from "../timingEdit";
+import { singleLine } from "./fileText";
 
 interface QuaTimingPoint {
     startTime: number;
@@ -20,11 +24,6 @@ interface QuaTimingPoint {
 interface QuaSvPoint {
     startTime: number;
     multiplier: number;
-}
-
-interface QuaKeySound {
-    sample: number; // 1-based index into CustomAudioSamples
-    volume: number; // 0..100
 }
 
 interface QuaHitObject {
@@ -51,7 +50,7 @@ interface RawQua {
     tags: string;
     initialScrollVelocity: number;
     bpmDoesNotAffectSv: boolean;
-    customAudioSamples: string[];
+    customAudioSamples: QuaCustomSample[];
     timingPoints: QuaTimingPoint[];
     sliderVelocities: QuaSvPoint[];
     hitObjects: QuaHitObject[];
@@ -64,6 +63,19 @@ export interface QuaParseResult {
 }
 
 const DEFAULT_QUA_OFFSET_MS = 0;
+// Shown for metadata that is empty in the file
+const QUA_PLACEHOLDER_TITLE = "Untitled";
+const QUA_PLACEHOLDER_ARTIST = "Unknown";
+
+// osu!-style sample string ("0:0:0:volume:path") of one KeySound, as the
+// hitsound tools read it
+function keySoundToSound(
+    ks: QuaKeySound,
+    samples: readonly QuaCustomSample[],
+): string | undefined {
+    const samplePath = ks.sample >= 1 ? samples[ks.sample - 1]?.path : undefined;
+    return samplePath ? `0:0:0:${ks.volume}:${samplePath}` : undefined;
+}
 
 export interface QuaParseOptions {
     offsetMs?: number;
@@ -229,7 +241,7 @@ function parseRawQua(text: string): RawQua {
     let section: Section = "";
     let inKeySounds = false;
 
-    let currentSample: string | null = null;
+    let currentSample: QuaCustomSample | null = null;
     let currentTp: QuaTimingPoint | null = null;
     let currentSv: QuaSvPoint | null = null;
     let currentHo: QuaHitObject | null = null;
@@ -396,14 +408,19 @@ function parseRawQua(text: string): RawQua {
         if (section === "CustomAudioSamples") {
             if (isListItem) {
                 flushItem();
-                currentSample = "";
+                currentSample = { path: "", extra: [] };
                 if (kv && kv.key === "Path") {
-                    currentSample = unquoteYaml(kv.value);
+                    currentSample.path = unquoteYaml(kv.value);
                 } else if (!kv && body) {
-                    currentSample = unquoteYaml(body);
+                    currentSample.path = unquoteYaml(body);
+                } else if (kv) {
+                    currentSample.extra.push(`  ${body}`);
                 }
             } else if (currentSample !== null && kv && kv.key === "Path") {
-                currentSample = unquoteYaml(kv.value);
+                currentSample.path = unquoteYaml(kv.value);
+            } else if (currentSample !== null) {
+                // Other fields (UnaffectedByRate...) go back verbatim
+                currentSample.extra.push(rawLine.trimEnd());
             }
             continue;
         }
@@ -424,10 +441,7 @@ function parseRawQua(text: string): RawQua {
                 } else if (kv.key === "Bpm") {
                     currentTp.bpm = parseYamlNumber(kv.value, 120);
                 } else if (kv.key === "Signature") {
-                    currentTp.signature = Math.min(
-                        16,
-                        Math.max(1, Math.round(parseYamlNumber(kv.value, 4))),
-                    );
+                    currentTp.signature = parseQuaSignature(kv.value);
                 } else if (kv.key === "Hidden") {
                     currentTp.hidden = parseYamlBool(kv.value, false);
                 }
@@ -499,6 +513,19 @@ function parseRawQua(text: string): RawQua {
     flushItem();
     flushExtra();
     return raw;
+}
+
+// Quaver writes its TimeSignature enum by name for 3/4 ("Triple") and as a
+// plain number for the others; 4/4 ("Quadruple") is the default
+function parseQuaSignature(raw: string): number {
+    const name = unquoteYaml(raw).trim().toLowerCase();
+    if (name === "triple") return 3;
+    if (name === "quadruple") return 4;
+    return Math.min(16, Math.max(1, Math.round(parseYamlNumber(raw, 4))));
+}
+
+function formatQuaSignature(meter: number): string {
+    return meter === 3 ? "Triple" : String(meter);
 }
 
 function applyKeySoundField(ks: QuaKeySound, key: string, value: string): void {
@@ -673,20 +700,19 @@ export function parseQuaWithReport(
 
         let sound: string | undefined;
         if (ho.keySounds.length > 0) {
-            const ks = ho.keySounds[0];
-            const samplePath =
-                ks.sample >= 1
-                    ? raw.customAudioSamples[ks.sample - 1]
-                    : undefined;
-            if (samplePath) {
-                sound = `0:0:0:${ks.volume}:${samplePath}`;
-            }
+            sound = keySoundToSound(ho.keySounds[0], raw.customAudioSamples);
         }
 
         const isMine =
             ho.type.toLowerCase() === "mine" || ho.type.trim() === "1";
-        const layer =
-            ho.editorLayer > 0 ? { quaEditorLayer: ho.editorLayer } : {};
+        // `sound` keeps the first KeySound; the full list is kept when there
+        // are more so the writer can put them all back
+        const layer = {
+            ...(ho.editorLayer > 0 ? { quaEditorLayer: ho.editorLayer } : {}),
+            ...(ho.keySounds.length > 1
+                ? { quaKeySounds: ho.keySounds.map((ks) => ({ ...ks })) }
+                : {}),
+        };
 
         if (isMine) {
             if (time > songEndMs) songEndMs = time;
@@ -752,6 +778,13 @@ export function parseQuaWithReport(
             ? Math.max(0, Math.round(raw.songPreviewTime + offsetMs))
             : -1;
 
+    const emptyFields: QuaEmptyFields = {
+        ...(raw.title === "" ? { title: true as const } : {}),
+        ...(raw.artist === "" ? { artist: true as const } : {}),
+        ...(raw.creator === "" ? { mapper: true as const } : {}),
+        ...(raw.difficultyName === "" ? { diffName: true as const } : {}),
+    };
+
     const original: OriginalData = {
         format: "qua",
         ...(previewTime >= 0 ? { previewTimeMs: previewTime } : {}),
@@ -761,14 +794,18 @@ export function parseQuaWithReport(
         ...(raw.extraBlocks.length > 0
             ? { extraBlocks: raw.extraBlocks }
             : {}),
+        ...(raw.customAudioSamples.length > 0
+            ? { customAudioSamples: raw.customAudioSamples }
+            : {}),
+        ...(Object.keys(emptyFields).length > 0 ? { emptyFields } : {}),
     };
 
     const chart: Chart = {
         keyCount,
         metadata: {
-            title: raw.title || "Untitled",
-            artist: raw.artist || "Unknown",
-            mapper: raw.creator || "Unknown",
+            title: raw.title || QUA_PLACEHOLDER_TITLE,
+            artist: raw.artist || QUA_PLACEHOLDER_ARTIST,
+            mapper: raw.creator || QUA_PLACEHOLDER_ARTIST,
             diffName: raw.difficultyName || `${keyCount}K`,
             source: raw.source,
             tags: parseQuaTags(raw.tags),
@@ -790,7 +827,9 @@ export function parseQua(text: string, options?: QuaParseOptions): Chart {
     return parseQuaWithReport(text, options).chart;
 }
 
-function yamlQuote(value: string): string {
+function yamlQuote(rawValue: string): string {
+    // One value per line: a line break would inject keys into the file
+    const value = singleLine(rawValue);
     if (value === "") return "''";
     if (/^[a-zA-Z0-9 _.\-()]+$/.test(value) && value.trim() === value) {
         return value;
@@ -896,15 +935,34 @@ export function writeQua(chart: Chart): string {
     // Keep the map's SV mode: BPM-independent SVs are converted back
     const bpmIndependentSv = quaOrig?.bpmDoesNotAffectSv === true;
 
+    // The file's own sample list comes first and unchanged (used or not), so
+    // the KeySound indices read from it stay valid; new paths are appended
+    const originalSamples = quaOrig?.customAudioSamples ?? [];
+    const customSamples: QuaCustomSample[] = originalSamples.map((s) => ({
+        path: s.path,
+        extra: [...s.extra],
+    }));
     const sampleIndexByPath = new Map<string, number>();
-    const customSamples: string[] = [];
+    customSamples.forEach((s, i) => {
+        if (!sampleIndexByPath.has(s.path)) sampleIndexByPath.set(s.path, i + 1);
+    });
     for (const n of writableNotes) {
         const sample = parseNoteCustomSample(n.sound);
         if (sample && !sampleIndexByPath.has(sample.path)) {
-            customSamples.push(sample.path);
+            customSamples.push({ path: sample.path, extra: [] });
             sampleIndexByPath.set(sample.path, customSamples.length);
         }
     }
+
+    // Metadata that was empty in the file stays empty while it still shows
+    // its placeholder
+    const empty = quaOrig?.emptyFields ?? {};
+    const metaOut = (
+        value: string,
+        wasEmpty: true | undefined,
+        placeholder: string,
+    ): string => (wasEmpty && value === placeholder ? "" : value);
+    const m = chart.metadata;
 
     const lines: string[] = [
         `AudioFile: ${yamlQuote(chart.audioFile)}`,
@@ -914,12 +972,12 @@ export function writeQua(chart: Chart): string {
         `BackgroundFile: ${yamlQuote(chart.backgroundFile ?? "")}`,
         `Mode: Keys${modeKeys}`,
         ...(hasScratch ? ["HasScratchKey: true"] : []),
-        `Title: ${yamlQuote(chart.metadata.title)}`,
-        `Artist: ${yamlQuote(chart.metadata.artist)}`,
-        `Source: ${yamlQuote(chart.metadata.source)}`,
-        `Tags: ${yamlQuote(chart.metadata.tags.join(" "))}`,
-        `Creator: ${yamlQuote(chart.metadata.mapper)}`,
-        `DifficultyName: ${yamlQuote(chart.metadata.diffName)}`,
+        `Title: ${yamlQuote(metaOut(m.title, empty.title, QUA_PLACEHOLDER_TITLE))}`,
+        `Artist: ${yamlQuote(metaOut(m.artist, empty.artist, QUA_PLACEHOLDER_ARTIST))}`,
+        `Source: ${yamlQuote(m.source)}`,
+        `Tags: ${yamlQuote(m.tags.join(" "))}`,
+        `Creator: ${yamlQuote(metaOut(m.mapper, empty.mapper, QUA_PLACEHOLDER_ARTIST))}`,
+        `DifficultyName: ${yamlQuote(metaOut(m.diffName, empty.diffName, `${chart.keyCount}K`))}`,
         `BPMDoesNotAffectScrollVelocity: ${bpmIndependentSv ? "true" : "false"}`,
         "InitialScrollVelocity: 1",
         ...(quaOrig?.extraBlocks ?? []),
@@ -927,8 +985,9 @@ export function writeQua(chart: Chart): string {
 
     if (customSamples.length > 0) {
         lines.push("CustomAudioSamples:");
-        for (const samplePath of customSamples) {
-            lines.push(`- Path: ${yamlQuote(samplePath)}`);
+        for (const sample of customSamples) {
+            lines.push(`- Path: ${yamlQuote(sample.path)}`);
+            lines.push(...sample.extra);
         }
     }
 
@@ -940,7 +999,7 @@ export function writeQua(chart: Chart): string {
             lines.push(`- StartTime: ${roundTimingKey(tp.time)}`);
             lines.push(`  Bpm: ${roundBpm(tp.bpm)}`);
             if (tp.meter && tp.meter !== 4) {
-                lines.push(`  Signature: ${tp.meter}`);
+                lines.push(`  Signature: ${formatQuaSignature(tp.meter)}`);
             }
             if (tp.hidden) {
                 lines.push("  Hidden: true");
@@ -993,6 +1052,21 @@ export function writeQua(chart: Chart): string {
             }
             if (n.quaEditorLayer !== undefined && n.quaEditorLayer > 0) {
                 lines.push(`  EditorLayer: ${n.quaEditorLayer}`);
+            }
+            // Several KeySounds as read, and the first one still the note's
+            // sound (not edited since): write them all back unchanged
+            const allKeySounds = n.quaKeySounds;
+            if (
+                allKeySounds &&
+                allKeySounds.length > 0 &&
+                keySoundToSound(allKeySounds[0], originalSamples) === n.sound
+            ) {
+                lines.push("  KeySounds:");
+                for (const ks of allKeySounds) {
+                    lines.push(`  - Sample: ${ks.sample}`);
+                    lines.push(`    Volume: ${ks.volume}`);
+                }
+                continue;
             }
             const sample = parseNoteCustomSample(n.sound);
             if (sample) {

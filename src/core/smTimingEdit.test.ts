@@ -57,6 +57,73 @@ const BASE_SSC = `#TITLE:Edit Test;
 ;
 `;
 
+describe("SM/SSC timing tags on save", () => {
+    const precise = `#TITLE:Precise;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:-0.012345;
+#BPMS:0.000=174.782609 , 32.000=87.391304;
+#FREEZES:4.000=0.010417,8.000=0.020833;
+#DELAYS:12.000=0.005208;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     10:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+;
+`;
+
+    it("keeps untouched timing tags byte for byte after a note edit", () => {
+        const chart = parseSmCharts(precise)[0].chart;
+        const edited = addNote(chart, 3, 0, 0);
+        expect(edited.notes.length).toBe(chart.notes.length + 1);
+        const saved = writeSm(edited, precise);
+        expect(saved).toContain("#OFFSET:-0.012345;");
+        expect(saved).toContain("#BPMS:0.000=174.782609 , 32.000=87.391304;");
+        expect(saved).toContain("#FREEZES:4.000=0.010417,8.000=0.020833;");
+        expect(saved).toContain("#DELAYS:12.000=0.005208;");
+        expect(saved).not.toContain("#STOPS:");
+    });
+
+    it("writes edited timing with 6 decimals", () => {
+        const chart = parseSmCharts(precise)[0].chart;
+        const edited = updateSmBeatValue(chart, "stops", 0, { value: 0.5 });
+        const saved = writeSm(edited, precise);
+        expect(saved).toContain("#STOPS:4.000000=0.500000,8.000000=0.020833;");
+        expect(saved).not.toContain("#FREEZES:");
+        // Untouched neighbours still keep their text
+        expect(saved).toContain("#DELAYS:12.000=0.005208;");
+    });
+
+    it("ignores an empty #OFFSET inside an .ssc chart", () => {
+        const ssc = `#TITLE:Empty Offset;
+#MUSIC:song.ogg;
+#OFFSET:-0.250;
+#BPMS:0.000=120.000;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Hard;
+#METER:10;
+#OFFSET:;
+#NOTES:
+1000
+0000
+0000
+0000
+;
+`;
+        const chart = parseSmCharts(ssc)[0].chart;
+        expect(chart.smTiming?.offsetSec).toBe(-0.25);
+        expect(chart.smTiming?.splitTiming ?? false).toBe(false);
+    });
+});
+
 describe("SM/SSC timing editing & fake/warp playtest rules", () => {
     it("remaps note timestamps when adding/editing stops and offset while preserving beats", () => {
         const simple = `#TITLE:Stop Remap;
@@ -175,7 +242,10 @@ describe("SM/SSC timing editing & fake/warp playtest rules", () => {
         const savedSm = writeSm(smChart);
         expect(savedSm).toContain("// Keep this comment");
         expect(savedSm).toContain("#BGCHANGES:0.000=bg.mp4=1.000=0=0=1;");
-        expect(savedSm).toContain("#STOPS:1.000=0.750;");
+        // Edited tags are written with 6 decimals; untouched ones keep their text
+        expect(savedSm).toContain("#STOPS:1.000000=0.750000;");
+        expect(savedSm).toContain("#BPMS:0.000=120.000;");
+        expect(savedSm).toContain("#OFFSET:0.000;");
         const reparsedSm = parseSmCharts(savedSm);
         expect(reparsedSm).toHaveLength(2);
         expect(reparsedSm[0].chart.smTiming?.stops).toEqual([

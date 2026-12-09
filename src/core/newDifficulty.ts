@@ -19,7 +19,12 @@ import {
     clampNewBpm,
     supportedKeymodesForFormat,
 } from "./newChart";
-import { ensureOriginal, saveMap, type FileOps } from "./saveMap";
+import {
+    ensureOriginal,
+    saveMap,
+    type DiskState,
+    type FileOps,
+} from "./saveMap";
 import {
     buildSmBeatClock,
     cloneSmTiming,
@@ -337,13 +342,17 @@ export interface AppendSmOnDiskResult {
 }
 
 // Safely appends a new difficulty to an existing .sm or .ssc file on disk,
-// keeping [original] and dated backups via atomic saveMap.
+// keeping [original] and dated backups via atomic saveMap. `known` is the text
+// the editor last read or wrote: if the file changed since (another editor),
+// nothing is written and the caller is told, instead of accepting the
+// external version silently.
 export async function appendSmOrSscDifficultyOnDisk(
     ops: FileOps,
     mapPath: string,
     backupDir: string,
     currentChart: Chart,
     newChart: Chart,
+    known: DiskState,
     now: Date = new Date(),
 ): Promise<AppendSmOnDiskResult> {
     const format = chartFormat(newChart);
@@ -358,6 +367,12 @@ export async function appendSmOrSscDifficultyOnDisk(
             ? appendSmDifficulty(onDisk, newChart)
             : appendSscDifficulty(onDisk, newChart);
 
+    if (known.text !== undefined && onDisk !== known.text) {
+        throw new Error(
+            "The chart file was changed outside Hiro. Reload it before adding a difficulty.",
+        );
+    }
+
     const saved = await saveMap(
         ops,
         mapPath,
@@ -365,11 +380,13 @@ export async function appendSmOrSscDifficultyOnDisk(
         appended.parsed.chart,
         now,
         { text: onDisk },
-        true,
+        false,
         true,
     );
-    if (saved.status !== "saved" && saved.status !== "unchanged") {
-        throw new Error("Could not write new difficulty to chart file.");
+    if (saved.status === "conflict") {
+        throw new Error(
+            "The chart file was changed outside Hiro. Reload it before adding a difficulty.",
+        );
     }
 
     const updatedText = saved.known.text ?? appended.text;

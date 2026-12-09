@@ -120,6 +120,9 @@ export interface UseWorkspaceFlowsOptions {
     onOpenMap: OpenMapByPath;
     guardUnsaved: (action: () => void, reason?: string) => void;
     onActiveSmTextChanged: (mapPath: string, updatedText: string) => void;
+    withSaveLock: <T>(
+        write: (active: Session | null) => Promise<T>,
+    ) => Promise<T>;
     showStageToast: (text: string, kind?: "ok" | "warn") => void;
     seedImportedMapOffsets: (
         mapPaths: readonly string[],
@@ -189,6 +192,7 @@ export function useWorkspaceFlows(
         onOpenMap,
         guardUnsaved,
         onActiveSmTextChanged,
+        withSaveLock,
         showStageToast,
         seedImportedMapOffsets,
         missingAudioOpen,
@@ -854,18 +858,28 @@ export function useWorkspaceFlows(
             const fmt = active.format;
 
             if (fmt === "sm" || fmt === "ssc") {
-                const res = await appendSmOrSscDifficultyOnDisk(
-                    tauriFs,
-                    active.mapPath,
-                    active.backupDir,
-                    chartRef.current,
-                    newChart,
-                    new Date(),
-                );
-
-                // Keep the open session, undo stack, and savedChart aligned with
-                // the updated file so saving later preserves the newly added diff.
-                onActiveSmTextChanged(active.mapPath, res.updatedText);
+                // Exclusive with saves / autosaves, and checked against the
+                // text the session knows: an external edit is reported
+                // instead of being silently accepted
+                const res = await withSaveLock(async (current) => {
+                    if (!current || current.mapPath !== active.mapPath) {
+                        throw new Error("The map was closed before the difficulty was added.");
+                    }
+                    const latest = current;
+                    const appended = await appendSmOrSscDifficultyOnDisk(
+                        tauriFs,
+                        latest.mapPath,
+                        latest.backupDir,
+                        chartRef.current,
+                        newChart,
+                        latest.known,
+                        new Date(),
+                    );
+                    // Keep the open session, undo stack, and savedChart aligned
+                    // with the updated file so saving later preserves the new diff
+                    onActiveSmTextChanged(latest.mapPath, appended.updatedText);
+                    return appended;
+                });
 
                 const setFolder = folderBaseName(dirName(active.mapPath));
                 const entry: LibraryMapEntry = {

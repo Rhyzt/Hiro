@@ -352,17 +352,20 @@ export function sameSections(
     return true;
 }
 
-// Ids of every note, built once per notes array (charts are immutable), so
-// pruning on each edit and selection change does not rebuild it
-const noteIdSetCache = new WeakMap<readonly Note[], ReadonlySet<number>>();
+// Ids of every note of the latest notes array seen (charts are immutable),
+// so pruning on each edit and selection change does not rebuild it. Only one
+// array is cached: a per-array cache kept a ~300 KB Set alive for every
+// notes array still referenced by the undo history.
+let noteIdSetCache: {
+    notes: readonly Note[];
+    ids: ReadonlySet<number>;
+} | null = null;
 
 function noteIdSet(notes: readonly Note[]): ReadonlySet<number> {
-    let ids = noteIdSetCache.get(notes);
-    if (!ids) {
-        ids = new Set(notes.map((n) => n.id));
-        noteIdSetCache.set(notes, ids);
+    if (noteIdSetCache?.notes !== notes) {
+        noteIdSetCache = { notes, ids: new Set(notes.map((n) => n.id)) };
     }
-    return ids;
+    return noteIdSetCache.ids;
 }
 
 export function pruneSelectedIds(

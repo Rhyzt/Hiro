@@ -6,6 +6,7 @@ import {
     type SVPoint,
     type TimingPoint,
 } from "../model";
+import { singleLine } from "./fileText";
 
 export function splitSections(text: string): Map<string, string[]> {
     const sections = new Map<string, string[]>();
@@ -259,8 +260,13 @@ const DEFAULT_LINE_SOUND = {
 export function formatHitObject(note: Note, keyCount: number): string {
     const x = laneToX(note.lane, keyCount);
     const time = Math.round(note.time);
-    const hitSound = note.hitSound ?? 0;
-    const sound = note.sound || DEFAULT_SOUND;
+    // hitSound is a 0-15 bit field; anything else would corrupt the line
+    const rawHitSound = note.hitSound ?? 0;
+    const hitSound =
+        Number.isInteger(rawHitSound) && rawHitSound >= 0 && rawHitSound <= 15
+            ? rawHitSound
+            : 0;
+    const sound = singleLine(note.sound ?? "") || DEFAULT_SOUND;
     if (isHoldNote(note)) {
         return `${x},192,${time},128,${hitSound},${Math.round(note.release)}:${sound}`;
     }
@@ -337,7 +343,11 @@ function mergeEventBackground(
     origEvents: readonly string[],
     backgroundFile: string | undefined,
 ): string[] {
-    const nextBg = backgroundFile?.trim() || undefined;
+    // A quote would end the quoted file name early
+    const nextBg =
+        singleLine(backgroundFile ?? "")
+            .replace(/"/g, "")
+            .trim() || undefined;
     const prevBg = parseBackground([...origEvents]);
     if (nextBg === prevBg) {
         return [...origEvents];
@@ -413,7 +423,10 @@ function mergeKeyValues(
     owned: [string, string][],
     sep: string,
 ): string[] {
-    const values = new Map(owned);
+    // Every value the model owns is free text: keep it on its own line
+    const values = new Map(
+        owned.map(([key, value]) => [key, singleLine(value)] as const),
+    );
     const written = new Set<string>();
     const out: string[] = [];
 
@@ -427,8 +440,8 @@ function mergeKeyValues(
             out.push(line);
         }
     }
-    for (const [key, value] of owned) {
-        if (!written.has(key)) out.push(`${key}${sep}${value}`);
+    for (const [key] of owned) {
+        if (!written.has(key)) out.push(`${key}${sep}${values.get(key)}`);
     }
     return out;
 }

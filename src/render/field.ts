@@ -178,7 +178,10 @@ function hasTimingNear(
 interface NotePartition {
     nonHolds: Note[];
     holds: Note[];
-    maxHoldMs: number;
+    // holdMaxRelease[i] = latest release among holds[0..i] (holds sorted by
+    // time): lets a range lookup stop at the first older hold that cannot
+    // reach it, so one very long LN no longer widens every frame's search
+    holdMaxRelease: Float64Array;
 }
 
 const notePartitionCache = new WeakMap<readonly Note[], NotePartition>();
@@ -189,22 +192,68 @@ function getNotePartition(notes: readonly Note[]): NotePartition {
 
     const nonHolds: Note[] = [];
     const holds: Note[] = [];
-    let maxHoldMs = 0;
 
     for (let i = 0; i < notes.length; i++) {
         const n = notes[i];
         if (isHoldNote(n)) {
             holds.push(n);
-            const dur = n.release - n.time;
-            if (dur > maxHoldMs) maxHoldMs = dur;
         } else {
             nonHolds.push(n);
         }
     }
 
-    const part: NotePartition = { nonHolds, holds, maxHoldMs };
+    const holdMaxRelease = new Float64Array(holds.length);
+    let running = -Infinity;
+    for (let i = 0; i < holds.length; i++) {
+        const h = holds[i];
+        const release = isHoldNote(h) ? h.release : h.time;
+        if (release > running) running = release;
+        holdMaxRelease[i] = running;
+    }
+
+    const part: NotePartition = { nonHolds, holds, holdMaxRelease };
     notePartitionCache.set(notes, part);
     return part;
+}
+
+// First index whose time is greater than `target`
+function upperBoundTime<T extends { time: number }>(
+    items: readonly T[],
+    target: number,
+): number {
+    let lo = 0;
+    let hi = items.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (items[mid].time <= target) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+// Indices (ascending, each once) of the holds whose body overlaps any of the
+// ranges (1 ms of slack on both sides). Walks back from the last hold that
+// starts inside a range and stops once no older hold can still reach it.
+function holdIndicesInRanges(
+    part: NotePartition,
+    ranges: readonly SvTimeRange[],
+): number[] {
+    const { holds, holdMaxRelease } = part;
+    if (holds.length === 0) return [];
+    const picked = new Set<number>();
+    for (const r of ranges) {
+        const start = r.start - 1;
+        const end = r.end + 1;
+        for (
+            let i = upperBoundTime(holds, end) - 1;
+            i >= 0 && holdMaxRelease[i] >= start;
+            i--
+        ) {
+            const h = holds[i];
+            if ((isHoldNote(h) ? h.release : h.time) >= start) picked.add(i);
+        }
+    }
+    return [...picked].sort((a, b) => a - b);
 }
 
 export interface FieldVisibleRangeParams {
@@ -253,20 +302,10 @@ export function forEachNoteInRanges(
     ranges: readonly SvTimeRange[],
     visit: (note: Note) => void,
 ): void {
-    const { nonHolds, holds, maxHoldMs } = getNotePartition(notes);
-    if (holds.length > 0) {
-        const holdRanges = mergeTimeRanges(
-            ranges.map((r) => ({
-                start: r.start - maxHoldMs - 1,
-                end: r.end + 1,
-            })),
-        );
-        for (const hr of holdRanges) {
-            for (let i = lowerBoundTime(holds, hr.start); i < holds.length; i++) {
-                if (holds[i].time > hr.end) break;
-                visit(holds[i]);
-            }
-        }
+    const part = getNotePartition(notes);
+    const { nonHolds, holds } = part;
+    for (const i of holdIndicesInRanges(part, ranges)) {
+        visit(holds[i]);
     }
     for (const nr of ranges) {
         for (
@@ -278,21 +317,6 @@ export function forEachNoteInRanges(
             visit(nonHolds[i]);
         }
     }
-}
-
-function mergeTimeRanges(ranges: SvTimeRange[]): SvTimeRange[] {
-    if (ranges.length <= 1) return ranges;
-    ranges.sort((a, b) => a.start - b.start);
-    const merged: SvTimeRange[] = [ranges[0]];
-    for (let i = 1; i < ranges.length; i++) {
-        const last = merged[merged.length - 1];
-        if (ranges[i].start <= last.end + 1) {
-            if (ranges[i].end > last.end) last.end = ranges[i].end;
-        } else {
-            merged.push(ranges[i]);
-        }
-    }
-    return merged;
 }
 
 // Precomputed 16x16 quantized DJ-style RGB palette (zero string allocations per frame)
@@ -1065,10 +1089,12 @@ export function drawField(
 
     if (!view.hideNotes) {
         // Notes sit above their snap line: bottom edge rests on yHead.
-        // Partitioned into nonHolds (exact visibleRanges) + holds (expanded by maxHoldMs)
-        // with O(1) cursor projection and pixel-row dedup on folded negative-SV charts.
+        // Partitioned into nonHolds (exact visibleRanges) + holds (those whose
+        // body overlaps a range) with O(1) cursor projection and pixel-row
+        // dedup on folded negative-SV charts.
         const skinCtx = view.skin ?? DEFAULT_SKIN_RENDER_CONTEXT;
-        const { nonHolds, holds, maxHoldMs } = getNotePartition(chart.notes);
+        const notePart = getNotePartition(chart.notes);
+        const { nonHolds, holds } = notePart;
         const nonMonotonic = Boolean(view.svTrack && !view.svTrack.monotonic);
         const drawnRiceCells = nonMonotonic ? new Set<number>() : null;
         const noteCursor: SvSegmentCursor = { segIdx: -1 };
@@ -1107,30 +1133,17 @@ export function drawField(
 
         // 1. Holds (LNs / Rolls)
         if (holds.length > 0) {
-            const holdRanges = mergeTimeRanges(
-                visibleRanges.map((r) => ({
-                    start: r.start - maxHoldMs - 1,
-                    end: r.end + 1,
-                })),
-            );
-            for (let r = 0; r < holdRanges.length; r++) {
-                const hr = holdRanges[r];
-                const startIdx = lowerBoundTime(holds, hr.start);
-                for (let i = startIdx; i < holds.length; i++) {
-                    const note = holds[i];
-                    if (note.time > hr.end) break;
-                    const yHead = toYWithCursor(note.time, noteCursor);
-                    const yTail = isHoldNote(note)
-                        ? toY(note.release)
-                        : undefined;
-                    if (
-                        !Number.isFinite(yHead) ||
-                        (yTail !== undefined && !Number.isFinite(yTail))
-                    ) {
-                        continue;
-                    }
-                    drawVisibleNote(note, yHead, yTail);
+            for (const i of holdIndicesInRanges(notePart, visibleRanges)) {
+                const note = holds[i];
+                const yHead = toYWithCursor(note.time, noteCursor);
+                const yTail = isHoldNote(note) ? toY(note.release) : undefined;
+                if (
+                    !Number.isFinite(yHead) ||
+                    (yTail !== undefined && !Number.isFinite(yTail))
+                ) {
+                    continue;
                 }
+                drawVisibleNote(note, yHead, yTail);
             }
         }
 

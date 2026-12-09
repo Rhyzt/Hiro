@@ -189,6 +189,7 @@ describe("buildSiblingDifficultyChart", () => {
             backupDir,
             parsedInit,
             newDiff,
+            { text: smText },
             new Date(2026, 11, 5, 10, 0, 0),
         );
 
@@ -250,9 +251,23 @@ describe("buildSiblingDifficultyChart", () => {
             backupDir,
             parsedInit,
             customTimingDiff,
+            { text: sscText },
             new Date(2026, 11, 5, 10, 0, 1),
         );
         expect(res1.chartIndex).toBe(1);
+
+        // A file changed outside Hiro since it was read is not overwritten
+        await expect(
+            appendSmOrSscDifficultyOnDisk(
+                fs,
+                mapPath,
+                backupDir,
+                parsedInit,
+                customTimingDiff,
+                { text: sscText },
+                new Date(2026, 11, 5, 10, 0, 2),
+            ),
+        ).rejects.toThrow(/changed outside Hiro/);
 
         const all = parseSmCharts(fs.files.get(mapPath)!);
         expect(all).toHaveLength(2);

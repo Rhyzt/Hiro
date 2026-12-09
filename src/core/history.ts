@@ -2,12 +2,34 @@ const DEFAULT_MERGE_WINDOW_MS = 600;
 // Each step keeps a full notes array alive; past this many steps the oldest
 // ones are dropped so long sessions on dense charts do not grow without bound
 export const MAX_UNDO_STEPS = 500;
+// Estimated memory the undo steps may keep alive. Most edits share almost all
+// note objects with the next step (cheap), but plugin runs and re-timing copy
+// every note: on a dense chart a few hundred of those used to pin ~700 MB.
+export const MAX_UNDO_BYTES = 192 * 1024 * 1024;
+
+// Estimated bytes each past step keeps alive beyond the step after it
+// (filled when the step is pushed, see CommitOptions.costOf)
+const stepCost = new WeakMap<object, number>();
+
+function costOfStep(step: unknown): number {
+    return typeof step === "object" && step !== null
+        ? (stepCost.get(step) ?? 0)
+        : 0;
+}
 
 function pushPast<T>(past: readonly T[], present: T): T[] {
     const next = [...past, present];
-    return next.length > MAX_UNDO_STEPS
-        ? next.slice(next.length - MAX_UNDO_STEPS)
-        : next;
+    let start = Math.max(0, next.length - MAX_UNDO_STEPS);
+    // Oldest steps go first once the estimated total exceeds the budget
+    let total = 0;
+    for (let i = next.length - 1; i >= start; i--) {
+        total += costOfStep(next[i]);
+        if (total > MAX_UNDO_BYTES && i < next.length - 1) {
+            start = i + 1;
+            break;
+        }
+    }
+    return start > 0 ? next.slice(start) : next;
 }
 
 export interface History<T> {
@@ -24,6 +46,11 @@ export interface CommitOptions {
     mergeWindowMs?: number;
 }
 
+interface CostedCommitOptions<T> extends CommitOptions {
+    // Estimated bytes `older` keeps alive that `newer` does not share
+    costOf?: (older: T, newer: T) => number;
+}
+
 export function createHistory<T>(initial: T): History<T> {
     return { past: [], present: initial, future: [] };
 }
@@ -34,7 +61,7 @@ export function createHistory<T>(initial: T): History<T> {
 export function commit<T>(
     h: History<T>,
     next: T,
-    options?: CommitOptions,
+    options?: CostedCommitOptions<T>,
 ): History<T> {
     if (next === h.present) return h;
 
@@ -58,6 +85,14 @@ export function commit<T>(
             lastMergeKey: mergeKey,
             lastCommitAt: nowMs,
         };
+    }
+
+    if (
+        options?.costOf &&
+        typeof h.present === "object" &&
+        h.present !== null
+    ) {
+        stepCost.set(h.present, options.costOf(h.present, next));
     }
 
     return {
@@ -155,7 +190,49 @@ export function commitChart<C>(
         return h;
     }
 
-    return commit(h, { chart: nextChart, selectedIds: nextIds }, options);
+    return commit(h, { chart: nextChart, selectedIds: nextIds }, {
+        ...options,
+        costOf: estimateSnapshotBytes,
+    });
+}
+
+// Rough heap cost of a stored object (a note: ~5 fields + hidden class)
+const OBJECT_BYTES = 96;
+const SLOT_BYTES = 8;
+
+// Arrays of a chart-like value that carry most of its memory
+function heavyArrays(chart: unknown): readonly unknown[][] {
+    if (typeof chart !== "object" || chart === null) return [];
+    const c = chart as Record<string, unknown>;
+    const out: unknown[][] = [];
+    for (const key of ["notes", "timingPoints", "svPoints"]) {
+        const v = c[key];
+        if (Array.isArray(v)) out.push(v);
+    }
+    return out;
+}
+
+// Bytes `older` keeps alive that `newer` does not share: array storage of
+// every array that changed, plus each element object that is not reused
+export function estimateSnapshotBytes<C>(
+    older: EditorSnapshot<C>,
+    newer: EditorSnapshot<C>,
+): number {
+    if (older.chart === newer.chart) return 0;
+    const olderArrays = heavyArrays(older.chart);
+    const newerArrays = heavyArrays(newer.chart);
+    let bytes = 0;
+    for (let k = 0; k < olderArrays.length; k++) {
+        const a = olderArrays[k];
+        const b = newerArrays[k];
+        if (a === b) continue;
+        bytes += a.length * SLOT_BYTES;
+        const kept = new Set<unknown>(b ?? []);
+        for (const item of a) {
+            if (!kept.has(item)) bytes += OBJECT_BYTES;
+        }
+    }
+    return bytes;
 }
 
 // Records a selection-only change without replacing `chart` (so `dirty` stays false).

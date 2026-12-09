@@ -38,6 +38,25 @@ export interface Difficulty {
 
 export type ChartFormat = "osu" | "qua" | "sm" | "ssc";
 
+export interface QuaCustomSample {
+    path: string;
+    // Raw lines of the item after "- Path:", e.g. "  UnaffectedByRate: true"
+    extra: string[];
+}
+
+export interface QuaEmptyFields {
+    title?: true;
+    artist?: true;
+    mapper?: true;
+    diffName?: true;
+}
+
+// One Quaver KeySound of a note (sample is 1-based into CustomAudioSamples)
+export interface QuaKeySound {
+    sample: number;
+    volume: number;
+}
+
 export interface SmBeatValue {
     beat: number;
     value: number;
@@ -91,6 +110,13 @@ export type OriginalData =
           // Top-level blocks Hiro does not edit (MapId, Description,
           // EditorLayers, Bookmarks...), kept verbatim and written back
           extraBlocks?: string[];
+          // CustomAudioSamples as read, in order (KeySounds index into it),
+          // with the raw lines after Path (UnaffectedByRate...); written
+          // back even when no note uses them
+          customAudioSamples?: QuaCustomSample[];
+          // Metadata that was empty in the file and is shown with a
+          // placeholder ("Untitled"...): written back empty while unchanged
+          emptyFields?: QuaEmptyFields;
       }
     | {
           format: "sm";
@@ -146,11 +172,14 @@ interface NoteBase {
     id: number;
     fake?: boolean; // StepMania explicit fake tap note ('F')
     warped?: boolean; // StepMania note inside a #WARPS beat range
-    smBeat?: number; // StepMania head beat as read (warped rows only), reused on save
-    smEndBeat?: number; // StepMania tail beat as read (warped hold tails only)
+    smBeat?: number; // StepMania head beat as read, reused on save while the time still matches
+    smEndBeat?: number; // StepMania tail beat as read (hold tails), same rule
     hitSound?: number; // which sounds play (whistle, finish, clap...)
     sound?: string; // sample data of the .osu line, without the release time
     quaEditorLayer?: number; // Quaver EditorLayers index (absent = default layer)
+    // Quaver: every KeySound as read when there is more than one (`sound`
+    // only holds the first); written back while `sound` is unchanged
+    quaKeySounds?: QuaKeySound[];
 }
 
 export interface RiceNote extends NoteBase {

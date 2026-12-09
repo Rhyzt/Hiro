@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import {
     getCachedThumbnail,
     loadCardThumbnail,
+    releaseThumbnailUrl,
+    retainThumbnailUrl,
     subscribeThumbnailInvalidation,
 } from "../platform/thumbnailCache";
 
@@ -54,5 +56,16 @@ export function useCardThumbnail(
         };
     }, [mapPath, libraryRoot, beatmapsetId, version]);
 
+    useRetainedThumbnail(url);
     return url;
+}
+
+// Keeps `url` alive while it is shown: cache eviction then defers revoking it
+// until no mounted component displays it anymore
+export function useRetainedThumbnail(url: string | null): void {
+    useEffect(() => {
+        if (!url) return;
+        retainThumbnailUrl(url);
+        return () => releaseThumbnailUrl(url);
+    }, [url]);
 }

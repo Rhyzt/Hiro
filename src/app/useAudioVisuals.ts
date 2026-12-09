@@ -106,6 +106,8 @@ export function useAudioVisuals({
     const [filterRunner] = useState(createLatestRunner);
     const [spectrogramData, setSpectrogramData] =
         useState<SpectrogramData | null>(null);
+    // The song (AudioBuffer) `spectrogramData` was computed from
+    const spectrogramBufferRef = useRef<AudioBuffer | null>(null);
     const [spectrogramLoading, setSpectrogramLoading] = useState(false);
     const [auditionFilter, setAuditionFilter] = useState(false);
 
@@ -358,14 +360,20 @@ export function useAudioVisuals({
     // Compute STFT spectrogram lazily in a Web Worker only when Spectrogram mode is active
     useEffect(() => {
         const buffer = player.audioBuffer;
+        // Data of another song (a map switch): never show it, and let it be
+        // freed even while Waveform mode is active
+        if (spectrogramBufferRef.current !== buffer) {
+            spectrogramBufferRef.current = null;
+            setSpectrogramData(null);
+        }
         if (!buffer || settings.audioVisualMode !== "spectrogram") {
             setSpectrogramLoading(false);
-            if (!buffer) setSpectrogramData(null);
             return;
         }
 
         const cached = getCachedSpectrogram(buffer);
         if (cached) {
+            spectrogramBufferRef.current = buffer;
             setSpectrogramData(cached);
             setSpectrogramLoading(false);
             return;
@@ -376,6 +384,7 @@ export function useAudioVisuals({
         void buildSpectrogram(buffer)
             .then((data) => {
                 if (!cancelled) {
+                    spectrogramBufferRef.current = buffer;
                     setSpectrogramData(data);
                     setSpectrogramLoading(false);
                 }

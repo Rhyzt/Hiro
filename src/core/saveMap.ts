@@ -3,6 +3,7 @@ import {
     hasOriginal,
     ORIGINAL_TAG,
     planBackup,
+    type BackupKind,
 } from "./backup";
 import {
     detectChartFormat,
@@ -11,7 +12,7 @@ import {
     resolvedChartIndex,
     serializeChartText,
 } from "./formats/chartFormat";
-import type { SmWriteReport } from "./formats/sm";
+import { smExpectedNoteTimes, type SmWriteReport } from "./formats/sm";
 import {
     isNoteTypeSupported,
     type Chart,
@@ -150,11 +151,10 @@ function sameTimes(a: readonly number[], b: readonly number[]): boolean {
     );
 }
 
-// Counts per lane and per note type must match. Times are compared only for
-// .osu / .qua: .sm / .ssc quantize notes to a beat grid, so their times can
-// legitimately move by a few milliseconds.
+// Counts per lane and per note type must match, and so must note and timing
+// line times. For .sm / .ssc the expected note times are the ones snapped to
+// the 1/192 grid the writer uses (see smExpectedNoteTimes).
 function sameSaveSummary(
-    format: ChartFormat,
     read: SaveSummary,
     expected: SaveSummary,
 ): boolean {
@@ -170,7 +170,6 @@ function sameSaveSummary(
             return false;
         }
     }
-    if (format === "sm" || format === "ssc") return true;
     if (!sameTimes(read.noteTimes, expected.noteTimes)) return false;
     return (
         expected.timingTimes.length === 0 ||
@@ -223,6 +222,8 @@ export async function saveMap(
     known: DiskState,
     force: boolean = false,
     ignoreDiskBase: boolean = false,
+    // Autosaves get their own, thinned-out backup tier (see backup.ts)
+    backupKind: BackupKind = "manual",
 ): Promise<SaveResult> {
     const format = detectChartFormat(mapPath);
     // The writer would drop them and the read-back would only report a
@@ -280,13 +281,20 @@ export async function saveMap(
             keyCount: chart.keyCount,
             diffName: chart.metadata.diffName,
         });
-        if (
-            !sameSaveSummary(
-                format,
-                summarizeChart(check),
-                summarizeChart(chart),
-            )
-        ) {
+        const read = summarizeChart(check);
+        const expected = summarizeChart(chart);
+        if (format === "sm" || format === "ssc") {
+            if (movedNotes > 0) {
+                // Notes pushed to the next free row really move: the writer
+                // already reported them, so only counts are compared
+                read.noteTimes = expected.noteTimes;
+            } else {
+                expected.noteTimes = smExpectedNoteTimes(chart).sort(
+                    (a, b) => a - b,
+                );
+            }
+        }
+        if (!sameSaveSummary(read, expected)) {
             throw new Error(
                 "The saved file did not read back correctly. Nothing was changed.",
             );
@@ -303,6 +311,7 @@ export async function saveMap(
                 diffName,
                 now,
                 ext,
+                backupKind,
             );
             await ops.copy(mapPath, `${backupDir}/${plan.create}`);
             toRemove = plan.remove;
@@ -320,9 +329,11 @@ export async function saveMap(
         }
     }
 
-    // 5. Only now delete the backups that are no longer needed
+    // 5. Only now delete the backups that are no longer needed. Best effort:
+    // the map is already saved, so a locked backup (antivirus, OneDrive)
+    // must not turn a good save into a reported failure
     for (const name of toRemove) {
-        await ops.remove(`${backupDir}/${name}`);
+        await ops.remove(`${backupDir}/${name}`).catch(() => {});
     }
     return {
         status: "saved",

@@ -4,7 +4,7 @@
 // Paths sent from JavaScript are never trusted on their own.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_fs::FsExt;
 
@@ -45,6 +45,12 @@ impl PathGate {
         if !is_plain_absolute(path) {
             return false;
         }
+        // Network paths are only touched once a granted folder covers them
+        // lexically: canonicalizing an arbitrary \\host\share would make
+        // Windows authenticate against that host (leaking the NTLM hash)
+        if is_network_path(path) && !self.lexically_granted(path) {
+            return false;
+        }
         let resolved = resolve_for_compare(path);
         if self.roots.iter().any(|root| resolved.starts_with(root)) {
             return true;
@@ -52,6 +58,34 @@ impl PathGate {
         self.fs_scope
             .as_ref()
             .is_some_and(|scope| scope.is_allowed(path))
+    }
+
+    // Pure text match against the granted patterns (no disk or network
+    // access), trying both the plain "\\host\share" and the verbatim
+    // "\\?\UNC\host\share" spelling
+    fn lexically_granted(&self, path: &Path) -> bool {
+        let raw = path.to_string_lossy();
+        let mut variants = vec![raw.to_string()];
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            variants.push(format!(r"\\{rest}"));
+        } else if let Some(rest) = raw.strip_prefix(r"\\") {
+            variants.push(format!(r"\\?\UNC\{rest}"));
+        }
+        // Hiro's own data folder may itself live on a network share
+        if variants
+            .iter()
+            .any(|v| self.roots.iter().any(|root| Path::new(v).starts_with(root)))
+        {
+            return true;
+        }
+        let Some(scope) = self.fs_scope.as_ref() else {
+            return false;
+        };
+        let patterns = scope.allowed_patterns();
+        variants.iter().any(|v| {
+            let candidate = Path::new(v);
+            patterns.iter().any(|p| p.matches_path(candidate))
+        })
     }
 
     pub fn check(&self, path: &Path) -> Result<(), String> {
@@ -72,6 +106,19 @@ pub fn is_plain_absolute(path: &Path) -> bool {
         && path
             .components()
             .all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
+}
+
+// \\host\share\... or \\?\UNC\host\share\... (a remote machine)
+pub fn is_network_path(path: &Path) -> bool {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        }
+        _ => {
+            let raw = path.to_string_lossy();
+            raw.starts_with(r"\\") && !raw.starts_with(r"\\?\") && !raw.starts_with(r"\\.\")
+        }
+    }
 }
 
 fn canonical_or_self(path: &Path) -> PathBuf {
@@ -130,22 +177,32 @@ pub fn join_lexically(base: &Path, rel: &Path) -> Option<PathBuf> {
 // The asset protocol (used to stream videos) only allows Hiro's data folder
 // by default. Library folders are re-allowed at startup, but only those the
 // user already granted through a folder dialog; anything else is ignored.
-// Returns how many folders were allowed.
+// Returns how many folders were allowed. Off the main thread: is_dir() /
+// canonicalize on an offline network drive or unplugged USB root can block
+// for many seconds and would freeze the window at startup.
 #[tauri::command]
-pub fn authorize_library_roots<R: Runtime>(app: AppHandle<R>, roots: Vec<String>) -> usize {
+pub async fn authorize_library_roots<R: Runtime>(
+    app: AppHandle<R>,
+    roots: Vec<String>,
+) -> Result<usize, String> {
     let gate = PathGate::from_app(&app);
     let asset_scope = app.asset_protocol_scope();
-    let mut allowed = 0;
-    for root in roots {
-        let path = Path::new(&root);
-        if !path.is_dir() || !gate.allows(path) {
-            continue;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut allowed = 0;
+        for root in roots {
+            let path = Path::new(&root);
+            // Gate first: it refuses ungranted network paths without touching them
+            if !gate.allows(path) || !path.is_dir() {
+                continue;
+            }
+            if asset_scope.allow_directory(path, true).is_ok() {
+                allowed += 1;
+            }
         }
-        if asset_scope.allow_directory(path, true).is_ok() {
-            allowed += 1;
-        }
-    }
-    allowed
+        allowed
+    })
+    .await
+    .map_err(|e| format!("Authorize libraries task failed: {e}"))
 }
 
 #[cfg(test)]
@@ -181,6 +238,19 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&other);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_ungranted_network_paths_without_touching_them() {
+        let root = make_temp_dir("gate_unc");
+        let gate = PathGate::with_roots(&[root.clone()]);
+        assert!(is_network_path(Path::new(r"\\attacker\share\x.png")));
+        assert!(is_network_path(Path::new(r"\\?\UNC\attacker\share\x.png")));
+        assert!(!is_network_path(Path::new(r"C:\maps\x.osu")));
+        assert!(!is_network_path(Path::new(r"\\?\C:\maps\x.osu")));
+        assert!(!gate.allows(Path::new(r"\\attacker\share\x.png")));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

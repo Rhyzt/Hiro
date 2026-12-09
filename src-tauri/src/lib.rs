@@ -11,10 +11,47 @@ mod audio_decode;
 mod audio_rate;
 mod path_guard;
 mod discord;
+mod fs_util;
+
+use std::io::Write;
+use tauri::Manager;
+
+// Appends every panic (message + location) to `<app log dir>/panic.log`,
+// keeping the default hook so dev builds still print to stderr. Panics are
+// recoverable now (unwind), so this is the only trace a release build leaves.
+fn install_panic_logger(log_dir: Option<std::path::PathBuf>) {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = log_dir.as_ref() {
+            let _ = std::fs::create_dir_all(dir);
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("panic.log"))
+            {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let thread = std::thread::current();
+                let _ = writeln!(
+                    file,
+                    "[{secs}] thread '{}': {info}",
+                    thread.name().unwrap_or("<unnamed>")
+                );
+            }
+        }
+        default_hook(info);
+    }));
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            install_panic_logger(app.path().app_log_dir().ok());
+            Ok(())
+        })
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_persisted_scope::init())

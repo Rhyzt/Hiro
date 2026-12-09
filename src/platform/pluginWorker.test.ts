@@ -86,8 +86,23 @@ describe("plugin worker script", () => {
                 params: { n: 1 },
             },
         });
-        const msg = messages[0] as { ok: boolean; result: { summary: string } };
+        // Results travel as JSON text so the editor can measure them first
+        const msg = messages[0] as { ok: boolean; resultJson: string };
         expect(msg.ok).toBe(true);
-        expect(msg.result.summary).toBe("10");
+        expect(JSON.parse(msg.resultJson).summary).toBe("10");
+    });
+
+    it("does not let plugin code post its own messages", async () => {
+        const { scope, messages } = startWorker(`
+            module.exports = {
+                id: "user.spam",
+                name: typeof self.postMessage,
+                run() { return { type: "analysis", summary: "", blocks: [] }; },
+            };
+        `);
+        await scope.onmessage?.({ data: { op: "inspect" } });
+        expect(messages).toHaveLength(1);
+        const msg = messages[0] as { meta: { name: string } };
+        expect(msg.meta.name).toBe("undefined");
     });
 });

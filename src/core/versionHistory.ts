@@ -1,4 +1,10 @@
-import { backupTag, ORIGINAL_TAG, parseStamp } from "./backup";
+import {
+    backupStamp,
+    backupTag,
+    isAutosaveTag,
+    ORIGINAL_TAG,
+    parseStamp,
+} from "./backup";
 import {
     detectChartFormat,
     parseChartText,
@@ -18,6 +24,8 @@ export interface BackupVersionEntry {
     fileName: string;
     tag: string;
     isOriginal: boolean;
+    // Copy made by an autosave (thinned out over time, see backup.ts)
+    isAutosave: boolean;
     savedAt: Date | null;
     keyCount: number;
     noteCount: number;
@@ -60,13 +68,16 @@ export async function listBackupVersions(
         const aOrig = a.tag === ORIGINAL_TAG;
         const bOrig = b.tag === ORIGINAL_TAG;
         if (aOrig !== bOrig) return aOrig ? 1 : -1;
-        return a.tag > b.tag ? -1 : a.tag < b.tag ? 1 : 0;
+        const sa = backupStamp(a.tag);
+        const sb = backupStamp(b.tag);
+        return sa > sb ? -1 : sa < sb ? 1 : 0;
     });
 
     const entries: BackupVersionEntry[] = [];
     for (const { fileName, tag } of tagged) {
         const isOriginal = tag === ORIGINAL_TAG;
-        const savedAt = isOriginal ? null : parseStamp(tag);
+        const isAutosave = !isOriginal && isAutosaveTag(tag);
+        const savedAt = isOriginal ? null : parseStamp(backupStamp(tag));
 
         try {
             const text = await ops.readText(backupPath(backupDir, fileName));
@@ -83,6 +94,7 @@ export async function listBackupVersions(
                 fileName,
                 tag,
                 isOriginal,
+                isAutosave,
                 savedAt,
                 keyCount: parsed.keyCount,
                 noteCount: parsed.notes.length,
@@ -96,6 +108,7 @@ export async function listBackupVersions(
                 fileName,
                 tag,
                 isOriginal,
+                isAutosave,
                 savedAt,
                 keyCount: 0,
                 noteCount: 0,

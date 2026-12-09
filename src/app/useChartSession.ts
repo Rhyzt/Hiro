@@ -136,6 +136,7 @@ import {
     type StageToastAction,
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
+import { registerRecoverySource } from "./crashRecovery";
 
 // Opt-in (dev builds only): a second full Chromium decode after every Rust
 // decode competes for CPU right after opening and skews map-open traces.
@@ -302,6 +303,9 @@ export interface UseChartSessionResult {
         removedIndex: number,
     ) => void;
     applyActiveSmTextUpdate: (mapPath: string, updatedText: string) => void;
+    // Runs a write to the open map file exclusively: waits for a save or
+    // autosave in progress and keeps new ones out until it finishes
+    withSaveLock: <T>(write: (active: Session | null) => Promise<T>) => Promise<T>;
 
     externalChange: "modified" | "missing" | null;
     reloadMapFromDisk: () => Promise<void>;
@@ -473,6 +477,20 @@ export function useChartSession(
             savingDoneRef.current = null;
             done();
         };
+    }
+
+    // `write` gets the session as it is right now (its disk text already
+    // updated by the save that was waited for)
+    async function withSaveLock<T>(
+        write: (active: Session | null) => Promise<T>,
+    ): Promise<T> {
+        while (savingRef.current) await savingDoneRef.current;
+        const endSaving = beginSaving();
+        try {
+            return await write(sessionRef.current);
+        } finally {
+            endSaving();
+        }
     }
 
     const [history, setHistory] = useState(() =>
@@ -932,6 +950,8 @@ export function useChartSession(
                 now,
                 known,
                 false,
+                false,
+                "auto",
             );
             if (result.status === "conflict") {
                 setExternalChange("modified");
@@ -1094,11 +1114,29 @@ export function useChartSession(
                 diffName: chartRef.current.metadata.diffName,
             },
         );
+        // A backup of a .sm / .ssc carries the chart index and raw text of
+        // that old file. Saving must patch the file as it is now, so point
+        // both at the open session (the writer re-finds the block by its
+        // step type, slot and description).
+        const orig = restored.original;
+        const rebased: Chart =
+            orig && (orig.format === "sm" || orig.format === "ssc")
+                ? {
+                      ...restored,
+                      original: {
+                          ...orig,
+                          chartIndex: activeSession.chartIndex ?? orig.chartIndex,
+                          ...(activeSession.known.text !== undefined
+                              ? { rawText: activeSession.known.text }
+                              : {}),
+                      },
+                  }
+                : restored;
         const currentSections = chartRef.current.sections;
         const nextChart: Chart =
             currentSections && currentSections.length > 0
-                ? { ...restored, sections: currentSections }
-                : restored;
+                ? { ...rebased, sections: currentSections }
+                : rebased;
         setHistory((h) =>
             breakMerge(commitChart(h, nextChart, { selectedIds: new Set() })),
         );
@@ -1181,6 +1219,29 @@ export function useChartSession(
             window.removeEventListener("focus", onFocus);
         };
     }, [session?.mapPath]);
+
+    // Lets the crash screen save the open chart even after React unmounted.
+    // Deliberately not unregistered on unmount: a crash unmounts this hook
+    // before the error boundary runs, and the refs still hold the last state.
+    useEffect(() => {
+        registerRecoverySource(() => {
+            const active = sessionRef.current;
+            if (!active) return null;
+            const current = chartRef.current;
+            const format = chartFormat(current);
+            // A deferred .sm -> .ssc conversion: the disk text is the old
+            // format, so let the writer use the chart's own base
+            const sameFormat = detectChartFormat(active.mapPath) === format;
+            return {
+                chart: current,
+                format,
+                baseText: sameFormat ? active.known.text : undefined,
+                backupDir: active.backupDir,
+                dirty: dirtyRef.current,
+                readOnly: active.readOnly,
+            };
+        });
+    }, []);
 
     // Closing the window with unsaved changes asks first. Per-map data and the
     // library cache are written asynchronously, so pending changes are flushed before closing
@@ -1932,6 +1993,7 @@ export function useChartSession(
         reloadCleanActiveMap,
         shiftSectionsAfterChartRemoval,
         applyActiveSmTextUpdate,
+        withSaveLock,
         externalChange,
         reloadMapFromDisk,
         dismissExternalNotice,

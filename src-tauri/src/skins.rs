@@ -373,11 +373,10 @@ fn strip_ini_comment(line: &str) -> &str {
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() < prefix.len() {
-        return None;
-    }
-    if s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
+    // `get` returns None when the cut falls inside a multi-byte character
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        s.get(prefix.len()..)
     } else {
         None
     }
@@ -521,8 +520,16 @@ fn default_lane_role_tag(key_count: u8, lane: usize) -> &'static str {
 
 fn strip_image_ext(stem: &str) -> &str {
     for ext in [".png", ".jpg", ".jpeg", ".webp"] {
-        if stem.len() > ext.len() && stem[stem.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            return &stem[..stem.len() - ext.len()];
+        if stem.len() <= ext.len() {
+            continue;
+        }
+        let cut = stem.len() - ext.len();
+        // `get` returns None when `cut` falls inside a multi-byte character
+        // (then the tail cannot be an ASCII extension anyway)
+        if let (Some(head), Some(tail)) = (stem.get(..cut), stem.get(cut..)) {
+            if tail.eq_ignore_ascii_case(ext) {
+                return head;
+            }
         }
     }
     stem
@@ -719,7 +726,10 @@ fn unique_skin_id(skins_dir: &Path, base_slug: &str) -> String {
 
 fn validate_skin_id(skin_id: &str) -> Result<&str, String> {
     let trimmed = skin_id.trim();
+    // "." (or a name of dots only) would make skins/<id> the skins folder
+    // itself, so deleting that "skin" would delete every skin
     if trimmed.is_empty()
+        || trimmed.chars().all(|c| c == '.')
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
@@ -1174,7 +1184,8 @@ pub async fn save_native_skin(
         let safe_id = validate_skin_id(&skin_id)?;
         let dir = Path::new(&skins_dir).join(safe_id);
         fs::create_dir_all(&dir).map_err(|e| format!("Could not create skin folder: {e}"))?;
-        fs::write(dir.join("skin.json"), skin_json.as_bytes())
+        // Atomic: a crash mid-write must not wipe the user's skin
+        crate::fs_util::write_atomic(&dir.join("skin.json"), skin_json.as_bytes())
             .map_err(|e| format!("Could not write skin.json: {e}"))?;
         Ok(())
     })
@@ -1229,6 +1240,19 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
+
+    #[test]
+    fn prefix_and_extension_helpers_tolerate_non_ascii() {
+        assert_eq!(strip_prefix_ci("KeyImage0", "KeyImage"), Some("0"));
+        assert_eq!(strip_prefix_ci("keyimage1D", "KeyImage"), Some("1D"));
+        // The cut falls inside a multi-byte character: no match, no panic
+        assert_eq!(strip_prefix_ci("aノート", "KeyImage"), None);
+        assert_eq!(strip_prefix_ci("ノート", "Note"), None);
+        assert_eq!(strip_image_ext("notes/white.PNG"), "notes/white");
+        assert_eq!(strip_image_ext("ノーツ/白"), "ノーツ/白");
+        assert_eq!(strip_image_ext("ノーツ/白.jpeg"), "ノーツ/白");
+        assert_eq!(strip_image_ext("白白"), "白白");
+    }
 
     fn temp_osk(tag: &str, write: impl FnOnce(&mut ZipWriter<File>)) -> PathBuf {
         let nanos = SystemTime::now()

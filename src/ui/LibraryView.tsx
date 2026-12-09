@@ -27,7 +27,7 @@ import {
     loadBannerThumbnail,
     subscribeThumbnailInvalidation,
 } from "../platform/thumbnailCache";
-import { useCardThumbnail } from "./useCardThumbnail";
+import { useCardThumbnail, useRetainedThumbnail } from "./useCardThumbnail";
 import type { ScanProgress } from "../platform/libraryScanner";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { LibrarySidebar } from "./LibrarySidebar";
@@ -136,6 +136,7 @@ function useBannerThumbnail(mapPath: string | null): string | null {
         return () => controller.abort();
     }, [mapPath, version]);
 
+    useRetainedThumbnail(url);
     return url;
 }
 
@@ -1967,7 +1968,7 @@ export function LibraryView({
                                                         disabled={
                                                             openingPath !== null
                                                         }
-                                                        title="Permanently delete this beatmapset folder from disk"
+                                                        title="Move this beatmapset folder to the Recycle Bin"
                                                         onClick={() => {
                                                             deleteSetKeepingPlace(
                                                                 selectedSet,

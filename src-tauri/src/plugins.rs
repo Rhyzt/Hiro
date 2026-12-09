@@ -26,6 +26,17 @@ fn plugins_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+// A bare "name.js" that stays inside the plugins folder when joined. Rejects
+// separators, "..", and Windows drive-relative names like "C:x.js" (joining
+// those replaces the base folder).
+fn is_plain_plugin_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['/', '\\', ':'])
+        && !name.contains("..")
+        && Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name)
+        && name.to_ascii_lowercase().ends_with(".js")
+}
+
 fn sanitize_js_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let stem = trimmed
@@ -160,11 +171,7 @@ pub async fn import_user_plugin(
 #[tauri::command]
 pub async fn delete_user_plugin(app: AppHandle, file_name: String) -> Result<(), String> {
     let dir = plugins_dir(&app)?;
-    if file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name.contains("..")
-    {
+    if !is_plain_plugin_file_name(&file_name) {
         return Err("Invalid plugin file name.".to_string());
     }
     tauri::async_runtime::spawn_blocking(move || {

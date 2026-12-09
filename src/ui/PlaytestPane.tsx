@@ -25,6 +25,7 @@ import {
     stepPlaytestAuto,
 } from "../core/playtest";
 import { buildChartSvTrack } from "../core/smTiming";
+import { isModalLayerOpen } from "../app/modalLayer";
 import { MAX_EVENT_AGE_MS, type Player } from "../platform/player";
 import { drawPlaytestField } from "../render/playtest";
 import { FieldAnchorHandle } from "./FieldAnchorHandle";
@@ -672,6 +673,10 @@ export function PlaytestPane({
 
         function onKeyDown(e: KeyboardEvent) {
             if (isFormInput(e.target)) return;
+            // A modal on top (e.g. the unsaved-changes prompt from the close
+            // button) owns the keyboard: Esc must not also exit playtest and
+            // lane keys like Space must still reach its buttons
+            if (isModalLayerOpen()) return;
             const live = liveRef.current;
 
             if (e.code === "Escape") {

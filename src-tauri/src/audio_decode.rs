@@ -67,6 +67,19 @@ fn packet_concealed_frames(packet: &Packet, time_base: Option<TimeBase>, sample_
     )
 }
 
+// Accepted source sample rates. The rate comes from the file: an absurd value
+// would size the resampler and the concealment buffer from it (multi-GB).
+const MIN_SOURCE_SAMPLE_RATE: u32 = 8_000;
+const MAX_SOURCE_SAMPLE_RATE: u32 = 384_000;
+
+fn check_sample_rate(rate: u32) -> Result<(), String> {
+    if (MIN_SOURCE_SAMPLE_RATE..=MAX_SOURCE_SAMPLE_RATE).contains(&rate) {
+        Ok(())
+    } else {
+        Err(format!("Unsupported audio sample rate: {rate} Hz."))
+    }
+}
+
 // Decodes an audio file to stereo f32 planes. With `gapless` the encoder delay and
 // padding declared by the file are trimmed (what Chromium/FFmpeg do); without it the
 // raw decoder output is returned (what StepMania's libmad decoder produces).
@@ -134,6 +147,7 @@ fn decode_stereo_blocks(
     let track_id = track.id;
     let time_base = track.codec_params.time_base;
     let mut sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
+    check_sample_rate(sample_rate)?;
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| format!("Could not initialize audio decoder: {e}"))?;
@@ -195,6 +209,7 @@ fn decode_stereo_blocks(
 
         let spec = *decoded.spec();
         if spec.rate > 0 {
+            check_sample_rate(spec.rate)?;
             sample_rate = spec.rate;
         }
         let channels = spec.channels.count().max(1);
@@ -1048,7 +1063,17 @@ mod mp3_priming_tests {
 
 #[cfg(test)]
 mod pcm_tests {
-    use super::{resample_stereo, DecodeProfile};
+    use super::{check_sample_rate, resample_stereo, DecodeProfile};
+
+    #[test]
+    fn rejects_absurd_sample_rates() {
+        assert!(check_sample_rate(44_100).is_ok());
+        assert!(check_sample_rate(8_000).is_ok());
+        assert!(check_sample_rate(384_000).is_ok());
+        assert!(check_sample_rate(0).is_err());
+        assert!(check_sample_rate(7_999).is_err());
+        assert!(check_sample_rate(u32::MAX).is_err());
+    }
 
     #[test]
     fn parses_known_profiles_only() {

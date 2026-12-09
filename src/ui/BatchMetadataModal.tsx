@@ -86,6 +86,15 @@ export function BatchMetadataModal({
                 setProgress(p),
             );
             setSummary(res);
+        } catch (err) {
+            // Shown in the summary instead of failing silently
+            setSummary({
+                updatedFiles: [],
+                unchangedCount: 0,
+                skippedReadOnly: 0,
+                skippedActiveDirty: 0,
+                errors: [err instanceof Error ? err.message : String(err)],
+            });
         } finally {
             setApplying(false);
         }

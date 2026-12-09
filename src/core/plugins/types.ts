@@ -383,6 +383,8 @@ export interface LoadedUserPlugin {
     path: string;
     code: string;
     modifiedMs: number;
+    // SHA-256 of `code` (plugin trust is tied to it)
+    codeHash: string;
     meta?: PluginMeta;
     loadError?: string;
     // Not approved by the user yet (or changed since): its code never ran

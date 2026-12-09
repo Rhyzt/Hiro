@@ -76,12 +76,28 @@ describe("StepMania (.sm / .ssc) parser", () => {
         expect(c4k.chart.metadata.diffName).toBe("Challenge 14 - Main 4K");
 
         expect(c4k.chart.notes).toEqual([
-            { id: 1, type: "rice", lane: 0, time: 1000 },
-            { id: 2, type: "rice", lane: 1, time: 1500 },
-            { id: 4, type: "ln", lane: 2, time: 2000, release: 3500 },
-            { id: 3, type: "mine", lane: 0, time: 3000 },
-            { id: 5, type: "roll", lane: 3, time: 3000, release: 3500 },
-            { id: 6, type: "rice", lane: 3, time: 3750 },
+            { id: 1, type: "rice", lane: 0, time: 1000, smBeat: 0 },
+            { id: 2, type: "rice", lane: 1, time: 1500, smBeat: 1 },
+            {
+                id: 4,
+                type: "ln",
+                lane: 2,
+                time: 2000,
+                release: 3500,
+                smBeat: 2,
+                smEndBeat: 4,
+            },
+            { id: 3, type: "mine", lane: 0, time: 3000, smBeat: 3 },
+            {
+                id: 5,
+                type: "roll",
+                lane: 3,
+                time: 3000,
+                release: 3500,
+                smBeat: 3,
+                smEndBeat: 4,
+            },
+            { id: 6, type: "rice", lane: 3, time: 3750, smBeat: 5 },
         ]);
 
         const c7k = parsed[1];
@@ -178,14 +194,120 @@ function noteBeats(text: string): Array<[number, number, number | undefined]> {
     ]);
 }
 
+function rowsOf(text: string): string {
+    const start = text.indexOf("0,0,0,0,0:");
+    return text.slice(start, text.indexOf(";", start));
+}
+
+describe("StepMania writers target the right difficulty", () => {
+    const smBlock = (slot: string, row: string) =>
+        `#NOTES:\n     dance-single:\n     :\n     ${slot}:\n     5:\n     0,0,0,0,0:\n${row}\n0000\n0000\n0000\n;\n`;
+    const smHead = `#TITLE:Multi;\n#MUSIC:song.ogg;\n#OFFSET:0;\n#BPMS:0=120;\n`;
+
+    it("finds the open .sm chart again after a chart was inserted before it", () => {
+        const original = smHead + smBlock("Easy", "1000") + smBlock("Hard", "0001");
+        const hard = parseSmCharts(original)[1].chart;
+        const edited = {
+            ...hard,
+            notes: hard.notes.map((n) => ({ ...n, lane: 2 })),
+        };
+        // Another editor inserted a Medium chart between Easy and Hard
+        const changed =
+            smHead +
+            smBlock("Easy", "1000") +
+            smBlock("Medium", "0100") +
+            smBlock("Hard", "0001");
+        const out = parseSmCharts(writeSm(edited, changed));
+        expect(out.map((c) => c.difficultySlot)).toEqual(["Easy", "Medium", "Hard"]);
+        expect(out[1].chart.notes.map((n) => n.lane)).toEqual([1]);
+        expect(out[2].chart.notes.map((n) => n.lane)).toEqual([2]);
+    });
+
+    it("refuses to write when the open .sm chart cannot be found", () => {
+        const original = smHead + smBlock("Easy", "1000") + smBlock("Hard", "0001");
+        const hard = parseSmCharts(original)[1].chart;
+        const changed = smHead + smBlock("Easy", "1000") + smBlock("Medium", "0100");
+        expect(() => writeSm(hard, changed)).toThrow(/could not be found/i);
+    });
+
+    it("finds the open .ssc chart again after a chart was removed before it", () => {
+        const sscBlock = (slot: string, row: string) =>
+            `#NOTEDATA:;\n#STEPSTYPE:dance-single;\n#DIFFICULTY:${slot};\n#METER:5;\n#NOTES:\n${row}\n0000\n0000\n0000\n;\n`;
+        const head = `#VERSION:0.83;\n#TITLE:Multi;\n#MUSIC:song.ogg;\n#OFFSET:0;\n#BPMS:0=120;\n`;
+        const original =
+            head + sscBlock("Easy", "1000") + sscBlock("Medium", "0100") + sscBlock("Hard", "0001");
+        const hard = parseSmCharts(original)[2].chart;
+        const edited = { ...hard, notes: hard.notes.map((n) => ({ ...n, lane: 2 })) };
+        const changed = head + sscBlock("Easy", "1000") + sscBlock("Hard", "0001");
+        const out = parseSmCharts(writeSsc(edited, changed));
+        expect(out.map((c) => c.difficultySlot)).toEqual(["Easy", "Hard"]);
+        expect(out[0].chart.notes.map((n) => n.lane)).toEqual([0]);
+        expect(out[1].chart.notes.map((n) => n.lane)).toEqual([2]);
+    });
+});
+
+describe("StepMania notes keep their rows on save", () => {
+    it("does not move notes read before 0 ms (positive #OFFSET)", () => {
+        const sm = `#TITLE:Early;
+#MUSIC:song.ogg;
+#OFFSET:0.050;
+#BPMS:0.000=120.000;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     10:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+;
+`;
+        const chart = parseSmCharts(sm)[0].chart;
+        // Beat 0 sits at -50 ms and is shown at 0 ms
+        expect(chart.notes[0].time).toBe(0);
+        const saved = writeSm(chart);
+        expect(rowsOf(saved)).toBe(rowsOf(sm));
+    });
+
+    it("does not move untouched notes at very high BPM", () => {
+        const rows = Array.from({ length: 192 }, (_, i) =>
+            i % 3 === 0 ? ["1000", "0100", "0010", "0001"][(i / 3) % 4] : "0000",
+        ).join("\n");
+        const sm = `#TITLE:Fast;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=1800.000;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     10:
+     0,0,0,0,0:
+${rows}
+;
+`;
+        const chart = parseSmCharts(sm)[0].chart;
+        const report = { movedNotes: 0 };
+        const saved = writeSm(chart, undefined, report);
+        expect(report.movedNotes).toBe(0);
+        const before = parseSmCharts(sm)[0].chart.notes.map((n) => n.smBeat);
+        const after = parseSmCharts(saved)[0].chart.notes.map((n) => n.smBeat);
+        expect(after).toEqual(before);
+    });
+});
+
 describe("StepMania warps survive a save", () => {
     it("keeps the rows of notes inside a #WARPS range in .sm", () => {
         const chart = parseSmCharts(WARP_SM)[0].chart;
-        expect(chart.notes.map((n) => n.smBeat)).toEqual([
-            4,
-            5,
-            undefined,
-            undefined,
+        // Every note keeps its beat; the two inside the warp are flagged
+        expect(chart.notes.map((n) => n.smBeat)).toEqual([4, 5, 6, 7]);
+        expect(chart.notes.map((n) => n.warped ?? false)).toEqual([
+            true,
+            true,
+            false,
+            false,
         ]);
 
         const written = writeSm(chart);

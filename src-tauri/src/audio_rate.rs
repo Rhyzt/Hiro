@@ -496,7 +496,7 @@ fn render_rate_mp3_from_decoded(
 
     let tmp_path = temp_audio_path(&dest_path);
     let write_res = (|| -> Result<(), String> {
-        fs::write(&tmp_path, &mp3_bytes)
+        crate::fs_util::write_synced(&tmp_path, &mp3_bytes)
             .map_err(|e| format!("Could not write temporary MP3 file: {e}"))?;
         fs::rename(&tmp_path, &dest_path)
             .map_err(|e| format!("Could not finalize rate MP3 file: {e}"))?;
@@ -670,13 +670,17 @@ fn do_create_rate_audios_mp3(
 
 #[tauri::command]
 pub async fn create_rate_audio_mp3(
+    app: tauri::AppHandle,
     source_audio_path: String,
     dest_dir: String,
     output_file_name: String,
     rate: f64,
     keep_pitch: bool,
 ) -> Result<CreatedRateAudio, String> {
+    let gate = crate::path_guard::PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&source_audio_path))?;
+        gate.check(Path::new(&dest_dir))?;
         do_create_rate_audio_mp3(
             Path::new(&source_audio_path),
             Path::new(&dest_dir),
@@ -691,11 +695,15 @@ pub async fn create_rate_audio_mp3(
 
 #[tauri::command]
 pub async fn create_rate_audios_mp3(
+    app: tauri::AppHandle,
     source_audio_path: String,
     dest_dir: String,
     jobs: Vec<RateAudioJob>,
 ) -> Result<Vec<RateAudioBatchItem>, String> {
+    let gate = crate::path_guard::PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&source_audio_path))?;
+        gate.check(Path::new(&dest_dir))?;
         do_create_rate_audios_mp3(Path::new(&source_audio_path), Path::new(&dest_dir), &jobs)
     })
     .await

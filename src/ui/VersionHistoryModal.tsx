@@ -137,6 +137,11 @@ export function VersionHistoryModal({
                                                 Original
                                             </span>
                                         )}
+                                        {entry.isAutosave && (
+                                            <span className="pill">
+                                                Autosave
+                                            </span>
+                                        )}
                                         {entry.unreadable && (
                                             <span className="pill danger-pill">
                                                 Unreadable

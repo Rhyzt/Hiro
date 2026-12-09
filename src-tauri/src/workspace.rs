@@ -132,6 +132,7 @@ fn do_create_new_osu(
 
 #[tauri::command]
 pub async fn create_new_osu_map(
+    app: AppHandle,
     target_library_root: String,
     folder_base_name: String,
     osu_file_name: String,
@@ -139,7 +140,13 @@ pub async fn create_new_osu_map(
     source_audio_path: String,
     source_bg_path: Option<String>,
 ) -> Result<ImportedOsuMap, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&target_library_root))?;
+        gate.check(Path::new(&source_audio_path))?;
+        if let Some(bg) = source_bg_path.as_deref() {
+            gate.check(Path::new(bg))?;
+        }
         do_create_new_osu(
             Path::new(&target_library_root),
             &folder_base_name,
@@ -454,7 +461,7 @@ fn do_create_sibling_osu_difficulty(
     let tmp_path = temp_sibling_path(&dest_path);
 
     let write_res = (|| -> Result<(), String> {
-        fs::write(&tmp_path, osu_content.as_bytes())
+        crate::fs_util::write_synced(&tmp_path, osu_content.as_bytes())
             .map_err(|e| format!("Could not write new difficulty file: {e}"))?;
         fs::rename(&tmp_path, &dest_path)
             .map_err(|e| format!("Could not save new difficulty file: {e}"))?;
@@ -480,11 +487,21 @@ fn do_create_sibling_osu_difficulty(
 
 #[tauri::command]
 pub async fn create_sibling_osu_difficulty(
+    app: AppHandle,
     current_map_path: String,
     osu_file_name: String,
     osu_content: String,
 ) -> Result<ImportedOsuMap, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        let map_path = Path::new(&current_map_path);
+        gate.check(map_path)?;
+        // lazer's files/ store is content-addressed: never write into it
+        if lazer_realm::lazer_root_and_hash_from_map_path(map_path).is_some() {
+            return Err(
+                "osu!lazer maps are read-only. Copy the set to a library first.".to_string(),
+            );
+        }
         do_create_sibling_osu_difficulty(
             Path::new(&current_map_path),
             &osu_file_name,
@@ -651,10 +668,14 @@ fn do_copy_background_into_map_dir(
 
 #[tauri::command]
 pub async fn copy_background_into_map_dir(
+    app: AppHandle,
     map_path: String,
     source_bg_path: String,
 ) -> Result<CopiedMapBackground, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&map_path))?;
+        gate.check(Path::new(&source_bg_path))?;
         do_copy_background_into_map_dir(Path::new(&map_path), Path::new(&source_bg_path))
     })
     .await
@@ -730,11 +751,18 @@ fn do_import_map_hitsounds(
 
 #[tauri::command]
 pub async fn import_map_hitsounds(
+    app: AppHandle,
     map_path: String,
     source_paths: Vec<String>,
 ) -> Result<Vec<ImportedHitsoundFile>, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let paths: Vec<PathBuf> = source_paths.into_iter().map(PathBuf::from).collect();
+        gate.check(Path::new(&map_path))?;
+        let paths: Vec<PathBuf> = source_paths
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|p| gate.allows(p))
+            .collect();
         do_import_map_hitsounds(Path::new(&map_path), &paths)
     })
     .await
@@ -1021,10 +1049,14 @@ fn do_extract_chart_package(
 
 #[tauri::command]
 pub async fn extract_chart_package(
+    app: AppHandle,
     source_archive_path: String,
     target_library_root: String,
 ) -> Result<ExtractedChartPackage, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&source_archive_path))?;
+        gate.check(Path::new(&target_library_root))?;
         do_extract_chart_package(
             Path::new(&source_archive_path),
             Path::new(&target_library_root),
@@ -1456,12 +1488,16 @@ fn do_import_chart_source(
 
 #[tauri::command]
 pub async fn import_chart_source(
+    app: AppHandle,
     source_chart_path: String,
     target_library_root: String,
     fallback_folder_name: String,
     referenced_assets: Vec<String>,
 ) -> Result<ImportedChartSource, String> {
+    let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&source_chart_path))?;
+        gate.check(Path::new(&target_library_root))?;
         do_import_chart_source(
             Path::new(&source_chart_path),
             Path::new(&target_library_root),
@@ -1476,10 +1512,20 @@ pub async fn import_chart_source(
 // Off the main thread: exists() on an offline network drive can block for a
 // long time and would freeze the UI
 #[tauri::command]
-pub async fn open_in_file_manager(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || do_open_in_file_manager(path))
-        .await
-        .map_err(|e| format!("Open folder task failed: {e}"))?
+pub async fn open_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        // Only folders/files Hiro was given; the gate also refuses network
+        // paths no granted folder covers before anything touches them
+        #[cfg(target_os = "windows")]
+        let checked = path.replace('/', "\\");
+        #[cfg(not(target_os = "windows"))]
+        let checked = path.clone();
+        gate.check(Path::new(&checked))?;
+        do_open_in_file_manager(path)
+    })
+    .await
+    .map_err(|e| format!("Open folder task failed: {e}"))?
 }
 
 fn do_open_in_file_manager(path: String) -> Result<(), String> {
@@ -1610,8 +1656,36 @@ fn do_delete_beatmapset_folder(library_root: &Path, map_path: &Path) -> Result<(
         );
     }
 
-    fs::remove_dir_all(&canon_set)
-        .map_err(|e| format!("Could not delete beatmapset folder: {e}"))
+    // To the Recycle Bin, not gone for good: the folder can hold the user's
+    // own files too (audio, video, storyboard), and libraries can be any folder
+    move_to_trash(&canon_set)
+        .map_err(|e| format!("Could not move the beatmapset folder to the Recycle Bin: {e}"))
+}
+
+// The OS trash (Recycle Bin on Windows). The verbatim "\\?\" prefix that
+// canonicalize adds is stripped first: the shell API does not accept it.
+#[cfg(not(test))]
+fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
+    let raw = path.to_string_lossy();
+    let plain = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    };
+    trash::delete(&plain)
+}
+
+// Unit tests delete their temporary files for real instead of filling the
+// developer's Recycle Bin
+#[cfg(test)]
+fn move_to_trash(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
 }
 
 #[tauri::command]
@@ -1653,7 +1727,8 @@ fn do_delete_osu_file(library_root: &Path, map_path: &Path) -> Result<(), String
         return Err("Refusing to delete a file outside the selected library.".to_string());
     }
 
-    fs::remove_file(&canon_file).map_err(|e| format!("Could not delete chart file: {e}"))
+    move_to_trash(&canon_file)
+        .map_err(|e| format!("Could not move the chart file to the Recycle Bin: {e}"))
 }
 
 #[tauri::command]
@@ -1806,6 +1881,10 @@ fn do_export_chart_package(
         let finished = zip
             .finish()
             .map_err(|e| format!("Could not finalize archive: {e}"))?;
+        // Flushed before the rename so a power loss cannot leave an empty file
+        finished
+            .sync_all()
+            .map_err(|e| format!("Could not finalize archive: {e}"))?;
         drop(finished);
 
         fs::rename(&tmp_path, dest_path)
@@ -1863,7 +1942,7 @@ fn do_write_export_file(dest_path: &Path, content: &str) -> Result<String, Strin
     }
     let tmp_path = temp_sibling_path(dest_path);
     let write_res = (|| -> Result<(), String> {
-        fs::write(&tmp_path, content.as_bytes())
+        crate::fs_util::write_synced(&tmp_path, content.as_bytes())
             .map_err(|e| format!("Could not write export file: {e}"))?;
         fs::rename(&tmp_path, dest_path)
             .map_err(|e| format!("Could not save export file: {e}"))?;
@@ -1985,11 +2064,13 @@ fn is_dated_backup_removable(
     if tag.eq_ignore_ascii_case("original") {
         return false;
     }
+    // Autosave backups are "<stamp>-auto" (see src/core/backup.ts)
+    let stamp = tag.strip_suffix("-auto").unwrap_or(tag);
     match cutoff_stamp {
         None => true,
         Some(cutoff) => {
-            if is_valid_backup_stamp(tag) {
-                tag < cutoff
+            if is_valid_backup_stamp(stamp) {
+                stamp < cutoff
             } else if let (Some(mtime_ms), Some(limit_ms)) =
                 (modified_epoch_ms(meta), cutoff_epoch_ms)
             {

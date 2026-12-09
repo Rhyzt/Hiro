@@ -3,6 +3,7 @@ import { mergePluginCatalog } from "./registry";
 import {
     approvePlugin,
     cachedMetaForDisabled,
+    hashPluginCode,
     isPluginTrusted,
     parsePluginTrustStore,
     pendingPluginId,
@@ -26,60 +27,101 @@ const META: PluginMeta = {
     params: [],
 };
 
+const HASH_A = "a".repeat(64);
+const HASH_B = "b".repeat(64);
+const HASH_C = "c".repeat(64);
+const v = (codeHash: string, modifiedMs = 100) => ({ codeHash, modifiedMs });
+
 function plugin(overrides: Partial<LoadedUserPlugin> = {}): LoadedUserPlugin {
     return {
         fileName: "stats.js",
         path: "C:/plugins/stats.js",
         code: "module.exports = {}",
         modifiedMs: 100,
+        codeHash: HASH_A,
         ...overrides,
     };
 }
 
 describe("plugin trust", () => {
-    it("trusts only the approved file version", () => {
-        const store = approvePlugin({}, "stats.js", 100);
-        expect(isPluginTrusted(store, "stats.js", 100)).toBe(true);
-        expect(isPluginTrusted(store, "stats.js", 200)).toBe(false);
-        expect(isPluginTrusted(store, "other.js", 100)).toBe(false);
-        expect(wasPluginChanged(store, "stats.js", 200)).toBe(true);
-        expect(wasPluginChanged(store, "other.js", 100)).toBe(false);
+    it("trusts only the approved code, whatever its modification time", () => {
+        const store = approvePlugin({}, "stats.js", v(HASH_A));
+        expect(isPluginTrusted(store, "stats.js", v(HASH_A))).toBe(true);
+        // Same name and time but different code (e.g. a swapped file)
+        expect(isPluginTrusted(store, "stats.js", v(HASH_B))).toBe(false);
+        // Same code touched on disk: still trusted
+        expect(isPluginTrusted(store, "stats.js", v(HASH_A, 999))).toBe(true);
+        expect(isPluginTrusted(store, "other.js", v(HASH_A))).toBe(false);
+        expect(wasPluginChanged(store, "stats.js", v(HASH_B))).toBe(true);
+        expect(wasPluginChanged(store, "other.js", v(HASH_A))).toBe(false);
+    });
+
+    it("hashes plugin code with SHA-256", async () => {
+        expect(await hashPluginCode("abc")).toBe(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        );
+    });
+
+    it("upgrades records saved before hashes existed", () => {
+        const legacy = parsePluginTrustStore(
+            JSON.stringify({ "stats.js": { modifiedMs: 100 } }),
+        );
+        expect(isPluginTrusted(legacy, "stats.js", v(HASH_A, 100))).toBe(true);
+        expect(isPluginTrusted(legacy, "stats.js", v(HASH_A, 200))).toBe(false);
+        const upgraded = rememberPluginMeta(
+            legacy,
+            "stats.js",
+            v(HASH_A, 100),
+            META,
+        );
+        expect(upgraded["stats.js"]).toEqual({ codeHash: HASH_A, meta: META });
+        expect(isPluginTrusted(upgraded, "stats.js", v(HASH_B, 100))).toBe(
+            false,
+        );
     });
 
     it("re-approving a changed file drops its old metadata", () => {
-        let store = approvePlugin({}, "stats.js", 100);
-        store = rememberPluginMeta(store, "stats.js", 100, META);
+        let store = approvePlugin({}, "stats.js", v(HASH_A));
+        store = rememberPluginMeta(store, "stats.js", v(HASH_A), META);
         expect(store["stats.js"].meta).toEqual(META);
-        store = approvePlugin(store, "stats.js", 200);
-        expect(store["stats.js"]).toEqual({ modifiedMs: 200 });
+        store = approvePlugin(store, "stats.js", v(HASH_B));
+        expect(store["stats.js"]).toEqual({ codeHash: HASH_B });
         // Metadata of an unapproved version is never stored
-        expect(rememberPluginMeta(store, "stats.js", 300, META)).toBe(store);
+        expect(rememberPluginMeta(store, "stats.js", v(HASH_C), META)).toBe(
+            store,
+        );
     });
 
     it("round-trips through JSON and rejects malformed records", () => {
         const store = rememberPluginMeta(
-            approvePlugin({}, "stats.js", 100),
+            approvePlugin({}, "stats.js", v(HASH_A)),
             "stats.js",
-            100,
+            v(HASH_A),
             META,
         );
         const back = parsePluginTrustStore(serializePluginTrustStore(store));
-        expect(back["stats.js"].modifiedMs).toBe(100);
+        expect(back["stats.js"].codeHash).toBe(HASH_A);
         expect(back["stats.js"].meta?.id).toBe("user.stats");
 
         const broken = parsePluginTrustStore(
             JSON.stringify({
                 "a.js": { modifiedMs: "x" },
                 "b.js": { modifiedMs: 5, meta: { id: 3 } },
+                "c.js": { codeHash: "not-a-hash" },
             }),
         );
         expect(broken["a.js"]).toBeUndefined();
         expect(broken["b.js"]).toEqual({ modifiedMs: 5 });
+        expect(broken["c.js"]).toBeUndefined();
         expect(parsePluginTrustStore("not json")).toEqual({});
     });
 
     it("forgets deleted plugin files", () => {
-        const store = approvePlugin(approvePlugin({}, "a.js", 1), "b.js", 2);
+        const store = approvePlugin(
+            approvePlugin({}, "a.js", v(HASH_A)),
+            "b.js",
+            v(HASH_B),
+        );
         const pruned = prunePluginTrust(store, ["b.js"]);
         expect(Object.keys(pruned)).toEqual(["b.js"]);
         expect(prunePluginTrust(pruned, ["b.js"])).toBe(pruned);
@@ -87,12 +129,12 @@ describe("plugin trust", () => {
 
     it("reuses saved metadata only for trusted disabled plugins", () => {
         const store = rememberPluginMeta(
-            approvePlugin({}, "stats.js", 100),
+            approvePlugin({}, "stats.js", v(HASH_A)),
             "stats.js",
-            100,
+            v(HASH_A),
             META,
         );
-        const item = { fileName: "stats.js", modifiedMs: 100 };
+        const item = { fileName: "stats.js", ...v(HASH_A) };
         expect(cachedMetaForDisabled(store, item, ["user.stats"])).toEqual(
             META,
         );
@@ -104,7 +146,7 @@ describe("plugin trust", () => {
         expect(
             cachedMetaForDisabled(
                 store,
-                { fileName: "stats.js", modifiedMs: 999 },
+                { fileName: "stats.js", ...v(HASH_B) },
                 ["user.stats"],
             ),
         ).toBeUndefined();

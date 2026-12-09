@@ -265,6 +265,7 @@ describe("plugins runner & registry", () => {
             path: "/plugins/my-tool.js",
             code: "",
             modifiedMs: 1,
+            codeHash: "0".repeat(64),
             meta: {
                 id: "user.density",
                 name: "My Analyzer",

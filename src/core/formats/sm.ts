@@ -20,6 +20,7 @@ import {
     parseSmTimeSignatures,
     type SmBeatClock,
 } from "../smTiming";
+import { singleLine } from "./fileText";
 
 const DEFAULT_SM_OFFSET_MS = 0;
 
@@ -204,7 +205,8 @@ function parseSmTags(text: string): RawTag[] {
 }
 
 function escapeSmValue(value: string): string {
-    return value
+    // Control characters out first: a line break must not split the value
+    return singleLine(value)
         .replace(/\\/g, "\\\\")
         .replace(/:/g, "\\:")
         .replace(/;/g, "\\;");
@@ -269,9 +271,12 @@ function parseNotesBlock(
             const beat = m * 4 + (r / rowCount) * 4;
             const time = Math.max(0, Math.round(clock.beatToMs(beat)));
             const warped = clock.isBeatWarped(beat);
+            // Every note keeps the beat it was read at: the writer reuses it
+            // while the note still sits at that time, so rounded (or clamped
+            // to 0 ms) times never move an untouched note to another row
             const warpFlag = warped
                 ? { warped: true as const, smBeat: beat }
-                : {};
+                : { smBeat: beat };
             const cols = Math.min(keyCount, row.length);
 
             for (let lane = 0; lane < cols; lane++) {
@@ -294,11 +299,9 @@ function parseNotesBlock(
                             lane,
                             time: openHolds[lane]!.time,
                             ...(openHolds[lane]!.warped
-                                ? {
-                                      warped: true,
-                                      smBeat: openHolds[lane]!.beat,
-                                  }
+                                ? { warped: true }
                                 : {}),
+                            smBeat: openHolds[lane]!.beat,
                         });
                     }
                     openHolds[lane] = {
@@ -313,7 +316,7 @@ function parseNotesBlock(
                     if (open === null) continue;
                     const openWarp = open.warped
                         ? { warped: true as const, smBeat: open.beat }
-                        : {};
+                        : { smBeat: open.beat };
                     if (time > open.time) {
                         notes.push({
                             id: nextId++,
@@ -322,7 +325,7 @@ function parseNotesBlock(
                             time: open.time,
                             release: time,
                             ...openWarp,
-                            ...(warped ? { smEndBeat: beat } : {}),
+                            smEndBeat: beat,
                         });
                     } else {
                         notes.push({
@@ -370,9 +373,7 @@ function parseNotesBlock(
                 type: "rice",
                 lane,
                 time: openHolds[lane]!.time,
-                ...(openHolds[lane]!.warped
-                    ? { smBeat: openHolds[lane]!.beat }
-                    : {}),
+                smBeat: openHolds[lane]!.beat,
             });
         }
     }
@@ -625,7 +626,10 @@ export function parseSmCharts(
                     break;
                 }
                 case "OFFSET": {
-                    const o = Number(tag.value.trim());
+                    // An empty "#OFFSET:;" means "use the song offset":
+                    // Number("") is 0, which would fake split timing
+                    const rawOffset = tag.value.trim();
+                    const o = rawOffset === "" ? NaN : Number(rawOffset);
                     if (Number.isFinite(o)) {
                         currentSsc.timing.offsetSec = o;
                         currentSsc.hasSplitTiming = true;
@@ -1205,15 +1209,54 @@ function resolveWritableSmTiming(chart: Chart): SmTimingData {
     };
 }
 
+// 6 decimals, like StepMania 5 itself: 3 would round long BPM values and
+// drift every later beat
 function formatSmBpms(bpms: readonly SmBeatValue[]): string {
     return bpms
-        .map((b) => `${b.beat.toFixed(3)}=${b.value.toFixed(3)}`)
+        .map((b) => `${b.beat.toFixed(6)}=${b.value.toFixed(6)}`)
         .join(",");
 }
 
 function formatSmOffset(offsetSec: number): string {
     const clean = Object.is(offsetSec, -0) ? 0 : offsetSec;
     return clean.toFixed(6).replace(/0+$/, "").replace(/\.$/, ".000");
+}
+
+// A beat read from disk is reused only while it still maps to the note time.
+// Rows inside a #WARPS range all share one time, so msToBeat alone would
+// collapse and shift them; rounded ms would also move rows at high BPM.
+function smNoteTick(
+    savedBeat: number | undefined,
+    ms: number,
+    msToBeat: (ms: number) => number,
+    beatToMs: (beat: number) => number,
+): number {
+    if (savedBeat !== undefined) {
+        const savedMs = beatToMs(savedBeat);
+        // Still where it was read, or read before 0 ms and clamped to 0
+        // (positive #OFFSET) and not moved since
+        if (
+            Math.abs(savedMs - ms) <= SM_SAVED_BEAT_TOLERANCE_MS ||
+            (ms <= 0 && savedMs < 0)
+        ) {
+            return Math.max(0, Math.round(savedBeat * TICKS_PER_BEAT));
+        }
+    }
+    return Math.max(0, Math.round(msToBeat(ms) * TICKS_PER_BEAT));
+}
+
+// Head times the .sm / .ssc writers will produce for `chart` (each note
+// snapped to its 1/192 row), as a re-read would report them. Lets the save
+// read-back compare times exactly instead of skipping the check. Notes moved
+// off an occupied row are not modeled: callers skip the check when the
+// writer reports any.
+export function smExpectedNoteTimes(chart: Chart): number[] {
+    const timing = resolveWritableSmTiming(chart);
+    const clock = buildSmBeatClock(timing, 0);
+    return chart.notes.map((n) => {
+        const tick = smNoteTick(n.smBeat, n.time, clock.msToBeat, clock.beatToMs);
+        return Math.max(0, Math.round(clock.beatToMs(tick / TICKS_PER_BEAT)));
+    });
 }
 
 function formatSmMeasures(
@@ -1224,18 +1267,8 @@ function formatSmMeasures(
     eol: string,
     report?: SmWriteReport,
 ): string {
-    // A beat read from disk is reused only while it still maps to the note
-    // time. Rows inside a #WARPS range all share one time, so msToBeat alone
-    // would collapse and shift them.
-    const toTick = (savedBeat: number | undefined, ms: number): number => {
-        if (
-            savedBeat !== undefined &&
-            Math.abs(beatToMs(savedBeat) - ms) <= SM_SAVED_BEAT_TOLERANCE_MS
-        ) {
-            return Math.max(0, Math.round(savedBeat * TICKS_PER_BEAT));
-        }
-        return Math.max(0, Math.round(msToBeat(ms) * TICKS_PER_BEAT));
-    };
+    const toTick = (savedBeat: number | undefined, ms: number): number =>
+        smNoteTick(savedBeat, ms, msToBeat, beatToMs);
 
     const byLane: Note[][] = Array.from({ length: keyCount }, () => []);
     for (const n of notes) {
@@ -1372,9 +1405,58 @@ interface RangeEdit {
     replacement: string;
 }
 
+interface SmChartIdentity {
+    stepType: string;
+    description: string;
+    difficultySlot: string;
+}
+
+function normId(s: string): string {
+    return s.trim().toLowerCase();
+}
+
+// Picks the block to patch. The disk text may differ from the one the chart
+// was read from (forced overwrite after an external edit, a restored
+// backup), so the stored index alone could point at a sibling difficulty.
+// The block at that index is used only while its step type, slot and
+// description still match; otherwise the one block that does is used, and
+// anything ambiguous refuses to write.
+function pickSmTargetBlock<T extends { idx: number; identity: SmChartIdentity }>(
+    blocks: readonly T[],
+    targetIndex: number,
+    expected: SmChartIdentity | undefined,
+): T | undefined {
+    const atIndex = blocks.find((b) => b.idx === targetIndex);
+    if (!expected) return atIndex;
+    const weak = (b: T) =>
+        normId(b.identity.stepType) === normId(expected.stepType) &&
+        normId(b.identity.difficultySlot) === normId(expected.difficultySlot);
+    const full = (b: T) =>
+        weak(b) &&
+        normId(b.identity.description) === normId(expected.description);
+
+    const fullMatches = blocks.filter(full);
+    if (atIndex && full(atIndex)) return atIndex;
+    if (fullMatches.length === 1) return fullMatches[0];
+    if (fullMatches.length > 1) return undefined;
+    // Description written differently (escapes): fall back to step type + slot
+    const weakMatches = blocks.filter(weak);
+    if (atIndex && weak(atIndex)) return atIndex;
+    if (weakMatches.length === 1) return weakMatches[0];
+    return undefined;
+}
+
 interface ScopeTagPatcher {
     hasTag: (name: string) => boolean;
-    setTag: (name: string, rawValue: string, omitIfEmpty?: boolean) => void;
+    getTagValue: (name: string) => string | undefined;
+    // `isEquivalent` gets the tag's current value on disk: when it already
+    // means the same thing, the original text is kept byte for byte
+    setTag: (
+        name: string,
+        rawValue: string,
+        omitIfEmpty?: boolean,
+        isEquivalent?: (existingValue: string) => boolean,
+    ) => void;
     removeTag: (name: string) => void;
     flush: () => void;
 }
@@ -1389,11 +1471,19 @@ function createScopePatcher(
     const inserts: string[] = [];
 
     const hasTag = (name: string) => scopeSpans.some((sp) => sp.name === name);
+    const getTagValue = (name: string) =>
+        scopeSpans.find((sp) => sp.name === name)?.value;
 
-    const setTag = (name: string, rawValue: string, omitIfEmpty = false) => {
+    const setTag = (
+        name: string,
+        rawValue: string,
+        omitIfEmpty = false,
+        isEquivalent?: (existingValue: string) => boolean,
+    ) => {
         const existing = scopeSpans.find((sp) => sp.name === name);
         const formatted = `#${name}:${rawValue};`;
         if (existing) {
+            if (isEquivalent?.(existing.value)) return;
             if (baseText.slice(existing.start, existing.end) !== formatted) {
                 edits.push({
                     start: existing.start,
@@ -1429,38 +1519,122 @@ function createScopePatcher(
         }
     };
 
-    return { hasTag, setTag, removeTag, flush };
+    return { hasTag, getTagValue, setTag, removeTag, flush };
 }
 
+// Timing values parsed back from disk equal the in-memory ones exactly when
+// untouched; the epsilon only absorbs float noise
+const SM_TIMING_EPS = 1e-9;
+
+function near(a: number, b: number): boolean {
+    return Math.abs(a - b) <= SM_TIMING_EPS;
+}
+
+function sameList<T>(
+    a: readonly T[],
+    b: readonly T[],
+    same: (x: T, y: T) => boolean,
+): boolean {
+    return a.length === b.length && a.every((x, i) => same(x, b[i]));
+}
+
+function sameBeatValues(existing: string, items: readonly SmBeatValue[]): boolean {
+    return sameList(
+        parseSmBeatValueList(existing),
+        items,
+        (x, y) => near(x.beat, y.beat) && near(x.value, y.value),
+    );
+}
+
+// Rewrites a timing tag only when its meaning changed: an untouched tag keeps
+// its original text (precision, spacing, comments), so saving never drifts
+// timing. Changed tags are written with 6 decimals.
 function applySmTimingToPatcher(
     patcher: ScopeTagPatcher,
     timing: SmTimingData,
     includeSscTags: boolean,
 ): void {
-    patcher.setTag("OFFSET", formatSmOffset(timing.offsetSec));
-    patcher.setTag("BPMS", formatSmBpms(timing.bpms));
-    patcher.setTag("STOPS", formatSmBeatValueList(timing.stops), true);
-    if (patcher.hasTag("FREEZES")) {
-        patcher.removeTag("FREEZES");
+    patcher.setTag("OFFSET", formatSmOffset(timing.offsetSec), false, (v) => {
+        const raw = v.trim();
+        return raw !== "" && near(Number(raw), timing.offsetSec);
+    });
+    patcher.setTag("BPMS", formatSmBpms(timing.bpms), false, (v) =>
+        sameBeatValues(v, timing.bpms),
+    );
+    // Old files may still say #FREEZES: keep it when it is the only stops tag
+    // and nothing changed
+    const freezesValue = patcher.hasTag("STOPS")
+        ? undefined
+        : patcher.getTagValue("FREEZES");
+    const keepFreezes =
+        freezesValue !== undefined && sameBeatValues(freezesValue, timing.stops);
+    if (!keepFreezes) {
+        patcher.setTag(
+            "STOPS",
+            formatSmBeatValueList(timing.stops),
+            true,
+            (v) => sameBeatValues(v, timing.stops),
+        );
+        if (patcher.hasTag("FREEZES")) {
+            patcher.removeTag("FREEZES");
+        }
     }
-    patcher.setTag("DELAYS", formatSmBeatValueList(timing.delays), true);
-    patcher.setTag("WARPS", formatSmBeatValueList(timing.warps), true);
+    patcher.setTag("DELAYS", formatSmBeatValueList(timing.delays), true, (v) =>
+        sameBeatValues(v, timing.delays),
+    );
+    patcher.setTag("WARPS", formatSmBeatValueList(timing.warps), true, (v) =>
+        sameBeatValues(v, timing.warps),
+    );
     patcher.setTag(
         "TIMESIGNATURES",
         formatSmTimeSignatures(timing.timeSignatures),
         true,
+        (v) =>
+            sameList(
+                parseSmTimeSignatures(v),
+                timing.timeSignatures,
+                (x, y) =>
+                    near(x.beat, y.beat) &&
+                    x.numerator === y.numerator &&
+                    x.denominator === y.denominator,
+            ),
     );
 
     if (includeSscTags) {
-        patcher.setTag("SCROLLS", formatSmBeatValueList(timing.scrolls), true);
-        patcher.setTag("SPEEDS", formatSmSpeeds(timing.speeds), true);
-        patcher.setTag("FAKES", formatSmBeatValueList(timing.fakes), true);
+        patcher.setTag(
+            "SCROLLS",
+            formatSmBeatValueList(timing.scrolls),
+            true,
+            (v) => sameBeatValues(v, timing.scrolls),
+        );
+        patcher.setTag("SPEEDS", formatSmSpeeds(timing.speeds), true, (v) =>
+            sameList(
+                parseSmSpeeds(v),
+                timing.speeds,
+                (x, y) =>
+                    near(x.beat, y.beat) &&
+                    near(x.ratio, y.ratio) &&
+                    near(x.duration, y.duration) &&
+                    x.unit === y.unit,
+            ),
+        );
+        patcher.setTag("FAKES", formatSmBeatValueList(timing.fakes), true, (v) =>
+            sameBeatValues(v, timing.fakes),
+        );
         patcher.setTag(
             "TICKCOUNTS",
             formatSmBeatValueList(timing.tickcounts, 0),
             true,
+            (v) => sameBeatValues(v, timing.tickcounts),
         );
-        patcher.setTag("COMBOS", formatSmCombos(timing.combos), true);
+        patcher.setTag("COMBOS", formatSmCombos(timing.combos), true, (v) =>
+            sameList(
+                parseSmCombos(v),
+                timing.combos,
+                (x, y) =>
+                    near(x.beat, y.beat) && x.hit === y.hit && x.miss === y.miss,
+            ),
+        );
     }
 }
 
@@ -1557,21 +1731,44 @@ export function writeSm(
 
     const spans = findSmTagSpans(baseText);
     const targetIndex = smOrig?.chartIndex ?? 0;
-    const notesSpans: { span: SmTagSpan; idx: number }[] = [];
+    const notesSpans: {
+        span: SmTagSpan;
+        idx: number;
+        identity: SmChartIdentity;
+    }[] = [];
     let nextIdx = 0;
     for (const sp of spans) {
         if (sp.name === "NOTES" || sp.name === "NOTES2") {
             const idx = nextIdx++;
-            if (sp.value.split(":").length >= 6) {
-                notesSpans.push({ span: sp, idx });
+            const parts = sp.value.split(":");
+            if (parts.length >= 6) {
+                notesSpans.push({
+                    span: sp,
+                    idx,
+                    identity: {
+                        stepType: parts[0],
+                        description: parts[1],
+                        difficultySlot: parts[2],
+                    },
+                });
             }
         }
     }
 
-    const targetNoteEntry = notesSpans.find((n) => n.idx === targetIndex);
+    const targetNoteEntry = pickSmTargetBlock(
+        notesSpans,
+        targetIndex,
+        smOrig
+            ? {
+                  stepType: smOrig.stepType,
+                  description: smOrig.description,
+                  difficultySlot: smOrig.difficultySlot,
+              }
+            : undefined,
+    );
     if (!targetNoteEntry) {
         throw new Error(
-            `Could not locate difficulty #${targetIndex} inside the .sm file.`,
+            `The difficulty being saved (#${targetIndex + 1}) could not be found in the .sm file anymore. Nothing was saved.`,
         );
     }
 
@@ -1735,9 +1932,10 @@ export function writeSsc(
     }
 
     interface SscBlockSpan {
-        chartIndex: number;
+        idx: number;
         blockSpans: SmTagSpan[];
         notesSpan: SmTagSpan;
+        identity: SmChartIdentity;
     }
 
     const blocks: SscBlockSpan[] = [];
@@ -1755,15 +1953,38 @@ export function writeSsc(
             }
         }
         if (notesSpan && notesSpan.value.trim() !== "") {
-            blocks.push({ chartIndex: k, blockSpans, notesSpan });
+            // Same reading as parseSmCharts (DESCRIPTION, else CHARTNAME)
+            const tagValue = (name: string) =>
+                blockSpans.find((sp) => sp.name === name)?.value.trim() ?? "";
+            blocks.push({
+                idx: k,
+                blockSpans,
+                notesSpan,
+                identity: {
+                    stepType: tagValue("STEPSTYPE") || "dance-single",
+                    description:
+                        tagValue("DESCRIPTION") || tagValue("CHARTNAME"),
+                    difficultySlot: tagValue("DIFFICULTY"),
+                },
+            });
         }
     }
 
     const targetIndex = sscOrig?.chartIndex ?? 0;
-    const targetBlock = blocks.find((b) => b.chartIndex === targetIndex);
+    const targetBlock = pickSmTargetBlock(
+        blocks,
+        targetIndex,
+        sscOrig
+            ? {
+                  stepType: sscOrig.stepType,
+                  description: sscOrig.description ?? "",
+                  difficultySlot: sscOrig.difficultySlot,
+              }
+            : undefined,
+    );
     if (!targetBlock) {
         throw new Error(
-            `Could not locate .ssc difficulty #${targetIndex} inside the file.`,
+            `The difficulty being saved (#${targetIndex + 1}) could not be found in the .ssc file anymore. Nothing was saved.`,
         );
     }
 

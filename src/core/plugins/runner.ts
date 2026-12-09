@@ -3,6 +3,7 @@ import {
     type BreakPeriod,
     type Chart,
     type Difficulty,
+    type LineSound,
     type Note,
     type SVPoint,
     type TimingPoint,
@@ -20,7 +21,62 @@ import type {
 } from "./types";
 
 const MAX_PLUGIN_NOTES = 200_000;
+// Caps for everything else a plugin can return: the result arrives on the
+// main thread, so unbounded arrays or strings could freeze or exhaust it
+const MAX_PLUGIN_TIMING_POINTS = 50_000;
+const MAX_PLUGIN_SV_POINTS = 200_000;
+const MAX_PLUGIN_BREAKS = 10_000;
+const MAX_PLUGIN_BOOKMARKS = 10_000;
+const MAX_PLUGIN_SECTIONS = 1_000;
+const MAX_PLUGIN_TAGS = 500;
+const MAX_PLUGIN_BLOCKS = 64;
+const MAX_BLOCK_ENTRIES = 10_000;
+const MAX_BLOCK_COLUMNS = 64;
+const MAX_BLOCK_NOTE_IDS = 10_000;
+const MAX_TEXT_LENGTH = 4_000;
+const MAX_SOUND_LENGTH = 512;
 const EPS = 0.5;
+
+function capArray<T>(arr: readonly T[], max: number): readonly T[] {
+    return arr.length > max ? arr.slice(0, max) : arr;
+}
+
+// Display text from a plugin (rendered as React text): only bounded
+function capText(s: string): string {
+    return s.length > MAX_TEXT_LENGTH ? s.slice(0, MAX_TEXT_LENGTH) : s;
+}
+
+// Text that ends up inside a chart file: control characters (CR/LF above
+// all) would let a value inject extra lines or sections into the file
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+
+export function cleanFileText(s: string, max: number = MAX_TEXT_LENGTH): string {
+    const clean = s.replace(CONTROL_CHARS, "");
+    return clean.length > max ? clean.slice(0, max) : clean;
+}
+
+function cleanNoteIds(raw: unknown[]): number[] {
+    const out: number[] = [];
+    for (const id of capArray(raw, MAX_BLOCK_NOTE_IDS)) {
+        if (typeof id === "number") out.push(id);
+    }
+    return out;
+}
+
+function sanitizeLineSound(raw: unknown): LineSound | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const s = raw as Partial<Record<keyof LineSound, unknown>>;
+    const int = (v: unknown, max: number): number =>
+        typeof v === "number" && Number.isFinite(v)
+            ? Math.min(max, Math.max(0, Math.round(v)))
+            : 0;
+    return {
+        sampleSet: int(s.sampleSet, 3),
+        sampleIndex: int(s.sampleIndex, 2 ** 31 - 1),
+        volume: int(s.volume, 100),
+        effects: int(s.effects, 255),
+    };
+}
 
 export function defaultParamValues(
     defs: readonly PluginParamDef[],
@@ -139,7 +195,7 @@ function sanitizeTimingPoints(
 ): TimingPoint[] {
     if (!Array.isArray(raw)) return [...fallback];
     const clean: TimingPoint[] = [];
-    for (const item of raw) {
+    for (const item of capArray(raw, MAX_PLUGIN_TIMING_POINTS)) {
         if (!item || typeof item !== "object") continue;
         const tp = item as Partial<TimingPoint>;
         if (
@@ -155,11 +211,14 @@ function sanitizeTimingPoints(
             typeof tp.meter === "number" && Number.isFinite(tp.meter)
                 ? Math.min(16, Math.max(1, Math.round(tp.meter)))
                 : 4;
+        const sound = sanitizeLineSound(tp.sound);
         clean.push({
             time: Math.round(tp.time * 1000) / 1000,
             bpm: Math.round(tp.bpm * 1000) / 1000,
             meter,
-            ...(tp.sound ? { sound: { ...tp.sound } } : {}),
+            ...(sound ? { sound } : {}),
+            // Quaver: keep lines hidden in the playfield hidden
+            ...(tp.hidden === true ? { hidden: true } : {}),
         });
     }
     if (clean.length === 0) return [...fallback];
@@ -173,7 +232,7 @@ function sanitizeSvPoints(
 ): SVPoint[] {
     if (!Array.isArray(raw)) return [...fallback];
     const clean: SVPoint[] = [];
-    for (const item of raw) {
+    for (const item of capArray(raw, MAX_PLUGIN_SV_POINTS)) {
         if (!item || typeof item !== "object") continue;
         const sv = item as Partial<SVPoint>;
         if (
@@ -184,10 +243,11 @@ function sanitizeSvPoints(
         ) {
             continue;
         }
+        const sound = sanitizeLineSound(sv.sound);
         clean.push({
             time: Math.round(sv.time * 1000) / 1000,
             multiplier: clampSv(sv.multiplier),
-            ...(sv.sound ? { sound: { ...sv.sound } } : {}),
+            ...(sound ? { sound } : {}),
         });
     }
     clean.sort((a, b) => a.time - b.time);
@@ -200,7 +260,7 @@ function sanitizeBreaks(
 ): BreakPeriod[] {
     if (!Array.isArray(raw)) return [...fallback];
     const clean: BreakPeriod[] = [];
-    for (const item of raw) {
+    for (const item of capArray(raw, MAX_PLUGIN_BREAKS)) {
         if (!item || typeof item !== "object") continue;
         const br = item as Partial<BreakPeriod>;
         if (
@@ -249,7 +309,7 @@ function sanitizeBookmarks(
     if (raw === undefined) return fallback ? [...fallback] : undefined;
     if (!Array.isArray(raw)) return fallback ? [...fallback] : undefined;
     const set = new Set<number>();
-    for (const item of raw) {
+    for (const item of capArray(raw, MAX_PLUGIN_BOOKMARKS)) {
         if (typeof item === "number" && Number.isFinite(item) && item >= 0) {
             set.add(Math.round(item));
         }
@@ -274,7 +334,7 @@ function sanitizeSections(
     const usedIds = new Set(lockedIds);
     let seq = 1;
 
-    for (const item of raw) {
+    for (const item of capArray(raw, MAX_PLUGIN_SECTIONS)) {
         if (!item || typeof item !== "object") continue;
         const s = item as Partial<ChartSection>;
         if (
@@ -291,7 +351,7 @@ function sanitizeSections(
 
         let id =
             typeof s.id === "string" && s.id.trim() !== ""
-                ? s.id.trim()
+                ? cleanFileText(s.id.trim(), 200)
                 : `sec-plugin-${seq++}`;
         while (usedIds.has(id)) id = `sec-plugin-${seq++}`;
         usedIds.add(id);
@@ -300,14 +360,14 @@ function sanitizeSections(
             id,
             name:
                 typeof s.name === "string" && s.name.trim() !== ""
-                    ? s.name.trim()
+                    ? cleanFileText(s.name.trim(), 200)
                     : "Section",
             start: Math.round(s.start),
             end: Math.round(s.end),
             locked: Boolean(s.locked),
             color:
                 typeof s.color === "string" && s.color.trim() !== ""
-                    ? s.color.trim()
+                    ? cleanFileText(s.color.trim(), 64)
                     : "#5a7bd8",
         });
     }
@@ -316,12 +376,60 @@ function sanitizeSections(
     return clean.length > 0 ? clean : undefined;
 }
 
+// Format-specific fields a plugin never sees a reason to keep, but the
+// writers need: StepMania beats as read (warped rows) and Quaver editor
+// layers. Copied from the original note with the same id.
+type PreservedNoteFields = Partial<
+    Pick<
+        Note,
+        "warped" | "smBeat" | "smEndBeat" | "quaEditorLayer" | "quaKeySounds"
+    >
+>;
+
+function preservedNoteFields(
+    orig: Note | undefined,
+    isHold: boolean,
+): PreservedNoteFields {
+    if (!orig) return {};
+    return {
+        ...(orig.warped ? { warped: true } : {}),
+        ...(orig.smBeat !== undefined ? { smBeat: orig.smBeat } : {}),
+        ...(isHold && orig.smEndBeat !== undefined
+            ? { smEndBeat: orig.smEndBeat }
+            : {}),
+        ...(orig.quaEditorLayer !== undefined
+            ? { quaEditorLayer: orig.quaEditorLayer }
+            : {}),
+        // Written back only while the note's sound is unchanged
+        ...(orig.quaKeySounds !== undefined
+            ? { quaKeySounds: orig.quaKeySounds }
+            : {}),
+    };
+}
+
+// A time the plugin left untouched keeps its exact (float) original value;
+// anything new is rounded to whole ms as before
+function keepOrRound(value: number, original: number | undefined): number {
+    return original !== undefined && Math.abs(value - original) < 1e-6
+        ? original
+        : Math.round(value);
+}
+
+function sanitizeHitSound(v: unknown): number | undefined {
+    return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 15
+        ? v
+        : undefined;
+}
+
 function sanitizeNotes(
     raw: unknown,
     keyCount: number,
     warnings: string[],
+    originals: readonly Note[] = [],
 ): Note[] {
     if (!Array.isArray(raw)) return [];
+    const byId = new Map<number, Note>();
+    for (const n of originals) byId.set(n.id, n);
     const seenIds = new Set<number>();
     let nextId = 1;
     const clean: Note[] = [];
@@ -360,13 +468,28 @@ function sanitizeNotes(
         }
         seenIds.add(id);
 
+        // Same id as an input note (and not a duplicate): its fields that the
+        // plugin did not mention survive, as if the plugin had copied the note
+        const orig = id === n.id ? byId.get(id) : undefined;
+        const hitSound =
+            "hitSound" in n ? sanitizeHitSound(n.hitSound) : orig?.hitSound;
+        const sound =
+            "sound" in n
+                ? typeof n.sound === "string"
+                    ? cleanFileText(n.sound, MAX_SOUND_LENGTH)
+                    : undefined
+                : orig?.sound;
+        const fake = "fake" in n ? Boolean(n.fake) : Boolean(orig?.fake);
+        const isHold = n.type === "ln" || n.type === "roll";
+
         const base = {
+            ...preservedNoteFields(orig, isHold),
             id,
-            time: Math.round(n.time),
+            time: keepOrRound(n.time, orig?.time),
             lane: n.lane,
-            ...(n.fake ? { fake: true } : {}),
-            ...(typeof n.hitSound === "number" ? { hitSound: n.hitSound } : {}),
-            ...(typeof n.sound === "string" ? { sound: n.sound } : {}),
+            ...(fake ? { fake: true } : {}),
+            ...(hitSound !== undefined ? { hitSound } : {}),
+            ...(sound ? { sound } : {}),
         };
 
         if (n.type === "ln" || n.type === "roll") {
@@ -374,9 +497,15 @@ function sanitizeNotes(
                 dropped++;
                 continue;
             }
-            const rel = Math.round(n.release);
+            const origRelease =
+                orig && (orig.type === "ln" || orig.type === "roll")
+                    ? orig.release
+                    : undefined;
+            const rel = keepOrRound(n.release, origRelease);
             if (rel <= base.time) {
-                clean.push({ ...base, type: "rice" });
+                // Collapsed to a tap: a tail beat no longer applies
+                const { smEndBeat: _tail, ...head } = base;
+                clean.push({ ...head, type: "rice" });
             } else {
                 clean.push({ ...base, type: n.type, release: rel });
             }
@@ -437,7 +566,7 @@ export function sanitizePluginChart(
 
     let notes =
         raw.notes !== undefined
-            ? sanitizeNotes(raw.notes, keyCount, warnings)
+            ? sanitizeNotes(raw.notes, keyCount, warnings, fallback.notes)
             : [...fallback.notes];
 
     const sections = opts.allowKeyCountChange ? undefined : fallback.sections;
@@ -451,12 +580,11 @@ export function sanitizePluginChart(
             isNoteLocked(sections, n),
         );
         const usedIds = new Set(preservedLocked.map((n) => n.id));
-        let nextId =
-            Math.max(
-                0,
-                ...preservedLocked.map((n) => n.id),
-                ...notes.map((n) => n.id),
-            ) + 1;
+        // A loop, not Math.max(...ids): spreading 100k+ ids throws RangeError
+        let maxId = 0;
+        for (const n of preservedLocked) if (n.id > maxId) maxId = n.id;
+        for (const n of notes) if (n.id > maxId) maxId = n.id;
+        let nextId = maxId + 1;
 
         let blockedCount = 0;
         const unlockedAccepted: Note[] = [];
@@ -492,33 +620,33 @@ export function sanitizePluginChart(
         );
     }
 
+    // Metadata is written into the chart file: strip control characters
+    const metaText = (v: unknown, fb: string): string =>
+        typeof v === "string" ? cleanFileText(v, 1_000) : fb;
     const nextMeta =
         raw.metadata && typeof raw.metadata === "object"
             ? {
-                  title:
-                      typeof raw.metadata.title === "string"
-                          ? raw.metadata.title
-                          : fallback.metadata.title,
-                  artist:
-                      typeof raw.metadata.artist === "string"
-                          ? raw.metadata.artist
-                          : fallback.metadata.artist,
-                  mapper:
-                      typeof raw.metadata.mapper === "string"
-                          ? raw.metadata.mapper
-                          : fallback.metadata.mapper,
-                  diffName:
-                      typeof raw.metadata.diffName === "string"
-                          ? raw.metadata.diffName
-                          : fallback.metadata.diffName,
-                  source:
-                      typeof raw.metadata.source === "string"
-                          ? raw.metadata.source
-                          : fallback.metadata.source,
+                  title: metaText(raw.metadata.title, fallback.metadata.title),
+                  artist: metaText(
+                      raw.metadata.artist,
+                      fallback.metadata.artist,
+                  ),
+                  mapper: metaText(
+                      raw.metadata.mapper,
+                      fallback.metadata.mapper,
+                  ),
+                  diffName: metaText(
+                      raw.metadata.diffName,
+                      fallback.metadata.diffName,
+                  ),
+                  source: metaText(
+                      raw.metadata.source,
+                      fallback.metadata.source,
+                  ),
                   tags: Array.isArray(raw.metadata.tags)
-                      ? raw.metadata.tags.filter(
-                            (t): t is string => typeof t === "string",
-                        )
+                      ? capArray(raw.metadata.tags, MAX_PLUGIN_TAGS)
+                            .filter((t): t is string => typeof t === "string")
+                            .map((t) => cleanFileText(t, 200))
                       : fallback.metadata.tags,
               }
             : fallback.metadata;
@@ -561,14 +689,16 @@ export function sanitizePluginChart(
 function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
     if (!Array.isArray(raw)) return [];
     const blocks: AnalysisBlock[] = [];
-    for (const item of raw) {
+    for (const item of capArray(raw, MAX_PLUGIN_BLOCKS)) {
         if (!item || typeof item !== "object") continue;
         const b = item as Partial<AnalysisBlock>;
         if (b.type === "metrics" && Array.isArray(b.items)) {
             blocks.push({
                 type: "metrics",
-                ...(typeof b.title === "string" ? { title: b.title } : {}),
-                items: b.items
+                ...(typeof b.title === "string"
+                    ? { title: capText(b.title) }
+                    : {}),
+                items: capArray(b.items, MAX_BLOCK_ENTRIES)
                     .filter(
                         (it) =>
                             it &&
@@ -576,10 +706,10 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
                             typeof it.value === "string",
                     )
                     .map((it) => ({
-                        label: it.label,
-                        value: it.value,
+                        label: capText(it.label),
+                        value: capText(it.value),
                         ...(typeof it.hint === "string"
-                            ? { hint: it.hint }
+                            ? { hint: capText(it.hint) }
                             : {}),
                         ...(it.accent ? { accent: it.accent } : {}),
                     })),
@@ -587,13 +717,15 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
         } else if (b.type === "bars" && Array.isArray(b.items)) {
             blocks.push({
                 type: "bars",
-                ...(typeof b.title === "string" ? { title: b.title } : {}),
-                ...(typeof b.unit === "string" ? { unit: b.unit } : {}),
+                ...(typeof b.title === "string"
+                    ? { title: capText(b.title) }
+                    : {}),
+                ...(typeof b.unit === "string" ? { unit: capText(b.unit) } : {}),
                 ...(typeof b.maxValue === "number" &&
                 Number.isFinite(b.maxValue)
                     ? { maxValue: b.maxValue }
                     : {}),
-                items: b.items
+                items: capArray(b.items, MAX_BLOCK_ENTRIES)
                     .filter(
                         (it) =>
                             it &&
@@ -602,33 +734,32 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
                             Number.isFinite(it.value),
                     )
                     .map((it) => ({
-                        label: it.label,
+                        label: capText(it.label),
                         value: it.value,
                         ...(typeof it.valueLabel === "string"
-                            ? { valueLabel: it.valueLabel }
+                            ? { valueLabel: capText(it.valueLabel) }
                             : {}),
                         ...(typeof it.color === "string"
-                            ? { color: it.color }
+                            ? { color: it.color.slice(0, 64) }
                             : {}),
                         ...(typeof it.timeMs === "number" &&
                         Number.isFinite(it.timeMs)
                             ? { timeMs: it.timeMs }
                             : {}),
                         ...(Array.isArray(it.noteIds)
-                            ? {
-                                  noteIds: it.noteIds.filter(
-                                      (id: unknown): id is number =>
-                                          typeof id === "number",
-                                  ),
-                              }
+                            ? { noteIds: cleanNoteIds(it.noteIds) }
                             : {}),
                     })),
             });
         } else if (b.type === "series" && Array.isArray(b.points)) {
             blocks.push({
                 type: "series",
-                ...(typeof b.title === "string" ? { title: b.title } : {}),
-                ...(typeof b.yLabel === "string" ? { yLabel: b.yLabel } : {}),
+                ...(typeof b.title === "string"
+                    ? { title: capText(b.title) }
+                    : {}),
+                ...(typeof b.yLabel === "string"
+                    ? { yLabel: capText(b.yLabel) }
+                    : {}),
                 xMaxMs:
                     typeof b.xMaxMs === "number" &&
                     Number.isFinite(b.xMaxMs) &&
@@ -639,7 +770,7 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
                 Number.isFinite(b.threshold)
                     ? { threshold: b.threshold }
                     : {}),
-                points: b.points
+                points: capArray(b.points, MAX_BLOCK_ENTRIES)
                     .filter(
                         (pt) =>
                             pt &&
@@ -652,7 +783,7 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
                         timeMs: pt.timeMs,
                         value: pt.value,
                         ...(typeof pt.label === "string"
-                            ? { label: pt.label }
+                            ? { label: capText(pt.label) }
                             : {}),
                     })),
             });
@@ -661,9 +792,12 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
             Array.isArray(b.seriesLabels) &&
             Array.isArray(b.frames)
         ) {
-            const seriesLabels = b.seriesLabels.map(String);
+            // Columns × frames is what the renderer allocates: cap both
+            const seriesLabels = capArray(b.seriesLabels, MAX_BLOCK_COLUMNS).map(
+                (s) => capText(String(s)),
+            );
             const colCount = seriesLabels.length;
-            const frames = b.frames
+            const frames = capArray(b.frames, MAX_BLOCK_ENTRIES)
                 .filter(
                     (f: unknown): f is Record<string, unknown> =>
                         Boolean(f) &&
@@ -683,18 +817,19 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
                             : 0;
                     });
                     const rawLabels = Array.isArray(f.valueLabels)
-                        ? (f.valueLabels as unknown[]).map(String)
+                        ? capArray(
+                              f.valueLabels as unknown[],
+                              colCount + 1,
+                          ).map((s) => capText(String(s)))
                         : undefined;
                     const noteIds = Array.isArray(f.noteIds)
-                        ? (f.noteIds as unknown[]).filter(
-                              (id: unknown): id is number =>
-                                  typeof id === "number",
-                          )
+                        ? cleanNoteIds(f.noteIds as unknown[])
                         : undefined;
                     return {
                         startMs: Math.max(0, f.startMs as number),
                         endMs: Math.max(f.startMs as number, f.endMs as number),
-                        label: typeof f.label === "string" ? f.label : "",
+                        label:
+                            typeof f.label === "string" ? capText(f.label) : "",
                         values,
                         ...(rawLabels && rawLabels.length === colCount
                             ? { valueLabels: rawLabels }
@@ -706,9 +841,13 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
             if (colCount > 0) {
                 blocks.push({
                     type: "window-bars",
-                    ...(typeof b.title === "string" ? { title: b.title } : {}),
+                    ...(typeof b.title === "string"
+                        ? { title: capText(b.title) }
+                        : {}),
                     seriesLabels,
-                    ...(typeof b.unit === "string" ? { unit: b.unit } : {}),
+                    ...(typeof b.unit === "string"
+                        ? { unit: capText(b.unit) }
+                        : {}),
                     ...(typeof b.maxValue === "number" &&
                     Number.isFinite(b.maxValue)
                         ? { maxValue: b.maxValue }
@@ -721,28 +860,30 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
             Array.isArray(b.columns) &&
             Array.isArray(b.rows)
         ) {
+            const columns = capArray(b.columns, MAX_BLOCK_COLUMNS).map((s) =>
+                capText(String(s)),
+            );
             blocks.push({
                 type: "table",
-                ...(typeof b.title === "string" ? { title: b.title } : {}),
-                columns: b.columns.map(String),
-                ...(typeof b.emptyText === "string"
-                    ? { emptyText: b.emptyText }
+                ...(typeof b.title === "string"
+                    ? { title: capText(b.title) }
                     : {}),
-                rows: b.rows
+                columns,
+                ...(typeof b.emptyText === "string"
+                    ? { emptyText: capText(b.emptyText) }
+                    : {}),
+                rows: capArray(b.rows, MAX_BLOCK_ENTRIES)
                     .filter((r) => r && Array.isArray(r.cells))
                     .map((r) => ({
-                        cells: r.cells.map(String),
+                        cells: capArray(r.cells, MAX_BLOCK_COLUMNS).map((s) =>
+                            capText(String(s)),
+                        ),
                         ...(typeof r.timeMs === "number" &&
                         Number.isFinite(r.timeMs)
                             ? { timeMs: r.timeMs }
                             : {}),
                         ...(Array.isArray(r.noteIds)
-                            ? {
-                                  noteIds: r.noteIds.filter(
-                                      (id: unknown): id is number =>
-                                          typeof id === "number",
-                                  ),
-                              }
+                            ? { noteIds: cleanNoteIds(r.noteIds) }
                             : {}),
                     })),
             });
@@ -754,7 +895,7 @@ function sanitizeAnalysisBlocks(raw: unknown): AnalysisBlock[] {
                 b.tone === "info"
                     ? b.tone
                     : "info";
-            blocks.push({ type: "notice", tone, text: b.text });
+            blocks.push({ type: "notice", tone, text: capText(b.text) });
         }
     }
     return blocks;
@@ -775,15 +916,19 @@ export function validatePluginResult(
     const res = raw as Record<string, unknown>;
     const type = res.type;
     const rawWarnings = Array.isArray(res.warnings)
-        ? res.warnings.filter((w): w is string => typeof w === "string")
+        ? capArray(res.warnings, 100)
+              .filter((w): w is string => typeof w === "string")
+              .map(capText)
         : [];
+    const summaryText = (fallback: string): string =>
+        typeof res.summary === "string" ? capText(res.summary) : fallback;
 
     if (type === "error") {
         return {
             type: "error",
             message:
                 typeof res.message === "string" && res.message.trim()
-                    ? res.message
+                    ? capText(res.message)
                     : "Plugin failed with an unknown error.",
         };
     }
@@ -791,10 +936,7 @@ export function validatePluginResult(
     if (type === "analysis") {
         return {
             type: "analysis",
-            summary:
-                typeof res.summary === "string"
-                    ? res.summary
-                    : `${meta.name} complete.`,
+            summary: summaryText(`${meta.name} complete.`),
             blocks: sanitizeAnalysisBlocks(res.blocks),
             ...(rawWarnings.length > 0 ? { warnings: rawWarnings } : {}),
         };
@@ -812,8 +954,8 @@ export function validatePluginResult(
             );
             const suggestedDiffName =
                 typeof res.suggestedDiffName === "string" &&
-                res.suggestedDiffName.trim() !== ""
-                    ? res.suggestedDiffName.trim()
+                cleanFileText(res.suggestedDiffName, 1_000).trim() !== ""
+                    ? cleanFileText(res.suggestedDiffName, 1_000).trim()
                     : chart.metadata.diffName.trim() ||
                       `${originalChart.metadata.diffName || "Diff"} (${chart.keyCount}K)`;
             const finalChart: Chart = {
@@ -829,10 +971,9 @@ export function validatePluginResult(
                 type: "new-difficulty",
                 chart: finalChart,
                 suggestedDiffName,
-                summary:
-                    typeof res.summary === "string"
-                        ? res.summary
-                        : `Generated ${finalChart.keyCount}K difficulty [${suggestedDiffName}].`,
+                summary: summaryText(
+                    `Generated ${finalChart.keyCount}K difficulty [${suggestedDiffName}].`,
+                ),
                 ...(blocks && blocks.length > 0 ? { blocks } : {}),
                 ...(allWarnings.length > 0 ? { warnings: allWarnings } : {}),
             };
@@ -845,11 +986,12 @@ export function validatePluginResult(
     }
 
     if (type === "chart") {
-        if (meta.kind === "new-difficulty") {
+        // Only transform plugins may rewrite the open chart: an analysis
+        // (read-only) or new-difficulty plugin returning one is refused
+        if (meta.kind !== "transform") {
             return {
                 type: "error",
-                message:
-                    "This plugin is declared as 'new-difficulty' and cannot overwrite the active chart.",
+                message: `This plugin is declared as '${meta.kind}' and cannot overwrite the active chart.`,
             };
         }
         try {
@@ -882,10 +1024,7 @@ export function validatePluginResult(
             return {
                 type: "chart",
                 chart,
-                summary:
-                    typeof res.summary === "string"
-                        ? res.summary
-                        : `${meta.name} applied.`,
+                summary: summaryText(`${meta.name} applied.`),
                 ...(selectedIds ? { selectedIds } : {}),
                 ...(seekTo !== undefined ? { seekTo } : {}),
                 ...(blocks && blocks.length > 0 ? { blocks } : {}),

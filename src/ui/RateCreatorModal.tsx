@@ -150,6 +150,13 @@ export function RateCreatorModal({
                 setProgress(p),
             );
             setSummary(res);
+        } catch (err) {
+            // Shown in the summary instead of failing silently
+            setSummary({
+                createdPaths: [],
+                reusedAudioCount: 0,
+                errors: [err instanceof Error ? err.message : String(err)],
+            });
         } finally {
             setRunning(false);
             setProgress(null);

@@ -9,7 +9,17 @@ export function timingPointAt(
     points: TimingPoint[],
     t: number,
 ): TimingPoint | undefined {
-    if (points.length === 0) return undefined;
+    const index = timingPointIndexAt(points, t);
+    return index < 0 ? undefined : points[index];
+}
+
+// Index of the timing point in effect at time t (binary search), or -1 when
+// there are none. Before the first point, the first one (index 0).
+export function timingPointIndexAt(
+    points: readonly TimingPoint[],
+    t: number,
+): number {
+    if (points.length === 0) return -1;
 
     let lo = 0;
     let hi = points.length - 1;
@@ -24,7 +34,7 @@ export function timingPointAt(
             hi = mid - 1;
         }
     }
-    return points[result];
+    return result;
 }
 
 // Distance in ms between snap lines for a given BPM and divisor.
@@ -42,8 +52,11 @@ export function snapTime(
     t: number,
     divisor: number,
 ): number {
-    const tp = timingPointAt(points, t);
-    if (tp === undefined) return t;
+    // Index from the binary search: indexOf() here made every call linear
+    // and snapping all notes of a chart with many red lines quadratic
+    const index = timingPointIndexAt(points, t);
+    if (index < 0) return t;
+    const tp = points[index];
 
     const step = snapStep(tp.bpm, divisor);
     if (!(step >= MIN_USABLE_SNAP_STEP_MS) || !Number.isFinite(step)) {
@@ -58,7 +71,6 @@ export function snapTime(
 
     // Never cross into the next timing point using the previous grid.
     // Also check if the next timing point itself is closer than our snap line.
-    const index = points.indexOf(tp);
     const next = points[index + 1];
     if (next !== undefined) {
         if (snapped > next.time) {

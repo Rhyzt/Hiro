@@ -11,6 +11,7 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import {
     changedLibraryMapPaths,
     computeLibraryDelta,
+    mergeRescannedLibraries,
     canDeleteDifficultyAlone,
     createLibrarySource,
     ensureHiroLibrary,
@@ -370,17 +371,28 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 ),
                 getLibraryFingerprints(targets),
             ]);
-            const delta = computeLibraryDelta(prevMaps, maps);
+            // Imports and deletions made while scanning are kept (the list
+            // may have changed since `prevMaps`); libraries not scanned are
+            // dropped, as a full rescan always did
+            const targetIds = new Set(targets.map((t) => t.id));
+            const nextMaps = mergeRescannedLibraries(
+                prevMaps,
+                libraryMapsRef.current,
+                maps,
+                targetIds,
+            ).filter((m) => targetIds.has(m.libraryId));
+            const delta = computeLibraryDelta(prevMaps, nextMaps);
             libraryFingerprintsRef.current = fingerprints;
-            setLibraryMaps(maps);
-            invalidateThumbnails(changedLibraryMapPaths(prevMaps, maps));
+            libraryMapsRef.current = nextMaps;
+            setLibraryMaps(nextMaps);
+            invalidateThumbnails(changedLibraryMapPaths(prevMaps, nextMaps));
             setScanError(errors.length > 0 ? errors.join(" | ") : null);
-            await saveLibraryCache(maps, fingerprints);
+            await saveLibraryCache(nextMaps, fingerprints);
             if (!options?.silent) {
                 const notice = formatLibraryDeltaMessage(
                     delta.added,
                     delta.removed,
-                    maps.length,
+                    nextMaps.length,
                     { automatic: false },
                 );
                 if (notice) showLibraryRefreshNotice(notice);
@@ -424,10 +436,15 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 ),
                 getLibraryFingerprint(target),
             ]);
-            const nextMaps = [
-                ...prevMaps.filter((m) => m.libraryId !== target.id),
-                ...entries,
-            ];
+            // Merged into the list as it is now, not as it was when the scan
+            // started (imports / deletions meanwhile must survive)
+            const nextMaps = mergeRescannedLibraries(
+                prevMaps,
+                libraryMapsRef.current,
+                entries,
+                new Set([target.id]),
+            );
+            libraryMapsRef.current = nextMaps;
             const delta = computeLibraryDelta(
                 prevMaps,
                 nextMaps,
@@ -471,7 +488,14 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         if (!force && now - lastLibraryCheckRef.current < 3000) return;
         lastLibraryCheckRef.current = now;
 
-        const freshFps = await getLibraryFingerprints(targets);
+        // A failed check (e.g. an offline drive on window focus) just skips
+        // this round instead of becoming an unhandled rejection
+        let freshFps: Awaited<ReturnType<typeof getLibraryFingerprints>>;
+        try {
+            freshFps = await getLibraryFingerprints(targets);
+        } catch {
+            return;
+        }
         const knownFps = libraryFingerprintsRef.current;
         const stale = targets.filter(
             (lib) =>
@@ -491,10 +515,15 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 (progress) => setScanProgress(progress),
                 { hideLazerStableLinks: hideLazerStableLinksRef.current },
             );
-            const nextMaps = [
-                ...prevMaps.filter((m) => !staleIds.has(m.libraryId)),
-                ...rescanned,
-            ];
+            // Merged into the list as it is now (imports / deletions made
+            // during the scan must survive)
+            const nextMaps = mergeRescannedLibraries(
+                prevMaps,
+                libraryMapsRef.current,
+                rescanned,
+                staleIds,
+            );
+            libraryMapsRef.current = nextMaps;
             const delta = computeLibraryDelta(prevMaps, nextMaps, staleIds);
             const mergedFps = {
                 ...libraryFingerprintsRef.current,
@@ -588,18 +617,19 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         entries: readonly LibraryMapEntry[],
         upsertOptions?: { immediate?: boolean },
     ) {
-        setLibraryMaps((prev) => {
-            let next = prev;
-            for (const entry of entries) {
-                next = upsertLibraryMap(next, entry);
-            }
-            if (upsertOptions?.immediate) {
-                void saveLibraryCache(next);
-            } else {
-                scheduleSaveLibraryCache(next);
-            }
-            return next;
-        });
+        // The ref is updated right away so a library scan finishing before
+        // the next render merges against a list that already has these
+        let next = libraryMapsRef.current;
+        for (const entry of entries) {
+            next = upsertLibraryMap(next, entry);
+        }
+        libraryMapsRef.current = next;
+        setLibraryMaps(next);
+        if (upsertOptions?.immediate) {
+            void saveLibraryCache(next);
+        } else {
+            scheduleSaveLibraryCache(next);
+        }
     }
 
     function addLibraryEntry(entry: LibraryMapEntry) {
@@ -717,8 +747,8 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
 
         const diffCount = set.difficulties.length;
         const confirmed = await ask(
-            `Permanently delete the entire beatmapset folder "${set.folderName}" from ${lib.name}?\n\n` +
-                `This will delete ${diffCount} ${diffCount === 1 ? "difficulty" : "difficulties"} along with its audio, background, and hitsounds. This cannot be undone.`,
+            `Delete the entire beatmapset folder "${set.folderName}" from ${lib.name}?\n\n` +
+                `The folder, with its ${diffCount} ${diffCount === 1 ? "difficulty" : "difficulties"}, audio, background, and hitsounds, will be moved to the Recycle Bin.`,
             { title: "Hiro — Delete Beatmapset", kind: "warning" },
         );
         if (!confirmed) return;
@@ -858,10 +888,10 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
 
         const confirmed = await ask(
             plan.kind === "chart"
-                ? `Permanently remove the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
+                ? `Remove the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
                       `It is cut out of ${fileName}; the other charts in that file and the media files are kept, and a backup of the file is saved.`
-                : `Permanently delete the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
-                      `Only this ${ext} file will be removed; other difficulties and media files will be kept.`,
+                : `Delete the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
+                      `Only this ${ext} file will be moved to the Recycle Bin; other difficulties and media files will be kept.`,
             { title: "Hiro — Delete Difficulty", kind: "warning" },
         );
         if (!confirmed) return;
@@ -920,8 +950,8 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         const more =
             items.length > 10 ? `\n…and ${items.length - 10} more` : "";
         const confirmed = await ask(
-            `Permanently delete ${items.length} difficulties?\n\n${listed}${more}\n\n` +
-                `.osu / .qua files are removed; charts inside .sm / .ssc files are cut out of their file (a backup is saved). Media files and other difficulties are kept.`,
+            `Delete ${items.length} difficulties?\n\n${listed}${more}\n\n` +
+                `.osu / .qua files are moved to the Recycle Bin; charts inside .sm / .ssc files are cut out of their file (a backup is saved). Media files and other difficulties are kept.`,
             { title: "Hiro — Delete Difficulties", kind: "warning" },
         );
         if (!confirmed) return;
