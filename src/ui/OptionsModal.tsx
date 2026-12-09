@@ -1228,9 +1228,7 @@ export function OptionsModal({
                                         )
                                     }
                                 >
-                                    <option value="nps">
-                                        By intensity (10 NPS steps)
-                                    </option>
+                                    <option value="nps">By intensity</option>
                                     <option value="type">
                                         By note type (rice / LN)
                                     </option>

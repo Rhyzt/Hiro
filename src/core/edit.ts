@@ -309,6 +309,40 @@ export function addRices(
     return { ...chart, notes };
 }
 
+// Ctrl+drag fill across several columns: a single-point note at every free,
+// unlocked (lane, time) pair of the grid, as one edit (one undo step)
+export function addRiceGrid(
+    chart: Chart,
+    lanes: readonly number[],
+    times: readonly number[],
+    sections?: readonly ChartSection[],
+    noteType: "rice" | "mine" | "lift" = "rice",
+): Chart {
+    const validLanes = lanes.filter((l) => l >= 0 && l < chart.keyCount);
+    if (validLanes.length === 0 || times.length === 0) return chart;
+
+    let nextId = chart.notes.reduce((max, n) => Math.max(max, n.id), 0) + 1;
+    const notes = [...chart.notes];
+    const occupancy = createBatchOccupancy(chart.notes);
+    let added = false;
+
+    for (const lane of validLanes) {
+        for (const time of times) {
+            if (time < 0) continue;
+            if (isTimeLocked(sections, time)) continue;
+            if (occupancy.isOccupied(lane, time, time)) continue;
+            const note: Note = { id: nextId++, type: noteType, lane, time };
+            notes.push(note);
+            occupancy.add(note);
+            added = true;
+        }
+    }
+
+    if (!added) return chart;
+    notes.sort((a, b) => a.time - b.time);
+    return { ...chart, notes };
+}
+
 // Changes the release time of an existing note (rice -> LN/roll, hold -> hold,
 // or hold -> rice when released at or before its start). Mines and lifts cannot
 // be stretched. Preserves sound data and ignores overlapping ranges.

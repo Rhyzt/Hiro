@@ -6,6 +6,7 @@ import {
 } from "../core/playtest";
 import { svTimeToY, type SvScrollTrack } from "../core/svEdit";
 import { computeFieldLayout, fieldLeft, timeToY } from "../core/view";
+import { ACCENT_HI_RGB, ACCENT_RGB } from "../ui/theme";
 import {
     DEFAULT_SKIN_RENDER_CONTEXT,
     drawSkinNote,
@@ -95,8 +96,8 @@ export function drawPlaytestField(
         const grad = view.upscroll
             ? ctx.createLinearGradient(0, layout.hitY, 0, layout.hitY + beamH)
             : ctx.createLinearGradient(0, layout.hitY, 0, layout.hitY - beamH);
-        grad.addColorStop(0, "rgba(122, 162, 255, 0.34)");
-        grad.addColorStop(1, "rgba(122, 162, 255, 0)");
+        grad.addColorStop(0, `rgba(${ACCENT_HI_RGB}, 0.34)`);
+        grad.addColorStop(1, `rgba(${ACCENT_HI_RGB}, 0)`);
         ctx.fillStyle = grad;
         ctx.fillRect(
             lx + 1,
@@ -209,9 +210,9 @@ export function drawPlaytestField(
     }
 
     if (view.autoOn) {
-        ctx.fillStyle = "rgba(90, 123, 216, 0.24)";
+        ctx.fillStyle = `rgba(${ACCENT_RGB}, 0.24)`;
         ctx.fillRect(8, 8, 52, 22);
-        ctx.strokeStyle = "rgba(122, 162, 255, 0.75)";
+        ctx.strokeStyle = `rgba(${ACCENT_HI_RGB}, 0.75)`;
         ctx.lineWidth = 1;
         ctx.strokeRect(8.5, 8.5, 51, 21);
         ctx.font =

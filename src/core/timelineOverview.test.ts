@@ -3,6 +3,7 @@ import { demoChart } from "../demo";
 import type { Note } from "./model";
 import {
     buildDensityGraph,
+    densityColorAt,
     densityTierIndex,
     DENSITY_TIER_RGB,
     findBookmarkNear,
@@ -34,6 +35,28 @@ describe("densityTierIndex", () => {
     it("treats invalid values as the lowest tier", () => {
         expect(densityTierIndex(-5)).toBe(0);
         expect(densityTierIndex(Number.NaN)).toBe(0);
+    });
+});
+
+describe("densityColorAt", () => {
+    it("uses the exact tier color at each 10 NPS step", () => {
+        expect(densityColorAt(0)).toEqual([...DENSITY_TIER_RGB[0]]);
+        expect(densityColorAt(10)).toEqual([...DENSITY_TIER_RGB[1]]);
+        expect(densityColorAt(30)).toEqual([...DENSITY_TIER_RGB[3]]);
+    });
+
+    it("blends between neighbor tiers", () => {
+        const [a, b] = [DENSITY_TIER_RGB[1], DENSITY_TIER_RGB[2]];
+        const mid = densityColorAt(15);
+        for (let i = 0; i < 3; i++) {
+            expect(mid[i]).toBe(Math.round((a[i] + b[i]) / 2));
+        }
+    });
+
+    it("keeps the last color from 70 NPS up", () => {
+        const last = [...DENSITY_TIER_RGB[DENSITY_TIER_RGB.length - 1]];
+        expect(densityColorAt(70)).toEqual(last);
+        expect(densityColorAt(120)).toEqual(last);
     });
 });
 

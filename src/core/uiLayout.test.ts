@@ -38,7 +38,9 @@ import {
     sanitizeLayoutPresets,
     sanitizeUiLayout,
     savePreset,
+    sanitizeFpsPosition,
     setFieldAnchor,
+    setFpsPosition,
     setZoneWidth,
     snapFieldAnchor,
     stripDropIndex,
@@ -81,9 +83,11 @@ describe("default layout & migration", () => {
         expect(layout.zones.left.split).toBe(0.5);
         expect(layout.fieldAnchor).toEqual({
             editor: 0.5,
+            editorSplit: 0.5,
             reference: 0.5,
             playtest: 0.5,
         });
+        expect(layout.fpsPosition).toBeNull();
     });
 
     it("migrates legacy dock windows into floating open blocks", () => {
@@ -194,6 +198,8 @@ describe("sanitizeUiLayout", () => {
         });
         expect(layout.fieldAnchor).toEqual({
             editor: 1,
+            // Older layouts have no split position: it starts centered
+            editorSplit: 0.5,
             reference: 0.5,
             playtest: 0,
         });
@@ -499,10 +505,19 @@ describe("playfield position", () => {
         const next = setFieldAnchor(layout, "reference", 0.25);
         expect(next.fieldAnchor).toEqual({
             editor: 0.5,
+            editorSplit: 0.5,
             reference: 0.25,
             playtest: 0.5,
         });
         expect(setFieldAnchor(layout, "editor", 0.5)).toBe(layout);
+    });
+
+    it("keeps the split view editor position apart from the solo one", () => {
+        const layout = setFieldAnchor(defaultUiLayout(), "editor", 0.2);
+        const split = setFieldAnchor(layout, "editorSplit", 0.7);
+        expect(split.fieldAnchor.editor).toBe(0.2);
+        expect(split.fieldAnchor.editorSplit).toBe(0.7);
+        expect(sanitizeUiLayout(split).fieldAnchor.editorSplit).toBe(0.7);
     });
 
     it("keeps the centered formula at 0.5 and never leaves the pane", () => {
@@ -519,6 +534,25 @@ describe("playfield position", () => {
         expect(dockDropSide(40, 1600)).toBe("left");
         expect(dockDropSide(1590, 1600)).toBe("right");
         expect(dockDropSide(800, 1600)).toBeNull();
+    });
+});
+
+describe("FPS counter position", () => {
+    it("stores a clamped stage fraction and keeps identity when unchanged", () => {
+        const layout = defaultUiLayout();
+        const moved = setFpsPosition(layout, { x: 1.4, y: 0.25 });
+        expect(moved.fpsPosition).toEqual({ x: 1, y: 0.25 });
+        expect(setFpsPosition(moved, { x: 1, y: 0.25 })).toBe(moved);
+        expect(setFpsPosition(moved, null).fpsPosition).toBeNull();
+    });
+
+    it("drops invalid stored positions", () => {
+        expect(sanitizeFpsPosition({ x: "a", y: 0 })).toBeNull();
+        expect(sanitizeFpsPosition(null)).toBeNull();
+        expect(sanitizeFpsPosition({ x: 0.1, y: 0.9 })).toEqual({
+            x: 0.1,
+            y: 0.9,
+        });
     });
 });
 

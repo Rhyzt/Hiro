@@ -14,6 +14,7 @@ import {
 } from "./history";
 import {
     addNote,
+    addRiceGrid,
     addRices,
     copyNotes,
     isOnLnTail,
@@ -123,6 +124,34 @@ describe("addRices", () => {
 
     it("returns the same chart if every time is already taken", () => {
         expect(addRices(demoChart, 0, [500, 1700])).toBe(demoChart);
+    });
+});
+
+describe("addRiceGrid", () => {
+    it("fills every free lane × time pair as a single edit", () => {
+        const empty = { ...demoChart, notes: [] };
+        const chart = addRiceGrid(empty, [0, 1, 2, 3], [100, 200, 300, 400]);
+        expect(chart.notes).toHaveLength(16);
+        const ids = new Set(chart.notes.map((n) => n.id));
+        expect(ids.size).toBe(16);
+        expect(chart.notes.every((n) => n.type === "rice")).toBe(true);
+    });
+
+    it("skips occupied spots and lanes outside the keymode", () => {
+        // Lane 0 already has a rice at 500
+        const chart = addRiceGrid(demoChart, [0, 99], [500, 625], undefined, "mine");
+        const added = chart.notes.length - demoChart.notes.length;
+        expect(added).toBe(1);
+        expect(
+            chart.notes.filter(
+                (n) => n.lane === 0 && n.time === 625 && n.type === "mine",
+            ),
+        ).toHaveLength(1);
+    });
+
+    it("returns the same chart when nothing can be placed", () => {
+        expect(addRiceGrid(demoChart, [0], [500])).toBe(demoChart);
+        expect(addRiceGrid(demoChart, [], [100])).toBe(demoChart);
     });
 });
 

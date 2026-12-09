@@ -40,7 +40,7 @@ interface SmTimingPanelProps {
     onAddRangeFromSelection?: (field: "warps" | "fakes") => void;
     onToggleSvPreview: (enabled: boolean) => void;
     onSeek: (ms: number) => void;
-    // Double click on an entry: jump there and pause (preview or playtest)
+    // Ctrl+Click on an entry: jump there and pause (preview or playtest)
     onSeekAndPause?: (ms: number) => void;
     onApply: (updater: (c: Chart) => Chart, mergeKey?: string) => void;
 }
@@ -185,6 +185,13 @@ export function SmTimingPanel({
         });
     }
 
+    // Click on an entry jumps there; Ctrl+Click also pauses
+    function seekFromRow(ms: number, e: React.MouseEvent) {
+        if (ms < 0) return;
+        if (e.ctrlKey || e.metaKey) onSeekAndPause?.(ms);
+        else onSeek(ms);
+    }
+
     function addGimmickAtCursor() {
         onApply((c) => {
             const beat = smEdit.cursorBeatForChart(c, currentTime);
@@ -252,12 +259,10 @@ export function SmTimingPanel({
                                 <button
                                     key={`${item.beat}-${i}`}
                                     className={`timing-item${i === safeGimmickIdx ? " selected" : ""}`}
-                                    onClick={() => {
+                                    title="Click: jump · Ctrl+Click: jump and pause"
+                                    onClick={(e) => {
                                         setSelectedGimmickIdx(i);
-                                        if (ms >= 0) onSeek(ms);
-                                    }}
-                                    onDoubleClick={() => {
-                                        if (ms >= 0) onSeekAndPause?.(ms);
+                                        seekFromRow(ms, e);
                                     }}
                                 >
                                     <span className="timing-time">
@@ -540,12 +545,10 @@ export function SmTimingPanel({
                                     <button
                                         key={`${b.beat}-${i}`}
                                         className={`timing-item${i === safeBpmIdx ? " selected" : ""}`}
-                                        onClick={() => {
+                                        title="Click: jump · Ctrl+Click: jump and pause"
+                                        onClick={(e) => {
                                             setSelectedBpmIdx(i);
-                                            if (ms >= 0) onSeek(ms);
-                                        }}
-                                        onDoubleClick={() => {
-                                            if (ms >= 0) onSeekAndPause?.(ms);
+                                            seekFromRow(ms, e);
                                         }}
                                     >
                                         <span className="timing-time">
@@ -1038,14 +1041,10 @@ export function SmTimingPanel({
                                             <button
                                                 key={`${sp.beat}-${i}`}
                                                 className={`timing-item${i === safeGimmickIdx ? " selected" : ""}`}
-                                                onClick={() => {
+                                                title="Click: jump · Ctrl+Click: jump and pause"
+                                                onClick={(e) => {
                                                     setSelectedGimmickIdx(i);
-                                                    if (ms >= 0) onSeek(ms);
-                                                }}
-                                                onDoubleClick={() => {
-                                                    if (ms >= 0) {
-                                                        onSeekAndPause?.(ms);
-                                                    }
+                                                    seekFromRow(ms, e);
                                                 }}
                                             >
                                                 <span className="timing-time">
@@ -1278,14 +1277,10 @@ export function SmTimingPanel({
                                             <button
                                                 key={`${cb.beat}-${i}`}
                                                 className={`timing-item${i === safeGimmickIdx ? " selected" : ""}`}
-                                                onClick={() => {
+                                                title="Click: jump · Ctrl+Click: jump and pause"
+                                                onClick={(e) => {
                                                     setSelectedGimmickIdx(i);
-                                                    if (ms >= 0) onSeek(ms);
-                                                }}
-                                                onDoubleClick={() => {
-                                                    if (ms >= 0) {
-                                                        onSeekAndPause?.(ms);
-                                                    }
+                                                    seekFromRow(ms, e);
                                                 }}
                                             >
                                                 <span className="timing-time">

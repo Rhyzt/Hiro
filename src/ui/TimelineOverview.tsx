@@ -3,8 +3,7 @@ import type { Chart } from "../core/model";
 import type { Player } from "../platform/player";
 import {
     buildDensityGraph,
-    densityTierIndex,
-    DENSITY_TIER_RGB,
+    densityColorAt,
     findBookmarkNear,
     OVERVIEW_PAD_X,
     overviewTimeToX,
@@ -160,7 +159,7 @@ export function TimelineOverview({
                 }
             }
 
-            // Intensity mode: one color per 10 NPS tier, batched per tier
+            // Intensity mode: each bar blends between the NPS tier colors
             if (
                 colorMode === "nps" &&
                 density.points.length > 0 &&
@@ -170,20 +169,17 @@ export function TimelineOverview({
                 const stepW = usableW / count;
                 const barW = Math.max(1, stepW - (stepW >= 3 ? 0.6 : 0));
                 const alpha = played ? 0.92 : 0.5;
-                for (let tier = 0; tier < DENSITY_TIER_RGB.length; tier++) {
-                    const [r, g, b] = DENSITY_TIER_RGB[tier];
+                for (let i = 0; i < count; i++) {
+                    const pt = density.points[i];
+                    if (pt.totalNps <= 0) continue;
+                    const [r, g, b] = densityColorAt(pt.totalNps);
                     ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
-                    for (let i = 0; i < count; i++) {
-                        const pt = density.points[i];
-                        if (pt.totalNps <= 0) continue;
-                        if (densityTierIndex(pt.totalNps) !== tier) continue;
-                        const totalH = Math.max(
-                            1.5,
-                            (pt.totalNps / density.maxNps) * graphH,
-                        );
-                        const x = OVERVIEW_PAD_X + i * stepW;
-                        ctx.fillRect(x, bottomY - totalH, barW, totalH);
-                    }
+                    const totalH = Math.max(
+                        1.5,
+                        (pt.totalNps / density.maxNps) * graphH,
+                    );
+                    const x = OVERVIEW_PAD_X + i * stepW;
+                    ctx.fillRect(x, bottomY - totalH, barW, totalH);
                 }
             }
 

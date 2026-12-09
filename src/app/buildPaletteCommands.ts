@@ -10,7 +10,9 @@ import type { Chart, ChartFormat, NoteType } from "../core/model";
 import type { PluginCatalogEntry } from "../core/plugins/types";
 import type { LoadedReferenceMap, ReferenceSyncState } from "../core/reference";
 import type { Settings } from "../core/settings";
+import { DOCK_BLOCKS, type DockBlockId } from "../core/dockLayout";
 import type { ToolMode } from "../ui/Field";
+import type { OptionsTab } from "../ui/OptionsModal";
 import type { AppView, EditorSideMode, Session } from "./storage";
 
 export interface PaletteCommandActions {
@@ -94,6 +96,14 @@ export interface PaletteCommandActions {
     applyLayoutPreset: (id: string) => void;
     openPlugin: (pluginId: string) => void;
     runPluginNow: (pluginId: string) => void;
+    openOptionsTab: (tab: OptionsTab) => void;
+    // Opens (or brings forward) one editor dock panel
+    openDockBlock: (id: Exclude<DockBlockId, "plugins">) => void;
+    applyBackgroundToSiblings: () => void;
+    openApplyMetadata: () => void;
+    resetFieldPosition: () => void;
+    resetWorkTimer: () => void;
+    togglePlaytestAuto: () => void;
 }
 
 export interface BuildPaletteCommandsContext {
@@ -129,10 +139,49 @@ export interface BuildPaletteCommandsContext {
     customizingLayout: boolean;
     layoutPresets: readonly { id: string; name: string }[];
     activeLayoutPresetId: string | null;
+    playtestAuto: boolean;
     actions: PaletteCommandActions;
 }
 
 type ShortcutLookup = (action: ShortcutAction) => string | undefined;
+
+const OPTIONS_TAB_COMMANDS: readonly {
+    tab: OptionsTab;
+    label: string;
+    keywords: string[];
+}[] = [
+    {
+        tab: "library",
+        label: "Library",
+        keywords: ["preview", "backups", "folders", "lazer"],
+    },
+    {
+        tab: "audio",
+        label: "Audio",
+        keywords: ["volume", "pitch", "hitsound", "output", "music"],
+    },
+    {
+        tab: "editor",
+        label: "Editor",
+        keywords: ["scroll", "density", "timing lines", "upscroll"],
+    },
+    {
+        tab: "appearance",
+        label: "Appearance",
+        keywords: ["skin", "colors", "snap colors"],
+    },
+];
+
+// "Open Options: <tab>" commands, shared by every view
+function optionsTabCommands(actions: PaletteCommandActions): PaletteCommand[] {
+    return OPTIONS_TAB_COMMANDS.map(({ tab, label, keywords }) => ({
+        id: `app.options.${tab}`,
+        title: `Open Options: ${label}`,
+        category: "View" as const,
+        keywords: ["settings", "preferences", ...keywords],
+        run: () => actions.openOptionsTab(tab),
+    }));
+}
 
 function buildHomeCommands(
     ctx: BuildPaletteCommandsContext,
@@ -244,6 +293,20 @@ function buildHomeCommands(
             keywords: ["quit", "close", "app"],
             run: actions.exitApp,
         },
+        {
+            id: "audio.home-music",
+            title: "Toggle Home Music",
+            category: "Audio",
+            keywords: ["background", "random", "songs"],
+            badge: settings.homeMusicEnabled ? "ON" : "OFF",
+            badgeTone: settings.homeMusicEnabled ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "homeMusicEnabled",
+                    !settings.homeMusicEnabled,
+                ),
+        },
+        ...optionsTabCommands(actions),
     );
 
     return cmds;
@@ -391,6 +454,7 @@ function buildLibraryCommands(
             shortcut: sc("openOptions"),
             run: actions.openOptions,
         },
+        ...optionsTabCommands(actions),
         {
             id: "app.skins",
             title: "Manage Note Skins…",
@@ -455,6 +519,7 @@ function buildEditorCommands(
         customizingLayout,
         layoutPresets,
         activeLayoutPresetId,
+        playtestAuto,
     } = ctx;
 
     const hasEditableSession = session !== null && !session.readOnly;
@@ -1204,6 +1269,102 @@ function buildEditorCommands(
                   },
               ]
             : []),
+        ...(isOsuOrQua
+            ? [
+                  {
+                      id: "map.bg-apply-siblings",
+                      title: "Apply Background to All Difficulties",
+                      category: "View" as const,
+                      keywords: ["bg", "image", "diffs", "set", "siblings"],
+                      disabled: !hasEditableSession,
+                      disabledReason: "Read-only map",
+                      run: actions.applyBackgroundToSiblings,
+                  },
+              ]
+            : []),
+        {
+            id: "map.apply-metadata",
+            title: "Apply Metadata to Set…",
+            category: "File",
+            keywords: ["artist", "mapper", "tags", "source", "diffs", "batch"],
+            disabled: !hasEditableSession,
+            disabledReason: "Read-only map",
+            run: actions.openApplyMetadata,
+        },
+        ...DOCK_BLOCKS.filter((block) => block.id !== "plugins").map(
+            (block): PaletteCommand => ({
+                id: `dock.open.${block.id}`,
+                title: `Open Panel: ${block.name}`,
+                category: "View",
+                subtitle: block.title,
+                keywords: ["dock", "panel", "window", block.label],
+                run: () =>
+                    actions.openDockBlock(
+                        block.id as Exclude<DockBlockId, "plugins">,
+                    ),
+            }),
+        ),
+        {
+            id: "view.reset-field-position",
+            title: "Reset Playfield Position",
+            category: "View",
+            keywords: ["center", "playfield", "field", "anchor", "move"],
+            subtitle:
+                sideMode === "none"
+                    ? "Editor alone"
+                    : "Editor beside reference / playtest",
+            run: actions.resetFieldPosition,
+        },
+        {
+            id: "view.fast-scroll",
+            title: "Toggle Fast Scroll While Playing",
+            category: "View",
+            keywords: ["wheel", "beats", "scroll"],
+            badge: settings.fastScrollOnPlay ? "ON" : "OFF",
+            badgeTone: settings.fastScrollOnPlay ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "fastScrollOnPlay",
+                    !settings.fastScrollOnPlay,
+                ),
+        },
+        {
+            id: "view.invert-scroll",
+            title: "Toggle Invert Wheel Scroll",
+            category: "View",
+            keywords: ["wheel", "direction", "scroll"],
+            badge: settings.invertScroll ? "ON" : "OFF",
+            badgeTone: settings.invertScroll ? "ok" : "default",
+            run: () =>
+                actions.setSetting("invertScroll", !settings.invertScroll),
+        },
+        ...(session
+            ? [
+                  {
+                      id: "timer.reset",
+                      title: "Reset Work Timer for This Difficulty…",
+                      category: "File" as const,
+                      keywords: ["time", "worked", "clock", "session"],
+                      run: actions.resetWorkTimer,
+                  },
+              ]
+            : []),
+        ...(sideMode === "playtest"
+            ? [
+                  {
+                      id: "play.playtest-auto",
+                      title: "Toggle Playtest Auto Play",
+                      category: "Navigation" as const,
+                      keywords: ["autoplay", "bot", "demo"],
+                      badge: playtestAuto ? "ON" : "OFF",
+                      badgeTone: playtestAuto
+                          ? ("ok" as const)
+                          : ("default" as const),
+                      run: actions.togglePlaytestAuto,
+                  },
+              ]
+            : []),
+        ...optionsTabCommands(actions),
         {
             id: "audio.clicks",
             title: "Toggle Hitsound Clicks",

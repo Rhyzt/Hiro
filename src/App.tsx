@@ -7,7 +7,7 @@ import {
     useState,
     type ReactNode,
 } from "react";
-import { message } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import { useAudioVisuals } from "./app/useAudioVisuals";
 import { useLibrary } from "./app/useLibrary";
 import { useSkins } from "./app/useSkins";
@@ -57,6 +57,7 @@ import { NewDifficultyModal } from "./ui/NewDifficultyModal";
 import { OptionsModal, type OptionsTab } from "./ui/OptionsModal";
 import { StageBackdrop } from "./ui/StageBackdrop";
 import { FpsOverlay } from "./ui/FpsOverlay";
+import { ApplyMetadataModal } from "./ui/ApplyMetadataModal";
 import {
     detectBpmFromAudioBuffer,
     type BpmDetectionResult,
@@ -102,6 +103,7 @@ import {
     MIN_STAGE_WIDTH,
     type DockSlot,
 } from "./core/uiLayout";
+import { DEFAULT_FIELD_ANCHOR } from "./core/view";
 import { useUiLayout } from "./app/useUiLayout";
 import { DockStrip, type DockBadgeTone } from "./ui/DockStrip";
 import { DockZone, type DockZoneStack } from "./ui/DockZone";
@@ -161,7 +163,7 @@ import {
 } from "./core/sections";
 import {
     addNote,
-    addRices,
+    addRiceGrid,
     moveNotes,
     noteAt,
     removeNote,
@@ -328,6 +330,8 @@ export default function App() {
         return () => window.removeEventListener("resize", onResize);
     }, []);
     const [menuBarOpen, setMenuBarOpen] = useState(false);
+    // "Apply metadata to set" dialog (Map panel button and command palette)
+    const [applyMetadataOpen, setApplyMetadataOpen] = useState(false);
 
     const [optionsOpen, setOptionsOpen] = useState(false);
     const optionsOpenRef = useRef(optionsOpen);
@@ -1462,6 +1466,7 @@ export default function App() {
             customizingLayout: uiLayoutState.customizing,
             layoutPresets: uiLayoutState.presets,
             activeLayoutPresetId: settings.activeLayoutPresetId,
+            playtestAuto,
             actions: {
                 navigateTo,
                 resumeEditor: () => setView("editor"),
@@ -1638,9 +1643,38 @@ export default function App() {
                     pluginsPanelRef.current?.openPlugin(pluginId),
                 runPluginNow: (pluginId) =>
                     pluginsPanelRef.current?.runPluginNow(pluginId),
+                openOptionsTab: (tab) => openOptions(tab),
+                openDockBlock: (id) => {
+                    setInspectorOpen(true);
+                    if (!openDockIds.has(id)) {
+                        toggleDockBlock(id);
+                    } else if (uiLayoutState.isDocked(id)) {
+                        uiLayoutState.activateTab(id);
+                    } else {
+                        focusDockWindow(id);
+                    }
+                },
+                applyBackgroundToSiblings: () =>
+                    void handleApplyBackgroundToSiblings(),
+                openApplyMetadata: () => setApplyMetadataOpen(true),
+                resetFieldPosition: () =>
+                    uiLayoutState.setFieldAnchorFor(
+                        editorFieldPane,
+                        DEFAULT_FIELD_ANCHOR,
+                    ),
+                resetWorkTimer: () =>
+                    void (async () => {
+                        const confirmed = await ask(
+                            "Reset the work timer for this difficulty?",
+                            { title: "Hiro", kind: "warning" },
+                        );
+                        if (confirmed) workTimer.resetCurrent();
+                    })(),
+                togglePlaytestAuto: () => setPlaytestAuto((a) => !a),
             },
         });
     }, [
+        playtestAuto,
         commandPaletteOpen,
         menuBarOpen,
         hasPinnedQuickActions,
@@ -1762,7 +1796,11 @@ export default function App() {
         }
     }, [view, uiLayoutState.customizing]);
 
-    const editorFieldAnchor = uiLayoutState.uiLayout.fieldAnchor.editor;
+    // The editor pane is narrower while reference / playtest is beside it,
+    // so each layout keeps its own playfield position
+    const editorFieldPane = sideMode === "none" ? "editor" : "editorSplit";
+    const editorFieldAnchor =
+        uiLayoutState.uiLayout.fieldAnchor[editorFieldPane];
 
     // Zone data for rendering: open tabs and active tab of each group
     const zoneStacks = useMemo(() => {
@@ -1957,7 +1995,9 @@ export default function App() {
 
     const volumeOverlay = <VolumeOverlay {...volumeOverlayProps} />;
 
-    const fpsOverlay = <FpsOverlay enabled={settings.showFpsCounter} />;
+    const fpsOverlayFor = (placement: "home" | "library") => (
+        <FpsOverlay enabled={settings.showFpsCounter} placement={placement} />
+    );
 
     const importModal = importModalProps !== null && (
         <ImportTargetModal {...importModalProps} />
@@ -2011,6 +2051,16 @@ export default function App() {
     );
 
     const skinsModal = skinsOpen && <SkinsModal {...skinsModalProps} />;
+
+    const applyMetadataModal = applyMetadataOpen && session !== null && (
+        <ApplyMetadataModal
+            chartFormat={activeFormat}
+            difficulty={chart.difficulty ?? { hp: 5, od: 5 }}
+            onLoadSiblings={loadSiblingMaps}
+            onBatchApply={applyBatchMetadataToSet}
+            onClose={() => setApplyMetadataOpen(false)}
+        />
+    );
 
     const versionHistoryModal = versionHistoryModalProps !== null && (
         <VersionHistoryModal {...versionHistoryModalProps} />
@@ -2075,7 +2125,7 @@ export default function App() {
                 {lazerOpenModal}
                 {optionsModal}
                 {skinsModal}
-                {fpsOverlay}
+                {fpsOverlayFor("home")}
                 {commandPaletteModal}
             </>
         );
@@ -2107,7 +2157,7 @@ export default function App() {
                 {lazerOpenModal}
                 {optionsModal}
                 {skinsModal}
-                {fpsOverlay}
+                {fpsOverlayFor("library")}
                 {batchLibraryModal}
                 {commandPaletteModal}
                 {rateCreatorModal}
@@ -2172,6 +2222,13 @@ export default function App() {
                 {renderDockZone("left")}
 
                 <div className="stage">
+                    <FpsOverlay
+                        enabled={settings.showFpsCounter}
+                        placement="editor"
+                        position={uiLayoutState.uiLayout.fpsPosition}
+                        customizing={uiLayoutState.customizing}
+                        onMove={uiLayoutState.setFpsPositionInLayout}
+                    />
                     {uiLayoutState.customizing && (
                         <CustomizeBar
                             presetName={
@@ -2391,12 +2448,12 @@ export default function App() {
                                                     ),
                                                 );
                                             }}
-                                            onPlaceRices={(lane, times, noteType) => {
+                                            onPlaceRices={(lanes, times, noteType) => {
                                                 recordActiveSnapIfCustom();
                                                 edit((c) =>
-                                                    addRices(
+                                                    addRiceGrid(
                                                         c,
-                                                        lane,
+                                                        lanes,
                                                         times,
                                                         c.sections,
                                                         noteType,
@@ -2498,7 +2555,7 @@ export default function App() {
                                         anchor={editorFieldAnchor}
                                         onChange={(anchor) =>
                                             uiLayoutState.setFieldAnchorFor(
-                                                "editor",
+                                                editorFieldPane,
                                                 anchor,
                                             )
                                         }
@@ -2846,9 +2903,10 @@ export default function App() {
                                 activeFormat === "osu" ||
                                 activeFormat === "qua",
                             fieldAnchor: editorFieldAnchor,
+                            fieldAnchorSplit: editorFieldPane === "editorSplit",
                             onChangeFieldAnchor: (anchor) =>
                                 uiLayoutState.setFieldAnchorFor(
-                                    "editor",
+                                    editorFieldPane,
                                     anchor,
                                 ),
                             onChangeSetting: setSetting,
@@ -2976,8 +3034,8 @@ export default function App() {
                                           : "diff";
                                 edit((c) => updateDifficulty(c, patch), key);
                             },
-                            onLoadSiblings: loadSiblingMaps,
-                            onBatchApplyMetadata: applyBatchMetadataToSet,
+                            onOpenApplyMetadata: () =>
+                                setApplyMetadataOpen(true),
                             onAddBreakAtCursor: () =>
                                 edit((c) => {
                                     const suggested = suggestBreakAt(
@@ -3253,7 +3311,7 @@ export default function App() {
             {exportModal}
             {lazerOpenModal}
             {optionsModal}
-            {fpsOverlay}
+            {applyMetadataModal}
             {newDifficultyModal}
             {rateCreatorModal}
             {commandPaletteModal}

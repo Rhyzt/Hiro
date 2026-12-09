@@ -96,7 +96,7 @@
     height: 6px;
     border-radius: 50%;
     background: var(--accent);
-    box-shadow: 0 0 6px rgba(90, 123, 216, 0.8);
+    box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.8);
     flex-shrink: 0;
 }
 
@@ -129,8 +129,8 @@
 }
 
 .plugin-kind-tag.transform {
-    color: #b7cbff;
-    background: rgba(90, 123, 216, 0.2);
+    color: var(--accent-text);
+    background: rgba(var(--accent-rgb), 0.2);
 }
 
 .plugin-kind-tag.new-difficulty {
@@ -343,12 +343,12 @@
 }
 
 .analysis-series-area {
-    fill: rgba(90, 123, 216, 0.22);
+    fill: rgba(var(--accent-rgb), 0.22);
 }
 
 .analysis-series-line {
     fill: none;
-    stroke: #7c9bf0;
+    stroke: var(--accent-hi);
     stroke-width: 1.6;
 }
 
@@ -444,7 +444,7 @@
 }
 
 .window-strip-bar {
-    fill: rgba(90, 123, 216, 0.45);
+    fill: rgba(var(--accent-rgb), 0.45);
 }
 
 .window-strip-bar.active {

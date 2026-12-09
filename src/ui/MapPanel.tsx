@@ -18,14 +18,9 @@ import {
     MAX_DIFF_STAT,
     MIN_DIFF_STAT,
     parseTags,
-    type BatchApplyOptions,
-    type BatchApplySummary,
     type DifficultyPatch,
     type MetadataPatch,
-    type SharedMetadataField,
-    type SiblingMapInfo,
 } from "../core/mapMeta";
-import { ApplyMetadataModal } from "./ApplyMetadataModal";
 import { NumberField } from "./NumberField";
 
 interface TextFieldProps {
@@ -122,12 +117,9 @@ interface MapPanelProps {
     onRemoveBreak: (index: number) => void;
     onUpdateMetadata: (patch: MetadataPatch) => void;
     onUpdateDifficulty: (patch: DifficultyPatch) => void;
-    onLoadSiblings: () => Promise<SiblingMapInfo[]>;
-    onBatchApply: (
-        targetPaths: string[],
-        fields: SharedMetadataField[],
-        options?: BatchApplyOptions,
-    ) => Promise<BatchApplySummary>;
+    // Opens the "Apply metadata to set" dialog (owned by App so the command
+    // palette can open it too)
+    onOpenApplyMetadata: () => void;
 }
 
 export function MapPanel({
@@ -172,10 +164,8 @@ export function MapPanel({
     onRemoveBreak,
     onUpdateMetadata,
     onUpdateDifficulty,
-    onLoadSiblings,
-    onBatchApply,
+    onOpenApplyMetadata,
 }: MapPanelProps) {
-    const [batchOpen, setBatchOpen] = useState(false);
     const [structureTab, setStructureTab] = useState<"sections" | "breaks">(
         "sections",
     );
@@ -262,7 +252,7 @@ export function MapPanel({
                             className="full-btn"
                             disabled={!canBatchMetadata}
                             title="Copy shared metadata fields to other mania difficulties in this beatmapset"
-                            onClick={() => setBatchOpen(true)}
+                            onClick={onOpenApplyMetadata}
                         >
                             Apply metadata to set…
                         </button>
@@ -402,16 +392,6 @@ export function MapPanel({
                     onRestoreAllIssues={onRestoreAllIssues}
                     onAddAllowedSnap={onAddAllowedSnap}
                     onRemoveAllowedSnap={onRemoveAllowedSnap}
-                />
-            )}
-
-            {batchOpen && (
-                <ApplyMetadataModal
-                    chartFormat={chartFormat}
-                    difficulty={difficulty}
-                    onLoadSiblings={onLoadSiblings}
-                    onBatchApply={onBatchApply}
-                    onClose={() => setBatchOpen(false)}
                 />
             )}
         </>

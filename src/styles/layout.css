@@ -775,6 +775,70 @@
     line-height: 1.35;
 }
 
+/* FPS counter (Options → FPS counter) */
+.fps-overlay {
+    z-index: 9999;
+    pointer-events: none;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    background: rgba(13, 16, 23, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.2;
+    color: #d7dde8;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    white-space: nowrap;
+}
+
+.fps-overlay strong {
+    font-size: 12px;
+}
+
+.fps-overlay-ms {
+    opacity: 0.85;
+}
+
+.fps-overlay-low {
+    opacity: 0.65;
+}
+
+.fps-overlay.home {
+    position: fixed;
+    top: 8px;
+    right: 10px;
+}
+
+.fps-overlay.library {
+    position: fixed;
+    right: 12px;
+    bottom: 10px;
+}
+
+/* Inside the editor stage: top right of the background area by default */
+.fps-overlay.editor {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    z-index: 24;
+}
+
+.fps-overlay.editor.movable {
+    pointer-events: auto;
+    cursor: grab;
+    outline: 1px dashed var(--accent);
+    outline-offset: 2px;
+    touch-action: none;
+}
+
+.fps-overlay.editor.movable.dragging {
+    cursor: grabbing;
+}
+
 /* Circular Volume HUD */
 /* No container: each dial carries its own outline so it reads on any background */
 .volume-hud {

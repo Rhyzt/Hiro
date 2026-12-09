@@ -17,7 +17,9 @@ import { DEFAULT_FIELD_ANCHOR } from "./view";
 
 export type DockPlacement = "floating" | DockSide;
 export type DockableBlockId = Exclude<DockBlockId, "plugins">;
-export type FieldPane = "editor" | "reference" | "playtest";
+// "editor": editor pane alone; "editorSplit": editor pane while the
+// reference or playtest pane is open beside it
+export type FieldPane = "editor" | "editorSplit" | "reference" | "playtest";
 // A zone column holds up to two stacked tab groups
 export type DockSlot = "top" | "bottom";
 
@@ -57,6 +59,14 @@ export interface UiLayout {
     blocks: DockBlockLayout[];
     // Field center as a fraction of the pane width (0.5 = centered)
     fieldAnchor: Record<FieldPane, number>;
+    // FPS counter top-left corner as fractions of the editor stage;
+    // null keeps the default spot (top right of the stage)
+    fpsPosition: FpsPosition | null;
+}
+
+export interface FpsPosition {
+    x: number;
+    y: number;
 }
 
 export interface LayoutPreset {
@@ -69,6 +79,7 @@ export const DOCK_SIDES: readonly DockSide[] = ["left", "right"];
 export const DOCK_SLOTS: readonly DockSlot[] = ["top", "bottom"];
 export const FIELD_PANES: readonly FieldPane[] = [
     "editor",
+    "editorSplit",
     "reference",
     "playtest",
 ];
@@ -153,10 +164,36 @@ export function defaultUiLayout(): UiLayout {
         blocks: DOCKABLE_IDS.map(defaultBlock),
         fieldAnchor: {
             editor: DEFAULT_FIELD_ANCHOR,
+            editorSplit: DEFAULT_FIELD_ANCHOR,
             reference: DEFAULT_FIELD_ANCHOR,
             playtest: DEFAULT_FIELD_ANCHOR,
         },
+        fpsPosition: null,
     };
+}
+
+// Keeps a stored FPS position inside the stage (fractions 0…1)
+export function sanitizeFpsPosition(raw: unknown): FpsPosition | null {
+    if (!isRecord(raw)) return null;
+    const { x, y } = raw;
+    if (typeof x !== "number" || typeof y !== "number") return null;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return {
+        x: Math.round(clamp(x, 0, 1) * 1000) / 1000,
+        y: Math.round(clamp(y, 0, 1) * 1000) / 1000,
+    };
+}
+
+export function setFpsPosition(
+    layout: UiLayout,
+    position: FpsPosition | null,
+): UiLayout {
+    const next = position === null ? null : sanitizeFpsPosition(position);
+    const prev = layout.fpsPosition;
+    if (prev === next || (prev && next && prev.x === next.x && prev.y === next.y)) {
+        return layout;
+    }
+    return { ...layout, fpsPosition: next };
 }
 
 export function cloneUiLayout(layout: UiLayout): UiLayout {
@@ -517,6 +554,7 @@ export function sanitizeUiLayout(
         zones,
         blocks: sanitizeBlocks(raw.blocks),
         fieldAnchor,
+        fpsPosition: sanitizeFpsPosition(raw.fpsPosition),
     });
 }
 

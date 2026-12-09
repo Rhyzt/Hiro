@@ -111,6 +111,8 @@ type DragState =
     | {
           kind: "singleDrag";
           lane: number;
+          // Last lane under the pointer with Ctrl held (grid fill)
+          endLane: number;
           startTime: number;
           noteType: "rice" | "mine" | "lift";
       }
@@ -172,8 +174,9 @@ interface FieldProps {
         end: number,
         noteType?: NoteType,
     ) => void;
+    // One or more columns (Ctrl+drag grid fill) × the snapped times
     onPlaceRices: (
-        lane: number,
+        lanes: number[],
         times: number[],
         noteType?: "rice" | "mine" | "lift",
     ) => void;
@@ -879,8 +882,25 @@ export function Field({
         return e.ctrlKey || e.metaKey ? snappedTimeAt(e) : drag.startTime;
     }
 
+    // With Ctrl held the fill also spreads sideways: every lane between the
+    // pressed one and the one under the pointer (outside the lanes, the last
+    // lane reached is kept)
+    function singleDragLanes(
+        drag: Extract<DragState, { kind: "singleDrag" }>,
+        e: MouseEv,
+    ): number[] {
+        if (!(e.ctrlKey || e.metaKey)) return [drag.lane];
+        const lane = laneAt(e);
+        if (lane !== -1) drag.endLane = lane;
+        const lo = Math.min(drag.lane, drag.endLane);
+        const hi = Math.max(drag.lane, drag.endLane);
+        const lanes: number[] = [];
+        for (let l = lo; l <= hi; l++) lanes.push(l);
+        return lanes;
+    }
+
     function singleDragGhosts(
-        lane: number,
+        lanes: readonly number[],
         start: number,
         end: number,
         noteType: "rice" | "mine" | "lift",
@@ -892,14 +912,19 @@ export function Field({
             snapDivisor,
         );
         const index = getLaneIndex(chart.notes);
-        return times
-            .filter(
-                (t) =>
+        const ghosts: FieldGhost[] = [];
+        for (const lane of lanes) {
+            for (const t of times) {
+                if (
                     t >= 0 &&
                     !isTimeLocked(sections, t) &&
-                    !isRangeOccupiedIndexed(index, lane, t, t),
-            )
-            .map((t) => ({ lane, time: t, noteType }));
+                    !isRangeOccupiedIndexed(index, lane, t, t)
+                ) {
+                    ghosts.push({ lane, time: t, noteType });
+                }
+            }
+        }
+        return ghosts;
     }
 
     function resizeGhost(
@@ -1126,8 +1151,14 @@ export function Field({
             const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
             if (t < 0) return;
             if (isTimeLocked(sections, t)) return;
-            setDrag({ kind: "singleDrag", lane, startTime: t, noteType: mode });
-            setGhosts(singleDragGhosts(lane, t, t, mode));
+            setDrag({
+                kind: "singleDrag",
+                lane,
+                endLane: lane,
+                startTime: t,
+                noteType: mode,
+            });
+            setGhosts(singleDragGhosts([lane], t, t, mode));
             return;
         }
 
@@ -1251,7 +1282,7 @@ export function Field({
         if (drag.kind === "singleDrag") {
             setGhosts(
                 singleDragGhosts(
-                    drag.lane,
+                    singleDragLanes(drag, e),
                     drag.startTime,
                     singleDragEndTime(drag, e),
                     drag.noteType,
@@ -1348,7 +1379,7 @@ export function Field({
                 singleDragEndTime(drag, e),
                 snapDivisor,
             );
-            onPlaceRices(drag.lane, times, drag.noteType);
+            onPlaceRices(singleDragLanes(drag, e), times, drag.noteType);
             updateHover(e);
             return;
         }

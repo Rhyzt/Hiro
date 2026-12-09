@@ -121,6 +121,19 @@ export function shouldBlockContextMenu(target: EventTarget | null): boolean {
     return !isEditableTextTarget(target);
 }
 
+// Chromium steps a focused number field when the wheel turns over it, which
+// changes values by accident while scrolling a panel. Returns the field to
+// release (blur) so the wheel scrolls the page instead, or null.
+export function numberFieldUnderWheel(
+    target: EventTarget | null,
+    active: EventTarget | null,
+): EventTarget | null {
+    if (!target || target !== active || typeof target !== "object") return null;
+    const el = target as { tagName?: string; type?: string };
+    if (el.tagName?.toUpperCase() !== "INPUT") return null;
+    return (el.type ?? "").toLowerCase() === "number" ? target : null;
+}
+
 // Installs global listeners in bubble phase so Hiro's own shortcuts and
 // custom context menus run first; only unhandled browser actions are blocked.
 export function installBrowserGuard(): () => void {
@@ -145,13 +158,27 @@ export function installBrowserGuard(): () => void {
         }
     };
 
+    // Capture phase: runs before any handler can stop the event, and the
+    // field loses focus before the browser would step its value
+    const onWheelNumberField = (e: WheelEvent) => {
+        const field = numberFieldUnderWheel(e.target, document.activeElement);
+        if (field) (field as HTMLInputElement).blur();
+    };
+
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("contextmenu", onContextMenu);
     window.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("wheel", onWheelNumberField, {
+        capture: true,
+        passive: true,
+    });
 
     return () => {
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("contextmenu", onContextMenu);
         window.removeEventListener("wheel", onWheel);
+        window.removeEventListener("wheel", onWheelNumberField, {
+            capture: true,
+        });
     };
 }

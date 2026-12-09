@@ -39,6 +39,7 @@ import {
     sameUiLayout,
     savePreset,
     setFieldAnchor,
+    setFpsPosition,
     setZoneSplit,
     setZoneWidth,
     stripSideOf,
@@ -51,6 +52,7 @@ import {
     type DockableBlockId,
     type DockSlot,
     type FieldPane,
+    type FpsPosition,
     type LayoutPreset,
     type ResolvedZoneWidths,
     type StripSlot,
@@ -111,6 +113,8 @@ export interface UseUiLayoutResult {
     resizeZoneSplit: (side: DockSide, split: number) => void;
     swapZoneGroups: (side: DockSide) => void;
     setFieldAnchorFor: (pane: FieldPane, anchor: number) => void;
+    // Editor FPS counter position (null = default spot)
+    setFpsPositionInLayout: (position: FpsPosition | null) => void;
     savePresetAs: (name: string) => void;
     applyPresetById: (id: string) => void;
     updateActivePreset: () => void;
@@ -280,6 +284,10 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         update((prev) => setFieldAnchor(prev, pane, anchor));
     }
 
+    function setFpsPositionInLayout(position: FpsPosition | null) {
+        update((prev) => setFpsPosition(prev, position));
+    }
+
     // --- Dock strips ---
 
     function moveStrip(from: StripSlot, to: StripSlot) {
@@ -406,6 +414,7 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         resizeZoneSplit,
         swapZoneGroups,
         setFieldAnchorFor,
+        setFpsPositionInLayout,
         savePresetAs,
         applyPresetById,
         updateActivePreset,

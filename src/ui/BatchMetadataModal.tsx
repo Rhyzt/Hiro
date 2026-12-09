@@ -105,7 +105,7 @@ export function BatchMetadataModal({
                 <h3 className="batch-modal-title">Batch Edit Metadata</h3>
                 <span className="pill">
                     {editableSets.length}{" "}
-                    {editableSets.length === 1 ? "set" : "sets"} Â·{" "}
+                    {editableSets.length === 1 ? "set" : "sets"} ·{" "}
                     {totalFilesCount} {totalFilesCount === 1 ? "file" : "files"}
                 </span>
             </div>
@@ -193,7 +193,7 @@ export function BatchMetadataModal({
                                 type="text"
                                 value={source}
                                 disabled={applying}
-                                placeholder="Album, game, animeâ€¦ (leave empty to clear)"
+                                placeholder="Album, game, anime… (leave empty to clear)"
                                 onChange={(e) => setSource(e.target.value)}
                             />
                         )}
@@ -247,8 +247,8 @@ export function BatchMetadataModal({
                 <div className="panel-hint active">
                     Updating {progress.processed} / {progress.total}
                     {progress.currentFile
-                        ? ` Â· ${progress.currentFile}`
-                        : "â€¦"}
+                        ? ` · ${progress.currentFile}`
+                        : "…"}
                 </div>
             )}
 
@@ -271,7 +271,7 @@ export function BatchMetadataModal({
                             : null,
                     ]
                         .filter(Boolean)
-                        .join(" Â· ")}
+                        .join(" · ")}
                 </div>
             )}
 
@@ -285,7 +285,7 @@ export function BatchMetadataModal({
                     disabled={!canApply}
                 >
                     {applying
-                        ? "Applyingâ€¦"
+                        ? "Applying…"
                         : `Apply to ${editableSets.length} ${editableSets.length === 1 ? "set" : "sets"}`}
                 </button>
             </div>

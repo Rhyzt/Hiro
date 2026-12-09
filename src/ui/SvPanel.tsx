@@ -14,7 +14,7 @@ interface SvPanelProps {
     svPreview: boolean;
     onToggleSvPreview: (enabled: boolean) => void;
     onSeek: (ms: number) => void;
-    // Double click on a line: jump there and pause (preview or playtest)
+    // Ctrl+Click on a line: jump there and pause (preview or playtest)
     onSeekAndPause?: (ms: number) => void;
     onAdd: (time: number) => void;
     onUpdate: (index: number, patch: SvPatch) => void;
@@ -316,16 +316,16 @@ export function SvPanel({
                                                     boxSizing: "border-box",
                                                     flexShrink: 0,
                                                 }}
-                                                onClick={() => {
+                                                title="Click: jump · Ctrl+Click: jump and pause"
+                                                onClick={(e) => {
                                                     setSelectedIndex(i);
-                                                    if (sv.time >= 0)
-                                                        onSeek(sv.time);
-                                                }}
-                                                onDoubleClick={() => {
-                                                    if (sv.time >= 0) {
+                                                    if (sv.time < 0) return;
+                                                    if (e.ctrlKey || e.metaKey) {
                                                         onSeekAndPause?.(
                                                             sv.time,
                                                         );
+                                                    } else {
+                                                        onSeek(sv.time);
                                                     }
                                                 }}
                                             >

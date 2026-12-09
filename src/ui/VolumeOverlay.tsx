@@ -1,4 +1,5 @@
 import { useRef, type CSSProperties, type PointerEvent } from "react";
+import { ACCENT } from "./theme";
 
 export type VolumeChannel = "master" | "music" | "clicks" | "metronome";
 
@@ -320,7 +321,7 @@ export function VolumeOverlay({
                     silencedByMaster={false}
                     active={activeChannel === "master"}
                     large
-                    accent="#5a7bd8"
+                    accent={ACCENT}
                     onHover={onHoverChannel}
                     onDragStateChange={onDragStateChange}
                     onToggleMute={() => onToggleMute("master")}

@@ -10,8 +10,17 @@
     --border-strong: #373a4e;
     --text-primary: #e8eaf2;
     --text-muted: #8f94ab;
-    --accent: #5a7bd8;
-    --accent-soft: rgba(90, 123, 216, 0.22);
+    /* Accent (crimson). Canvas code mirrors these in ui/theme.ts */
+    --accent: #d93a55;
+    --accent-rgb: 217, 58, 85;
+    --accent-soft: rgba(var(--accent-rgb), 0.22);
+    /* Active / selected backgrounds */
+    --accent-strong: #6e2433;
+    /* Brighter accent for hover borders and highlights */
+    --accent-hi: #ef6b82;
+    --accent-hi-rgb: 239, 107, 130;
+    /* Light accent text on dark chips */
+    --accent-text: #ffc4ce;
     --selection: #ffd166;
     --danger: #e05252;
     --topbar-h: 38px;
@@ -79,6 +88,35 @@ input[type="number"] {
     padding: 3px 6px;
     text-align: right;
     font-variant-numeric: tabular-nums;
+    appearance: textfield;
+}
+
+/* No native spin arrows: values are typed, changed with ↑ / ↓ or with the
+   ◀ / ▶ steppers where they exist (rate, offsets) */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+/* Thin scrollbars everywhere (same look as Home → Recent maps) */
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: rgba(148, 148, 173, 0.28);
+    border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 148, 173, 0.45);
 }
 
 input[type="text"] {

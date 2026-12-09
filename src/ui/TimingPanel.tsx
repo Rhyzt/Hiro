@@ -48,7 +48,7 @@ interface TimingPanelProps {
         scope: "full" | "selection",
     ) => Promise<BpmDetectionResult | null>;
     onSeek: (ms: number) => void;
-    // Double click on a line: jump there and pause (preview or playtest)
+    // Ctrl+Click on a line: jump there and pause (preview or playtest)
     onSeekAndPause?: (ms: number) => void;
     onAdd: (time: number, bpm?: number) => void;
     onConvertToSsc?: () => void;
@@ -305,13 +305,14 @@ export function TimingPanel({
                                         className={`timing-item${
                                             isSelected ? " selected" : ""
                                         }${isActive ? " active" : ""}`}
-                                        onClick={() => {
+                                        title="Click: jump · Ctrl+Click: jump and pause"
+                                        onClick={(e) => {
                                             setSelectedIndex(i);
-                                            if (tp.time >= 0) onSeek(tp.time);
-                                        }}
-                                        onDoubleClick={() => {
-                                            if (tp.time >= 0) {
+                                            if (tp.time < 0) return;
+                                            if (e.ctrlKey || e.metaKey) {
                                                 onSeekAndPause?.(tp.time);
+                                            } else {
+                                                onSeek(tp.time);
                                             }
                                         }}
                                     >

@@ -26,6 +26,28 @@ export const DENSITY_TIER_RGB: readonly (readonly [number, number, number])[] =
         [242, 236, 250], // near white
     ];
 
+// Smooth color for a notes-per-second value: each tier color sits at the
+// start of its 10 NPS step and the colors in between are blended, so the
+// bars fade from one tier to the next; 70 NPS and up use the last color
+export function densityColorAt(nps: number): [number, number, number] {
+    const last = DENSITY_TIER_RGB.length - 1;
+    if (!Number.isFinite(nps) || nps <= 0) {
+        const [r, g, b] = DENSITY_TIER_RGB[0];
+        return [r, g, b];
+    }
+    const pos = Math.min(nps, DENSITY_TIER_CAP_NPS) / DENSITY_TIER_STEP_NPS;
+    const lo = Math.min(Math.floor(pos), last);
+    const hi = Math.min(lo + 1, last);
+    const t = lo === hi ? 0 : pos - lo;
+    const a = DENSITY_TIER_RGB[lo];
+    const b = DENSITY_TIER_RGB[hi];
+    return [
+        Math.round(a[0] + (b[0] - a[0]) * t),
+        Math.round(a[1] + (b[1] - a[1]) * t),
+        Math.round(a[2] + (b[2] - a[2]) * t),
+    ];
+}
+
 // Tier index (0 … DENSITY_TIER_RGB.length - 1) for a notes-per-second value
 export function densityTierIndex(nps: number): number {
     if (!Number.isFinite(nps) || nps <= 0) return 0;

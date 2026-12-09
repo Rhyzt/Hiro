@@ -6,6 +6,7 @@ import {
 } from "../core/model";
 import { coverRect, fieldLeft, timeToY, yToTime } from "../core/view";
 import { detailedGridLines } from "../core/grid";
+import { ACCENT_HI, ACCENT_RGB } from "../ui/theme";
 import {
     drawFieldSpectrogram,
     type SpectrogramRenderState,
@@ -1184,9 +1185,9 @@ export function drawField(
             const by = Math.min(y1, y2);
             const bw = Math.abs(x2 - x1);
             const bh = Math.abs(y2 - y1);
-            ctx.fillStyle = "rgba(90, 123, 216, 0.2)";
+            ctx.fillStyle = `rgba(${ACCENT_RGB}, 0.2)`;
             ctx.fillRect(bx, by, bw, bh);
-            ctx.strokeStyle = "#7a9bf0";
+            ctx.strokeStyle = ACCENT_HI;
             ctx.lineWidth = 1;
             ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh);
         }
@@ -1253,7 +1254,7 @@ export function drawField(
             const isHeld = active.has(i);
 
             if (isHeld) {
-                ctx.fillStyle = "rgba(90, 123, 216, 0.25)";
+                ctx.fillStyle = `rgba(${ACCENT_RGB}, 0.25)`;
                 ctx.fillRect(
                     lx + 1,
                     upscroll ? view.hitY : view.hitY - view.noteHeight,

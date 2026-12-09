@@ -51,10 +51,10 @@ const RATE_PRESETS: readonly {
     to: number;
     step: number;
 }[] = [
-    { label: "0.75â€“0.95x", from: 0.75, to: 0.95, step: 0.05 },
-    { label: "1.0â€“1.2x", from: 1.0, to: 1.2, step: 0.05 },
-    { label: "1.05â€“1.3x", from: 1.05, to: 1.3, step: 0.05 },
-    { label: "1.0â€“1.5x", from: 1.0, to: 1.5, step: 0.1 },
+    { label: "0.75–0.95x", from: 0.75, to: 0.95, step: 0.05 },
+    { label: "1.0–1.2x", from: 1.0, to: 1.2, step: 0.05 },
+    { label: "1.05–1.3x", from: 1.05, to: 1.3, step: 0.05 },
+    { label: "1.0–1.5x", from: 1.0, to: 1.5, step: 0.1 },
 ];
 
 export function RateCreatorModal({
@@ -177,9 +177,9 @@ export function RateCreatorModal({
 
             <p className="batch-modal-sub">
                 <strong>{chart.metadata.title || "Untitled"}</strong> [
-                {chart.metadata.diffName || "Difficulty"}] Â· HP {hp.toFixed(1)}{" "}
+                {chart.metadata.diffName || "Difficulty"}] · HP {hp.toFixed(1)}{" "}
                 / OD {od.toFixed(1)}
-                {baseBpm > 0 ? ` Â· ${Math.round(baseBpm)} BPM` : ""}
+                {baseBpm > 0 ? ` · ${Math.round(baseBpm)} BPM` : ""}
             </p>
 
             {isBatch && (
@@ -372,7 +372,7 @@ export function RateCreatorModal({
                                 <span className="rate-chip-label">
                                     {formatRateTag(r)}
                                     {baseBpm > 0
-                                        ? ` Â· ${Math.round(baseBpm * r)}`
+                                        ? ` · ${Math.round(baseBpm * r)}`
                                         : ""}
                                 </span>
                                 <button
@@ -382,7 +382,7 @@ export function RateCreatorModal({
                                     title={`Remove ${formatRateTag(r)}`}
                                     onClick={() => removeRate(r)}
                                 >
-                                    âœ•
+                                    ✕
                                 </button>
                             </span>
                         ))}
@@ -418,10 +418,10 @@ export function RateCreatorModal({
                 <div className="panel-hint active">
                     {progress.label ? `[${progress.label}] ` : ""}
                     Creating {formatRateTag(progress.rate)} ({progress.current}/
-                    {progress.total}) â€”{" "}
+                    {progress.total}) —{" "}
                     {progress.stage === "audio"
-                        ? "encoding MP3 audioâ€¦"
-                        : "writing .osu chartâ€¦"}
+                        ? "encoding MP3 audio…"
+                        : "writing .osu chart…"}
                 </div>
             )}
 
@@ -441,7 +441,7 @@ export function RateCreatorModal({
                             : null,
                     ]
                         .filter(Boolean)
-                        .join(" Â· ")}
+                        .join(" · ")}
                     {summary.errors.map((err, i) => (
                         <div key={i} style={{ marginTop: 4 }}>
                             {err}
@@ -472,7 +472,7 @@ export function RateCreatorModal({
                     disabled={!canGenerate}
                 >
                     {running
-                        ? "Creatingâ€¦"
+                        ? "Creating…"
                         : `Create ${rates.length} ${rates.length === 1 ? "Rate" : "Rates"}`}
                 </button>
             </div>

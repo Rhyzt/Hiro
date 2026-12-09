@@ -189,6 +189,7 @@ function editorCommandIds(format: ChartFormat): Set<string> {
         customizingLayout: false,
         layoutPresets: [],
         activeLayoutPresetId: null,
+        playtestAuto: false,
         actions,
     });
     return new Set(commands.map((c) => c.id));

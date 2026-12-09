@@ -7,14 +7,7 @@ import {
 import type { NoteHitsoundPatch } from "../core/hitsounds";
 import type { BpmDetectionResult } from "../core/bpmDetector";
 import type { Chart, ChartFormat, Difficulty } from "../core/model";
-import type {
-    BatchApplyOptions,
-    BatchApplySummary,
-    DifficultyPatch,
-    MetadataPatch,
-    SharedMetadataField,
-    SiblingMapInfo,
-} from "../core/mapMeta";
+import type { DifficultyPatch, MetadataPatch } from "../core/mapMeta";
 import type { TimingPatch } from "../core/timingEdit";
 import type { SvPatch } from "../core/svEdit";
 import type { WaveformFilterConfig } from "../core/waveform";
@@ -76,6 +69,8 @@ export interface InspectorViewProps {
     canBatchBackground: boolean;
     // Editor playfield center as a fraction of the pane width (0.5 = centered)
     fieldAnchor: number;
+    // The position shown is the split view one (reference / playtest open)
+    fieldAnchorSplit: boolean;
     onChangeFieldAnchor: (anchor: number) => void;
     onChangeSetting: <K extends keyof Settings>(
         key: K,
@@ -142,12 +137,7 @@ export interface InspectorMapProps {
     onNewDifficulty: () => void;
     onUpdateMetadata: (patch: MetadataPatch) => void;
     onUpdateDifficulty: (patch: DifficultyPatch) => void;
-    onLoadSiblings: () => Promise<SiblingMapInfo[]>;
-    onBatchApplyMetadata: (
-        targetPaths: string[],
-        fields: SharedMetadataField[],
-        options?: BatchApplyOptions,
-    ) => Promise<BatchApplySummary>;
+    onOpenApplyMetadata: () => void;
     onAddBreakAtCursor: () => void;
     onAutoDetectBreaks: () => void;
     onUpdateBreak: (index: number, patch: BreakPatch) => void;
@@ -300,8 +290,7 @@ export function Inspector({
                 onRemoveBreak={map.onRemoveBreak}
                 onUpdateMetadata={map.onUpdateMetadata}
                 onUpdateDifficulty={map.onUpdateDifficulty}
-                onLoadSiblings={map.onLoadSiblings}
-                onBatchApply={map.onBatchApplyMetadata}
+                onOpenApplyMetadata={map.onOpenApplyMetadata}
             />
         );
     }
@@ -513,7 +502,10 @@ export function Inspector({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Playfield position</span>
+                            <span>
+                                Playfield position
+                                {view.fieldAnchorSplit ? " (split view)" : ""}
+                            </span>
                             <span className="field-value">
                                 {Math.round(view.fieldAnchor * 100)}%
                             </span>
@@ -522,7 +514,11 @@ export function Inspector({
                             <input
                                 type="range"
                                 style={{ flex: 1 }}
-                                title="Move the editor playfield left or right"
+                                title={
+                                    view.fieldAnchorSplit
+                                        ? "Move the editor playfield while the reference / playtest pane is open"
+                                        : "Move the editor playfield left or right"
+                                }
                                 min={0}
                                 max={1}
                                 step={0.01}

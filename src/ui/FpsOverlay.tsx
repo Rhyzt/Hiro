@@ -1,8 +1,22 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FpsTracker, type FpsSnapshot } from "../core/fps";
+import type { FpsPosition } from "../core/uiLayout";
+
+// Where the counter is drawn:
+// - "home": top right of the window
+// - "library": bottom right of the window
+// - "editor": inside the editor stage (top right by default), movable in
+//   layout customize mode; it must be placed inside the stage container
+export type FpsPlacement = "home" | "library" | "editor";
 
 interface FpsOverlayProps {
     enabled: boolean;
+    placement: FpsPlacement;
+    // Editor only: stored spot (fractions of the free stage area)
+    position?: FpsPosition | null;
+    // Editor only: layout customize mode lets the counter be dragged
+    customizing?: boolean;
+    onMove?: (position: FpsPosition | null) => void;
 }
 
 const EMPTY_SNAPSHOT: FpsSnapshot = {
@@ -13,8 +27,25 @@ const EMPTY_SNAPSHOT: FpsSnapshot = {
     sampleCount: 0,
 };
 
-export function FpsOverlay({ enabled }: FpsOverlayProps) {
+function clamp01(n: number): number {
+    return Math.min(1, Math.max(0, n));
+}
+
+export function FpsOverlay({
+    enabled,
+    placement,
+    position = null,
+    customizing = false,
+    onMove,
+}: FpsOverlayProps) {
     const [snap, setSnap] = useState<FpsSnapshot>(EMPTY_SNAPSHOT);
+    const rootRef = useRef<HTMLDivElement>(null);
+    const dragRef = useRef<{
+        pointerId: number;
+        grabX: number;
+        grabY: number;
+    } | null>(null);
+    const [dragging, setDragging] = useState(false);
 
     useEffect(() => {
         if (!enabled) return;
@@ -52,38 +83,97 @@ export function FpsOverlay({ enabled }: FpsOverlayProps) {
                 ? "#f5c451"
                 : "#f07167";
 
+    const movable = placement === "editor" && customizing && onMove;
+
+    // Stored spot: fraction of the stage area the counter can move in
+    let style: React.CSSProperties | undefined;
+    if (placement === "editor" && position) {
+        style = {
+            left: `calc((100% - var(--fps-w, 0px)) * ${position.x})`,
+            top: `calc((100% - var(--fps-h, 0px)) * ${position.y})`,
+            right: "auto",
+        };
+    }
+
+    function measuredStyleVars() {
+        const el = rootRef.current;
+        if (!el) return;
+        el.style.setProperty("--fps-w", `${el.offsetWidth}px`);
+        el.style.setProperty("--fps-h", `${el.offsetHeight}px`);
+    }
+
+    function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+        if (!movable || e.button !== 0) return;
+        const el = rootRef.current;
+        if (!el) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const rect = el.getBoundingClientRect();
+        dragRef.current = {
+            pointerId: e.pointerId,
+            grabX: e.clientX - rect.left,
+            grabY: e.clientY - rect.top,
+        };
+        measuredStyleVars();
+        setDragging(true);
+    }
+
+    function handlePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+        const drag = dragRef.current;
+        const el = rootRef.current;
+        const parent = el?.parentElement;
+        if (!drag || e.pointerId !== drag.pointerId || !el || !parent) return;
+        const area = parent.getBoundingClientRect();
+        const freeW = Math.max(1, area.width - el.offsetWidth);
+        const freeH = Math.max(1, area.height - el.offsetHeight);
+        onMove?.({
+            x: clamp01((e.clientX - drag.grabX - area.left) / freeW),
+            y: clamp01((e.clientY - drag.grabY - area.top) / freeH),
+        });
+    }
+
+    function finishDrag(e: React.PointerEvent<HTMLDivElement>) {
+        const drag = dragRef.current;
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        dragRef.current = null;
+        setDragging(false);
+    }
+
     return (
         <div
+            ref={(el) => {
+                rootRef.current = el;
+                if (el) {
+                    el.style.setProperty("--fps-w", `${el.offsetWidth}px`);
+                    el.style.setProperty("--fps-h", `${el.offsetHeight}px`);
+                }
+            }}
             aria-label="FPS counter"
-            style={{
-                position: "fixed",
-                top: 8,
-                right: 10,
-                zIndex: 9999,
-                pointerEvents: "none",
-                display: "flex",
-                alignItems: "baseline",
-                gap: 8,
-                padding: "4px 9px",
-                borderRadius: 6,
-                background: "rgba(13, 16, 23, 0.9)",
-                border: "1px solid rgba(255, 255, 255, 0.12)",
-                fontFamily:
-                    "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-                fontSize: 11,
-                lineHeight: 1.2,
-                color: "#d7dde8",
-                fontVariantNumeric: "tabular-nums",
-                boxShadow: "0 2px 10px rgba(0, 0, 0, 0.35)",
+            className={`fps-overlay ${placement}${movable ? " movable" : ""}${
+                dragging ? " dragging" : ""
+            }`}
+            style={style}
+            title={
+                movable
+                    ? "Drag to move the FPS counter (double click to reset)"
+                    : undefined
+            }
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
+            onDoubleClick={() => {
+                if (movable) onMove?.(null);
             }}
         >
-            <strong style={{ color: fpsColor, fontSize: 12 }}>
+            <strong style={{ color: fpsColor }}>
                 {snap.sampleCount > 0 ? `${fpsRounded} FPS` : "… FPS"}
             </strong>
-            <span style={{ opacity: 0.85 }}>
+            <span className="fps-overlay-ms">
                 {snap.sampleCount > 0 ? `${snap.avgMs.toFixed(1)} ms` : "— ms"}
             </span>
-            <span style={{ opacity: 0.65 }}>
+            <span className="fps-overlay-low">
                 1% {snap.sampleCount > 0 ? lowRounded : "—"}
             </span>
         </div>

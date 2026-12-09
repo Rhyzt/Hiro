@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { ACCENT_HI_RGB } from "./theme";
 
 interface HomeEqualizerProps {
     analyser: AnalyserNode | null;
@@ -89,8 +90,8 @@ export function HomeEqualizer({ analyser, active }: HomeEqualizerProps) {
             }
             if (!gradient || gradientHeight !== h) {
                 gradient = ctx.createLinearGradient(0, h, 0, 0);
-                gradient.addColorStop(0, "rgba(124, 155, 240, 0.8)");
-                gradient.addColorStop(1, "rgba(124, 155, 240, 0)");
+                gradient.addColorStop(0, `rgba(${ACCENT_HI_RGB}, 0.8)`);
+                gradient.addColorStop(1, `rgba(${ACCENT_HI_RGB}, 0)`);
                 gradientHeight = h;
             }
 

@@ -1,9 +1,34 @@
 import { describe, expect, it } from "vitest";
 import {
+    numberFieldUnderWheel,
     shouldBlockBrowserKey,
     shouldBlockContextMenu,
     type GuardKeyEventLike,
 } from "./browserGuard";
+
+describe("numberFieldUnderWheel", () => {
+    it("releases a focused number field under the wheel", () => {
+        const field = { tagName: "INPUT", type: "number" };
+        expect(numberFieldUnderWheel(field as never, field as never)).toBe(
+            field,
+        );
+    });
+
+    it("ignores unfocused fields and other inputs", () => {
+        const field = { tagName: "INPUT", type: "number" };
+        const other = { tagName: "INPUT", type: "number" };
+        const text = { tagName: "INPUT", type: "text" };
+        const range = { tagName: "INPUT", type: "range" };
+        expect(numberFieldUnderWheel(field as never, other as never)).toBe(
+            null,
+        );
+        expect(numberFieldUnderWheel(text as never, text as never)).toBe(null);
+        expect(numberFieldUnderWheel(range as never, range as never)).toBe(
+            null,
+        );
+        expect(numberFieldUnderWheel(null, null)).toBe(null);
+    });
+});
 
 function key(
     code: string,
