@@ -111,7 +111,7 @@ import { DockZone, type DockZoneStack } from "./ui/DockZone";
 import { CustomizeBar } from "./ui/CustomizeBar";
 import { FieldAnchorHandle } from "./ui/FieldAnchorHandle";
 import { MinimapHandle } from "./ui/MinimapHandle";
-import type { MinimapLayout } from "./core/minimap";
+import { defaultMinimapLayout, type MinimapLayout } from "./core/minimap";
 import { LayoutPresetsModal } from "./ui/LayoutPresetsModal";
 import { SelectionToolbar } from "./ui/SelectionToolbar";
 import { currentFloatingZ, nextFloatingZ } from "./ui/FloatingWindow";
@@ -217,6 +217,7 @@ import {
     defaultAudioOffsetForLibrary,
     normalizeMapAudioOffsetKey,
     resolveMapAudioOffset,
+    stepRateOnGrid,
     type Settings,
 } from "./core/settings";
 import { buildChartSvTrack } from "./core/smTiming";
@@ -1520,6 +1521,10 @@ export default function App() {
                 setSetting("preservePitch", next);
                 showStageToast(`Keep pitch: ${next ? "ON" : "OFF"}`, "ok");
             },
+            toggleEditorMinimap: () =>
+                uiLayoutState.toggleMinimapHidden(
+                    sideModeRef.current === "none" ? "editor" : "editorSplit",
+                ),
             seek,
             seekToEnd,
             jumpTimingPoint,
@@ -1604,6 +1609,13 @@ export default function App() {
             layoutPresets: uiLayoutState.presets,
             activeLayoutPresetId: settings.activeLayoutPresetId,
             playtestAuto,
+            editorMinimapHidden:
+                uiLayoutState.uiLayout.minimap[
+                    sideMode === "none" ? "editor" : "editorSplit"
+                ].hidden,
+            referenceMinimapHidden:
+                uiLayoutState.uiLayout.minimap.reference.hidden,
+            fpsPositionCustom: uiLayoutState.uiLayout.fpsPosition !== null,
             actions: {
                 navigateTo,
                 resumeEditor: () => setView("editor"),
@@ -1808,10 +1820,37 @@ export default function App() {
                         if (confirmed) workTimer.resetCurrent();
                     })(),
                 togglePlaytestAuto: () => setPlaytestAuto((a) => !a),
+                toggleMinimap: (pane) =>
+                    uiLayoutState.toggleMinimapHidden(
+                        pane === "reference"
+                            ? "reference"
+                            : sideMode === "none"
+                              ? "editor"
+                              : "editorSplit",
+                    ),
+                resetMinimap: (pane) =>
+                    uiLayoutState.setMinimapLayoutFor(
+                        pane === "reference"
+                            ? "reference"
+                            : sideMode === "none"
+                              ? "editor"
+                              : "editorSplit",
+                        defaultMinimapLayout(),
+                    ),
+                stepSnap: scrollStep,
+                stepPlaybackRate: (direction) =>
+                    setSetting(
+                        "playbackRate",
+                        stepRateOnGrid(settings.playbackRate, direction),
+                    ),
+                resetFpsPosition: () =>
+                    uiLayoutState.setFpsPositionInLayout(null),
             },
         });
     }, [
         playtestAuto,
+        uiLayoutState.uiLayout.minimap,
+        uiLayoutState.uiLayout.fpsPosition,
         commandPaletteOpen,
         menuBarOpen,
         hasPinnedQuickActions,

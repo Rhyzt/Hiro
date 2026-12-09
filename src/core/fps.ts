@@ -103,3 +103,30 @@ export class FpsTracker {
         };
     }
 }
+
+// Gap between the top of the counter's area and its default spot
+export const FPS_BASE_TOP_PX = 8;
+
+export interface VerticalSpan {
+    top: number;
+    bottom: number;
+}
+
+// Space taken by the bars stacked at the top of the counter's area (offsets
+// relative to that area): only bars that would overlap the counter at its
+// current spot count, so a stack pushes it down one bar at a time
+export function stackedBarsInset(
+    bars: readonly VerticalSpan[],
+    counterHeight: number,
+    baseTop: number = FPS_BASE_TOP_PX,
+): number {
+    const sorted = bars
+        .filter((b) => b.bottom > b.top)
+        .sort((a, b) => a.top - b.top);
+    let inset = 0;
+    for (const bar of sorted) {
+        if (bar.top >= inset + baseTop + counterHeight) break;
+        inset = Math.max(inset, bar.bottom);
+    }
+    return Math.max(0, Math.round(inset));
+}

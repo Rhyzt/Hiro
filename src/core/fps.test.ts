@@ -1,5 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { FpsTracker } from "./fps";
+import { FpsTracker, stackedBarsInset } from "./fps";
+
+describe("FPS counter top inset", () => {
+    // Counter 22 px tall at 8 px from the top of its area
+    it("moves below the bars stacked at the top", () => {
+        expect(stackedBarsInset([], 22)).toBe(0);
+        // Customize bar
+        expect(stackedBarsInset([{ top: 0, bottom: 32 }], 22)).toBe(32);
+        // Customize + Playtest bars, in any order
+        expect(
+            stackedBarsInset(
+                [
+                    { top: 32, bottom: 64 },
+                    { top: 0, bottom: 32 },
+                ],
+                22,
+            ),
+        ).toBe(64);
+        // Home scan banner (fractional height)
+        expect(stackedBarsInset([{ top: 0, bottom: 37.6 }], 22)).toBe(38);
+    });
+
+    it("ignores bars that never reach the counter and collapsed ones", () => {
+        // Starts below the counter (8 + 22 = 30)
+        expect(stackedBarsInset([{ top: 40, bottom: 72 }], 22)).toBe(0);
+        // A gap below the first bar: the second one is out of reach
+        expect(
+            stackedBarsInset(
+                [
+                    { top: 0, bottom: 32 },
+                    { top: 200, bottom: 232 },
+                ],
+                22,
+            ),
+        ).toBe(32);
+        expect(stackedBarsInset([{ top: 0, bottom: 0 }], 22)).toBe(0);
+    });
+});
 
 describe("fps core helpers", () => {
     it("computes steady FPS, 1% low, and ignores long focus pauses", () => {

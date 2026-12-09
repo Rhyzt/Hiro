@@ -134,6 +134,8 @@ export interface UseEditorShortcutsOptions {
         scrollStep: (direction: 1 | -1) => void;
         setPlaybackRate: (rate: number) => void;
         togglePreservePitch: () => void;
+        // Minimap of the editor pane in use (alone / split)
+        toggleEditorMinimap: () => void;
         seek: (ms: number) => void;
         seekToEnd: () => void;
         jumpTimingPoint: (direction: -1 | 1) => void;
@@ -228,6 +230,7 @@ export function useEditorShortcuts(
         scrollStep,
         setPlaybackRate,
         togglePreservePitch,
+        toggleEditorMinimap,
         seek,
         seekToEnd,
         jumpTimingPoint,
@@ -439,6 +442,13 @@ export function useEditorShortcuts(
                 }
                 return next;
             });
+            return;
+        }
+
+        if (match("toggleMinimap")) {
+            e.preventDefault();
+            target.blur();
+            toggleEditorMinimap();
             return;
         }
 

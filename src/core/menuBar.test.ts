@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
     buildPaletteCommands,
+    type BuildPaletteCommandsContext,
     type PaletteCommandActions,
 } from "../app/buildPaletteCommands";
 import type { PaletteCommand } from "./commandPalette";
@@ -125,6 +126,13 @@ describe("resolveMenuItems", () => {
 
 // Every editor command a menu can show, with every optional command enabled
 function editorCommandIds(format: ChartFormat): Set<string> {
+    return new Set(editorCommands(format).map((c) => c.id));
+}
+
+function editorCommands(
+    format: ChartFormat,
+    overrides: Partial<BuildPaletteCommandsContext> = {},
+): PaletteCommand[] {
     const actions = new Proxy(
         {},
         { get: () => () => {} },
@@ -190,9 +198,13 @@ function editorCommandIds(format: ChartFormat): Set<string> {
         layoutPresets: [],
         activeLayoutPresetId: null,
         playtestAuto: false,
+        editorMinimapHidden: false,
+        referenceMinimapHidden: false,
+        fpsPositionCustom: false,
         actions,
+        ...overrides,
     });
-    return new Set(commands.map((c) => c.id));
+    return commands;
 }
 
 describe("EDITOR_MENUS ids", () => {
@@ -212,5 +224,171 @@ describe("EDITOR_MENUS ids", () => {
             }
         }
         expect(missing).toEqual([]);
+    });
+});
+
+// Actions that record every call as [name, ...args]
+function recordingActions(calls: unknown[][]): PaletteCommandActions {
+    return new Proxy(
+        {},
+        {
+            get:
+                (_target, name) =>
+                (...args: unknown[]) =>
+                    calls.push([String(name), ...args]),
+        },
+    ) as PaletteCommandActions;
+}
+
+function byId(commands: PaletteCommand[], id: string): PaletteCommand {
+    const found = commands.find((c) => c.id === id);
+    if (!found) throw new Error(`Missing command ${id}`);
+    return found;
+}
+
+describe("palette commands for minimap, playback and settings", () => {
+    it("toggles and resets the minimaps, showing their state", () => {
+        const calls: unknown[][] = [];
+        const commands = editorCommands("osu", {
+            editorMinimapHidden: true,
+            actions: recordingActions(calls),
+        });
+        const editor = byId(commands, "view.minimap-editor");
+        expect(editor.badge).toBe("Hidden");
+        expect(editor.shortcut).toBe("Ctrl+M");
+        expect(byId(commands, "view.minimap-reference").badge).toBe("Shown");
+        editor.run();
+        byId(commands, "view.minimap-reference").run();
+        byId(commands, "view.reset-minimap").run();
+        byId(commands, "view.reset-minimap-reference").run();
+        expect(calls).toEqual([
+            ["toggleMinimap", "editor"],
+            ["toggleMinimap", "reference"],
+            ["resetMinimap", "editor"],
+            ["resetMinimap", "reference"],
+        ]);
+    });
+
+    it("lists reference and playtest commands only with their pane open", () => {
+        const alone = new Set(
+            editorCommands("osu", { sideMode: "none" }).map((c) => c.id),
+        );
+        expect(alone.has("view.minimap-editor")).toBe(true);
+        expect(alone.has("view.minimap-reference")).toBe(false);
+        expect(alone.has("ref.sv")).toBe(false);
+        expect(alone.has("play.playtest-sv")).toBe(false);
+
+        const playtest = editorCommands("osu", { sideMode: "playtest" });
+        const ids = new Set(playtest.map((c) => c.id));
+        expect(ids.has("play.playtest-sv")).toBe(true);
+        expect(ids.has("play.playtest-hitsounds")).toBe(true);
+        expect(byId(playtest, "play.playtest-judgment.default").badge).toBe(
+            "✓",
+        );
+        expect(byId(playtest, "play.playtest-judgment.mapOd").title).toBe(
+            "Playtest Judgment: Map OD8",
+        );
+        expect(ids.has("ref.sv")).toBe(false);
+    });
+
+    it("steps snaps and playback rate through the app actions", () => {
+        const calls: unknown[][] = [];
+        const commands = editorCommands("osu", {
+            actions: recordingActions(calls),
+        });
+        expect(byId(commands, "nav.step-forward").shortcut).toBe("↑");
+        byId(commands, "nav.step-forward").run();
+        byId(commands, "nav.step-backward").run();
+        byId(commands, "audio.rate-up").run();
+        byId(commands, "audio.rate-down").run();
+        expect(byId(commands, "audio.rate-reset").shortcut).toBe("Ctrl+0");
+        expect(calls).toEqual([
+            ["stepSnap", 1],
+            ["stepSnap", -1],
+            ["stepPlaybackRate", 1],
+            ["stepPlaybackRate", -1],
+        ]);
+    });
+
+    it("toggles stored settings and reflects them in the badge", () => {
+        const calls: unknown[][] = [];
+        const commands = editorCommands("osu", {
+            sideMode: "playtest",
+            settings: {
+                ...DEFAULT_SETTINGS,
+                masterMuted: true,
+                discordPresenceEnabled: false,
+            },
+            actions: recordingActions(calls),
+        });
+        expect(byId(commands, "audio.mute-master").badge).toBe("Muted");
+        expect(byId(commands, "audio.mute-music").badge).toBe("On");
+        expect(byId(commands, "app.discord-details").disabled).toBe(true);
+        for (const id of [
+            "audio.mute-master",
+            "audio.mute-music",
+            "file.autosave",
+            "edit.smart-paste",
+            "app.discord",
+            "play.playtest-sv",
+            "play.playtest-hitsounds",
+            "view.waveform-colors",
+            "view.spectrogram-scale",
+            "view.spectrogram-palette.viridis",
+            "play.playtest-judgment.custom",
+        ]) {
+            byId(commands, id).run();
+        }
+        expect(calls).toEqual([
+            ["setSetting", "masterMuted", false],
+            ["setSetting", "musicMuted", true],
+            ["setSetting", "autosaveEnabled", false],
+            ["setSetting", "smartPasteAdapt", false],
+            ["setSetting", "discordPresenceEnabled", true],
+            ["setSetting", "playtestSvOn", false],
+            ["setSetting", "playtestHitsoundsOn", false],
+            ["setSetting", "waveformColorMode", "solid"],
+            ["setSetting", "spectrogramScale", "linear"],
+            ["setSetting", "spectrogramPalette", "viridis"],
+            ["setSetting", "playtestJudgmentMode", "custom"],
+        ]);
+    });
+
+    it("offers the mute and Discord toggles in Home, Library and the editor", () => {
+        for (const view of ["home", "library", "editor"] as const) {
+            const calls: unknown[][] = [];
+            const commands = editorCommands("osu", {
+                view,
+                settings: { ...DEFAULT_SETTINGS, musicMuted: true },
+                actions: recordingActions(calls),
+            });
+            expect(byId(commands, "audio.mute-music").badge).toBe("Muted");
+            for (const id of [
+                "audio.mute-master",
+                "audio.mute-music",
+                "app.discord",
+                "app.discord-details",
+            ]) {
+                byId(commands, id).run();
+            }
+            expect(calls).toEqual([
+                ["setSetting", "masterMuted", true],
+                ["setSetting", "musicMuted", false],
+                ["setSetting", "discordPresenceEnabled", false],
+                ["setSetting", "discordShowMapDetails", false],
+            ]);
+        }
+    });
+
+    it("only offers to reset the FPS counter once it was moved", () => {
+        expect(
+            byId(editorCommands("osu"), "view.reset-fps-position").disabled,
+        ).toBe(true);
+        expect(
+            byId(
+                editorCommands("osu", { fpsPositionCustom: true }),
+                "view.reset-fps-position",
+            ).disabled,
+        ).toBe(false);
     });
 });

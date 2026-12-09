@@ -324,6 +324,7 @@ export const SHORTCUT_ACTIONS = [
     "zoomOut",
     "modeEdit",
     "toggleHidePlayfield",
+    "toggleMinimap",
     "modeRice",
     "modeLn",
     "modeRoll",
@@ -564,6 +565,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         label: "Hide / show playfield (clean BG)",
         category: "tools",
         defaultCombo: { code: "Tab", shift: true },
+    },
+    {
+        action: "toggleMinimap",
+        label: "Hide / show editor minimap",
+        category: "tools",
+        defaultCombo: { code: "KeyM", ctrl: true },
     },
     {
         action: "zoomIn",

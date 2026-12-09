@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { FpsTracker, type FpsSnapshot } from "../core/fps";
+import {
+    FpsTracker,
+    stackedBarsInset,
+    type FpsSnapshot,
+} from "../core/fps";
 import type { FpsPosition } from "../core/uiLayout";
 
 // Where the counter is drawn:
@@ -31,6 +35,31 @@ function clamp01(n: number): number {
     return Math.min(1, Math.max(0, n));
 }
 
+// Height of the bars currently stacked at the top of the counter's area
+// (editor: stage mode bars such as Customize / Playtest / Reference; home:
+// the library scan banner), so the counter moves below them
+function measureTopInset(el: HTMLElement, placement: FpsPlacement): number {
+    let containerTop = 0;
+    let bars: Element[];
+    if (placement === "editor") {
+        const parent = el.parentElement;
+        if (!parent) return 0;
+        containerTop = parent.getBoundingClientRect().top;
+        bars = Array.from(parent.querySelectorAll(":scope > .stage-mode-bar"));
+    } else if (placement === "home") {
+        bars = Array.from(document.querySelectorAll(".home-page > .scan-banner"));
+    } else {
+        return 0;
+    }
+    return stackedBarsInset(
+        bars.map((b) => {
+            const r = b.getBoundingClientRect();
+            return { top: r.top - containerTop, bottom: r.bottom - containerTop };
+        }),
+        el.offsetHeight,
+    );
+}
+
 export function FpsOverlay({
     enabled,
     placement,
@@ -46,6 +75,17 @@ export function FpsOverlay({
         grabY: number;
     } | null>(null);
     const [dragging, setDragging] = useState(false);
+    // Last applied top inset (px), written straight to a CSS variable
+    const topInsetRef = useRef(-1);
+
+    function applyTopInset() {
+        const el = rootRef.current;
+        if (!el) return;
+        const inset = measureTopInset(el, placement);
+        if (inset === topInsetRef.current) return;
+        topInsetRef.current = inset;
+        el.style.setProperty("--fps-top-inset", `${inset}px`);
+    }
 
     useEffect(() => {
         if (!enabled) return;
@@ -58,6 +98,8 @@ export function FpsOverlay({
             if (nowMs - lastUiUpdate >= 150) {
                 lastUiUpdate = nowMs;
                 setSnap(tracker.snapshot());
+                // Bars come and go (customize, playtest, library scan…)
+                applyTopInset();
             }
             rafId = window.requestAnimationFrame(step);
         };
@@ -85,12 +127,13 @@ export function FpsOverlay({
 
     const movable = placement === "editor" && customizing && onMove;
 
-    // Stored spot: fraction of the stage area the counter can move in
+    // Stored spot: fraction of the stage area the counter can move in (below
+    // the bars stacked at the top of the stage)
     let style: React.CSSProperties | undefined;
     if (placement === "editor" && position) {
         style = {
             left: `calc((100% - var(--fps-w, 0px)) * ${position.x})`,
-            top: `calc((100% - var(--fps-h, 0px)) * ${position.y})`,
+            top: `calc(var(--fps-top-inset, 0px) + (100% - var(--fps-top-inset, 0px) - var(--fps-h, 0px)) * ${position.y})`,
             right: "auto",
         };
     }
@@ -125,11 +168,12 @@ export function FpsOverlay({
         const parent = el?.parentElement;
         if (!drag || e.pointerId !== drag.pointerId || !el || !parent) return;
         const area = parent.getBoundingClientRect();
+        const inset = Math.max(0, topInsetRef.current);
         const freeW = Math.max(1, area.width - el.offsetWidth);
-        const freeH = Math.max(1, area.height - el.offsetHeight);
+        const freeH = Math.max(1, area.height - inset - el.offsetHeight);
         onMove?.({
             x: clamp01((e.clientX - drag.grabX - area.left) / freeW),
-            y: clamp01((e.clientY - drag.grabY - area.top) / freeH),
+            y: clamp01((e.clientY - drag.grabY - area.top - inset) / freeH),
         });
     }
 
@@ -147,6 +191,9 @@ export function FpsOverlay({
                 if (el) {
                     el.style.setProperty("--fps-w", `${el.offsetWidth}px`);
                     el.style.setProperty("--fps-h", `${el.offsetHeight}px`);
+                    // A new element starts without the variable
+                    topInsetRef.current = -1;
+                    applyTopInset();
                 }
             }}
             aria-label="FPS counter"

@@ -837,10 +837,12 @@
     opacity: 0.65;
 }
 
+/* Moves below the library scan banner while it is shown */
 .fps-overlay.home {
     position: fixed;
-    top: 8px;
+    top: calc(8px + var(--fps-top-inset, 0px));
     right: 10px;
+    transition: top 0.15s ease;
 }
 
 .fps-overlay.library {
@@ -849,12 +851,14 @@
     bottom: 10px;
 }
 
-/* Inside the editor stage: top right of the background area by default */
+/* Inside the editor stage: top right of the background area by default,
+   below the mode bars (Customize, Playtest, Reference…) stacked at the top */
 .fps-overlay.editor {
     position: absolute;
-    top: 8px;
+    top: calc(8px + var(--fps-top-inset, 0px));
     right: 10px;
     z-index: 24;
+    transition: top 0.15s ease;
 }
 
 .fps-overlay.editor.movable {
@@ -867,6 +871,7 @@
 
 .fps-overlay.editor.movable.dragging {
     cursor: grabbing;
+    transition: none;
 }
 
 /* Circular Volume HUD */

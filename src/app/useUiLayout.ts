@@ -120,6 +120,7 @@ export interface UseUiLayoutResult {
         pane: MinimapPane,
         patch: Partial<MinimapLayout>,
     ) => void;
+    toggleMinimapHidden: (pane: MinimapPane) => void;
     // Editor FPS counter position (null = default spot)
     setFpsPositionInLayout: (position: FpsPosition | null) => void;
     savePresetAs: (name: string) => void;
@@ -298,6 +299,14 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         update((prev) => setMinimapLayout(prev, pane, patch));
     }
 
+    function toggleMinimapHidden(pane: MinimapPane) {
+        update((prev) =>
+            setMinimapLayout(prev, pane, {
+                hidden: !prev.minimap[pane].hidden,
+            }),
+        );
+    }
+
     function setFpsPositionInLayout(position: FpsPosition | null) {
         update((prev) => setFpsPosition(prev, position));
     }
@@ -429,6 +438,7 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         swapZoneGroups,
         setFieldAnchorFor,
         setMinimapLayoutFor,
+        toggleMinimapHidden,
         setFpsPositionInLayout,
         savePresetAs,
         applyPresetById,

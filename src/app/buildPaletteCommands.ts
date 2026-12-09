@@ -11,6 +11,7 @@ import type { PluginCatalogEntry } from "../core/plugins/types";
 import type { LoadedReferenceMap, ReferenceSyncState } from "../core/reference";
 import type { Settings } from "../core/settings";
 import { DOCK_BLOCKS, type DockBlockId } from "../core/dockLayout";
+import { SPECTROGRAM_PALETTES } from "../core/spectrogram";
 import type { ToolMode } from "../ui/Field";
 import type { OptionsTab } from "../ui/OptionsModal";
 import type { AppView, EditorSideMode, Session } from "./storage";
@@ -104,7 +105,15 @@ export interface PaletteCommandActions {
     resetFieldPosition: () => void;
     resetWorkTimer: () => void;
     togglePlaytestAuto: () => void;
+    // Minimap of the editor pane in use (alone / split) or of the reference
+    toggleMinimap: (pane: PaletteMinimapPane) => void;
+    resetMinimap: (pane: PaletteMinimapPane) => void;
+    stepSnap: (direction: 1 | -1) => void;
+    stepPlaybackRate: (direction: 1 | -1) => void;
+    resetFpsPosition: () => void;
 }
+
+export type PaletteMinimapPane = "editor" | "reference";
 
 export interface BuildPaletteCommandsContext {
     view: AppView;
@@ -140,6 +149,10 @@ export interface BuildPaletteCommandsContext {
     layoutPresets: readonly { id: string; name: string }[];
     activeLayoutPresetId: string | null;
     playtestAuto: boolean;
+    editorMinimapHidden: boolean;
+    referenceMinimapHidden: boolean;
+    // The FPS counter was moved away from its default spot
+    fpsPositionCustom: boolean;
     actions: PaletteCommandActions;
 }
 
@@ -181,6 +194,70 @@ function optionsTabCommands(actions: PaletteCommandActions): PaletteCommand[] {
         keywords: ["settings", "preferences", ...keywords],
         run: () => actions.openOptionsTab(tab),
     }));
+}
+
+// Mute toggles, shared by every view
+function muteCommands(
+    settings: Settings,
+    actions: PaletteCommandActions,
+): PaletteCommand[] {
+    return [
+        {
+            id: "audio.mute-master",
+            title: "Toggle Mute All Audio",
+            category: "Audio",
+            keywords: ["mute", "master", "volume", "silence"],
+            badge: settings.masterMuted ? "Muted" : "On",
+            badgeTone: settings.masterMuted ? "warn" : "default",
+            run: () => actions.setSetting("masterMuted", !settings.masterMuted),
+        },
+        {
+            id: "audio.mute-music",
+            title: "Toggle Mute Music",
+            category: "Audio",
+            keywords: ["mute", "music", "song", "volume"],
+            badge: settings.musicMuted ? "Muted" : "On",
+            badgeTone: settings.musicMuted ? "warn" : "default",
+            run: () => actions.setSetting("musicMuted", !settings.musicMuted),
+        },
+    ];
+}
+
+// Discord Rich Presence toggles, shared by every view
+function discordCommands(
+    settings: Settings,
+    actions: PaletteCommandActions,
+): PaletteCommand[] {
+    return [
+        {
+            id: "app.discord",
+            title: "Toggle Discord Rich Presence",
+            category: "View",
+            keywords: ["discord", "presence", "rpc", "status", "activity"],
+            badge: settings.discordPresenceEnabled ? "ON" : "OFF",
+            badgeTone: settings.discordPresenceEnabled ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "discordPresenceEnabled",
+                    !settings.discordPresenceEnabled,
+                ),
+        },
+        {
+            id: "app.discord-details",
+            title: "Toggle Discord Map Details (Title & Difficulty)",
+            category: "View",
+            keywords: ["discord", "privacy", "title", "difficulty"],
+            badge: settings.discordShowMapDetails ? "Shown" : "Hidden",
+            badgeTone: settings.discordShowMapDetails ? "ok" : "default",
+            disabled: !settings.discordPresenceEnabled,
+            disabledReason: "Discord Rich Presence is off",
+            run: () =>
+                actions.setSetting(
+                    "discordShowMapDetails",
+                    !settings.discordShowMapDetails,
+                ),
+        },
+    ];
 }
 
 function buildHomeCommands(
@@ -277,6 +354,8 @@ function buildHomeCommands(
             keywords: ["master", "music", "mute"],
             run: actions.showVolumeHud,
         },
+        ...muteCommands(settings, actions),
+        ...discordCommands(settings, actions),
         {
             id: "view.fps",
             title: "Toggle FPS Counter",
@@ -473,6 +552,8 @@ function buildLibraryCommands(
             category: "Audio",
             run: actions.showVolumeHud,
         },
+        ...muteCommands(settings, actions),
+        ...discordCommands(settings, actions),
         {
             id: "app.exit",
             title: "Exit Hiro",
@@ -520,9 +601,15 @@ function buildEditorCommands(
         layoutPresets,
         activeLayoutPresetId,
         playtestAuto,
+        editorMinimapHidden,
+        referenceMinimapHidden,
+        fpsPositionCustom,
     } = ctx;
 
     const hasEditableSession = session !== null && !session.readOnly;
+    const editorPaneLabel =
+        sideMode === "none" ? "Editor alone" : "Editor beside reference / playtest";
+    const mapOd = chart.difficulty?.od ?? 8;
     const hasSel = selectedCount > 0;
     const canEditNotes = !notesHidden && !playfieldHidden;
     const isOsu = activeFormat === "osu";
@@ -698,6 +785,21 @@ function buildEditorCommands(
                       disabled: !refMap,
                       run: actions.alignReferenceRedLine,
                   },
+                  {
+                      id: "ref.sv",
+                      title: "Toggle Reference SV",
+                      category: "Navigation" as const,
+                      keywords: ["ref", "scroll velocity", "sv"],
+                      badge: settings.referenceSvOn ? "ON" : "OFF",
+                      badgeTone: settings.referenceSvOn
+                          ? ("ok" as const)
+                          : ("default" as const),
+                      run: () =>
+                          actions.setSetting(
+                              "referenceSvOn",
+                              !settings.referenceSvOn,
+                          ),
+                  },
               ]
             : []),
         {
@@ -756,6 +858,22 @@ function buildEditorCommands(
             disabled: chart.timingPoints.length === 0,
             disabledReason: "No timing points",
             run: () => actions.jumpTimingPoint(1),
+        },
+        {
+            id: "nav.step-forward",
+            title: "Step Forward 1 Snap",
+            category: "Navigation",
+            keywords: ["seek", "snap", "next", "scroll"],
+            shortcut: sc("stepForward"),
+            run: () => actions.stepSnap(1),
+        },
+        {
+            id: "nav.step-backward",
+            title: "Step Backward 1 Snap",
+            category: "Navigation",
+            keywords: ["seek", "snap", "previous", "scroll"],
+            shortcut: sc("stepBackward"),
+            run: () => actions.stepSnap(-1),
         },
         {
             id: "view.zoom-in",
@@ -1164,6 +1282,44 @@ function buildEditorCommands(
             },
         },
         {
+            id: "view.waveform-colors",
+            title: "Toggle Waveform Colors (RGB / Solid)",
+            category: "View",
+            keywords: ["waveform", "color", "rgb", "solid", "bands"],
+            badge: settings.waveformColorMode === "rgb" ? "RGB" : "Solid",
+            badgeTone: "accent",
+            run: () =>
+                actions.setSetting(
+                    "waveformColorMode",
+                    settings.waveformColorMode === "rgb" ? "solid" : "rgb",
+                ),
+        },
+        {
+            id: "view.spectrogram-scale",
+            title: "Toggle Spectrogram Scale (Log / Linear)",
+            category: "View",
+            keywords: ["spectrogram", "frequency", "log", "linear"],
+            badge: settings.spectrogramScale === "log" ? "Log" : "Linear",
+            badgeTone: "accent",
+            run: () =>
+                actions.setSetting(
+                    "spectrogramScale",
+                    settings.spectrogramScale === "log" ? "linear" : "log",
+                ),
+        },
+        ...SPECTROGRAM_PALETTES.map(
+            (palette): PaletteCommand => ({
+                id: `view.spectrogram-palette.${palette.id}`,
+                title: `Spectrogram Palette: ${palette.label}`,
+                category: "View",
+                keywords: ["spectrogram", "palette", "colors", "theme"],
+                badge:
+                    settings.spectrogramPalette === palette.id ? "✓" : undefined,
+                badgeTone: "accent",
+                run: () => actions.setSetting("spectrogramPalette", palette.id),
+            }),
+        ),
+        {
             id: "view.upscroll",
             title: "Toggle Upscroll / Downscroll",
             category: "View",
@@ -1217,6 +1373,32 @@ function buildEditorCommands(
             shortcut: sc("toggleHidePlayfield"),
             run: actions.togglePlayfieldHidden,
         },
+        {
+            id: "view.minimap-editor",
+            title: "Toggle Editor Minimap",
+            category: "View",
+            subtitle: editorPaneLabel,
+            keywords: ["minimap", "overview", "preview", "hide", "show"],
+            badge: editorMinimapHidden ? "Hidden" : "Shown",
+            badgeTone: editorMinimapHidden ? "warn" : "default",
+            shortcut: sc("toggleMinimap"),
+            run: () => actions.toggleMinimap("editor"),
+        },
+        ...(sideMode === "reference"
+            ? [
+                  {
+                      id: "view.minimap-reference",
+                      title: "Toggle Reference Minimap",
+                      category: "View" as const,
+                      keywords: ["minimap", "reference", "ref", "hide", "show"],
+                      badge: referenceMinimapHidden ? "Hidden" : "Shown",
+                      badgeTone: referenceMinimapHidden
+                          ? ("warn" as const)
+                          : ("default" as const),
+                      run: () => actions.toggleMinimap("reference"),
+                  },
+              ]
+            : []),
         {
             id: "view.video",
             title: "Toggle Background Video",
@@ -1309,11 +1491,36 @@ function buildEditorCommands(
             title: "Reset Playfield Position",
             category: "View",
             keywords: ["center", "playfield", "field", "anchor", "move"],
-            subtitle:
-                sideMode === "none"
-                    ? "Editor alone"
-                    : "Editor beside reference / playtest",
+            subtitle: editorPaneLabel,
             run: actions.resetFieldPosition,
+        },
+        {
+            id: "view.reset-minimap",
+            title: "Reset Editor Minimap",
+            category: "View",
+            subtitle: editorPaneLabel,
+            keywords: ["minimap", "position", "width", "default", "move"],
+            run: () => actions.resetMinimap("editor"),
+        },
+        ...(sideMode === "reference"
+            ? [
+                  {
+                      id: "view.reset-minimap-reference",
+                      title: "Reset Reference Minimap",
+                      category: "View" as const,
+                      keywords: ["minimap", "reference", "position", "width"],
+                      run: () => actions.resetMinimap("reference"),
+                  },
+              ]
+            : []),
+        {
+            id: "view.reset-fps-position",
+            title: "Reset FPS Counter Position",
+            category: "View",
+            keywords: ["fps", "counter", "move", "default"],
+            disabled: !fpsPositionCustom,
+            disabledReason: "Already at its default spot",
+            run: actions.resetFpsPosition,
         },
         {
             id: "view.fast-scroll",
@@ -1362,6 +1569,60 @@ function buildEditorCommands(
                           : ("default" as const),
                       run: actions.togglePlaytestAuto,
                   },
+                  {
+                      id: "play.playtest-sv",
+                      title: "Toggle Playtest SV",
+                      category: "Navigation" as const,
+                      keywords: ["playtest", "scroll velocity", "sv"],
+                      badge: settings.playtestSvOn ? "ON" : "OFF",
+                      badgeTone: settings.playtestSvOn
+                          ? ("ok" as const)
+                          : ("default" as const),
+                      run: () =>
+                          actions.setSetting(
+                              "playtestSvOn",
+                              !settings.playtestSvOn,
+                          ),
+                  },
+                  {
+                      id: "play.playtest-hitsounds",
+                      title: "Toggle Playtest Hitsounds",
+                      category: "Navigation" as const,
+                      keywords: ["playtest", "hs", "hitsound", "clicks"],
+                      badge: settings.playtestHitsoundsOn ? "ON" : "OFF",
+                      badgeTone: settings.playtestHitsoundsOn
+                          ? ("ok" as const)
+                          : ("default" as const),
+                      run: () =>
+                          actions.setSetting(
+                              "playtestHitsoundsOn",
+                              !settings.playtestHitsoundsOn,
+                          ),
+                  },
+                  ...(
+                      [
+                          ["default", "OD8 (Default)"],
+                          ["mapOd", `Map OD${mapOd}`],
+                          ["custom", "Custom"],
+                      ] as const
+                  ).map(
+                      ([judgment, label]): PaletteCommand => ({
+                          id: `play.playtest-judgment.${judgment}`,
+                          title: `Playtest Judgment: ${label}`,
+                          category: "Navigation",
+                          keywords: ["playtest", "judgment", "windows", "od"],
+                          badge:
+                              settings.playtestJudgmentMode === judgment
+                                  ? "✓"
+                                  : undefined,
+                          badgeTone: "accent",
+                          run: () =>
+                              actions.setSetting(
+                                  "playtestJudgmentMode",
+                                  judgment,
+                              ),
+                      }),
+                  ),
               ]
             : []),
         ...optionsTabCommands(actions),
@@ -1404,6 +1665,24 @@ function buildEditorCommands(
             run: () =>
                 actions.setSetting("preservePitch", !settings.preservePitch),
         },
+        {
+            id: "audio.rate-up",
+            title: "Increase Playback Rate",
+            category: "Audio",
+            keywords: ["speed", "rate", "faster"],
+            subtitle: `Current: ${settings.playbackRate.toFixed(2)}x`,
+            shortcut: sc("rateUp"),
+            run: () => actions.stepPlaybackRate(1),
+        },
+        {
+            id: "audio.rate-down",
+            title: "Decrease Playback Rate",
+            category: "Audio",
+            keywords: ["speed", "rate", "slower"],
+            subtitle: `Current: ${settings.playbackRate.toFixed(2)}x`,
+            shortcut: sc("rateDown"),
+            run: () => actions.stepPlaybackRate(-1),
+        },
         ...(Math.abs(settings.playbackRate - 1) > 1e-3
             ? [
                   {
@@ -1411,16 +1690,39 @@ function buildEditorCommands(
                       title: "Reset Playback Rate to 1.00x",
                       category: "Audio" as const,
                       keywords: ["speed"],
+                      shortcut: sc("rateReset"),
                       run: () => actions.setSetting("playbackRate", 1),
                   },
               ]
             : []),
+        ...muteCommands(settings, actions),
         {
             id: "audio.volume",
             title: "Show Volume Mixer HUD",
             category: "Audio",
             run: actions.showVolumeHud,
         },
+        {
+            id: "file.autosave",
+            title: "Toggle Autosave",
+            category: "File",
+            keywords: ["autosave", "background", "backup", "save"],
+            badge: settings.autosaveEnabled ? "ON" : "OFF",
+            badgeTone: settings.autosaveEnabled ? "ok" : "default",
+            run: () =>
+                actions.setSetting("autosaveEnabled", !settings.autosaveEnabled),
+        },
+        {
+            id: "edit.smart-paste",
+            title: "Toggle Smart Paste Adaptation",
+            category: "Edit",
+            keywords: ["paste", "convert", "rolls", "fake", "formats"],
+            badge: settings.smartPasteAdapt ? "ON" : "OFF",
+            badgeTone: settings.smartPasteAdapt ? "ok" : "default",
+            run: () =>
+                actions.setSetting("smartPasteAdapt", !settings.smartPasteAdapt),
+        },
+        ...discordCommands(settings, actions),
         {
             id: "app.options",
             title: "Open Options…",
