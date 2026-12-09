@@ -24,6 +24,7 @@ import {
 } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
 import { useCardThumbnail } from "./useCardThumbnail";
+import { usePopupPlacement } from "./usePopupPlacement";
 import { useAmbientBackgrounds, useHomeMusic } from "./useHomeAmbient";
 import "./LibraryView.css";
 import "./HomeView.css";
@@ -254,6 +255,12 @@ export function HomeView({
     );
     const contextMenuRef = useRef(contextMenu);
     contextMenuRef.current = contextMenu;
+    const contextMenuElRef = useRef<HTMLDivElement>(null);
+    const contextMenuPos = usePopupPlacement(
+        contextMenuElRef,
+        contextMenu,
+        false,
+    );
     const [confirmingClear, setConfirmingClear] = useState(false);
 
     const libraryRootById = useMemo(
@@ -404,11 +411,8 @@ export function HomeView({
     function openContextMenu(e: React.MouseEvent, menu: RecentContextTarget) {
         e.preventDefault();
         e.stopPropagation();
-        const menuW = 220;
-        const menuH = 90;
-        const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW));
-        const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH));
-        setContextMenu({ ...menu, x, y });
+        // Kept inside the viewport with its measured size when drawn
+        setContextMenu({ ...menu, x: e.clientX, y: e.clientY });
     }
 
     const missingCount = recentMaps.filter((r) =>
@@ -808,10 +812,11 @@ export function HomeView({
                 />
             )}
 
-            {contextMenu && (
+            {contextMenu && contextMenuPos && (
                 <div
+                    ref={contextMenuElRef}
                     className="explorer-context-menu"
-                    style={{ left: contextMenu.x, top: contextMenu.y }}
+                    style={{ left: contextMenuPos.x, top: contextMenuPos.y }}
                     onMouseDown={(e) => e.stopPropagation()}
                 >
                     {contextMenu.kind === "group" ? (

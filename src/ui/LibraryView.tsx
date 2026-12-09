@@ -33,6 +33,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { LibrarySidebar } from "./LibrarySidebar";
 import { OptionsIcon } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
+import { usePopupPlacement } from "./usePopupPlacement";
 import "./LibraryView.css";
 
 const SET_ROW_HEIGHT = 62;
@@ -480,6 +481,8 @@ export function LibraryView({
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(
         null,
     );
+    const contextMenuRef = useRef<HTMLDivElement>(null);
+    const contextMenuPos = usePopupPlacement(contextMenuRef, contextMenu, false);
     // Multi-selection (Ctrl / Shift + Click): whole sets and single charts
     const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(
         () => new Set(),
@@ -1069,11 +1072,8 @@ export function LibraryView({
     function openContextMenu(e: React.MouseEvent, menu: ContextMenuState) {
         e.preventDefault();
         e.stopPropagation();
-        const menuW = 210;
-        const menuH = 220;
-        const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW));
-        const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH));
-        setContextMenu({ ...menu, x, y });
+        // Kept inside the viewport with its measured size when drawn
+        setContextMenu({ ...menu, x: e.clientX, y: e.clientY });
     }
 
     // Dismiss context menu on click outside, Escape, or scroll
@@ -2124,10 +2124,11 @@ export function LibraryView({
                 </div>
             </div>
 
-            {contextMenu && (
+            {contextMenu && contextMenuPos && (
                 <div
+                    ref={contextMenuRef}
                     className="explorer-context-menu"
-                    style={{ left: contextMenu.x, top: contextMenu.y }}
+                    style={{ left: contextMenuPos.x, top: contextMenuPos.y }}
                     onMouseDown={(e) => e.stopPropagation()}
                 >
                     {contextMenu.kind === "pack" ? (

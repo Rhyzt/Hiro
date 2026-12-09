@@ -1,12 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
     formatShortcut,
     type ShortcutAction,
     type ShortcutCombo,
 } from "../core/keybinds";
-
-const VIEWPORT_MARGIN = 8;
+import { usePopupPlacement } from "./usePopupPlacement";
 
 interface SelectionToolbarProps {
     // Viewport coordinates of the right-click that opened the toolbar
@@ -40,20 +39,9 @@ export function SelectionToolbar({
     onClose,
 }: SelectionToolbarProps) {
     const ref = useRef<HTMLDivElement>(null);
-    const [pos, setPos] = useState({ x, y });
-
-    // Keep the toolbar fully inside the viewport
-    useLayoutEffect(() => {
-        const el = ref.current;
-        if (!el) return;
-        const rect = el.getBoundingClientRect();
-        const maxX = window.innerWidth - rect.width - VIEWPORT_MARGIN;
-        const maxY = window.innerHeight - rect.height - VIEWPORT_MARGIN;
-        setPos({
-            x: Math.max(VIEWPORT_MARGIN, Math.min(x, maxX)),
-            y: Math.max(VIEWPORT_MARGIN, Math.min(y, maxY)),
-        });
-    }, [x, y]);
+    // Keep the toolbar fully inside the viewport (pushed back, not flipped)
+    const anchor = useMemo(() => ({ x, y }), [x, y]);
+    const pos = usePopupPlacement(ref, anchor, false) ?? anchor;
 
     // Any press outside the toolbar closes it
     useEffect(() => {

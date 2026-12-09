@@ -7,6 +7,7 @@ import {
     type StripItem,
     type StripSlot,
 } from "../core/uiLayout";
+import { usePopupPlacement } from "./usePopupPlacement";
 
 export type DockBadgeTone = "error" | "warn";
 
@@ -102,6 +103,8 @@ export function DockStrip({
     const [menu, setMenu] = useState<ItemMenu | null>(null);
     const [renameValue, setRenameValue] = useState("");
     const menuRef = useRef<HTMLDivElement>(null);
+    // Flips the menu left/up when it would leave the viewport (right strip)
+    const menuPos = usePopupPlacement(menuRef, menu);
 
     useEffect(() => {
         if (!customizing) {
@@ -312,11 +315,11 @@ export function DockStrip({
                 </button>
             )}
 
-            {menu && menuItem && (
+            {menu && menuItem && menuPos && (
                 <div
                     ref={menuRef}
                     className="dock-item-menu"
-                    style={{ left: menu.x, top: menu.y }}
+                    style={{ left: menuPos.x, top: menuPos.y }}
                     role="menu"
                 >
                     {menu.renaming && menuItem.kind === "command" ? (

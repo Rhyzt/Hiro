@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChartWorkTimer } from "../app/chartWorkTimer";
 import { formatWorkDuration } from "../core/workTimer";
+import { usePopupPlacement } from "./usePopupPlacement";
 
 interface WorkTimerPillProps {
     timer: ChartWorkTimer;
@@ -18,6 +19,9 @@ export function WorkTimerPill({ timer }: WorkTimerPillProps) {
         if (!open) setMenuAt(null);
     };
     const wrapRef = useRef<HTMLSpanElement>(null);
+    const menuRef = useRef<HTMLSpanElement>(null);
+    // Anchored under the pill: pushed back inside instead of flipped
+    const menuPos = usePopupPlacement(menuRef, menuAt, false);
 
     useEffect(() => {
         setSnap(timer.snapshot());
@@ -58,11 +62,12 @@ export function WorkTimerPill({ timer }: WorkTimerPillProps) {
             >
                 ⏱ {formatWorkDuration(snap.totalMs)}
             </button>
-            {menuAt && (
+            {menuPos && (
                 <span
+                    ref={menuRef}
                     className="work-timer-menu"
                     role="menu"
-                    style={{ left: menuAt.x, top: menuAt.y }}
+                    style={{ left: menuPos.x, top: menuPos.y }}
                 >
                     <span className="work-timer-menu-text">
                         Reset the work timer for this difficulty?
