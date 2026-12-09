@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { useModalLayer } from "../app/modalLayer";
 import type { LegacyPreview } from "../core/convertEncoding";
 import { LEGACY_ENCODINGS, type LegacyEncoding } from "../core/textEncoding";
+import { Modal } from "./Modal";
 
 export interface EncodingPreviewRow {
     encoding: LegacyEncoding;
@@ -35,12 +35,6 @@ export function ConvertEncodingModal({
         LEGACY_ENCODINGS[0].id,
     );
 
-    useModalLayer({
-        onEscape: () => {
-            if (!busy) onCancel();
-        },
-    });
-
     useEffect(() => {
         let cancelled = false;
         onLoadPreviews()
@@ -66,84 +60,79 @@ export function ConvertEncodingModal({
     }, []);
 
     return (
-        <div className="modal-backdrop">
-            <div className="modal-card batch-modal">
-                <h3 className="batch-modal-title">Convert to UTF-8 and edit</h3>
-                <p className="batch-modal-sub">
-                    "{fileName}" uses an older text encoding, so it was opened
-                    read-only. Pick the encoding whose title and artist look
-                    right; the file is rewritten as UTF-8 and the original is
-                    kept in your backups.
-                </p>
+        <Modal
+            className="modal-card batch-modal"
+            ariaLabel="Convert to UTF-8 and edit"
+            busy={busy}
+            onClose={onCancel}
+        >
+            <h3 className="batch-modal-title">Convert to UTF-8 and edit</h3>
+            <p className="batch-modal-sub">
+                "{fileName}" uses an older text encoding, so it was opened
+                read-only. Pick the encoding whose title and artist look right;
+                the file is rewritten as UTF-8 and the original is kept in your
+                backups.
+            </p>
 
-                <div className="batch-group">
-                    <span className="section-title">Source encoding</span>
-                    {rows === null && loadError === null ? (
-                        <div className="panel-hint">Reading file…</div>
-                    ) : (
-                        <div className="batch-list">
-                            {(rows ?? []).map((row) => (
-                                <label
-                                    key={row.encoding}
-                                    className="check-row batch-diff-row"
-                                    style={
-                                        row.preview
-                                            ? undefined
-                                            : { opacity: 0.45 }
-                                    }
-                                >
-                                    <input
-                                        type="radio"
-                                        name="legacy-encoding"
-                                        disabled={row.preview === null || busy}
-                                        checked={encoding === row.encoding}
-                                        onChange={() =>
-                                            setEncoding(row.encoding)
-                                        }
-                                    />
-                                    <span className="pill">{row.label}</span>
-                                    <span className="batch-diff-name">
-                                        {row.preview
-                                            ? `${row.preview.artist} - ${row.preview.title}`
-                                            : "Could not read the chart"}
-                                    </span>
-                                </label>
-                            ))}
-                        </div>
-                    )}
-                </div>
-
-                {hasUnsavedEdits && (
-                    <div className="panel-hint">
-                        Edits made while the map was read-only are discarded;
-                        the chart is reloaded from the converted file.
+            <div className="batch-group">
+                <span className="section-title">Source encoding</span>
+                {rows === null && loadError === null ? (
+                    <div className="panel-hint">Reading file…</div>
+                ) : (
+                    <div className="batch-list">
+                        {(rows ?? []).map((row) => (
+                            <label
+                                key={row.encoding}
+                                className="check-row batch-diff-row"
+                                style={
+                                    row.preview ? undefined : { opacity: 0.45 }
+                                }
+                            >
+                                <input
+                                    type="radio"
+                                    name="legacy-encoding"
+                                    disabled={row.preview === null || busy}
+                                    checked={encoding === row.encoding}
+                                    onChange={() => setEncoding(row.encoding)}
+                                />
+                                <span className="pill">{row.label}</span>
+                                <span className="batch-diff-name">
+                                    {row.preview
+                                        ? `${row.preview.artist} - ${row.preview.title}`
+                                        : "Could not read the chart"}
+                                </span>
+                            </label>
+                        ))}
                     </div>
                 )}
-                {(error ?? loadError) && (
-                    <div className="panel-hint active">
-                        {error ?? loadError}
-                    </div>
-                )}
-
-                <div className="modal-actions">
-                    <button disabled={busy} onClick={onCancel}>
-                        Cancel
-                    </button>
-                    <button
-                        className="btn-primary"
-                        disabled={
-                            busy ||
-                            rows === null ||
-                            !rows.some(
-                                (r) => r.encoding === encoding && r.preview,
-                            )
-                        }
-                        onClick={() => onConvert(encoding)}
-                    >
-                        {busy ? "Converting…" : "Convert and edit"}
-                    </button>
-                </div>
             </div>
-        </div>
+
+            {hasUnsavedEdits && (
+                <div className="panel-hint">
+                    Edits made while the map was read-only are discarded; the
+                    chart is reloaded from the converted file.
+                </div>
+            )}
+            {(error ?? loadError) && (
+                <div className="panel-hint active">{error ?? loadError}</div>
+            )}
+
+            <div className="modal-actions">
+                <button disabled={busy} onClick={onCancel}>
+                    Cancel
+                </button>
+                <button
+                    className="btn-primary"
+                    disabled={
+                        busy ||
+                        rows === null ||
+                        !rows.some((r) => r.encoding === encoding && r.preview)
+                    }
+                    onClick={() => onConvert(encoding)}
+                >
+                    {busy ? "Converting…" : "Convert and edit"}
+                </button>
+            </div>
+        </Modal>
     );
 }

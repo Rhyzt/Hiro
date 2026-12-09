@@ -29,6 +29,10 @@ import {
 } from "./spectrogram";
 import type { LibrarySortBy } from "./library";
 import {
+    DENSITY_COLOR_MODES,
+    type DensityColorMode,
+} from "./timelineOverview";
+import {
     cloneDefaultDockLayout,
     sanitizeDockLayout,
     type DockLayoutSettings,
@@ -152,7 +156,8 @@ export interface Settings {
     referenceOpacity: number;
     smartPasteAdapt: boolean;
     hideLazerStableLinks: boolean;
-    libraryAutoPreviewSet: boolean;
+    // Library audio preview (Off / Diff): plays the clicked difficulty, and
+    // the first difficulty of each newly selected set
     libraryAutoPreviewDiff: boolean;
     videoEnabled: boolean;
     masterVolume: number; // 0 to 1
@@ -166,6 +171,8 @@ export interface Settings {
     customDefaultHitsound: boolean;
     showFpsCounter: boolean;
     showTimingLines: boolean;
+    // Timeline density bars: NPS intensity tiers or rice / LN split
+    densityColorMode: DensityColorMode;
     fieldOpacity: number; // 0 to 1
     audioVisualMode: AudioVisualMode;
     spectrogramOpacity: number;
@@ -226,7 +233,6 @@ export const DEFAULT_SETTINGS: Settings = {
     playtestHitsoundsOn: true,
     stableAudioOffsetMs: 26,
     hideLazerStableLinks: true,
-    libraryAutoPreviewSet: true,
     libraryAutoPreviewDiff: true,
     videoEnabled: true,
     masterVolume: 1,
@@ -239,6 +245,7 @@ export const DEFAULT_SETTINGS: Settings = {
     fastScrollOnPlay: true,
     showFpsCounter: false,
     showTimingLines: true,
+    densityColorMode: "nps",
     audioVisualMode: "waveform",
     spectrogramOpacity: DEFAULT_SPEC_OPACITY,
     spectrogramScale: DEFAULT_SPEC_SCALE,
@@ -690,11 +697,6 @@ export function parseSettings(raw: string | null): Settings {
                 "hideLazerStableLinks",
                 DEFAULT_SETTINGS.hideLazerStableLinks,
             ),
-            libraryAutoPreviewSet: readBoolean(
-                obj,
-                "libraryAutoPreviewSet",
-                DEFAULT_SETTINGS.libraryAutoPreviewSet,
-            ),
             skinColumnWidths: sanitizeSkinColumnWidths(obj.skinColumnWidths),
             fastScrollOnPlay: readBoolean(
                 obj,
@@ -768,6 +770,11 @@ export function parseSettings(raw: string | null): Settings {
                 "showTimingLines",
                 DEFAULT_SETTINGS.showTimingLines,
             ),
+            densityColorMode: DENSITY_COLOR_MODES.includes(
+                obj.densityColorMode as DensityColorMode,
+            )
+                ? (obj.densityColorMode as DensityColorMode)
+                : DEFAULT_SETTINGS.densityColorMode,
             snapColors: sanitizeSnapColors(obj.snapColors),
             playtestSkinId: readString(
                 obj,

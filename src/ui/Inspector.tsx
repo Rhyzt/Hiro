@@ -65,6 +65,7 @@ export interface InspectorEditorContext {
     selectedIds: ReadonlySet<number>;
     selectedCount: number;
     onSeek: (ms: number) => void;
+    onSeekAndPause: (ms: number) => void;
 }
 
 export interface InspectorViewProps {
@@ -328,6 +329,7 @@ export function Inspector({
                 onAddSmRangeFromSelection={timing.onAddSmRangeFromSelection}
                 onToggleSvPreview={timing.onToggleSvPreview}
                 onSeek={editor.onSeek}
+                onSeekAndPause={editor.onSeekAndPause}
                 onAdd={timing.onAddTimingPoint}
                 onUpdate={timing.onUpdateTimingPoint}
                 onRemove={timing.onRemoveTimingPoint}

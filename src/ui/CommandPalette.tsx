@@ -4,6 +4,8 @@ import {
     parseQuickPaletteInput,
     type PaletteCommand,
 } from "../core/commandPalette";
+import type { ModTimestampNote } from "../core/modTimestamp";
+import { Modal } from "./Modal";
 
 interface CommandPaletteProps {
     commands: readonly PaletteCommand[];
@@ -11,6 +13,8 @@ interface CommandPaletteProps {
     editorQuickActions?: {
         maxTimeMs: number;
         onSeek: (ms: number) => void;
+        // Notes listed by a pasted osu! timestamp
+        onSelectTimestampNotes: (notes: ModTimestampNote[]) => void;
         onSetSnap: (divisor: number) => void;
         onSetRate: (rate: number) => void;
     };
@@ -52,6 +56,11 @@ export function CommandPalette({
                     run: () => {
                         if (quick.kind === "seek") {
                             editorQuickActions.onSeek(quick.value);
+                            if (quick.notes) {
+                                editorQuickActions.onSelectTimestampNotes(
+                                    quick.notes,
+                                );
+                            }
                         } else if (quick.kind === "snap") {
                             editorQuickActions.onSetSnap(quick.value);
                         } else {
@@ -105,13 +114,8 @@ export function CommandPalette({
         }
     }
 
+    // Esc is handled by Modal
     function handleKeyDown(e: React.KeyboardEvent) {
-        if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            onClose();
-            return;
-        }
         if (e.key === "ArrowDown") {
             e.preventDefault();
             if (results.length > 0) {
@@ -150,149 +154,140 @@ export function CommandPalette({
     const activeCommand = results[activeIdx];
 
     return (
-        <div
-            className="modal-backdrop palette-backdrop"
-            onMouseDown={(e) => {
-                if (e.target === e.currentTarget) onClose();
-            }}
+        <Modal
+            className="palette-card"
+            backdropClassName="palette-backdrop"
+            ariaLabel="Command Palette"
+            onClose={onClose}
+            onKeyDown={handleKeyDown}
         >
-            <div
-                className="palette-card"
-                role="dialog"
-                aria-label="Command Palette"
-                onKeyDown={handleKeyDown}
-            >
-                <div className="palette-input-row">
-                    <span className="palette-prompt" aria-hidden="true">
-                        &gt;
-                    </span>
-                    <input
-                        ref={inputRef}
-                        type="text"
-                        className="palette-input"
-                        placeholder={
-                            pick
-                                ? "Pick a command to pin as a quick action…"
-                                : editorQuickActions
-                                  ? "Type a command, plugin, :1:20, 1/12, or rate 0.8…"
-                                  : "Type a command…"
-                        }
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                    />
-                    {query && (
-                        <button
-                            type="button"
-                            className="btn-step"
-                            title="Clear search"
-                            onClick={() => {
-                                setQuery("");
-                                inputRef.current?.focus();
-                            }}
-                        >
-                            ✕
-                        </button>
-                    )}
-                </div>
+            <div className="palette-input-row">
+                <span className="palette-prompt" aria-hidden="true">
+                    &gt;
+                </span>
+                <input
+                    ref={inputRef}
+                    type="text"
+                    className="palette-input"
+                    placeholder={
+                        pick
+                            ? "Pick a command to pin as a quick action…"
+                            : editorQuickActions
+                              ? "Type a command, plugin, :1:20, 01:20:500 (…), 1/12, or rate 0.8…"
+                              : "Type a command…"
+                    }
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                />
+                {query && (
+                    <button
+                        type="button"
+                        className="btn-step"
+                        title="Clear search"
+                        onClick={() => {
+                            setQuery("");
+                            inputRef.current?.focus();
+                        }}
+                    >
+                        ✕
+                    </button>
+                )}
+            </div>
 
-                <div
-                    ref={listRef}
-                    className="palette-list"
-                    role="listbox"
-                    aria-label="Matching commands"
-                >
-                    {results.length === 0 ? (
-                        <div className="palette-empty">
-                            No matching commands for &ldquo;{query.trim()}
-                            &rdquo;.
-                        </div>
-                    ) : (
-                        results.map((cmd, idx) => {
-                            const isActive = idx === activeIdx;
-                            return (
-                                <button
-                                    key={cmd.id}
-                                    type="button"
-                                    role="option"
-                                    aria-selected={isActive}
-                                    className={`palette-item${
-                                        isActive ? " active" : ""
-                                    }${cmd.disabled ? " disabled" : ""}`}
-                                    title={
-                                        cmd.disabled
-                                            ? cmd.disabledReason
-                                            : cmd.isPlugin
-                                              ? "Enter to open plugin window · Shift+Enter to run immediately"
-                                              : cmd.subtitle
-                                    }
-                                    onMouseEnter={() => setActiveIdx(idx)}
-                                    onClick={(e) =>
-                                        executeCommand(cmd, e.shiftKey)
-                                    }
-                                >
-                                    <div className="palette-item-left">
+            <div
+                ref={listRef}
+                className="palette-list"
+                role="listbox"
+                aria-label="Matching commands"
+            >
+                {results.length === 0 ? (
+                    <div className="palette-empty">
+                        No matching commands for &ldquo;{query.trim()}
+                        &rdquo;.
+                    </div>
+                ) : (
+                    results.map((cmd, idx) => {
+                        const isActive = idx === activeIdx;
+                        return (
+                            <button
+                                key={cmd.id}
+                                type="button"
+                                role="option"
+                                aria-selected={isActive}
+                                className={`palette-item${
+                                    isActive ? " active" : ""
+                                }${cmd.disabled ? " disabled" : ""}`}
+                                title={
+                                    cmd.disabled
+                                        ? cmd.disabledReason
+                                        : cmd.isPlugin
+                                          ? "Enter to open plugin window · Shift+Enter to run immediately"
+                                          : cmd.subtitle
+                                }
+                                onMouseEnter={() => setActiveIdx(idx)}
+                                onClick={(e) => executeCommand(cmd, e.shiftKey)}
+                            >
+                                <div className="palette-item-left">
+                                    <span
+                                        className={`palette-cat${
+                                            cmd.isPlugin ? " plugin" : ""
+                                        }`}
+                                    >
+                                        {cmd.category}
+                                    </span>
+                                    <div className="palette-item-text">
+                                        <span className="palette-item-title">
+                                            {cmd.title}
+                                        </span>
+                                        {cmd.disabled && cmd.disabledReason ? (
+                                            <span className="palette-item-sub">
+                                                {cmd.disabledReason}
+                                            </span>
+                                        ) : cmd.subtitle ? (
+                                            <span className="palette-item-sub">
+                                                {cmd.subtitle}
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                </div>
+
+                                <div className="palette-item-right">
+                                    {cmd.badge && (
                                         <span
-                                            className={`palette-cat${
-                                                cmd.isPlugin ? " plugin" : ""
+                                            className={`palette-badge ${
+                                                cmd.badgeTone ?? "default"
                                             }`}
                                         >
-                                            {cmd.category}
+                                            {cmd.badge}
                                         </span>
-                                        <div className="palette-item-text">
-                                            <span className="palette-item-title">
-                                                {cmd.title}
-                                            </span>
-                                            {cmd.disabled &&
-                                            cmd.disabledReason ? (
-                                                <span className="palette-item-sub">
-                                                    {cmd.disabledReason}
-                                                </span>
-                                            ) : cmd.subtitle ? (
-                                                <span className="palette-item-sub">
-                                                    {cmd.subtitle}
-                                                </span>
-                                            ) : null}
-                                        </div>
-                                    </div>
-
-                                    <div className="palette-item-right">
-                                        {cmd.badge && (
-                                            <span
-                                                className={`palette-badge ${
-                                                    cmd.badgeTone ?? "default"
-                                                }`}
-                                            >
-                                                {cmd.badge}
-                                            </span>
-                                        )}
-                                        {cmd.shortcut && (
-                                            <kbd className="palette-kbd">
-                                                {cmd.shortcut}
-                                            </kbd>
-                                        )}
-                                    </div>
-                                </button>
-                            );
-                        })
-                    )}
-                </div>
-
-                <div className="palette-footer">
-                    <span>↑↓ Navigate</span>
-                    <span>
-                        Enter{" "}
-                        {pick
-                            ? "Pin to strip"
-                            : activeCommand?.isPlugin
-                              ? "Open window"
-                              : "Run"}
-                    </span>
-                    {!pick && activeCommand?.quickRun && (
-                        <span>Shift+Enter Run now</span>
-                    )}
-                    <span>Esc Close</span>
-                </div>
+                                    )}
+                                    {cmd.shortcut && (
+                                        <kbd className="palette-kbd">
+                                            {cmd.shortcut}
+                                        </kbd>
+                                    )}
+                                </div>
+                            </button>
+                        );
+                    })
+                )}
             </div>
-        </div>
+
+            <div className="palette-footer">
+                <span>↑↓ Navigate</span>
+                <span>
+                    Enter{" "}
+                    {pick
+                        ? "Pin to strip"
+                        : activeCommand?.isPlugin
+                          ? "Open window"
+                          : "Run"}
+                </span>
+                {!pick && activeCommand?.quickRun && (
+                    <span>Shift+Enter Run now</span>
+                )}
+                <span>Esc Close</span>
+            </div>
+        </Modal>
     );
 }

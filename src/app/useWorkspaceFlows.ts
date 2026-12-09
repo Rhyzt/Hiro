@@ -85,6 +85,16 @@ import type {
 import type { AppView, Session } from "./storage";
 import type { UseLibraryResult } from "./useLibrary";
 
+// Shown in the unsaved changes prompt: "Save changes before …?"
+const OPEN_ANOTHER_MAP = "opening another map";
+
+// One .osu chart the rate creator writes rates for
+interface RateTarget {
+    library: LibrarySource;
+    mapPath: string;
+    chart: Chart;
+}
+
 export type OpenMapByPath = (
     library: LibrarySource,
     mapPath: string,
@@ -108,7 +118,7 @@ export interface UseWorkspaceFlowsOptions {
         | "revealSetInExplorer"
     >;
     onOpenMap: OpenMapByPath;
-    guardUnsaved: (action: () => void) => void;
+    guardUnsaved: (action: () => void, reason?: string) => void;
     onActiveSmTextChanged: (mapPath: string, updatedText: string) => void;
     showStageToast: (text: string, kind?: "ok" | "warn") => void;
     seedImportedMapOffsets: (
@@ -150,9 +160,8 @@ export interface UseWorkspaceFlowsResult {
     >;
     libraryViewFlowProps: Pick<
         ComponentProps<typeof LibraryView>,
-        | "onNewChart"
-        | "onOpenFileDialog"
         | "onCreateRatesForDiff"
+        | "onCreateRatesForDiffs"
         | "onExportSet"
         | "onOpenMap"
         | "onCloneLazerSet"
@@ -214,11 +223,14 @@ export function useWorkspaceFlows(
     const [creatingDiff, setCreatingDiff] = useState(false);
     const newDiffOpenRef = useRef(newDiffOpen);
     newDiffOpenRef.current = newDiffOpen;
-    const [rateCreatorTarget, setRateCreatorTarget] = useState<{
-        library: LibrarySource;
-        mapPath: string;
-        chart: Chart;
-    } | null>(null);
+    // `batch`: every chart to rate when several were selected in the Library
+    // (the target itself is batch[0])
+    const [rateCreatorTarget, setRateCreatorTarget] = useState<
+        | (RateTarget & {
+              batch?: readonly RateTarget[];
+          })
+        | null
+    >(null);
     const rateCreatorOpenRef = useRef(false);
     rateCreatorOpenRef.current = rateCreatorTarget !== null;
 
@@ -623,6 +635,7 @@ export function useWorkspaceFlows(
                                 keyCount: entryToOpen.keyCount,
                                 diffName: entryToOpen.diffName,
                             }),
+                        OPEN_ANOTHER_MAP,
                     );
                 } else {
                     revealSetInExplorer(targetLibrary.id, focusFolderName);
@@ -655,7 +668,10 @@ export function useWorkspaceFlows(
         ) {
             const match = findLibraryForPath(libraries, supported[0]);
             if (match) {
-                guardUnsaved(() => void onOpenMap(match.library, supported[0]));
+                guardUnsaved(
+                    () => void onOpenMap(match.library, supported[0]),
+                    OPEN_ANOTHER_MAP,
+                );
                 return;
             }
         }
@@ -704,7 +720,7 @@ export function useWorkspaceFlows(
         guardUnsaved(() => {
             setNewChartDrop(null);
             setNewChartOpen(true);
-        });
+        }, "creating a new chart");
     }
 
     function openNewChartWithDrop(audioPath?: string, backgroundPath?: string) {
@@ -720,7 +736,7 @@ export function useWorkspaceFlows(
         guardUnsaved(() => {
             setNewChartDrop(payload);
             setNewChartOpen(true);
-        });
+        }, "creating a new chart");
     }
     const openNewChartWithDropRef = useRef(openNewChartWithDrop);
     openNewChartWithDropRef.current = openNewChartWithDrop;
@@ -873,6 +889,7 @@ export function useWorkspaceFlows(
                                 keyCount: res.parsed.chart.keyCount,
                                 diffName: res.parsed.chart.metadata.diffName,
                             }),
+                        OPEN_ANOTHER_MAP,
                     );
                 } else {
                     showStageToast(
@@ -915,6 +932,7 @@ export function useWorkspaceFlows(
                             keyCount: newChart.keyCount,
                             diffName: newChart.metadata.diffName,
                         }),
+                    OPEN_ANOTHER_MAP,
                 );
             } else {
                 showStageToast(`Created [${newChart.metadata.diffName}]`, "ok");
@@ -975,16 +993,99 @@ export function useWorkspaceFlows(
         }
     }
 
+    // Library multi-selection: one rate creator for several .osu charts
+    async function openRateCreatorForLibraryDiffs(
+        diffs: readonly LibraryMapEntry[],
+    ) {
+        if (diffs.length === 1) {
+            await openRateCreatorForLibraryDiff(diffs[0]);
+            return;
+        }
+        const targets: RateTarget[] = [];
+        const errors: string[] = [];
+        const active = sessionRef.current;
+        for (const diff of diffs) {
+            const lib = libraries.find((l) => l.id === diff.libraryId);
+            if (!lib || lib.kind === "osu-lazer") continue;
+            if (!diff.mapPath.toLowerCase().endsWith(".osu")) continue;
+            if (
+                active &&
+                active.mapPath.toLowerCase() === diff.mapPath.toLowerCase()
+            ) {
+                targets.push({
+                    library: lib,
+                    mapPath: active.mapPath,
+                    chart: chartRef.current,
+                });
+                continue;
+            }
+            try {
+                const text = await tauriFs.readText(diff.mapPath);
+                targets.push({
+                    library: lib,
+                    mapPath: diff.mapPath,
+                    chart: parseOsu(text),
+                });
+            } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                errors.push(`[${diff.diffName}] ${msg}`);
+            }
+        }
+        if (errors.length > 0) {
+            await message(errors.join("\n"), {
+                title: "Hiro — Create Rates",
+                kind: "error",
+            });
+        }
+        if (targets.length === 0) return;
+        setRateCreatorTarget({ ...targets[0], batch: targets });
+    }
+
     async function handleGenerateRates(
         rates: number[],
         keepPitch: boolean,
         onProgress: (p: RateGenerationProgress) => void,
     ): Promise<RateGenerationSummary> {
-        const target = rateCreatorTarget;
-        if (!target) {
+        const current = rateCreatorTarget;
+        if (!current) {
             return { createdPaths: [], reusedAudioCount: 0, errors: [] };
         }
+        const targets = current.batch ?? [current];
+        if (targets.length === 1) {
+            return generateRatesForTarget(
+                targets[0],
+                rates,
+                keepPitch,
+                onProgress,
+            );
+        }
 
+        const total: RateGenerationSummary = {
+            createdPaths: [],
+            reusedAudioCount: 0,
+            errors: [],
+        };
+        for (const target of targets) {
+            const label = target.chart.metadata.diffName || "Difficulty";
+            const res = await generateRatesForTarget(
+                target,
+                rates,
+                keepPitch,
+                (p) => onProgress({ ...p, label }),
+            );
+            total.createdPaths.push(...res.createdPaths);
+            total.reusedAudioCount += res.reusedAudioCount;
+            total.errors.push(...res.errors.map((err) => `[${label}] ${err}`));
+        }
+        return total;
+    }
+
+    async function generateRatesForTarget(
+        target: RateTarget,
+        rates: number[],
+        keepPitch: boolean,
+        onProgress: (p: RateGenerationProgress) => void,
+    ): Promise<RateGenerationSummary> {
         const setDir = dirName(target.mapPath);
         const sourceAudioPath = joinPath(setDir, target.chart.audioFile);
         const createdPaths: string[] = [];
@@ -1220,13 +1321,15 @@ export function useWorkspaceFlows(
         }
 
         if (library.kind === "osu-lazer") {
-            guardUnsaved(() =>
-                promptLazerAction("open", library, {
-                    mapPath: entry.mapPath,
-                    title: entry.title,
-                    diffName: entry.diffName,
-                    keyCount: entry.keyCount,
-                }),
+            guardUnsaved(
+                () =>
+                    promptLazerAction("open", library, {
+                        mapPath: entry.mapPath,
+                        title: entry.title,
+                        diffName: entry.diffName,
+                        keyCount: entry.keyCount,
+                    }),
+                OPEN_ANOTHER_MAP,
             );
             return;
         }
@@ -1239,6 +1342,7 @@ export function useWorkspaceFlows(
                     diffName: entry.diffName,
                     entryKey: targetKey,
                 }),
+            OPEN_ANOTHER_MAP,
         );
     }
 
@@ -1268,6 +1372,7 @@ export function useWorkspaceFlows(
                     diffName: entry.diffName,
                     entryKey: targetKey,
                 }),
+            OPEN_ANOTHER_MAP,
         );
     }
 
@@ -1341,11 +1446,15 @@ export function useWorkspaceFlows(
         rateCreatorTarget !== null
             ? {
                   chart: rateCreatorTarget.chart,
+                  batchCharts: rateCreatorTarget.batch?.map((t) => t.chart),
                   onGenerate: handleGenerateRates,
                   onOpenCreatedMap: (mapPath) => {
                       const lib = rateCreatorTarget.library;
                       setRateCreatorTarget(null);
-                      guardUnsaved(() => void onOpenMap(lib, mapPath));
+                      guardUnsaved(
+                          () => void onOpenMap(lib, mapPath),
+                          OPEN_ANOTHER_MAP,
+                      );
                   },
                   onClose: () => setRateCreatorTarget(null),
               }
@@ -1396,10 +1505,10 @@ export function useWorkspaceFlows(
 
     const libraryViewFlowProps: UseWorkspaceFlowsResult["libraryViewFlowProps"] =
         {
-            onNewChart: requestNewChart,
-            onOpenFileDialog: () => void openFromFileDialog(),
             onCreateRatesForDiff: (diff) =>
                 void openRateCreatorForLibraryDiff(diff),
+            onCreateRatesForDiffs: (diffs) =>
+                void openRateCreatorForLibraryDiffs(diffs),
             onExportSet: (set) => void openExportForLibrarySet(set),
             onOpenMap: openFromExplorer,
             onCloneLazerSet: handleCloneLazerSet,

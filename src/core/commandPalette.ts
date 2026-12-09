@@ -1,3 +1,8 @@
+import {
+    parseModTimestamp,
+    timestampSeekTime,
+    type ModTimestampNote,
+} from "./modTimestamp";
 import { clampRate, MAX_RATE, MIN_RATE } from "./settings";
 import { formatSnapDivisor, parseSnapInput } from "./snaps";
 
@@ -36,6 +41,8 @@ export interface QuickPaletteAction {
     value: number;
     title: string;
     subtitle: string;
+    // Notes listed by an osu! timestamp (selected after seeking)
+    notes?: ModTimestampNote[];
 }
 
 const MAX_RECENT_COMMANDS = 12;
@@ -223,6 +230,8 @@ function formatMs(ms: number): string {
 }
 
 // Parses inline Editor shortcuts typed directly into the Command Palette:
+// - "01:24:500 (84500|2,84750|3) - " (osu! modding timestamp) -> jump there
+//   and select the listed notes
 // - ":1:24", ":1:24.500", or ":84000" -> jump to timestamp
 // - "1/12", "snap 1/1.5", or "snap 12" -> set snap divisor
 // - "rate 0.85" or "0.85x" -> set playback speed
@@ -232,6 +241,25 @@ export function parseQuickPaletteInput(
 ): QuickPaletteAction | null {
     const q = rawQuery.trim();
     if (!q) return null;
+
+    const stamp = parseModTimestamp(q);
+    if (stamp) {
+        const clamped = Math.min(
+            Math.max(0, timestampSeekTime(stamp)),
+            maxTimeMs,
+        );
+        const count = stamp.notes.length;
+        return {
+            kind: "seek",
+            value: clamped,
+            title:
+                count > 0
+                    ? `Jump to ${formatMs(clamped)} and select ${count} ${count === 1 ? "note" : "notes"}`
+                    : `Jump to ${formatMs(clamped)}`,
+            subtitle: "osu! timestamp",
+            ...(count > 0 ? { notes: stamp.notes } : {}),
+        };
+    }
 
     // Timestamp jump: ":mm:ss(.mmm)" or ":ms"
     if (q.startsWith(":")) {

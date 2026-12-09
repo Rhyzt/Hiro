@@ -23,11 +23,6 @@ interface VolumeOverlayProps {
         direction: 1 | -1,
         fine?: boolean,
     ) => void;
-    // Only provided on Home, where random background music can play
-    homeMusic?: {
-        enabled: boolean;
-        onToggle: () => void;
-    };
 }
 
 const DIAL_RADIUS = 40;
@@ -168,7 +163,7 @@ function VolumeDial({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={muted ? 0 : pct}
-            title={`${label}: ${pct}%${muted ? " (Muted)" : ""} — Click to mute, drag around ring, or scroll (Shift for 1%)`}
+            title={`${label}: ${pct}%${muted ? " (Muted)" : ""} — Click to mute, drag around the ring, or scroll`}
             onMouseEnter={() => onHover(channel)}
             onMouseLeave={() => {
                 if (!dragRef.current) onHover(null);
@@ -253,7 +248,6 @@ export function VolumeOverlay({
     onToggleMute,
     onSetChannel,
     onStepChannel,
-    homeMusic,
 }: VolumeOverlayProps) {
     if (!visible) return null;
 
@@ -333,24 +327,6 @@ export function VolumeOverlay({
                     onSetValue={(v) => onSetChannel("master", v)}
                     onStep={(dir, fine) => onStepChannel("master", dir, fine)}
                 />
-            </div>
-
-            <div className="volume-hud-footer">
-                {homeMusic && (
-                    <button
-                        type="button"
-                        className={`volume-hud-toggle${
-                            homeMusic.enabled ? " on" : ""
-                        }`}
-                        title="Play random songs from your libraries on Home"
-                        onClick={homeMusic.onToggle}
-                    >
-                        Home music: {homeMusic.enabled ? "On" : "Off"}
-                    </button>
-                )}
-                <div className="volume-hud-hint">
-                    Alt+Wheel 5% · +Shift 1% · Drag · Click mute
-                </div>
             </div>
         </div>
     );

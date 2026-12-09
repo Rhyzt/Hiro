@@ -21,6 +21,9 @@ const KEYMODE_OPTIONS: readonly { value: KeymodeFilter; label: string }[] = [
 
 // Delay before collapsing after the pointer leaves (avoids flicker)
 const CLOSE_DELAY_MS = 180;
+// Delay before opening on hover: the panel pushes the list aside, so merely
+// crossing the rail with the pointer should not make the list jump
+const OPEN_DELAY_MS = 120;
 
 function libraryInitials(name: string): string {
     const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -33,6 +36,8 @@ interface LibrarySidebarProps {
     libraries: readonly LibrarySource[];
     libraryId: string | "all";
     keymode: KeymodeFilter;
+    // Charts indexed per library id (whole library, ignoring filters)
+    chartCounts: ReadonlyMap<string, number>;
     onSelectLibrary: (libraryId: string | "all") => void;
     onSelectKeymode: (keymode: KeymodeFilter) => void;
 }
@@ -41,12 +46,14 @@ export function LibrarySidebar({
     libraries,
     libraryId,
     keymode,
+    chartCounts,
     onSelectLibrary,
     onSelectKeymode,
 }: LibrarySidebarProps) {
     const [expanded, setExpanded] = useState(false);
     const hoveredRef = useRef(false);
     const closeTimerRef = useRef<number | null>(null);
+    const openTimerRef = useRef<number | null>(null);
 
     function clearCloseTimer() {
         if (closeTimerRef.current !== null) {
@@ -55,7 +62,23 @@ export function LibrarySidebar({
         }
     }
 
-    useEffect(() => clearCloseTimer, []);
+    function clearOpenTimer() {
+        if (openTimerRef.current !== null) {
+            window.clearTimeout(openTimerRef.current);
+            openTimerRef.current = null;
+        }
+    }
+
+    useEffect(
+        () => () => {
+            clearCloseTimer();
+            clearOpenTimer();
+        },
+        [],
+    );
+
+    let totalCharts = 0;
+    for (const count of chartCounts.values()) totalCharts += count;
 
     const activeLibrary =
         libraryId === "all"
@@ -90,10 +113,15 @@ export function LibrarySidebar({
             onMouseEnter={() => {
                 hoveredRef.current = true;
                 clearCloseTimer();
-                setExpanded(true);
+                clearOpenTimer();
+                openTimerRef.current = window.setTimeout(() => {
+                    openTimerRef.current = null;
+                    setExpanded(true);
+                }, OPEN_DELAY_MS);
             }}
             onMouseLeave={() => {
                 hoveredRef.current = false;
+                clearOpenTimer();
                 clearCloseTimer();
                 closeTimerRef.current = window.setTimeout(() => {
                     closeTimerRef.current = null;
@@ -136,8 +164,13 @@ export function LibrarySidebar({
                             onSelectLibrary("all");
                         }}
                     >
-                        <span className="lib-sidebar-item-name">
-                            All Libraries
+                        <span className="lib-sidebar-item-main">
+                            <span className="lib-sidebar-item-name">
+                                All Libraries
+                            </span>
+                        </span>
+                        <span className="lib-sidebar-item-count">
+                            {totalCharts.toLocaleString()}
                         </span>
                     </button>
                     {libraries.map((lib) => (
@@ -152,11 +185,19 @@ export function LibrarySidebar({
                                 onSelectLibrary(lib.id);
                             }}
                         >
-                            <span className="lib-sidebar-item-name">
-                                {lib.name}
+                            <span className="lib-sidebar-item-main">
+                                <span className="lib-sidebar-item-name">
+                                    {lib.name}
+                                </span>
+                                <span className="lib-sidebar-item-kind">
+                                    {libraryKindLabel(lib.kind)}
+                                </span>
                             </span>
-                            <span className="lib-sidebar-item-kind">
-                                {libraryKindLabel(lib.kind)}
+                            <span
+                                className="lib-sidebar-item-count"
+                                title="Charts in this library"
+                            >
+                                {(chartCounts.get(lib.id) ?? 0).toLocaleString()}
                             </span>
                         </button>
                     ))}

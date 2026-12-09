@@ -368,6 +368,15 @@
     margin-top: 0;
 }
 
+/* Home music turned off: small chip that only offers to turn it back on */
+.home-now-playing.compact {
+    align-self: flex-start;
+}
+
+.home-now-playing.compact .home-now-playing-text {
+    flex: 0 1 auto;
+}
+
 .home-now-playing-icon {
     flex-shrink: 0;
     color: #7c9bf0;

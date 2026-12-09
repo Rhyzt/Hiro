@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { BackupVersionEntry } from "../core/versionHistory";
+import { Modal } from "./Modal";
 
 interface VersionHistoryModalProps {
     mapTitle: string;
@@ -42,8 +43,6 @@ export function VersionHistoryModal({
 
     const loadRef = useRef(onLoadVersions);
     loadRef.current = onLoadVersions;
-    const onCloseRef = useRef(onClose);
-    onCloseRef.current = onClose;
 
     useEffect(() => {
         let cancelled = false;
@@ -67,19 +66,6 @@ export function VersionHistoryModal({
         };
     }, []);
 
-    useEffect(() => {
-        function onKeyDown(e: KeyboardEvent) {
-            if (e.key === "Escape" && restoringFile === null) {
-                e.preventDefault();
-                e.stopPropagation();
-                onCloseRef.current();
-            }
-        }
-        window.addEventListener("keydown", onKeyDown, { capture: true });
-        return () =>
-            window.removeEventListener("keydown", onKeyDown, { capture: true });
-    }, [restoringFile]);
-
     async function handleRestore(entry: BackupVersionEntry) {
         setRestoringFile(entry.fileName);
         setError(null);
@@ -92,114 +78,108 @@ export function VersionHistoryModal({
     }
 
     return (
-        <div
-            className="modal-backdrop"
-            onMouseDown={(e) => {
-                if (e.target === e.currentTarget && restoringFile === null) {
-                    onClose();
-                }
-            }}
+        <Modal
+            className="modal-card version-history-modal"
+            ariaLabel="Version history"
+            busy={restoringFile !== null}
+            onClose={onClose}
         >
-            <div className="modal-card version-history-modal">
-                <div className="section-header-row">
-                    <h3 className="batch-modal-title">Version History</h3>
-                    <span className="pill muted">
-                        {versions.length}{" "}
-                        {versions.length === 1 ? "backup" : "backups"}
-                    </span>
+            <div className="section-header-row">
+                <h3 className="batch-modal-title">Version History</h3>
+                <span className="pill muted">
+                    {versions.length}{" "}
+                    {versions.length === 1 ? "backup" : "backups"}
+                </span>
+            </div>
+
+            <p className="batch-modal-sub">
+                {mapTitle} [{diffName}] — Current editor:{" "}
+                <strong>{currentNoteCount}</strong> notes ({currentLnCount} LN)
+                {dirty ? " · unsaved changes" : " · saved"}. Restoring a version
+                is undoable with Ctrl+Z.
+            </p>
+
+            {error && <div className="panel-hint danger-hint">{error}</div>}
+
+            {loading ? (
+                <div className="panel-hint">Loading saved backups…</div>
+            ) : versions.length === 0 ? (
+                <div className="panel-hint">
+                    No backups recorded yet for this difficulty. Hiro saves an
+                    original copy when you open a map and keeps up to 10 recent
+                    backups on save.
                 </div>
-
-                <p className="batch-modal-sub">
-                    {mapTitle} [{diffName}] — Current editor:{" "}
-                    <strong>{currentNoteCount}</strong> notes ({currentLnCount}{" "}
-                    LN){dirty ? " · unsaved changes" : " · saved"}. Restoring a
-                    version is undoable with Ctrl+Z.
-                </p>
-
-                {error && <div className="panel-hint danger-hint">{error}</div>}
-
-                {loading ? (
-                    <div className="panel-hint">Loading saved backups…</div>
-                ) : versions.length === 0 ? (
-                    <div className="panel-hint">
-                        No backups recorded yet for this difficulty. Hiro saves
-                        an original copy when you open a map and keeps up to 10
-                        recent backups on save.
-                    </div>
-                ) : (
-                    <div className="version-history-list">
-                        {versions.map((entry) => {
-                            const delta = entry.noteCount - currentNoteCount;
-                            const isBusy = restoringFile === entry.fileName;
-                            return (
-                                <div
-                                    key={entry.fileName}
-                                    className={`version-row${
-                                        entry.isOriginal ? " original" : ""
-                                    }`}
-                                >
-                                    <div className="version-row-info">
-                                        <div className="version-row-top">
-                                            <span className="version-row-label">
-                                                {entry.isOriginal
-                                                    ? "Original (first opened)"
-                                                    : entry.savedAt
-                                                      ? formatBackupDate(
-                                                            entry.savedAt,
-                                                        )
-                                                      : entry.tag}
+            ) : (
+                <div className="version-history-list">
+                    {versions.map((entry) => {
+                        const delta = entry.noteCount - currentNoteCount;
+                        const isBusy = restoringFile === entry.fileName;
+                        return (
+                            <div
+                                key={entry.fileName}
+                                className={`version-row${
+                                    entry.isOriginal ? " original" : ""
+                                }`}
+                            >
+                                <div className="version-row-info">
+                                    <div className="version-row-top">
+                                        <span className="version-row-label">
+                                            {entry.isOriginal
+                                                ? "Original (first opened)"
+                                                : entry.savedAt
+                                                  ? formatBackupDate(
+                                                        entry.savedAt,
+                                                    )
+                                                  : entry.tag}
+                                        </span>
+                                        {entry.isOriginal && (
+                                            <span className="pill accent">
+                                                Original
                                             </span>
-                                            {entry.isOriginal && (
-                                                <span className="pill accent">
-                                                    Original
-                                                </span>
-                                            )}
-                                            {entry.unreadable && (
-                                                <span className="pill danger-pill">
-                                                    Unreadable
-                                                </span>
-                                            )}
-                                        </div>
-                                        {!entry.unreadable && (
-                                            <span className="version-row-meta">
-                                                {entry.noteCount} notes (
-                                                {entry.lnCount} LN) ·{" "}
-                                                {entry.timingCount} red ·{" "}
-                                                {entry.svCount} SV ·{" "}
-                                                <span className="version-delta">
-                                                    {formatDelta(delta)}
-                                                </span>
+                                        )}
+                                        {entry.unreadable && (
+                                            <span className="pill danger-pill">
+                                                Unreadable
                                             </span>
                                         )}
                                     </div>
-                                    <button
-                                        className="btn-compact"
-                                        disabled={
-                                            entry.unreadable ||
-                                            restoringFile !== null
-                                        }
-                                        onClick={() =>
-                                            void handleRestore(entry)
-                                        }
-                                    >
-                                        {isBusy ? "Restoring…" : "Restore"}
-                                    </button>
+                                    {!entry.unreadable && (
+                                        <span className="version-row-meta">
+                                            {entry.noteCount} notes (
+                                            {entry.lnCount} LN) ·{" "}
+                                            {entry.timingCount} red ·{" "}
+                                            {entry.svCount} SV ·{" "}
+                                            <span className="version-delta">
+                                                {formatDelta(delta)}
+                                            </span>
+                                        </span>
+                                    )}
                                 </div>
-                            );
-                        })}
-                    </div>
-                )}
-
-                <div className="modal-actions">
-                    <button
-                        className="btn-primary"
-                        disabled={restoringFile !== null}
-                        onClick={onClose}
-                    >
-                        Close
-                    </button>
+                                <button
+                                    className="btn-compact"
+                                    disabled={
+                                        entry.unreadable ||
+                                        restoringFile !== null
+                                    }
+                                    onClick={() => void handleRestore(entry)}
+                                >
+                                    {isBusy ? "Restoring…" : "Restore"}
+                                </button>
+                            </div>
+                        );
+                    })}
                 </div>
+            )}
+
+            <div className="modal-actions">
+                <button
+                    className="btn-primary"
+                    disabled={restoringFile !== null}
+                    onClick={onClose}
+                >
+                    Close
+                </button>
             </div>
-        </div>
+        </Modal>
     );
 }

@@ -43,6 +43,7 @@ import {
 } from "../render/field";
 import { FieldAnchorHandle } from "./FieldAnchorHandle";
 import { Minimap } from "./Minimap";
+import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
 
 function formatShortTime(ms: number): string {
@@ -107,8 +108,6 @@ export function ReferencePickerModal({
 
     const loadSiblingsRef = useRef(onLoadSiblings);
     loadSiblingsRef.current = onLoadSiblings;
-    const onCloseRef = useRef(onClose);
-    onCloseRef.current = onClose;
 
     useEffect(() => {
         let cancelled = false;
@@ -129,19 +128,6 @@ export function ReferencePickerModal({
         };
     }, [activeEntryKey]);
 
-    useEffect(() => {
-        function onKeyDown(e: KeyboardEvent) {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                onCloseRef.current();
-            }
-        }
-        window.addEventListener("keydown", onKeyDown, { capture: true });
-        return () =>
-            window.removeEventListener("keydown", onKeyDown, { capture: true });
-    }, []);
-
     const candidates = useMemo(
         () =>
             mode === "library" && externalFile === null
@@ -156,240 +142,238 @@ export function ReferencePickerModal({
     );
 
     return (
-        <div
-            className="modal-backdrop"
-            onMouseDown={(e) => {
-                if (e.target === e.currentTarget && !loading) onClose();
-            }}
+        <Modal
+            className="modal-card ref-picker-modal"
+            ariaLabel="Select reference chart"
+            busy={loading}
+            onClose={onClose}
         >
-            <div className="modal-card ref-picker-modal">
-                <div className="section-header-row">
-                    <h3 className="batch-modal-title">
-                        {externalFile
-                            ? `Select Difficulty — ${externalFile.fileName}`
-                            : mode === "set"
-                              ? "Select Reference Difficulty"
-                              : "Search Library for Reference"}
-                    </h3>
-                    {externalFile ? (
+            <div className="section-header-row">
+                <h3 className="batch-modal-title">
+                    {externalFile
+                        ? `Select Difficulty — ${externalFile.fileName}`
+                        : mode === "set"
+                          ? "Select Reference Difficulty"
+                          : "Search Library for Reference"}
+                </h3>
+                {externalFile ? (
+                    <button
+                        className="btn-compact"
+                        disabled={loading}
+                        onClick={onClearExternalFile}
+                    >
+                        ← Back
+                    </button>
+                ) : (
+                    mode === "library" && (
                         <button
                             className="btn-compact"
-                            disabled={loading}
-                            onClick={onClearExternalFile}
+                            onClick={() => setMode("set")}
                         >
-                            ← Back
+                            ← Same folder
                         </button>
-                    ) : (
-                        mode === "library" && (
-                            <button
-                                className="btn-compact"
-                                onClick={() => setMode("set")}
-                            >
-                                ← Same folder
-                            </button>
-                        )
-                    )}
-                </div>
+                    )
+                )}
+            </div>
 
-                {externalFile ? (
-                    <>
-                        <p className="batch-modal-sub">
-                            This file contains {externalFile.charts.length}{" "}
-                            playable difficulties. Pick one to open in read-only
-                            reference mode.
-                        </p>
+            {externalFile ? (
+                <>
+                    <p className="batch-modal-sub">
+                        This file contains {externalFile.charts.length}{" "}
+                        playable difficulties. Pick one to open in read-only
+                        reference mode.
+                    </p>
+                    <div className="ref-picker-list modal-list">
+                        {externalFile.charts.map((item) => (
+                            <button
+                                key={item.entryKey}
+                                className={`ref-picker-item${
+                                    currentRefEntryKey === item.entryKey
+                                        ? " active"
+                                        : ""
+                                }`}
+                                disabled={loading}
+                                onClick={() =>
+                                    onSelectTarget({
+                                        mapPath: item.mapPath,
+                                        chartIndex: item.chartIndex,
+                                        keyCount: item.keyCount,
+                                        diffName: item.diffName,
+                                        rawText: externalFile.rawText,
+                                    })
+                                }
+                            >
+                                <div className="ref-picker-item-info">
+                                    <span className="ref-picker-item-title">
+                                        [{item.diffName}]
+                                    </span>
+                                    {(item.title || item.mapper) && (
+                                        <span className="ref-picker-item-sub">
+                                            {[item.title, item.mapper]
+                                                .filter(Boolean)
+                                                .join(" · ")}
+                                        </span>
+                                    )}
+                                </div>
+                                <span className="inline-row">
+                                    <span className="pill">
+                                        .{item.format}
+                                    </span>
+                                    <span className="pill">
+                                        {item.keyCount}K
+                                    </span>
+                                </span>
+                            </button>
+                        ))}
+                    </div>
+                </>
+            ) : mode === "set" ? (
+                <>
+                    <p className="batch-modal-sub">
+                        {activeTitle
+                            ? `Other difficulties in "${activeTitle}" (opened read-only).`
+                            : "Pick another difficulty from this song folder (read-only)."}
+                    </p>
+
+                    {loadingSiblings ? (
+                        <div className="panel-hint">
+                            Scanning song folder…
+                        </div>
+                    ) : siblings.length === 0 ? (
+                        <div className="panel-hint">
+                            No other playable difficulties found in this
+                            folder. Pick another chart from your libraries
+                            or browse for a chart file below.
+                        </div>
+                    ) : (
                         <div className="ref-picker-list modal-list">
-                            {externalFile.charts.map((item) => (
+                            {siblings.map((sib) => (
                                 <button
-                                    key={item.entryKey}
+                                    key={sib.entryKey}
                                     className={`ref-picker-item${
-                                        currentRefEntryKey === item.entryKey
+                                        currentRefEntryKey === sib.entryKey
                                             ? " active"
                                             : ""
                                     }`}
                                     disabled={loading}
                                     onClick={() =>
                                         onSelectTarget({
-                                            mapPath: item.mapPath,
-                                            chartIndex: item.chartIndex,
-                                            keyCount: item.keyCount,
-                                            diffName: item.diffName,
-                                            rawText: externalFile.rawText,
+                                            mapPath: sib.mapPath,
+                                            chartIndex: sib.chartIndex,
+                                            keyCount: sib.keyCount,
+                                            diffName: sib.diffName,
                                         })
                                     }
                                 >
-                                    <div className="ref-picker-item-info">
-                                        <span className="ref-picker-item-title">
-                                            [{item.diffName}]
-                                        </span>
-                                        {(item.title || item.mapper) && (
-                                            <span className="ref-picker-item-sub">
-                                                {[item.title, item.mapper]
-                                                    .filter(Boolean)
-                                                    .join(" · ")}
-                                            </span>
-                                        )}
-                                    </div>
+                                    <span className="ref-picker-item-title">
+                                        [{sib.diffName}]
+                                    </span>
                                     <span className="inline-row">
                                         <span className="pill">
-                                            .{item.format}
+                                            .{sib.format}
                                         </span>
                                         <span className="pill">
-                                            {item.keyCount}K
+                                            {sib.keyCount}K
                                         </span>
                                     </span>
                                 </button>
                             ))}
                         </div>
-                    </>
-                ) : mode === "set" ? (
-                    <>
-                        <p className="batch-modal-sub">
-                            {activeTitle
-                                ? `Other difficulties in "${activeTitle}" (opened read-only).`
-                                : "Pick another difficulty from this song folder (read-only)."}
-                        </p>
-
-                        {loadingSiblings ? (
+                    )}
+                </>
+            ) : (
+                <>
+                    <input
+                        type="text"
+                        placeholder="Search title, artist, mapper, pack, .qua/.sm, or 4K / 7K…"
+                        value={query}
+                        autoFocus
+                        onChange={(e) => setQuery(e.target.value)}
+                    />
+                    <div className="ref-picker-list modal-list">
+                        {candidates.length === 0 ? (
                             <div className="panel-hint">
-                                Scanning song folder…
-                            </div>
-                        ) : siblings.length === 0 ? (
-                            <div className="panel-hint">
-                                No other playable difficulties found in this
-                                folder. Pick another chart from your libraries
-                                or browse for a chart file below.
+                                No matching charts in your libraries.
                             </div>
                         ) : (
-                            <div className="ref-picker-list modal-list">
-                                {siblings.map((sib) => (
+                            candidates.map((entry) => {
+                                const entryKey = mapEntryKey(entry);
+                                const fmt = detectChartFormat(
+                                    entry.mapPath,
+                                );
+                                return (
                                     <button
-                                        key={sib.entryKey}
+                                        key={entryKey}
                                         className={`ref-picker-item${
-                                            currentRefEntryKey === sib.entryKey
+                                            currentRefEntryKey === entryKey
                                                 ? " active"
                                                 : ""
                                         }`}
                                         disabled={loading}
                                         onClick={() =>
                                             onSelectTarget({
-                                                mapPath: sib.mapPath,
-                                                chartIndex: sib.chartIndex,
-                                                keyCount: sib.keyCount,
-                                                diffName: sib.diffName,
+                                                mapPath: entry.mapPath,
+                                                chartIndex:
+                                                    entry.chartIndex,
+                                                keyCount: entry.keyCount,
+                                                diffName: entry.diffName,
                                             })
                                         }
                                     >
-                                        <span className="ref-picker-item-title">
-                                            [{sib.diffName}]
-                                        </span>
+                                        <div className="ref-picker-item-info">
+                                            <span className="ref-picker-item-title">
+                                                {entry.title}{" "}
+                                                <span className="map-diff">
+                                                    [{entry.diffName}]
+                                                </span>
+                                            </span>
+                                            <span className="ref-picker-item-sub">
+                                                {[
+                                                    entry.artist,
+                                                    entry.mapper,
+                                                    entry.packName,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(" · ")}
+                                            </span>
+                                        </div>
                                         <span className="inline-row">
                                             <span className="pill">
-                                                .{sib.format}
+                                                .{fmt}
                                             </span>
                                             <span className="pill">
-                                                {sib.keyCount}K
+                                                {entry.keyCount}K
                                             </span>
                                         </span>
                                     </button>
-                                ))}
-                            </div>
+                                );
+                            })
                         )}
-                    </>
-                ) : (
-                    <>
-                        <input
-                            type="text"
-                            placeholder="Search title, artist, mapper, pack, .qua/.sm, or 4K / 7K…"
-                            value={query}
-                            autoFocus
-                            onChange={(e) => setQuery(e.target.value)}
-                        />
-                        <div className="ref-picker-list modal-list">
-                            {candidates.length === 0 ? (
-                                <div className="panel-hint">
-                                    No matching charts in your libraries.
-                                </div>
-                            ) : (
-                                candidates.map((entry) => {
-                                    const entryKey = mapEntryKey(entry);
-                                    const fmt = detectChartFormat(
-                                        entry.mapPath,
-                                    );
-                                    return (
-                                        <button
-                                            key={entryKey}
-                                            className={`ref-picker-item${
-                                                currentRefEntryKey === entryKey
-                                                    ? " active"
-                                                    : ""
-                                            }`}
-                                            disabled={loading}
-                                            onClick={() =>
-                                                onSelectTarget({
-                                                    mapPath: entry.mapPath,
-                                                    chartIndex:
-                                                        entry.chartIndex,
-                                                    keyCount: entry.keyCount,
-                                                    diffName: entry.diffName,
-                                                })
-                                            }
-                                        >
-                                            <div className="ref-picker-item-info">
-                                                <span className="ref-picker-item-title">
-                                                    {entry.title}{" "}
-                                                    <span className="map-diff">
-                                                        [{entry.diffName}]
-                                                    </span>
-                                                </span>
-                                                <span className="ref-picker-item-sub">
-                                                    {[
-                                                        entry.artist,
-                                                        entry.mapper,
-                                                        entry.packName,
-                                                    ]
-                                                        .filter(Boolean)
-                                                        .join(" · ")}
-                                                </span>
-                                            </div>
-                                            <span className="inline-row">
-                                                <span className="pill">
-                                                    .{fmt}
-                                                </span>
-                                                <span className="pill">
-                                                    {entry.keyCount}K
-                                                </span>
-                                            </span>
-                                        </button>
-                                    );
-                                })
-                            )}
-                        </div>
-                    </>
-                )}
-
-                <div className="ref-modal-footer">
-                    <div className="ref-modal-alt-actions">
-                        {!externalFile &&
-                            mode === "set" &&
-                            libraryMaps.length > 0 && (
-                                <button
-                                    disabled={loading}
-                                    onClick={() => setMode("library")}
-                                >
-                                    Search libraries…
-                                </button>
-                            )}
-                        <button disabled={loading} onClick={onBrowseFile}>
-                            Browse chart file…
-                        </button>
                     </div>
-                    <button disabled={loading} onClick={onClose}>
-                        Cancel
+                </>
+            )}
+
+            <div className="ref-modal-footer">
+                <div className="ref-modal-alt-actions">
+                    {!externalFile &&
+                        mode === "set" &&
+                        libraryMaps.length > 0 && (
+                            <button
+                                disabled={loading}
+                                onClick={() => setMode("library")}
+                            >
+                                Search libraries…
+                            </button>
+                        )}
+                    <button disabled={loading} onClick={onBrowseFile}>
+                        Browse chart file…
                     </button>
                 </div>
+                <button disabled={loading} onClick={onClose}>
+                    Cancel
+                </button>
             </div>
-        </div>
+        </Modal>
     );
 }
 

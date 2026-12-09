@@ -48,7 +48,8 @@ import type {
 import type { EditorSideMode, Session } from "./storage";
 import type { UseLibraryResult } from "./useLibrary";
 
-type PlaytestRun = { startTimeMs: number; runId: number };
+// startPaused: the run is set up at startTimeMs without playing (seekAndPause)
+type PlaytestRun = { startTimeMs: number; runId: number; startPaused?: boolean };
 
 export interface ReferencePlaytestState {
     sideMode: EditorSideMode;
@@ -87,10 +88,10 @@ export function useReferencePlaytestState(): ReferencePlaytestState {
     const [sideMode, setSideMode] = useState<EditorSideMode>("none");
     const sideModeRef = useRef<EditorSideMode>(sideMode);
     sideModeRef.current = sideMode;
-    const [playtestRun, setPlaytestRun] = useState<{
-        startTimeMs: number;
-        runId: number;
-    }>({ startTimeMs: 0, runId: 0 });
+    const [playtestRun, setPlaytestRun] = useState<PlaytestRun>({
+        startTimeMs: 0,
+        runId: 0,
+    });
     const [playtestAuto, setPlaytestAuto] = useState(false);
     const [refMap, setRefMap] = useState<LoadedReferenceMap | null>(null);
     const refMapRef = useRef<LoadedReferenceMap | null>(refMap);

@@ -964,6 +964,7 @@ struct LazerFastBeatmap {
     diff_name: String,
     key_count: u8,
     bpm: f64,
+    length_ms: Option<f64>,
     background_file: Option<String>,
     modified_ms: u64,
 }
@@ -1176,6 +1177,7 @@ struct LazerBeatmapRow {
     diff_name: String,
     key_count: u8,
     bpm: f64,
+    length_ms: Option<f64>,
     meta_key: Option<i64>,
 }
 
@@ -1379,6 +1381,8 @@ fn load_fast_mania_beatmaps(
     };
     let col_bm_dname = bm_table.cols.get("DifficultyName").copied();
     let col_bm_bpm = bm_table.cols.get("BPM").copied();
+    // Beatmap length in ms
+    let col_bm_length = bm_table.cols.get("Length").copied();
 
     let mut mania_by_key: HashMap<i64, LazerBeatmapRow> = HashMap::new();
     reader.for_each_cluster(&bm_table, |cluster_h, keys| {
@@ -1388,6 +1392,7 @@ fn load_fast_mania_beatmaps(
         let hash_ref = reader.cluster_col_ref(cluster_h, Some(col_bm_hash))?;
         let dname_ref = reader.cluster_col_ref(cluster_h, col_bm_dname)?;
         let bpm_ref = reader.cluster_col_ref(cluster_h, col_bm_bpm)?;
+        let length_ref = reader.cluster_col_ref(cluster_h, col_bm_length)?;
 
         for (row, &obj_key) in keys.iter().enumerate() {
             let Some(rs_key) = reader.read_link_at(rs_ref, row)? else {
@@ -1421,6 +1426,9 @@ fn load_fast_mania_beatmaps(
                 .filter(|&b| b.is_finite() && b > 0.0)
                 .map(|b| (b * 10.0).round() / 10.0)
                 .unwrap_or(0.0);
+            let length_ms = reader
+                .read_f64_at(length_ref, row)?
+                .filter(|&ms| ms.is_finite() && ms > 0.0);
 
             mania_by_key.insert(
                 obj_key,
@@ -1429,6 +1437,7 @@ fn load_fast_mania_beatmaps(
                     diff_name,
                     key_count,
                     bpm,
+                    length_ms,
                     meta_key,
                 },
             );
@@ -1477,6 +1486,7 @@ fn load_fast_mania_beatmaps(
                 diff_name,
                 key_count: bm.key_count,
                 bpm: bm.bpm,
+                length_ms: bm.length_ms,
                 background_file,
                 modified_ms: set.date_added_ms,
             });
@@ -1875,6 +1885,7 @@ pub fn scan_from_lazer_realm(
                                     key_count: item.key_count,
                                     min_bpm: item.bpm,
                                     max_bpm: item.bpm,
+                                    length_ms: item.length_ms,
                                     background_file: item.background_file.clone(),
                                     modified_ms: item.modified_ms,
                                 });

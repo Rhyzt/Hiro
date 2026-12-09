@@ -6,6 +6,7 @@ import {
     filterAndSortSets,
     findLibraryForPath,
     formatBpmRange,
+    formatChartLength,
     groupBeatmapSets,
     groupRecentMaps,
     mapEntryKey,
@@ -16,6 +17,24 @@ import {
     type LibraryMapEntry,
     type RecentMapEntry,
 } from "./library";
+
+describe("formatChartLength", () => {
+    it("formats minutes and seconds", () => {
+        expect(formatChartLength(154_000)).toBe("2:34");
+        expect(formatChartLength(5_400)).toBe("0:05");
+        expect(formatChartLength(59_600)).toBe("1:00");
+    });
+
+    it("adds hours past one hour", () => {
+        expect(formatChartLength(3_725_000)).toBe("1:02:05");
+    });
+
+    it("shows a placeholder for unknown lengths", () => {
+        expect(formatChartLength(undefined)).toBe("??:??");
+        expect(formatChartLength(0)).toBe("??:??");
+        expect(formatChartLength(Number.NaN)).toBe("??:??");
+    });
+});
 
 function sampleEntries(): LibraryMapEntry[] {
     return [

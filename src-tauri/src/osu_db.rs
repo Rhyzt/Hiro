@@ -281,7 +281,9 @@ pub fn scan_from_osu_db(
             }
         }
 
-        r.skip(4 + 4 + 4)?; // drain_time, total_time, preview_time
+        r.skip(4)?; // drain_time (s)
+        let total_time_ms = r.read_i32()?; // total_time (ms)
+        r.skip(4)?; // preview_time
 
         let tp_count = r.read_i32()?;
         if tp_count < 0 {
@@ -365,6 +367,7 @@ pub fn scan_from_osu_db(
                         key_count: rounded_cs as u8,
                         min_bpm,
                         max_bpm,
+                        length_ms: (total_time_ms > 0).then_some(total_time_ms as f64),
                         background_file: None,
                         modified_ms: ticks_to_unix_ms(last_modified_ticks),
                     });

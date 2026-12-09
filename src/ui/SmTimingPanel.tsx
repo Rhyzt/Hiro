@@ -8,6 +8,7 @@ import type { BpmDetectionResult } from "../core/bpmDetector";
 import { ResnapSection } from "./ResnapSection";
 import { BpmDetectorSection } from "./BpmDetectorSection";
 import { NumberField } from "./NumberField";
+import { OffsetStepper } from "./OffsetStepper";
 
 type GimmickKind =
     | "stops"
@@ -39,6 +40,8 @@ interface SmTimingPanelProps {
     onAddRangeFromSelection?: (field: "warps" | "fakes") => void;
     onToggleSvPreview: (enabled: boolean) => void;
     onSeek: (ms: number) => void;
+    // Double click on an entry: jump there and pause (preview or playtest)
+    onSeekAndPause?: (ms: number) => void;
     onApply: (updater: (c: Chart) => Chart, mergeKey?: string) => void;
 }
 
@@ -49,7 +52,6 @@ const PAUSE_BEAT_PRESETS: readonly { label: string; beats: number }[] = [
     { label: "1b", beats: 1 },
     { label: "2b", beats: 2 },
 ];
-const SCROLL_PRESETS = [-1, 0, 0.5, 1, 2];
 const SPEED_RATIO_PRESETS = [0.5, 1, 1.5, 2];
 
 function bpmAtBeat(
@@ -117,6 +119,7 @@ export function SmTimingPanel({
     onAddRangeFromSelection,
     onToggleSvPreview,
     onSeek,
+    onSeekAndPause,
     onApply,
 }: SmTimingPanelProps) {
     // Shows the current beat, so it follows every published time
@@ -253,6 +256,9 @@ export function SmTimingPanel({
                                         setSelectedGimmickIdx(i);
                                         if (ms >= 0) onSeek(ms);
                                     }}
+                                    onDoubleClick={() => {
+                                        if (ms >= 0) onSeekAndPause?.(ms);
+                                    }}
                                 >
                                     <span className="timing-time">
                                         {formatBeat(item.beat)}
@@ -358,24 +364,6 @@ export function SmTimingPanel({
                                     }
                                 />
                                 {unit && <span className="unit">{unit}</span>}
-                                {field === "scrolls" && (
-                                    <button
-                                        className="btn-compact"
-                                        title="Invert scroll sign"
-                                        onClick={() =>
-                                            onApply((c) =>
-                                                smEdit.updateSmBeatValue(
-                                                    c,
-                                                    field,
-                                                    safeGimmickIdx,
-                                                    { value: -sel.value },
-                                                ),
-                                            )
-                                        }
-                                    >
-                                        ±
-                                    </button>
-                                )}
                             </div>
                         </div>
 
@@ -407,29 +395,6 @@ export function SmTimingPanel({
                                         }}
                                     >
                                         {p.label}
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-
-                        {field === "scrolls" && (
-                            <div className="nudge-row">
-                                {SCROLL_PRESETS.map((preset) => (
-                                    <button
-                                        key={preset}
-                                        className="btn-compact"
-                                        onClick={() =>
-                                            onApply((c) =>
-                                                smEdit.updateSmBeatValue(
-                                                    c,
-                                                    field,
-                                                    safeGimmickIdx,
-                                                    { value: preset },
-                                                ),
-                                            )
-                                        }
-                                    >
-                                        {preset}x
                                     </button>
                                 ))}
                             </div>
@@ -512,11 +477,13 @@ export function SmTimingPanel({
                         <div className="inline-row">
                             <span>#OFFSET</span>
                             <div className="unit-input">
-                                <NumberField
+                                <OffsetStepper
                                     value={smTiming.offsetSec}
                                     min={-3600}
                                     max={3600}
-                                    step={0.001}
+                                    coarseStep={0.005}
+                                    fineStep={0.001}
+                                    msPerUnit={1000}
                                     width={82}
                                     onChange={(v) =>
                                         onApply(
@@ -527,26 +494,6 @@ export function SmTimingPanel({
                                 />
                                 <span className="unit">s</span>
                             </div>
-                        </div>
-                        <div className="nudge-row">
-                            {[-0.005, -0.001, 0.001, 0.005].map((d) => (
-                                <button
-                                    key={d}
-                                    className="btn-compact"
-                                    onClick={() =>
-                                        onApply((c) =>
-                                            smEdit.updateSmOffset(
-                                                c,
-                                                smTiming.offsetSec + d,
-                                            ),
-                                        )
-                                    }
-                                >
-                                    {d > 0
-                                        ? `+${Math.round(d * 1000)}`
-                                        : Math.round(d * 1000)}
-                                </button>
-                            ))}
                         </div>
                     </section>
 
@@ -596,6 +543,9 @@ export function SmTimingPanel({
                                         onClick={() => {
                                             setSelectedBpmIdx(i);
                                             if (ms >= 0) onSeek(ms);
+                                        }}
+                                        onDoubleClick={() => {
+                                            if (ms >= 0) onSeekAndPause?.(ms);
                                         }}
                                     >
                                         <span className="timing-time">
@@ -1092,6 +1042,11 @@ export function SmTimingPanel({
                                                     setSelectedGimmickIdx(i);
                                                     if (ms >= 0) onSeek(ms);
                                                 }}
+                                                onDoubleClick={() => {
+                                                    if (ms >= 0) {
+                                                        onSeekAndPause?.(ms);
+                                                    }
+                                                }}
                                             >
                                                 <span className="timing-time">
                                                     {formatBeat(sp.beat)}
@@ -1326,6 +1281,11 @@ export function SmTimingPanel({
                                                 onClick={() => {
                                                     setSelectedGimmickIdx(i);
                                                     if (ms >= 0) onSeek(ms);
+                                                }}
+                                                onDoubleClick={() => {
+                                                    if (ms >= 0) {
+                                                        onSeekAndPause?.(ms);
+                                                    }
                                                 }}
                                             >
                                                 <span className="timing-time">

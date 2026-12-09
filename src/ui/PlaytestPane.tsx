@@ -368,6 +368,8 @@ interface PlaytestPaneProps {
     hasAudio: boolean;
     startTimeMs: number;
     runId: number;
+    // Sets the run up at startTimeMs without playing (Play resumes)
+    startPaused?: boolean;
     maxTime: number;
     pxPerMs: number;
     svOn: boolean;
@@ -402,6 +404,7 @@ export function PlaytestPane({
     hasAudio,
     startTimeMs,
     runId,
+    startPaused = false,
     maxTime,
     pxPerMs,
     svOn,
@@ -558,9 +561,14 @@ export function PlaytestPane({
             anchorSong: safeStart,
         };
         if (hasAudio) {
-            player.play(safeStart);
+            if (startPaused) {
+                player.pause();
+                player.seek(safeStart);
+            } else {
+                player.play(safeStart);
+            }
         }
-    }, [player, hasAudio, startTimeMs, runId]);
+    }, [player, hasAudio, startTimeMs, runId, startPaused]);
 
     useEffect(() => {
         function sampleClock(nowPerf: number): number {

@@ -164,28 +164,6 @@
     font-size: 12px;
 }
 
-.filter-pill {
-    padding: 4px 9px;
-    border-radius: 999px;
-    border: 1px solid var(--border-subtle, #333344);
-    background: var(--bg-app, #111116);
-    color: var(--text-muted, #a8a8be);
-    font-size: 11px;
-    cursor: pointer;
-}
-
-.filter-pill:hover {
-    border-color: #5a7bd8;
-    color: var(--text-primary, #e8e8f0);
-}
-
-.filter-pill.active {
-    background: #334373;
-    border-color: #5a7bd8;
-    color: #ffffff;
-    font-weight: 600;
-}
-
 .explorer-stats {
     margin-left: auto;
     font-size: 11px;
@@ -216,7 +194,8 @@
     flex-direction: column;
 }
 
-/* Hover-reveal library / keymode filters */
+/* Hover-reveal library / keymode filters. Expanding widens the sidebar
+   itself, so the list column is pushed aside instead of covered */
 .lib-sidebar {
     position: relative;
     flex: 0 0 44px;
@@ -224,6 +203,14 @@
     min-height: 0;
     background: var(--bg-surface, #181820);
     border-right: 1px solid var(--border-subtle, #2b2b38);
+    transition:
+        flex-basis 0.14s ease,
+        width 0.14s ease;
+}
+
+.lib-sidebar.expanded {
+    flex-basis: 220px;
+    width: 220px;
 }
 
 .lib-sidebar-rail {
@@ -279,7 +266,7 @@
     overflow-y: auto;
     background: var(--bg-surface, #181820);
     border-right: 1px solid var(--border-subtle, #2b2b38);
-    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
+    box-shadow: 6px 0 18px rgba(0, 0, 0, 0.35);
     opacity: 0;
     visibility: hidden;
     transform: translateX(-8px);
@@ -315,8 +302,9 @@
 
 .lib-sidebar-item {
     display: flex;
-    flex-direction: column;
-    gap: 1px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     width: 100%;
     text-align: left;
     padding: 6px 8px;
@@ -345,13 +333,33 @@
     text-overflow: ellipsis;
 }
 
+.lib-sidebar-item-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
 .lib-sidebar-item-kind {
     font-size: 10px;
-    color: var(--text-muted, #9494ad);
+    color: #b4b9cf;
 }
 
 .lib-sidebar-item.active .lib-sidebar-item-kind {
-    color: #c8d4ff;
+    color: #d6deff;
+}
+
+.lib-sidebar-item-count {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #cfd3e6;
+}
+
+.lib-sidebar-item.active .lib-sidebar-item-count {
+    color: #ffffff;
 }
 
 .lib-sidebar-keys {
@@ -792,17 +800,6 @@
     text-overflow: ellipsis;
 }
 
-.preview-auto {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 11px;
-    color: var(--text-muted, #9494ad);
-    cursor: pointer;
-    flex-shrink: 0;
-    user-select: none;
-}
-
 .detail-actions {
     display: flex;
     align-items: center;
@@ -821,32 +818,6 @@
 .diff-row-wrap .diff-row {
     flex: 1;
     min-width: 0;
-}
-
-.diff-delete-btn {
-    flex: 0 0 auto;
-    padding: 0 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border-subtle);
-    background: transparent;
-    color: var(--text-muted);
-    font-size: 12px;
-    cursor: pointer;
-    transition:
-        background 0.12s ease,
-        color 0.12s ease,
-        border-color 0.12s ease;
-}
-
-.diff-delete-btn:hover:not(:disabled) {
-    background: rgba(235, 87, 87, 0.16);
-    border-color: rgba(235, 87, 87, 0.55);
-    color: #ff8a8a;
-}
-
-.diff-delete-btn:disabled {
-    opacity: 0.4;
-    cursor: default;
 }
 
 .explorer-sort-group {
@@ -997,13 +968,6 @@
     pointer-events: none;
 }
 
-.preview-auto-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    flex-shrink: 0;
-}
-
 .diff-list-hint {
     font-size: 11px;
     color: var(--text-muted, #8c8ca6);
@@ -1014,6 +978,25 @@
     border-color: #5a7bd8;
     background: rgba(90, 123, 216, 0.18);
     box-shadow: inset 3px 0 0 #6e90f0;
+}
+
+/* Part of the Ctrl / Shift + Click multi-selection */
+.diff-row.batch-selected {
+    border-color: rgba(255, 209, 102, 0.75);
+    background: rgba(255, 209, 102, 0.1);
+}
+
+.diff-row.selected.batch-selected {
+    box-shadow: inset 3px 0 0 #ffd166;
+}
+
+.diff-length {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary, #e8e8f0);
+}
+
+.diff-length.unknown {
+    color: var(--text-muted, #9494ad);
 }
 
 .explorer-context-menu {

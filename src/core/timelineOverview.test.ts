@@ -3,6 +3,8 @@ import { demoChart } from "../demo";
 import type { Note } from "./model";
 import {
     buildDensityGraph,
+    densityTierIndex,
+    DENSITY_TIER_RGB,
     findBookmarkNear,
     nextBookmark,
     overviewTimeToX,
@@ -12,6 +14,28 @@ import {
     PREV_BOOKMARK_GRACE_MS,
 } from "./timelineOverview";
 import { mergeEditorBookmarks, parseBookmarks } from "./formats/osu";
+
+describe("densityTierIndex", () => {
+    it("steps one tier every 10 NPS", () => {
+        expect(densityTierIndex(0)).toBe(0);
+        expect(densityTierIndex(9.9)).toBe(0);
+        expect(densityTierIndex(10)).toBe(1);
+        expect(densityTierIndex(25)).toBe(2);
+        expect(densityTierIndex(69)).toBe(6);
+    });
+
+    it("caps every density from 70 NPS up at the last tier", () => {
+        const last = DENSITY_TIER_RGB.length - 1;
+        expect(last).toBe(7);
+        expect(densityTierIndex(70)).toBe(last);
+        expect(densityTierIndex(140)).toBe(last);
+    });
+
+    it("treats invalid values as the lowest tier", () => {
+        expect(densityTierIndex(-5)).toBe(0);
+        expect(densityTierIndex(Number.NaN)).toBe(0);
+    });
+});
 
 describe("timelineOverview", () => {
     it("computes sliding 1-second NPS split into rice and LN", () => {

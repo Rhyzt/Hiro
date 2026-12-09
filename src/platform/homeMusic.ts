@@ -74,8 +74,13 @@ export class HomeMusicPlayer {
         if (!this.ctx || !this.analyser || !this.gain) {
             const ctx = new AudioContext();
             const analyser = ctx.createAnalyser();
-            analyser.fftSize = 1024;
+            // ~11.7 Hz bins at 48 kHz: the low (bass) bars get distinct bins
+            analyser.fftSize = 4096;
             analyser.smoothingTimeConstant = 0.75;
+            // Wider dB window than the default -100…-30 so normal music
+            // levels do not pin every bar at the top
+            analyser.minDecibels = -85;
+            analyser.maxDecibels = -15;
             const gain = ctx.createGain();
             gain.gain.value = 0;
             // Analyser sits before the gain so the bars do not shrink with volume

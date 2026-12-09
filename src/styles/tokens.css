@@ -1,6 +1,8 @@
 :root {
     --bg-app: #0f1015;
     --bg-surface: #16171f;
+    /* Dock strips: a shade darker than the tool rail and the docked panels */
+    --bg-dock: #111218;
     --bg-elevated: #1e202b;
     --bg-control: #242634;
     --bg-control-hover: #2d3042;

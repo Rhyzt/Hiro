@@ -25,6 +25,7 @@ import {
     type LoadedSkinAtlas,
 } from "../platform/skinStore";
 import { drawSkinPreview } from "../render/skinDraw";
+import { Modal } from "./Modal";
 import {
     MAX_COLUMN_WIDTH,
     MIN_COLUMN_WIDTH,
@@ -140,9 +141,6 @@ export function SkinsModal({
     } | null>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
 
-    const onCloseRef = useRef(onClose);
-    onCloseRef.current = onClose;
-
     const selectedSkin = useMemo(
         () => allSkins.find((s) => s.id === selectedId) ?? allSkins[0],
         [allSkins, selectedId],
@@ -172,20 +170,6 @@ export function SkinsModal({
             setEditTab("images");
         }
     }, [selectedSkin]);
-
-    // Close modal on Escape
-    useEffect(() => {
-        function onKeyDown(e: KeyboardEvent) {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                onCloseRef.current();
-            }
-        }
-        window.addEventListener("keydown", onKeyDown, { capture: true });
-        return () =>
-            window.removeEventListener("keydown", onKeyDown, { capture: true });
-    }, []);
 
     const previewSkin = draft ?? selectedSkin;
     const previewAssetPaths = useMemo(
@@ -608,648 +592,610 @@ export function SkinsModal({
     );
 
     return (
-        <div
-            className="modal-backdrop"
-            onMouseDown={(e) => {
-                if (e.target === e.currentTarget && !importing) onClose();
-            }}
+        <Modal
+            className="modal-card skins-modal"
+            ariaLabel="Note skins"
+            busy={importing}
+            onClose={onClose}
         >
-            <div className="modal-card skins-modal">
-                <div className="section-header-row">
-                    <h3 className="batch-modal-title">Note Skins</h3>
-                    <div className="skins-header-actions">
-                        <button
-                            className="btn-compact"
-                            disabled={importing || saving}
-                            onClick={() => void runImport(false)}
-                        >
-                            {importing ? "Importing…" : "Import .osk…"}
-                        </button>
-                        <button
-                            className="btn-compact"
-                            disabled={importing || saving}
-                            onClick={() => void runImport(true)}
-                        >
-                            Import folder…
-                        </button>
-                        <button
-                            className="btn-compact"
-                            disabled={importing || saving}
-                            onClick={() => void handleCreateNative()}
-                        >
-                            + New custom
-                        </button>
-                    </div>
+            <div className="section-header-row">
+                <h3 className="batch-modal-title">Note Skins</h3>
+                <div className="skins-header-actions">
+                    <button
+                        className="btn-compact"
+                        disabled={importing || saving}
+                        onClick={() => void runImport(false)}
+                    >
+                        {importing ? "Importing…" : "Import .osk…"}
+                    </button>
+                    <button
+                        className="btn-compact"
+                        disabled={importing || saving}
+                        onClick={() => void runImport(true)}
+                    >
+                        Import folder…
+                    </button>
+                    <button
+                        className="btn-compact"
+                        disabled={importing || saving}
+                        onClick={() => void handleCreateNative()}
+                    >
+                        + New custom
+                    </button>
+                </div>
+            </div>
+
+            {statusMsg && <div className="panel-hint ok-hint">{statusMsg}</div>}
+
+            <div className="skins-layout">
+                <div className="skins-list">
+                    {allSkins.map((skin) => {
+                        const tags: string[] = [];
+                        if (editorSkinId === skin.id) tags.push("Ed");
+                        if (playtestSkinId === skin.id) tags.push("PT");
+                        if (referenceSkinId === skin.id) tags.push("Ref");
+
+                        return (
+                            <button
+                                key={skin.id}
+                                className={`skin-list-item${
+                                    selectedSkin?.id === skin.id
+                                        ? " active"
+                                        : ""
+                                }`}
+                                onClick={() => setSelectedId(skin.id)}
+                            >
+                                <div className="skin-list-top">
+                                    <span className="skin-list-name">
+                                        {skin.name}
+                                    </span>
+                                    <span
+                                        className={`pill ${
+                                            skin.resolution === "hd"
+                                                ? "accent"
+                                                : "muted"
+                                        }`}
+                                    >
+                                        {resolutionBadge(skin)}
+                                    </span>
+                                </div>
+                                <div className="skin-list-sub">
+                                    <span>{supportedKeymodesLabel(skin)}</span>
+                                    {tags.length > 0 && (
+                                        <span className="skin-slot-tags">
+                                            {tags.join(" · ")}
+                                        </span>
+                                    )}
+                                </div>
+                            </button>
+                        );
+                    })}
                 </div>
 
-                {statusMsg && (
-                    <div className="panel-hint ok-hint">{statusMsg}</div>
-                )}
-
-                <div className="skins-layout">
-                    <div className="skins-list">
-                        {allSkins.map((skin) => {
-                            const tags: string[] = [];
-                            if (editorSkinId === skin.id) tags.push("Ed");
-                            if (playtestSkinId === skin.id) tags.push("PT");
-                            if (referenceSkinId === skin.id) tags.push("Ref");
-
-                            return (
-                                <button
-                                    key={skin.id}
-                                    className={`skin-list-item${
-                                        selectedSkin?.id === skin.id
-                                            ? " active"
-                                            : ""
-                                    }`}
-                                    onClick={() => setSelectedId(skin.id)}
-                                >
-                                    <div className="skin-list-top">
-                                        <span className="skin-list-name">
-                                            {skin.name}
-                                        </span>
-                                        <span
-                                            className={`pill ${
-                                                skin.resolution === "hd"
-                                                    ? "accent"
-                                                    : "muted"
+                {previewSkin && (
+                    <div className="skins-detail">
+                        <div className="skins-preview-box">
+                            <div className="section-header-row">
+                                <span className="section-title">Preview</span>
+                                <div className="seg-inline">
+                                    {previewKeyOptions.map((k) => (
+                                        <button
+                                            key={k}
+                                            className={`btn-compact${
+                                                previewKeys === k
+                                                    ? " active-seg"
+                                                    : ""
                                             }`}
+                                            onClick={() => setPreviewKeys(k)}
                                         >
-                                            {resolutionBadge(skin)}
-                                        </span>
-                                    </div>
-                                    <div className="skin-list-sub">
-                                        <span>
-                                            {supportedKeymodesLabel(skin)}
-                                        </span>
-                                        {tags.length > 0 && (
-                                            <span className="skin-slot-tags">
-                                                {tags.join(" · ")}
-                                            </span>
-                                        )}
-                                    </div>
-                                </button>
-                            );
-                        })}
-                    </div>
+                                            {k}K
+                                        </button>
+                                    ))}
+                                    <select
+                                        className="skins-km-select"
+                                        value={previewKeys}
+                                        title="Preview / edit any keymode (1K–18K)"
+                                        onChange={(e) =>
+                                            setPreviewKeys(
+                                                Number(e.target.value),
+                                            )
+                                        }
+                                    >
+                                        {ALL_KEYMODES.map((k) => (
+                                            <option key={k} value={k}>
+                                                {k}K
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+                            <canvas
+                                ref={canvasRef}
+                                className="skins-preview-canvas"
+                                style={{ width: 340, height: 164 }}
+                            />
+                            {usesFallbackInPreview && (
+                                <span className="side-pane-meta">
+                                    No {previewKeys}K sprites in this skin —
+                                    uses Hiro Default.
+                                </span>
+                            )}
+                        </div>
 
-                    {previewSkin && (
-                        <div className="skins-detail">
-                            <div className="skins-preview-box">
-                                <div className="section-header-row">
-                                    <span className="section-title">
-                                        Preview
+                        <div className="skins-assign-row">
+                            <button
+                                className={`btn-compact${
+                                    editorSkinId === previewSkin.id
+                                        ? " active-seg"
+                                        : ""
+                                }`}
+                                onClick={() => onAssignEditor(previewSkin.id)}
+                            >
+                                {editorSkinId === previewSkin.id
+                                    ? "✓ Editor"
+                                    : "Use in Editor"}
+                            </button>
+                            <button
+                                className={`btn-compact${
+                                    playtestSkinId === previewSkin.id
+                                        ? " active-seg"
+                                        : ""
+                                }`}
+                                onClick={() => onAssignPlaytest(previewSkin.id)}
+                            >
+                                {playtestSkinId === previewSkin.id
+                                    ? "✓ Playtest"
+                                    : "Playtest"}
+                            </button>
+                            <button
+                                className={`btn-compact${
+                                    referenceSkinId === previewSkin.id
+                                        ? " active-seg"
+                                        : ""
+                                }`}
+                                onClick={() =>
+                                    onAssignReference(previewSkin.id)
+                                }
+                            >
+                                {referenceSkinId === previewSkin.id
+                                    ? "✓ Reference"
+                                    : "Reference"}
+                            </button>
+                        </div>
+
+                        {previewSkin.kind === "builtin" ? (
+                            <>
+                                <div className="panel-hint skins-builtin-bar">
+                                    <span>
+                                        Built-in preset ({previewSkin.noteShape}
+                                        ). Duplicate it or click{" "}
+                                        <strong>+ New custom</strong> to assign
+                                        your own images or colors.
                                     </span>
-                                    <div className="seg-inline">
-                                        {previewKeyOptions.map((k) => (
+                                    <button
+                                        className="btn-compact"
+                                        disabled={saving}
+                                        onClick={() =>
+                                            void handleCreateNative(previewSkin)
+                                        }
+                                    >
+                                        Duplicate
+                                    </button>
+                                </div>
+                                {columnWidthField}
+                            </>
+                        ) : (
+                            draft && (
+                                <div className="skins-editor-form">
+                                    <label className="field-row">
+                                        <span className="field-label">
+                                            Skin name
+                                        </span>
+                                        <input
+                                            type="text"
+                                            value={draft.name}
+                                            onChange={(e) =>
+                                                setDraft({
+                                                    ...draft,
+                                                    name: e.target.value,
+                                                })
+                                            }
+                                        />
+                                    </label>
+
+                                    {draft.kind === "native" && (
+                                        <div className="sub-tabs">
                                             <button
-                                                key={k}
-                                                className={`btn-compact${
-                                                    previewKeys === k
-                                                        ? " active-seg"
+                                                className={`sub-tab accent${
+                                                    editTab === "images"
+                                                        ? " active"
                                                         : ""
                                                 }`}
                                                 onClick={() =>
-                                                    setPreviewKeys(k)
+                                                    setEditTab("images")
                                                 }
                                             >
-                                                {k}K
+                                                Custom Images ({previewKeys}
+                                                K)
                                             </button>
-                                        ))}
-                                        <select
-                                            className="skins-km-select"
-                                            value={previewKeys}
-                                            title="Preview / edit any keymode (1K–18K)"
-                                            onChange={(e) =>
-                                                setPreviewKeys(
-                                                    Number(e.target.value),
-                                                )
-                                            }
-                                        >
-                                            {ALL_KEYMODES.map((k) => (
-                                                <option key={k} value={k}>
-                                                    {k}K
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                </div>
-                                <canvas
-                                    ref={canvasRef}
-                                    className="skins-preview-canvas"
-                                    style={{ width: 340, height: 164 }}
-                                />
-                                {usesFallbackInPreview && (
-                                    <span className="side-pane-meta">
-                                        No {previewKeys}K sprites in this skin —
-                                        uses Hiro Default.
-                                    </span>
-                                )}
-                            </div>
 
-                            <div className="skins-assign-row">
-                                <button
-                                    className={`btn-compact${
-                                        editorSkinId === previewSkin.id
-                                            ? " active-seg"
-                                            : ""
-                                    }`}
-                                    onClick={() =>
-                                        onAssignEditor(previewSkin.id)
-                                    }
-                                >
-                                    {editorSkinId === previewSkin.id
-                                        ? "✓ Editor"
-                                        : "Use in Editor"}
-                                </button>
-                                <button
-                                    className={`btn-compact${
-                                        playtestSkinId === previewSkin.id
-                                            ? " active-seg"
-                                            : ""
-                                    }`}
-                                    onClick={() =>
-                                        onAssignPlaytest(previewSkin.id)
-                                    }
-                                >
-                                    {playtestSkinId === previewSkin.id
-                                        ? "✓ Playtest"
-                                        : "Playtest"}
-                                </button>
-                                <button
-                                    className={`btn-compact${
-                                        referenceSkinId === previewSkin.id
-                                            ? " active-seg"
-                                            : ""
-                                    }`}
-                                    onClick={() =>
-                                        onAssignReference(previewSkin.id)
-                                    }
-                                >
-                                    {referenceSkinId === previewSkin.id
-                                        ? "✓ Reference"
-                                        : "Reference"}
-                                </button>
-                            </div>
-
-                            {previewSkin.kind === "builtin" ? (
-                                <>
-                                    <div className="panel-hint skins-builtin-bar">
-                                        <span>
-                                            Built-in preset (
-                                            {previewSkin.noteShape}). Duplicate
-                                            it or click{" "}
-                                            <strong>+ New custom</strong> to
-                                            assign your own images or colors.
-                                        </span>
-                                        <button
-                                            className="btn-compact"
-                                            disabled={saving}
-                                            onClick={() =>
-                                                void handleCreateNative(
-                                                    previewSkin,
-                                                )
-                                            }
-                                        >
-                                            Duplicate
-                                        </button>
-                                    </div>
-                                    {columnWidthField}
-                                </>
-                            ) : (
-                                draft && (
-                                    <div className="skins-editor-form">
-                                        <label className="field-row">
-                                            <span className="field-label">
-                                                Skin name
-                                            </span>
-                                            <input
-                                                type="text"
-                                                value={draft.name}
-                                                onChange={(e) =>
-                                                    setDraft({
-                                                        ...draft,
-                                                        name: e.target.value,
-                                                    })
+                                            <button
+                                                className={`sub-tab accent${
+                                                    editTab === "vector"
+                                                        ? " active"
+                                                        : ""
+                                                }`}
+                                                onClick={() =>
+                                                    setEditTab("vector")
                                                 }
-                                            />
-                                        </label>
+                                            >
+                                                Vector &amp; Colors
+                                            </button>
+                                        </div>
+                                    )}
 
-                                        {draft.kind === "native" && (
-                                            <div className="sub-tabs">
-                                                <button
-                                                    className={`sub-tab accent${
-                                                        editTab === "images"
-                                                            ? " active"
-                                                            : ""
-                                                    }`}
-                                                    onClick={() =>
-                                                        setEditTab("images")
-                                                    }
-                                                >
-                                                    Custom Images ({previewKeys}
-                                                    K)
-                                                </button>
-
-                                                <button
-                                                    className={`sub-tab accent${
-                                                        editTab === "vector"
-                                                            ? " active"
-                                                            : ""
-                                                    }`}
-                                                    onClick={() =>
-                                                        setEditTab("vector")
-                                                    }
-                                                >
-                                                    Vector &amp; Colors
-                                                </button>
-                                            </div>
-                                        )}
-
-                                        {editTab === "images" ? (
-                                            <div className="skins-images-panel">
-                                                <div className="skins-lane-bar">
-                                                    <div className="seg-inline">
-                                                        {Array.from(
-                                                            {
-                                                                length: previewKeys,
-                                                            },
-                                                            (_, laneIdx) => (
-                                                                <button
-                                                                    key={
-                                                                        laneIdx
-                                                                    }
-                                                                    className={`btn-compact${
-                                                                        editLane ===
-                                                                        laneIdx
-                                                                            ? " active-seg"
-                                                                            : ""
-                                                                    }`}
-                                                                    onClick={() =>
-                                                                        setEditLane(
-                                                                            laneIdx,
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    K
-                                                                    {laneIdx +
-                                                                        1}
-                                                                </button>
-                                                            ),
-                                                        )}
-                                                    </div>
-
-                                                    <select
-                                                        value={applyScope}
-                                                        title="Which lanes receive the chosen image"
-                                                        onChange={(e) =>
-                                                            setApplyScope(
-                                                                e.target
-                                                                    .value as SpriteApplyScope,
-                                                            )
-                                                        }
-                                                    >
-                                                        <option value="single">
-                                                            This lane (K
-                                                            {editLane + 1})
-                                                        </option>
-                                                        <option value="mirror">
-                                                            Mirror pair
-                                                        </option>
-                                                        <option value="all">
-                                                            All {previewKeys}K
-                                                            lanes
-                                                        </option>
-                                                    </select>
+                                    {editTab === "images" ? (
+                                        <div className="skins-images-panel">
+                                            <div className="skins-lane-bar">
+                                                <div className="seg-inline">
+                                                    {Array.from(
+                                                        {
+                                                            length: previewKeys,
+                                                        },
+                                                        (_, laneIdx) => (
+                                                            <button
+                                                                key={laneIdx}
+                                                                className={`btn-compact${
+                                                                    editLane ===
+                                                                    laneIdx
+                                                                        ? " active-seg"
+                                                                        : ""
+                                                                }`}
+                                                                onClick={() =>
+                                                                    setEditLane(
+                                                                        laneIdx,
+                                                                    )
+                                                                }
+                                                            >
+                                                                K{laneIdx + 1}
+                                                            </button>
+                                                        ),
+                                                    )}
                                                 </div>
 
-                                                <div className="skins-slot-list">
-                                                    {SPRITE_SLOTS.map(
-                                                        ({ slot, label }) => {
-                                                            const current =
-                                                                activeLaneSprites?.[
-                                                                    slot
-                                                                ];
-                                                            return (
-                                                                <div
-                                                                    key={slot}
-                                                                    className="skins-slot-row"
+                                                <select
+                                                    value={applyScope}
+                                                    title="Which lanes receive the chosen image"
+                                                    onChange={(e) =>
+                                                        setApplyScope(
+                                                            e.target
+                                                                .value as SpriteApplyScope,
+                                                        )
+                                                    }
+                                                >
+                                                    <option value="single">
+                                                        This lane (K
+                                                        {editLane + 1})
+                                                    </option>
+                                                    <option value="mirror">
+                                                        Mirror pair
+                                                    </option>
+                                                    <option value="all">
+                                                        All {previewKeys}K lanes
+                                                    </option>
+                                                </select>
+                                            </div>
+
+                                            <div className="skins-slot-list">
+                                                {SPRITE_SLOTS.map(
+                                                    ({ slot, label }) => {
+                                                        const current =
+                                                            activeLaneSprites?.[
+                                                                slot
+                                                            ];
+                                                        return (
+                                                            <div
+                                                                key={slot}
+                                                                className="skins-slot-row"
+                                                            >
+                                                                <span className="skins-slot-label">
+                                                                    {label}
+                                                                </span>
+                                                                <span
+                                                                    className={`skins-slot-file${
+                                                                        current
+                                                                            ? " set"
+                                                                            : ""
+                                                                    }`}
+                                                                    title={
+                                                                        current ??
+                                                                        "Uses vector fallback"
+                                                                    }
                                                                 >
-                                                                    <span className="skins-slot-label">
-                                                                        {label}
-                                                                    </span>
-                                                                    <span
-                                                                        className={`skins-slot-file${
-                                                                            current
-                                                                                ? " set"
-                                                                                : ""
-                                                                        }`}
-                                                                        title={
-                                                                            current ??
-                                                                            "Uses vector fallback"
+                                                                    {shortAssetName(
+                                                                        current,
+                                                                    )}
+                                                                </span>
+                                                                <div className="seg-inline">
+                                                                    <button
+                                                                        className="btn-compact"
+                                                                        disabled={
+                                                                            saving
+                                                                        }
+                                                                        onClick={() =>
+                                                                            void handlePickSlotImage(
+                                                                                slot,
+                                                                            )
                                                                         }
                                                                     >
-                                                                        {shortAssetName(
-                                                                            current,
-                                                                        )}
-                                                                    </span>
-                                                                    <div className="seg-inline">
+                                                                        Pick…
+                                                                    </button>
+                                                                    {current && (
                                                                         <button
-                                                                            className="btn-compact"
+                                                                            className="btn-step danger-text"
                                                                             disabled={
                                                                                 saving
                                                                             }
+                                                                            title={`Clear ${label} image`}
                                                                             onClick={() =>
-                                                                                void handlePickSlotImage(
+                                                                                void handleClearSlotImage(
                                                                                     slot,
                                                                                 )
                                                                             }
                                                                         >
-                                                                            Pick…
+                                                                            ✕
                                                                         </button>
-                                                                        {current && (
-                                                                            <button
-                                                                                className="btn-step danger-text"
-                                                                                disabled={
-                                                                                    saving
-                                                                                }
-                                                                                title={`Clear ${label} image`}
-                                                                                onClick={() =>
-                                                                                    void handleClearSlotImage(
-                                                                                        slot,
-                                                                                    )
-                                                                                }
-                                                                            >
-                                                                                ✕
-                                                                            </button>
-                                                                        )}
-                                                                    </div>
+                                                                    )}
                                                                 </div>
-                                                            );
-                                                        },
+                                                            </div>
+                                                        );
+                                                    },
+                                                )}
+                                            </div>
+
+                                            <div className="field-row">
+                                                <span className="field-label">
+                                                    LN Body Style
+                                                    (NoteBodyStyle)
+                                                </span>
+                                                <div className="sub-tabs three">
+                                                    {LN_BODY_STYLES.map(
+                                                        (st) => (
+                                                            <button
+                                                                key={st.id}
+                                                                className={`btn-compact${
+                                                                    activeLnBodyStyle ===
+                                                                    st.id
+                                                                        ? " active-seg"
+                                                                        : ""
+                                                                }`}
+                                                                title={st.tip}
+                                                                disabled={
+                                                                    saving
+                                                                }
+                                                                onClick={() =>
+                                                                    void handleChangeLnBodyStyle(
+                                                                        st.id,
+                                                                    )
+                                                                }
+                                                            >
+                                                                {st.label}
+                                                            </button>
+                                                        ),
                                                     )}
                                                 </div>
-
-                                                <div className="field-row">
-                                                    <span className="field-label">
-                                                        LN Body Style
-                                                        (NoteBodyStyle)
-                                                    </span>
-                                                    <div className="sub-tabs three">
-                                                        {LN_BODY_STYLES.map(
-                                                            (st) => (
-                                                                <button
-                                                                    key={st.id}
-                                                                    className={`btn-compact${
-                                                                        activeLnBodyStyle ===
-                                                                        st.id
-                                                                            ? " active-seg"
-                                                                            : ""
-                                                                    }`}
-                                                                    title={
-                                                                        st.tip
-                                                                    }
-                                                                    disabled={
-                                                                        saving
-                                                                    }
-                                                                    onClick={() =>
-                                                                        void handleChangeLnBodyStyle(
-                                                                            st.id,
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    {st.label}
-                                                                </button>
-                                                            ),
-                                                        )}
-                                                    </div>
-                                                </div>
-
-                                                <label className="check-row">
-                                                    <input
-                                                        type="checkbox"
-                                                        disabled={saving}
-                                                        checked={
-                                                            activeFlipLnTail
-                                                        }
-                                                        onChange={(e) =>
-                                                            void handleToggleFlipLnTail(
-                                                                e.target
-                                                                    .checked,
-                                                            )
-                                                        }
-                                                    />
-                                                    <span>
-                                                        Flip LN tail vertically
-                                                        (osu!mania format)
-                                                    </span>
-                                                </label>
                                             </div>
-                                        ) : (
-                                            <>
-                                                <div className="field-row">
-                                                    <span className="field-label">
-                                                        Fallback vector shape
-                                                    </span>
-                                                    <div className="sub-tabs three">
-                                                        {NOTE_SHAPES.map(
-                                                            (sh) => (
-                                                                <button
-                                                                    key={sh.id}
-                                                                    className={`btn-compact${
-                                                                        draft.noteShape ===
-                                                                        sh.id
-                                                                            ? " active-seg"
-                                                                            : ""
-                                                                    }`}
-                                                                    onClick={() =>
-                                                                        setDraft(
-                                                                            {
-                                                                                ...draft,
-                                                                                noteShape:
-                                                                                    sh.id,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    {sh.label}
-                                                                </button>
-                                                            ),
-                                                        )}
-                                                    </div>
-                                                </div>
 
-                                                <div className="skins-color-grid">
-                                                    <span className="field-label">
-                                                        Lane
-                                                    </span>
-                                                    <span className="field-label">
-                                                        Note
-                                                    </span>
-                                                    <span className="field-label">
-                                                        LN Body
-                                                    </span>
-                                                    <span className="field-label">
-                                                        LN Tail
-                                                    </span>
-
-                                                    {(
-                                                        [
-                                                            ["lane1", "Outer"],
-                                                            ["lane2", "Inner"],
-                                                            ["laneS", "Center"],
-                                                        ] as const
-                                                    ).map(([role, label]) => (
-                                                        <div
-                                                            key={role}
-                                                            className="skins-color-row"
-                                                        >
-                                                            <span>{label}</span>
-                                                            <input
-                                                                type="color"
-                                                                value={
-                                                                    draft
-                                                                        .palette[
-                                                                        role
-                                                                    ].note
-                                                                }
-                                                                onChange={(e) =>
-                                                                    updatePaletteColor(
-                                                                        role,
-                                                                        "note",
-                                                                        e.target
-                                                                            .value,
-                                                                    )
-                                                                }
-                                                            />
-                                                            <input
-                                                                type="color"
-                                                                value={
-                                                                    draft
-                                                                        .palette[
-                                                                        role
-                                                                    ].lnBody
-                                                                }
-                                                                onChange={(e) =>
-                                                                    updatePaletteColor(
-                                                                        role,
-                                                                        "lnBody",
-                                                                        e.target
-                                                                            .value,
-                                                                    )
-                                                                }
-                                                            />
-                                                            <input
-                                                                type="color"
-                                                                value={
-                                                                    draft
-                                                                        .palette[
-                                                                        role
-                                                                    ].lnTail
-                                                                }
-                                                                onChange={(e) =>
-                                                                    updatePaletteColor(
-                                                                        role,
-                                                                        "lnTail",
-                                                                        e.target
-                                                                            .value,
-                                                                    )
-                                                                }
-                                                            />
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            </>
-                                        )}
-
-                                        <div className="options-grid-2">
-                                            <div className="field-row">
-                                                <div className="field-header">
-                                                    <span className="field-label">
-                                                        Note height scale
-                                                    </span>
-                                                    <span className="field-value">
-                                                        {draft.noteHeightScale.toFixed(
-                                                            2,
-                                                        )}
-                                                        x
-                                                    </span>
-                                                </div>
+                                            <label className="check-row">
                                                 <input
-                                                    type="range"
-                                                    min={MIN_NOTE_HEIGHT_SCALE}
-                                                    max={MAX_NOTE_HEIGHT_SCALE}
-                                                    step={0.05}
-                                                    value={
-                                                        draft.noteHeightScale
-                                                    }
+                                                    type="checkbox"
+                                                    disabled={saving}
+                                                    checked={activeFlipLnTail}
                                                     onChange={(e) =>
-                                                        setDraft({
-                                                            ...draft,
-                                                            noteHeightScale:
-                                                                clampNoteHeightScale(
-                                                                    Number(
-                                                                        e.target
-                                                                            .value,
-                                                                    ),
-                                                                ),
-                                                        })
+                                                        void handleToggleFlipLnTail(
+                                                            e.target.checked,
+                                                        )
                                                     }
                                                 />
+                                                <span>
+                                                    Flip LN tail vertically
+                                                    (osu!mania format)
+                                                </span>
+                                            </label>
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <div className="field-row">
+                                                <span className="field-label">
+                                                    Fallback vector shape
+                                                </span>
+                                                <div className="sub-tabs three">
+                                                    {NOTE_SHAPES.map((sh) => (
+                                                        <button
+                                                            key={sh.id}
+                                                            className={`btn-compact${
+                                                                draft.noteShape ===
+                                                                sh.id
+                                                                    ? " active-seg"
+                                                                    : ""
+                                                            }`}
+                                                            onClick={() =>
+                                                                setDraft({
+                                                                    ...draft,
+                                                                    noteShape:
+                                                                        sh.id,
+                                                                })
+                                                            }
+                                                        >
+                                                            {sh.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
                                             </div>
-                                            {columnWidthField}
-                                        </div>
 
-                                        {draft.kind === "imported" && (
-                                            <span className="side-pane-meta">
-                                                Converted from osu!{" "}
-                                                {draft.author
-                                                    ? `by ${draft.author}`
-                                                    : ""}{" "}
-                                                • Keymodes:{" "}
-                                                {supportedKeymodesLabel(draft)}
-                                            </span>
-                                        )}
+                                            <div className="skins-color-grid">
+                                                <span className="field-label">
+                                                    Lane
+                                                </span>
+                                                <span className="field-label">
+                                                    Note
+                                                </span>
+                                                <span className="field-label">
+                                                    LN Body
+                                                </span>
+                                                <span className="field-label">
+                                                    LN Tail
+                                                </span>
 
-                                        <div className="section-header-row">
-                                            <button
-                                                className="btn-compact danger-text"
-                                                disabled={saving}
-                                                onClick={() =>
-                                                    void handleDelete()
+                                                {(
+                                                    [
+                                                        ["lane1", "Outer"],
+                                                        ["lane2", "Inner"],
+                                                        ["laneS", "Center"],
+                                                    ] as const
+                                                ).map(([role, label]) => (
+                                                    <div
+                                                        key={role}
+                                                        className="skins-color-row"
+                                                    >
+                                                        <span>{label}</span>
+                                                        <input
+                                                            type="color"
+                                                            value={
+                                                                draft.palette[
+                                                                    role
+                                                                ].note
+                                                            }
+                                                            onChange={(e) =>
+                                                                updatePaletteColor(
+                                                                    role,
+                                                                    "note",
+                                                                    e.target
+                                                                        .value,
+                                                                )
+                                                            }
+                                                        />
+                                                        <input
+                                                            type="color"
+                                                            value={
+                                                                draft.palette[
+                                                                    role
+                                                                ].lnBody
+                                                            }
+                                                            onChange={(e) =>
+                                                                updatePaletteColor(
+                                                                    role,
+                                                                    "lnBody",
+                                                                    e.target
+                                                                        .value,
+                                                                )
+                                                            }
+                                                        />
+                                                        <input
+                                                            type="color"
+                                                            value={
+                                                                draft.palette[
+                                                                    role
+                                                                ].lnTail
+                                                            }
+                                                            onChange={(e) =>
+                                                                updatePaletteColor(
+                                                                    role,
+                                                                    "lnTail",
+                                                                    e.target
+                                                                        .value,
+                                                                )
+                                                            }
+                                                        />
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </>
+                                    )}
+
+                                    <div className="options-grid-2">
+                                        <div className="field-row">
+                                            <div className="field-header">
+                                                <span className="field-label">
+                                                    Note height scale
+                                                </span>
+                                                <span className="field-value">
+                                                    {draft.noteHeightScale.toFixed(
+                                                        2,
+                                                    )}
+                                                    x
+                                                </span>
+                                            </div>
+                                            <input
+                                                type="range"
+                                                min={MIN_NOTE_HEIGHT_SCALE}
+                                                max={MAX_NOTE_HEIGHT_SCALE}
+                                                step={0.05}
+                                                value={draft.noteHeightScale}
+                                                onChange={(e) =>
+                                                    setDraft({
+                                                        ...draft,
+                                                        noteHeightScale:
+                                                            clampNoteHeightScale(
+                                                                Number(
+                                                                    e.target
+                                                                        .value,
+                                                                ),
+                                                            ),
+                                                    })
                                                 }
-                                            >
-                                                Delete skin
-                                            </button>
-                                            <button
-                                                className="btn-compact btn-primary"
-                                                disabled={saving || !draftDirty}
-                                                onClick={() =>
-                                                    void handleSaveDraft()
-                                                }
-                                            >
-                                                {saving
-                                                    ? "Saving…"
-                                                    : "Save changes"}
-                                            </button>
+                                            />
                                         </div>
+                                        {columnWidthField}
                                     </div>
-                                )
-                            )}
-                        </div>
-                    )}
-                </div>
 
-                <div className="modal-actions">
-                    <button
-                        className="btn-primary"
-                        disabled={importing}
-                        onClick={onClose}
-                    >
-                        Done
-                    </button>
-                </div>
+                                    {draft.kind === "imported" && (
+                                        <span className="side-pane-meta">
+                                            Converted from osu!{" "}
+                                            {draft.author
+                                                ? `by ${draft.author}`
+                                                : ""}{" "}
+                                            • Keymodes:{" "}
+                                            {supportedKeymodesLabel(draft)}
+                                        </span>
+                                    )}
+
+                                    <div className="section-header-row">
+                                        <button
+                                            className="btn-compact danger-text"
+                                            disabled={saving}
+                                            onClick={() => void handleDelete()}
+                                        >
+                                            Delete skin
+                                        </button>
+                                        <button
+                                            className="btn-compact btn-primary"
+                                            disabled={saving || !draftDirty}
+                                            onClick={() =>
+                                                void handleSaveDraft()
+                                            }
+                                        >
+                                            {saving
+                                                ? "Saving…"
+                                                : "Save changes"}
+                                        </button>
+                                    </div>
+                                </div>
+                            )
+                        )}
+                    </div>
+                )}
             </div>
-        </div>
+
+            <div className="modal-actions">
+                <button
+                    className="btn-primary"
+                    disabled={importing}
+                    onClick={onClose}
+                >
+                    Done
+                </button>
+            </div>
+        </Modal>
     );
 }

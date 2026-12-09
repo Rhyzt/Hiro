@@ -48,6 +48,7 @@ import type { ScanProgress } from "../platform/libraryScanner";
 import type { DefaultHitsoundControls } from "../app/useDefaultHitsound";
 import { AudioOutputSection } from "./AudioOutputSection";
 import { KeybindsPanel } from "./KeybindsPanel";
+import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
 
 export type OptionsTab =
@@ -224,565 +225,582 @@ export function OptionsModal({
         setCustomSnapInput("");
     }
 
-    useEffect(() => {
-        function onKeyDown(e: KeyboardEvent) {
-            if (e.code === "Escape" && !keyCapturingRef.current) {
-                e.preventDefault();
-                e.stopPropagation();
-                onClose();
-            }
-        }
-        window.addEventListener("keydown", onKeyDown, true);
-        return () => window.removeEventListener("keydown", onKeyDown, true);
-    }, [onClose]);
-
     return (
-        <div
-            className="modal-backdrop"
-            onMouseDown={(e) => {
-                if (e.target === e.currentTarget) onClose();
+        <Modal
+            className="modal-card options-modal"
+            ariaLabel="Hiro Options"
+            onClose={() => {
+                // Esc while a key is being captured only cancels the capture
+                if (!keyCapturingRef.current) onClose();
             }}
         >
-            <div
-                className="modal-card options-modal"
-                role="dialog"
-                aria-label="Hiro Options"
-            >
-                <div className="section-header-row">
-                    <h3 className="batch-modal-title">Options</h3>
-                    <button className="btn-compact" onClick={onClose}>
-                        Close
+            <div className="section-header-row">
+                <h3 className="batch-modal-title">Options</h3>
+                <button className="btn-compact" onClick={onClose}>
+                    Close
+                </button>
+            </div>
+
+            <div className="sub-tabs six">
+                {OPTIONS_TABS.map((t) => (
+                    <button
+                        key={t.id}
+                        className={`sub-tab accent${tab === t.id ? " active" : ""}`}
+                        onClick={() => setTab(t.id)}
+                    >
+                        {t.label}
                     </button>
-                </div>
+                ))}
+            </div>
 
-                <div className="sub-tabs six">
-                    {OPTIONS_TABS.map((t) => (
-                        <button
-                            key={t.id}
-                            className={`sub-tab accent${tab === t.id ? " active" : ""}`}
-                            onClick={() => setTab(t.id)}
-                        >
-                            {t.label}
-                        </button>
-                    ))}
-                </div>
+            <div className="options-body">
+                {tab === "general" && (
+                    <>
+                        <section className="options-section">
+                            <h4 className="section-title">
+                                Saving &amp; Clipboard
+                            </h4>
+                            <label
+                                className="check-row"
+                                title="When pasting patterns from other formats, convert rolls to LNs and strip fake flags if unsupported; uncheck to skip incompatible notes"
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.smartPasteAdapt}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "smartPasteAdapt",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Smart paste adaptation</span>
+                            </label>
 
-                <div className="options-body">
-                    {tab === "general" && (
-                        <>
-                            <section className="options-section">
-                                <h4 className="section-title">
-                                    Saving &amp; Clipboard
-                                </h4>
-                                <label
-                                    className="check-row"
-                                    title="When pasting patterns from other formats, convert rolls to LNs and strip fake flags if unsupported; uncheck to skip incompatible notes"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.smartPasteAdapt}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "smartPasteAdapt",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Smart paste adaptation</span>
-                                </label>
+                            <label className="check-row">
+                                <input
+                                    type="checkbox"
+                                    checked={settings.autosaveEnabled}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "autosaveEnabled",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Autosave changes in background</span>
+                            </label>
 
-                                <label className="check-row">
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.autosaveEnabled}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "autosaveEnabled",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Autosave changes in background</span>
-                                </label>
-
-                                {settings.autosaveEnabled && (
-                                    <div className="inline-row">
-                                        <span>Autosave interval</span>
-                                        <select
-                                            value={settings.autosaveIntervalSec}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "autosaveIntervalSec",
-                                                    clampAutosaveInterval(
-                                                        Number(e.target.value),
-                                                    ),
-                                                )
-                                            }
-                                        >
-                                            <option value={30}>
-                                                Every 30 sec
-                                            </option>
-                                            <option value={60}>
-                                                Every 1 min
-                                            </option>
-                                            <option value={120}>
-                                                Every 2 min
-                                            </option>
-                                            <option value={300}>
-                                                Every 5 min
-                                            </option>
-                                            <option value={600}>
-                                                Every 10 min
-                                            </option>
-                                            <option value={900}>
-                                                Every 15 min
-                                            </option>
-                                        </select>
-                                    </div>
-                                )}
-                            </section>
-
-                            <section className="options-section">
-                                <h4 className="section-title">New Maps</h4>
-                                <label className="field-row">
-                                    <span className="field-label">
-                                        Default destination for new &amp;
-                                        imported maps
-                                    </span>
+                            {settings.autosaveEnabled && (
+                                <div className="inline-row">
+                                    <span>Autosave interval</span>
                                     <select
-                                        value={defaultTargetLibraryId ?? ""}
+                                        value={settings.autosaveIntervalSec}
                                         onChange={(e) =>
-                                            onChangeDefaultTargetLibrary(
-                                                e.target.value || null,
+                                            onChange(
+                                                "autosaveIntervalSec",
+                                                clampAutosaveInterval(
+                                                    Number(e.target.value),
+                                                ),
                                             )
                                         }
                                     >
-                                        <option value="">Always ask</option>
-                                        {editableLibraries.map((lib) => (
-                                            <option key={lib.id} value={lib.id}>
-                                                {lib.name}
-                                            </option>
-                                        ))}
+                                        <option value={30}>
+                                            Every 30 sec
+                                        </option>
+                                        <option value={60}>
+                                            Every 1 min
+                                        </option>
+                                        <option value={120}>
+                                            Every 2 min
+                                        </option>
+                                        <option value={300}>
+                                            Every 5 min
+                                        </option>
+                                        <option value={600}>
+                                            Every 10 min
+                                        </option>
+                                        <option value={900}>
+                                            Every 15 min
+                                        </option>
                                     </select>
-                                </label>
-                            </section>
-                        </>
-                    )}
+                                </div>
+                            )}
+                        </section>
 
-                    {tab === "library" && (
-                        <>
-                            <section className="options-section">
-                                <h4 className="section-title">
-                                    Library Explorer Previews
-                                </h4>
-                                <label
-                                    className="check-row"
-                                    title="Automatically play audio preview when selecting a beatmapset in the Library Explorer"
+                        <section className="options-section">
+                            <h4 className="section-title">New Maps</h4>
+                            <label className="field-row">
+                                <span className="field-label">
+                                    Default destination for new &amp;
+                                    imported maps
+                                </span>
+                                <select
+                                    value={defaultTargetLibraryId ?? ""}
+                                    onChange={(e) =>
+                                        onChangeDefaultTargetLibrary(
+                                            e.target.value || null,
+                                        )
+                                    }
                                 >
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.libraryAutoPreviewSet}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "libraryAutoPreviewSet",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Auto-preview on set select</span>
-                                </label>
+                                    <option value="">Always ask</option>
+                                    {editableLibraries.map((lib) => (
+                                        <option key={lib.id} value={lib.id}>
+                                            {lib.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        </section>
+                    </>
+                )}
 
+                {tab === "library" && (
+                    <>
+                        <section className="options-section">
+                            <h4 className="section-title">
+                                Library Explorer Previews
+                            </h4>
+                            <div
+                                className="inline-row"
+                                title="Diff: plays the clicked difficulty's preview, and the first difficulty of each set you move to"
+                            >
+                                <span>Audio preview</span>
+                                <select
+                                    value={
+                                        settings.libraryAutoPreviewDiff
+                                            ? "diff"
+                                            : "off"
+                                    }
+                                    onChange={(e) =>
+                                        onChange(
+                                            "libraryAutoPreviewDiff",
+                                            e.target.value === "diff",
+                                        )
+                                    }
+                                >
+                                    <option value="off">Off</option>
+                                    <option value="diff">Diff</option>
+                                </select>
+                            </div>
+
+                            {hasLazerLibrary && (
                                 <label
                                     className="check-row"
-                                    title="Automatically play each difficulty's own audio preview on single-click in the Library Explorer"
+                                    title="Hide osu!lazer charts hard-linked from osu!stable"
                                 >
                                     <input
                                         type="checkbox"
                                         checked={
-                                            settings.libraryAutoPreviewDiff
+                                            settings.hideLazerStableLinks
                                         }
+                                        disabled={scanning}
                                         onChange={(e) =>
-                                            onChange(
-                                                "libraryAutoPreviewDiff",
+                                            onToggleHideLazerStableLinks(
                                                 e.target.checked,
                                             )
                                         }
                                     />
                                     <span>
-                                        Auto-preview on difficulty click
+                                        Hide osu!lazer stable hard-links
                                     </span>
                                 </label>
+                            )}
+                        </section>
 
-                                {hasLazerLibrary && (
-                                    <label
-                                        className="check-row"
-                                        title="Hide osu!lazer charts hard-linked from osu!stable"
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={
-                                                settings.hideLazerStableLinks
-                                            }
-                                            disabled={scanning}
-                                            onChange={(e) =>
-                                                onToggleHideLazerStableLinks(
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>
-                                            Hide osu!lazer stable hard-links
-                                        </span>
-                                    </label>
-                                )}
-                            </section>
+                        <section className="options-section">
+                            <h4 className="section-title">Libraries</h4>
+                            <div className="options-btn-row">
+                                <button
+                                    onClick={() => {
+                                        onClose();
+                                        onAddLibrary();
+                                    }}
+                                >
+                                    + Add Library Folder…
+                                </button>
+                                <button
+                                    disabled={
+                                        scanning || libraries.length === 0
+                                    }
+                                    onClick={onRescanLibraries}
+                                >
+                                    {scanning
+                                        ? "Scanning…"
+                                        : "Rescan All Libraries"}
+                                </button>
+                            </div>
 
-                            <section className="options-section">
-                                <h4 className="section-title">Libraries</h4>
-                                <div className="options-btn-row">
-                                    <button
-                                        onClick={() => {
-                                            onClose();
-                                            onAddLibrary();
-                                        }}
-                                    >
-                                        + Add Library Folder…
-                                    </button>
-                                    <button
-                                        disabled={
-                                            scanning || libraries.length === 0
-                                        }
-                                        onClick={onRescanLibraries}
-                                    >
-                                        {scanning
-                                            ? "Scanning…"
-                                            : "Rescan All Libraries"}
-                                    </button>
-                                </div>
-
-                                {libraries.length > 0 && (
-                                    <div className="options-lib-list">
-                                        {libraries.map((lib) => {
-                                            const scanningThis =
-                                                scanning &&
-                                                scanProgress?.libraryId ===
-                                                    lib.id;
-                                            return (
-                                                <div
-                                                    key={lib.id}
-                                                    className="lib-card"
-                                                >
-                                                    <div className="lib-card-top">
-                                                        <span className="lib-card-name">
-                                                            {lib.name}
-                                                        </span>
-                                                        <span className="lib-badge">
-                                                            {libraryKindLabel(
-                                                                lib.kind,
-                                                            )}{" "}
-                                                            ·{" "}
-                                                            {(
-                                                                countsByLibrary.get(
-                                                                    lib.id,
-                                                                ) ?? 0
-                                                            ).toLocaleString()}{" "}
-                                                            maps
-                                                        </span>
-                                                    </div>
-                                                    <span className="lib-card-path">
-                                                        {lib.rootPath}
+                            {libraries.length > 0 && (
+                                <div className="options-lib-list">
+                                    {libraries.map((lib) => {
+                                        const scanningThis =
+                                            scanning &&
+                                            scanProgress?.libraryId ===
+                                                lib.id;
+                                        return (
+                                            <div
+                                                key={lib.id}
+                                                className="lib-card"
+                                            >
+                                                <div className="lib-card-top">
+                                                    <span className="lib-card-name">
+                                                        {lib.name}
                                                     </span>
-                                                    <div className="lib-card-actions">
-                                                        <button
-                                                            className="btn-compact"
-                                                            disabled={scanning}
-                                                            onClick={() =>
-                                                                onRescanLibrary(
-                                                                    lib.id,
-                                                                )
-                                                            }
-                                                        >
-                                                            {scanningThis
-                                                                ? `Scanning… ${(scanProgress?.maniaFound ?? 0).toLocaleString()} charts`
-                                                                : "Rescan"}
-                                                        </button>
-                                                        <button
-                                                            className="btn-compact"
-                                                            title="Open library folder in your file manager"
-                                                            onClick={() =>
-                                                                onOpenLibraryFolder(
-                                                                    lib.rootPath,
-                                                                )
-                                                            }
-                                                        >
-                                                            Open folder
-                                                        </button>
-                                                        <button
-                                                            className="btn-compact danger-text"
-                                                            disabled={scanning}
-                                                            onClick={() =>
-                                                                onRemoveLibrary(
-                                                                    lib.id,
-                                                                )
-                                                            }
-                                                        >
-                                                            Remove
-                                                        </button>
-                                                    </div>
+                                                    <span className="lib-badge">
+                                                        {libraryKindLabel(
+                                                            lib.kind,
+                                                        )}{" "}
+                                                        ·{" "}
+                                                        {(
+                                                            countsByLibrary.get(
+                                                                lib.id,
+                                                            ) ?? 0
+                                                        ).toLocaleString()}{" "}
+                                                        maps
+                                                    </span>
                                                 </div>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-
-                                {!scanning && refreshNotice && (
-                                    <div className="backup-cleanup-notice">
-                                        {refreshNotice}
-                                    </div>
-                                )}
-                                {scanError && (
-                                    <div className="snap-color-error">
-                                        {scanError}
-                                    </div>
-                                )}
-                            </section>
-
-                            <section className="options-section">
-                                <div className="section-header-row">
-                                    <h4 className="section-title">Backups</h4>
-                                    <button
-                                        type="button"
-                                        className="btn-compact"
-                                        onClick={() =>
-                                            void handleOpenBackupsFolder()
-                                        }
-                                    >
-                                        Open Folder
-                                    </button>
+                                                <span className="lib-card-path">
+                                                    {lib.rootPath}
+                                                </span>
+                                                <div className="lib-card-actions">
+                                                    <button
+                                                        className="btn-compact"
+                                                        disabled={scanning}
+                                                        onClick={() =>
+                                                            onRescanLibrary(
+                                                                lib.id,
+                                                            )
+                                                        }
+                                                    >
+                                                        {scanningThis
+                                                            ? `Scanning… ${(scanProgress?.maniaFound ?? 0).toLocaleString()} charts`
+                                                            : "Rescan"}
+                                                    </button>
+                                                    <button
+                                                        className="btn-compact"
+                                                        title="Open library folder in your file manager"
+                                                        onClick={() =>
+                                                            onOpenLibraryFolder(
+                                                                lib.rootPath,
+                                                            )
+                                                        }
+                                                    >
+                                                        Open folder
+                                                    </button>
+                                                    <button
+                                                        className="btn-compact danger-text"
+                                                        disabled={scanning}
+                                                        onClick={() =>
+                                                            onRemoveLibrary(
+                                                                lib.id,
+                                                            )
+                                                        }
+                                                    >
+                                                        Remove
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
-                                <p className="batch-modal-sub">
-                                    Clean dated backup copies to reclaim disk
-                                    space. Every map&apos;s{" "}
-                                    <code>[original]</code> backup is always
-                                    kept intact.
-                                </p>
+                            )}
 
-                                <div className="inline-row">
-                                    <span>Delete backups</span>
-                                    <select
-                                        value={backupAge}
-                                        disabled={backupPurging}
-                                        onChange={(e) => {
-                                            setBackupNotice(null);
-                                            setBackupAge(
-                                                e.target
-                                                    .value as BackupAgePreset,
-                                            );
-                                        }}
-                                    >
-                                        {BACKUP_AGE_OPTIONS.map((opt) => (
-                                            <option key={opt.id} value={opt.id}>
-                                                {opt.label}
-                                            </option>
-                                        ))}
-                                    </select>
+                            {!scanning && refreshNotice && (
+                                <div className="backup-cleanup-notice">
+                                    {refreshNotice}
                                 </div>
+                            )}
+                            {scanError && (
+                                <div className="snap-color-error">
+                                    {scanError}
+                                </div>
+                            )}
+                        </section>
 
-                                <div className="backup-cleanup-summary">
-                                    {backupScanning && !backupScan ? (
-                                        <span>Scanning backups…</span>
-                                    ) : backupScan ? (
-                                        <>
-                                            <div className="backup-cleanup-row">
+                        <section className="options-section">
+                            <div className="section-header-row">
+                                <h4 className="section-title">Backups</h4>
+                                <button
+                                    type="button"
+                                    className="btn-compact"
+                                    onClick={() =>
+                                        void handleOpenBackupsFolder()
+                                    }
+                                >
+                                    Open Folder
+                                </button>
+                            </div>
+                            <p className="batch-modal-sub">
+                                Clean dated backup copies to reclaim disk
+                                space. Every map&apos;s{" "}
+                                <code>[original]</code> backup is always
+                                kept intact.
+                            </p>
+
+                            <div className="inline-row">
+                                <span>Delete backups</span>
+                                <select
+                                    value={backupAge}
+                                    disabled={backupPurging}
+                                    onChange={(e) => {
+                                        setBackupNotice(null);
+                                        setBackupAge(
+                                            e.target
+                                                .value as BackupAgePreset,
+                                        );
+                                    }}
+                                >
+                                    {BACKUP_AGE_OPTIONS.map((opt) => (
+                                        <option key={opt.id} value={opt.id}>
+                                            {opt.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div className="backup-cleanup-summary">
+                                {backupScanning && !backupScan ? (
+                                    <span>Scanning backups…</span>
+                                ) : backupScan ? (
+                                    <>
+                                        <div className="backup-cleanup-row">
+                                            <span>
+                                                Stored:{" "}
+                                                <strong>
+                                                    {backupScan.datedFiles}
+                                                </strong>{" "}
+                                                dated (
+                                                {formatByteSize(
+                                                    backupScan.datedBytes,
+                                                )}
+                                                ) ·{" "}
+                                                <strong>
+                                                    {
+                                                        backupScan.originalFiles
+                                                    }
+                                                </strong>{" "}
+                                                <code>[original]</code>{" "}
+                                                protected (
+                                                {formatByteSize(
+                                                    backupScan.originalBytes,
+                                                )}
+                                                )
+                                            </span>
+                                        </div>
+                                        <div className="backup-cleanup-row preview">
+                                            {backupScan.removableFiles >
+                                            0 ? (
                                                 <span>
-                                                    Stored:{" "}
-                                                    <strong>
-                                                        {backupScan.datedFiles}
-                                                    </strong>{" "}
-                                                    dated (
-                                                    {formatByteSize(
-                                                        backupScan.datedBytes,
-                                                    )}
-                                                    ) ·{" "}
+                                                    Will remove{" "}
                                                     <strong>
                                                         {
-                                                            backupScan.originalFiles
+                                                            backupScan.removableFiles
                                                         }
                                                     </strong>{" "}
-                                                    <code>[original]</code>{" "}
-                                                    protected (
-                                                    {formatByteSize(
-                                                        backupScan.originalBytes,
-                                                    )}
-                                                    )
+                                                    {backupScan.removableFiles ===
+                                                    1
+                                                        ? "file"
+                                                        : "files"}{" "}
+                                                    across{" "}
+                                                    <strong>
+                                                        {
+                                                            backupScan.affectedMaps
+                                                        }
+                                                    </strong>{" "}
+                                                    {backupScan.affectedMaps ===
+                                                    1
+                                                        ? "map"
+                                                        : "maps"}{" "}
+                                                    (
+                                                    <strong>
+                                                        {formatByteSize(
+                                                            backupScan.removableBytes,
+                                                        )}
+                                                    </strong>{" "}
+                                                    to free)
                                                 </span>
-                                            </div>
-                                            <div className="backup-cleanup-row preview">
-                                                {backupScan.removableFiles >
-                                                0 ? (
-                                                    <span>
-                                                        Will remove{" "}
-                                                        <strong>
-                                                            {
-                                                                backupScan.removableFiles
-                                                            }
-                                                        </strong>{" "}
-                                                        {backupScan.removableFiles ===
-                                                        1
-                                                            ? "file"
-                                                            : "files"}{" "}
-                                                        across{" "}
-                                                        <strong>
-                                                            {
-                                                                backupScan.affectedMaps
-                                                            }
-                                                        </strong>{" "}
-                                                        {backupScan.affectedMaps ===
-                                                        1
-                                                            ? "map"
-                                                            : "maps"}{" "}
-                                                        (
-                                                        <strong>
-                                                            {formatByteSize(
-                                                                backupScan.removableBytes,
-                                                            )}
-                                                        </strong>{" "}
-                                                        to free)
-                                                    </span>
-                                                ) : (
-                                                    <span>
-                                                        No dated backups match
-                                                        this filter.
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </>
-                                    ) : null}
-                                </div>
-
-                                {confirmingPurge &&
-                                backupScan &&
-                                backupScan.removableFiles > 0 ? (
-                                    <div className="backup-cleanup-confirm">
-                                        <span>
-                                            Permanently delete{" "}
-                                            <strong>
-                                                {backupScan.removableFiles}
-                                            </strong>{" "}
-                                            old{" "}
-                                            {backupScan.removableFiles === 1
-                                                ? "backup"
-                                                : "backups"}{" "}
-                                            (
-                                            {formatByteSize(
-                                                backupScan.removableBytes,
+                                            ) : (
+                                                <span>
+                                                    No dated backups match
+                                                    this filter.
+                                                </span>
                                             )}
-                                            )? All <code>[original]</code>{" "}
-                                            backups will remain untouched.
-                                        </span>
-                                        <div className="options-btn-row">
-                                            <button
-                                                type="button"
-                                                disabled={backupPurging}
-                                                onClick={() =>
-                                                    setConfirmingPurge(false)
-                                                }
-                                            >
-                                                Cancel
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="btn-danger-solid"
-                                                disabled={backupPurging}
-                                                onClick={() =>
-                                                    void handleConfirmPurgeBackups()
-                                                }
-                                            >
-                                                {backupPurging
-                                                    ? "Cleaning…"
-                                                    : `Delete ${backupScan.removableFiles} ${backupScan.removableFiles === 1 ? "file" : "files"}`}
-                                            </button>
                                         </div>
-                                    </div>
-                                ) : (
+                                    </>
+                                ) : null}
+                            </div>
+
+                            {confirmingPurge &&
+                            backupScan &&
+                            backupScan.removableFiles > 0 ? (
+                                <div className="backup-cleanup-confirm">
+                                    <span>
+                                        Permanently delete{" "}
+                                        <strong>
+                                            {backupScan.removableFiles}
+                                        </strong>{" "}
+                                        old{" "}
+                                        {backupScan.removableFiles === 1
+                                            ? "backup"
+                                            : "backups"}{" "}
+                                        (
+                                        {formatByteSize(
+                                            backupScan.removableBytes,
+                                        )}
+                                        )? All <code>[original]</code>{" "}
+                                        backups will remain untouched.
+                                    </span>
                                     <div className="options-btn-row">
                                         <button
                                             type="button"
-                                            disabled={
-                                                backupScanning || backupPurging
-                                            }
+                                            disabled={backupPurging}
                                             onClick={() =>
-                                                void refreshBackupScan()
+                                                setConfirmingPurge(false)
                                             }
                                         >
-                                            {backupScanning
-                                                ? "Scanning…"
-                                                : "Refresh"}
+                                            Cancel
                                         </button>
                                         <button
                                             type="button"
                                             className="btn-danger-solid"
-                                            disabled={
-                                                backupScanning ||
-                                                backupPurging ||
-                                                !backupScan ||
-                                                backupScan.removableFiles === 0
+                                            disabled={backupPurging}
+                                            onClick={() =>
+                                                void handleConfirmPurgeBackups()
                                             }
-                                            onClick={() => {
-                                                setBackupNotice(null);
-                                                setConfirmingPurge(true);
-                                            }}
                                         >
-                                            Clean Old Backups…
+                                            {backupPurging
+                                                ? "Cleaning…"
+                                                : `Delete ${backupScan.removableFiles} ${backupScan.removableFiles === 1 ? "file" : "files"}`}
                                         </button>
                                     </div>
-                                )}
+                                </div>
+                            ) : (
+                                <div className="options-btn-row">
+                                    <button
+                                        type="button"
+                                        disabled={
+                                            backupScanning || backupPurging
+                                        }
+                                        onClick={() =>
+                                            void refreshBackupScan()
+                                        }
+                                    >
+                                        {backupScanning
+                                            ? "Scanning…"
+                                            : "Refresh"}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="btn-danger-solid"
+                                        disabled={
+                                            backupScanning ||
+                                            backupPurging ||
+                                            !backupScan ||
+                                            backupScan.removableFiles === 0
+                                        }
+                                        onClick={() => {
+                                            setBackupNotice(null);
+                                            setConfirmingPurge(true);
+                                        }}
+                                    >
+                                        Clean Old Backups…
+                                    </button>
+                                </div>
+                            )}
 
-                                {backupNotice && (
-                                    <div className="backup-cleanup-notice">
-                                        {backupNotice}
-                                    </div>
-                                )}
-                                {backupError && (
-                                    <div className="snap-color-error">
-                                        {backupError}
-                                    </div>
-                                )}
-                            </section>
-                        </>
-                    )}
+                            {backupNotice && (
+                                <div className="backup-cleanup-notice">
+                                    {backupNotice}
+                                </div>
+                            )}
+                            {backupError && (
+                                <div className="snap-color-error">
+                                    {backupError}
+                                </div>
+                            )}
+                        </section>
+                    </>
+                )}
 
-                    {tab === "audio" && (
-                        <>
-                            <section className="options-section">
-                                <h4 className="section-title">
-                                    Playback &amp; Hitsounds
-                                </h4>
+                {tab === "audio" && (
+                    <>
+                        <section className="options-section">
+                            <h4 className="section-title">
+                                Playback &amp; Hitsounds
+                            </h4>
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Master volume</span>
+                                    <div className="inline-row">
+                                        <button
+                                            type="button"
+                                            className={`btn-compact${
+                                                settings.masterMuted
+                                                    ? " active-seg"
+                                                    : ""
+                                            }`}
+                                            onClick={() =>
+                                                onChange(
+                                                    "masterMuted",
+                                                    !settings.masterMuted,
+                                                )
+                                            }
+                                        >
+                                            {settings.masterMuted
+                                                ? "Muted"
+                                                : "Mute"}
+                                        </button>
+                                        <span className="field-value">
+                                            {Math.round(
+                                                settings.masterVolume * 100,
+                                            )}
+                                            %
+                                        </span>
+                                    </div>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.01}
+                                    value={settings.masterVolume}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "masterVolume",
+                                            Number(e.target.value),
+                                        )
+                                    }
+                                />
+                            </div>
+
+                            <div className="options-grid-2">
                                 <div className="field-row">
                                     <div className="field-header">
-                                        <span>Master volume</span>
+                                        <span>Music volume</span>
                                         <div className="inline-row">
                                             <button
                                                 type="button"
                                                 className={`btn-compact${
-                                                    settings.masterMuted
+                                                    settings.musicMuted
                                                         ? " active-seg"
                                                         : ""
                                                 }`}
                                                 onClick={() =>
                                                     onChange(
-                                                        "masterMuted",
-                                                        !settings.masterMuted,
+                                                        "musicMuted",
+                                                        !settings.musicMuted,
                                                     )
                                                 }
                                             >
-                                                {settings.masterMuted
+                                                {settings.musicMuted
                                                     ? "Muted"
                                                     : "Mute"}
                                             </button>
                                             <span className="field-value">
                                                 {Math.round(
-                                                    settings.masterVolume * 100,
+                                                    settings.musicVolume *
+                                                        100,
                                                 )}
                                                 %
                                             </span>
@@ -793,792 +811,785 @@ export function OptionsModal({
                                         min={0}
                                         max={1}
                                         step={0.01}
-                                        value={settings.masterVolume}
+                                        value={settings.musicVolume}
                                         onChange={(e) =>
                                             onChange(
-                                                "masterVolume",
+                                                "musicVolume",
                                                 Number(e.target.value),
                                             )
                                         }
                                     />
                                 </div>
 
-                                <div className="options-grid-2">
-                                    <div className="field-row">
-                                        <div className="field-header">
-                                            <span>Music volume</span>
-                                            <div className="inline-row">
-                                                <button
-                                                    type="button"
-                                                    className={`btn-compact${
-                                                        settings.musicMuted
-                                                            ? " active-seg"
-                                                            : ""
-                                                    }`}
-                                                    onClick={() =>
-                                                        onChange(
-                                                            "musicMuted",
-                                                            !settings.musicMuted,
-                                                        )
-                                                    }
-                                                >
-                                                    {settings.musicMuted
-                                                        ? "Muted"
-                                                        : "Mute"}
-                                                </button>
-                                                <span className="field-value">
-                                                    {Math.round(
-                                                        settings.musicVolume *
-                                                            100,
-                                                    )}
-                                                    %
-                                                </span>
-                                            </div>
-                                        </div>
-                                        <input
-                                            type="range"
-                                            min={0}
-                                            max={1}
-                                            step={0.01}
-                                            value={settings.musicVolume}
-                                            onChange={(e) =>
+                                <div className="field-row">
+                                    <div className="field-header">
+                                        <span>Hitsounds volume</span>
+                                        <span className="field-value">
+                                            {Math.round(
+                                                settings.clickVolume * 100,
+                                            )}
+                                            %
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={0}
+                                        max={1}
+                                        step={0.01}
+                                        value={settings.clickVolume}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "clickVolume",
+                                                Number(e.target.value),
+                                            )
+                                        }
+                                    />
+                                </div>
+
+                                <div className="field-row">
+                                    <div className="field-header">
+                                        <span>Beat clicks volume</span>
+                                        <span className="field-value">
+                                            {Math.round(
+                                                settings.metronomeVolume *
+                                                    100,
+                                            )}
+                                            %
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={0}
+                                        max={1}
+                                        step={0.01}
+                                        value={settings.metronomeVolume}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "metronomeVolume",
+                                                Number(e.target.value),
+                                            )
+                                        }
+                                    />
+                                </div>
+
+                                <div
+                                    className="inline-row"
+                                    title="Positive values make note clicks sound earlier"
+                                >
+                                    <span>Click offset</span>
+                                    <div className="unit-input">
+                                        <NumberField
+                                            value={settings.clickOffsetMs}
+                                            min={MIN_CLICK_OFFSET}
+                                            max={MAX_CLICK_OFFSET}
+                                            step={1}
+                                            width={68}
+                                            onChange={(v) =>
                                                 onChange(
-                                                    "musicVolume",
-                                                    Number(e.target.value),
+                                                    "clickOffsetMs",
+                                                    clampClickOffset(v),
                                                 )
                                             }
                                         />
+                                        <span className="unit">ms</span>
                                     </div>
+                                </div>
+                            </div>
 
-                                    <div className="field-row">
-                                        <div className="field-header">
-                                            <span>Hitsounds volume</span>
-                                            <span className="field-value">
-                                                {Math.round(
-                                                    settings.clickVolume * 100,
-                                                )}
-                                                %
-                                            </span>
-                                        </div>
-                                        <input
-                                            type="range"
-                                            min={0}
-                                            max={1}
-                                            step={0.01}
-                                            value={settings.clickVolume}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "clickVolume",
-                                                    Number(e.target.value),
-                                                )
-                                            }
-                                        />
-                                    </div>
+                            <div className="options-checks-row">
+                                <label className="check-row">
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.clicksOn}
+                                        onChange={(e) =>
+                                            onToggleClicks(e.target.checked)
+                                        }
+                                    />
+                                    <span>Note hitsounds</span>
+                                </label>
+                                <label className="check-row">
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.mapHitsoundsOn}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "mapHitsoundsOn",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Use map hitsounds</span>
+                                </label>
+                                <label className="check-row">
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.metronomeOn}
+                                        onChange={(e) =>
+                                            onToggleMetronome(
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Metronome</span>
+                                </label>
+                                <label
+                                    className="check-row"
+                                    title="Keep the original musical pitch when the playback rate changes (WSOLA). Off: pitch follows the speed."
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.preservePitch}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "preservePitch",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Keep pitch on rate change</span>
+                                </label>
+                                <label
+                                    className="check-row"
+                                    title="Play random songs from your libraries on Home while no map is open"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.homeMusicEnabled}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "homeMusicEnabled",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Home background music</span>
+                                </label>
+                            </div>
 
-                                    <div className="field-row">
-                                        <div className="field-header">
-                                            <span>Beat clicks volume</span>
-                                            <span className="field-value">
-                                                {Math.round(
-                                                    settings.metronomeVolume *
-                                                        100,
-                                                )}
-                                                %
-                                            </span>
-                                        </div>
-                                        <input
-                                            type="range"
-                                            min={0}
-                                            max={1}
-                                            step={0.01}
-                                            value={settings.metronomeVolume}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "metronomeVolume",
-                                                    Number(e.target.value),
-                                                )
-                                            }
-                                        />
-                                    </div>
-
-                                    <div
-                                        className="inline-row"
-                                        title="Positive values make note clicks sound earlier"
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Default hitsound</span>
+                                    <span className="field-value">
+                                        {defaultHitsound.enabled
+                                            ? (defaultHitsound.fileName ??
+                                              "Custom file")
+                                            : "Built-in click"}
+                                    </span>
+                                </div>
+                                <div className="inline-row">
+                                    <button
+                                        type="button"
+                                        className="btn-compact"
+                                        disabled={defaultHitsound.busy}
+                                        title="Use your own .wav / .ogg / .mp3 file for notes without a map hitsound"
+                                        onClick={defaultHitsound.onChoose}
                                     >
-                                        <span>Click offset</span>
+                                        Choose…
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="btn-compact"
+                                        onClick={defaultHitsound.onPreview}
+                                    >
+                                        Preview
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="btn-compact"
+                                        disabled={
+                                            !defaultHitsound.enabled ||
+                                            defaultHitsound.busy
+                                        }
+                                        onClick={defaultHitsound.onReset}
+                                    >
+                                        Reset
+                                    </button>
+                                </div>
+                                {defaultHitsound.error && (
+                                    <p className="batch-modal-sub">
+                                        {defaultHitsound.error}
+                                    </p>
+                                )}
+                            </div>
+                        </section>
+
+                        <AudioOutputSection
+                            deviceId={settings.audioOutputDeviceId}
+                            onChange={(id) =>
+                                onChange("audioOutputDeviceId", id)
+                            }
+                        />
+
+                        <section className="options-section">
+                            <h4 className="section-title">
+                                Library Default Audio Offsets
+                            </h4>
+                            <p className="batch-modal-sub">
+                                Applied automatically to maps in each game
+                                library unless overridden per map in the
+                                editor.
+                            </p>
+                            <div className="options-offset-list">
+                                {AUDIO_OFFSET_LIBRARY_KINDS.map((opt) => (
+                                    <div
+                                        key={opt.kind}
+                                        className="inline-row"
+                                    >
+                                        <span>{opt.label}</span>
                                         <div className="unit-input">
                                             <NumberField
-                                                value={settings.clickOffsetMs}
-                                                min={MIN_CLICK_OFFSET}
-                                                max={MAX_CLICK_OFFSET}
+                                                value={defaultAudioOffsetForLibrary(
+                                                    opt.kind,
+                                                    settings.libraryAudioOffsets,
+                                                )}
+                                                min={MIN_AUDIO_OFFSET}
+                                                max={MAX_AUDIO_OFFSET}
                                                 step={1}
                                                 width={68}
                                                 onChange={(v) =>
-                                                    onChange(
-                                                        "clickOffsetMs",
-                                                        clampClickOffset(v),
+                                                    onChangeLibraryAudioOffset(
+                                                        opt.kind,
+                                                        clampAudioOffset(v),
                                                     )
                                                 }
                                             />
                                             <span className="unit">ms</span>
                                         </div>
                                     </div>
-                                </div>
+                                ))}
+                            </div>
+                        </section>
 
-                                <div className="options-checks-row">
-                                    <label className="check-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.clicksOn}
-                                            onChange={(e) =>
-                                                onToggleClicks(e.target.checked)
-                                            }
-                                        />
-                                        <span>Note hitsounds</span>
-                                    </label>
-                                    <label className="check-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.mapHitsoundsOn}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "mapHitsoundsOn",
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>Use map hitsounds</span>
-                                    </label>
-                                    <label className="check-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.metronomeOn}
-                                            onChange={(e) =>
-                                                onToggleMetronome(
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>Metronome</span>
-                                    </label>
-                                    <label
-                                        className="check-row"
-                                        title="Play random songs from your libraries on Home while no map is open"
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.homeMusicEnabled}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "homeMusicEnabled",
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>Home background music</span>
-                                    </label>
-                                </div>
-
-                                <div className="field-row">
-                                    <div className="field-header">
-                                        <span>Default hitsound</span>
-                                        <span className="field-value">
-                                            {defaultHitsound.enabled
-                                                ? (defaultHitsound.fileName ??
-                                                  "Custom file")
-                                                : "Built-in click"}
-                                        </span>
-                                    </div>
-                                    <div className="inline-row">
-                                        <button
-                                            type="button"
-                                            className="btn-compact"
-                                            disabled={defaultHitsound.busy}
-                                            title="Use your own .wav / .ogg / .mp3 file for notes without a map hitsound"
-                                            onClick={defaultHitsound.onChoose}
-                                        >
-                                            Choose…
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="btn-compact"
-                                            onClick={defaultHitsound.onPreview}
-                                        >
-                                            Preview
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="btn-compact"
-                                            disabled={
-                                                !defaultHitsound.enabled ||
-                                                defaultHitsound.busy
-                                            }
-                                            onClick={defaultHitsound.onReset}
-                                        >
-                                            Reset
-                                        </button>
-                                    </div>
-                                    {defaultHitsound.error && (
-                                        <p className="batch-modal-sub">
-                                            {defaultHitsound.error}
-                                        </p>
-                                    )}
-                                </div>
-                            </section>
-
-                            <AudioOutputSection
-                                deviceId={settings.audioOutputDeviceId}
-                                onChange={(id) =>
-                                    onChange("audioOutputDeviceId", id)
-                                }
-                            />
-
-                            <section className="options-section">
-                                <h4 className="section-title">
-                                    Library Default Audio Offsets
-                                </h4>
-                                <p className="batch-modal-sub">
-                                    Applied automatically to maps in each game
-                                    library unless overridden per map in the
-                                    editor.
-                                </p>
-                                <div className="options-offset-list">
-                                    {AUDIO_OFFSET_LIBRARY_KINDS.map((opt) => (
-                                        <div
-                                            key={opt.kind}
-                                            className="inline-row"
-                                        >
-                                            <span>{opt.label}</span>
-                                            <div className="unit-input">
-                                                <NumberField
-                                                    value={defaultAudioOffsetForLibrary(
-                                                        opt.kind,
-                                                        settings.libraryAudioOffsets,
-                                                    )}
-                                                    min={MIN_AUDIO_OFFSET}
-                                                    max={MAX_AUDIO_OFFSET}
-                                                    step={1}
-                                                    width={68}
-                                                    onChange={(v) =>
-                                                        onChangeLibraryAudioOffset(
-                                                            opt.kind,
-                                                            clampAudioOffset(v),
-                                                        )
-                                                    }
-                                                />
-                                                <span className="unit">ms</span>
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-                            </section>
-
-                            <section className="options-section">
-                                <h4 className="section-title">Audio Decoder</h4>
-                                <p className="batch-modal-sub">
-                                    Rust decodes songs natively, which is faster,
-                                    and plays StepMania MP3s on StepMania&apos;s
-                                    own timeline, so they need no automatic
-                                    compensation. If it fails, the song is
-                                    decoded by Chromium instead. Chromium uses
-                                    the browser engine. Applies the next time a
-                                    map is opened.
-                                </p>
-                                <label className="field-row">
-                                    <span className="field-label">Decoder</span>
-                                    <select
-                                        value={settings.audioDecoder}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "audioDecoder",
-                                                e.target.value as AudioDecoder,
-                                            )
-                                        }
-                                    >
-                                        <option value="rust">
-                                            Rust (default)
-                                        </option>
-                                        <option value="chromium">Chromium</option>
-                                    </select>
-                                </label>
-                            </section>
-                        </>
-                    )}
-
-                    {tab === "editor" && (
-                        <>
-                            <section className="options-section">
-                                <h4 className="section-title">
-                                    Playfield View
-                                </h4>
-                                <div className="field-row">
-                                    <div className="field-header">
-                                        <span>Background dim</span>
-                                        <span className="field-value">
-                                            {Math.round(
-                                                settings.backgroundDim * 100,
-                                            )}
-                                            %
-                                        </span>
-                                    </div>
-                                    <input
-                                        type="range"
-                                        min={0}
-                                        max={1}
-                                        step={0.05}
-                                        value={settings.backgroundDim}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "backgroundDim",
-                                                Number(e.target.value),
-                                            )
-                                        }
-                                    />
-                                </div>
-
-                                <div className="field-row">
-                                    <div className="field-header">
-                                        <span>Field opacity</span>
-                                        <span className="field-value">
-                                            {Math.round(
-                                                settings.fieldOpacity * 100,
-                                            )}
-                                            %
-                                        </span>
-                                    </div>
-                                    <input
-                                        type="range"
-                                        min={0}
-                                        max={1}
-                                        step={0.01}
-                                        value={settings.fieldOpacity}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "fieldOpacity",
-                                                Number(e.target.value),
-                                            )
-                                        }
-                                    />
-                                </div>
-
-                                <div className="options-checks-row">
-                                    <label className="check-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.upscroll}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "upscroll",
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>Upscroll</span>
-                                    </label>
-
-                                    <label
-                                        className="check-row"
-                                        title="Show BPM red lines, SV green lines, and SM/SSC gimmick markers on the playfield"
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.showTimingLines}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "showTimingLines",
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>Show timing lines</span>
-                                    </label>
-
-                                    <label
-                                        className="check-row"
-                                        title="Play beatmap background videos (.mp4 / .webm) when available"
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.videoEnabled}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "videoEnabled",
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>Background videos</span>
-                                    </label>
-
-                                    <label className="check-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.invertScroll}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "invertScroll",
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>Invert wheel scroll</span>
-                                    </label>
-                                </div>
-
-                                <div className="inline-row">
-                                    <label
-                                        className="check-row"
-                                        title="Scroll by whole beats (multiples of 1/1) while playing instead of the active snap divisor. Paused scrolling is unchanged."
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={settings.fastScrollOnPlay}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "fastScrollOnPlay",
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <span>Fast scroll while playing</span>
-                                    </label>
-
-                                    {settings.fastScrollOnPlay && (
-                                        <div className="seg-inline">
-                                            {[1, 2, 4].map((beats) => (
-                                                <button
-                                                    key={beats}
-                                                    type="button"
-                                                    className={`btn-compact${
-                                                        settings.fastScrollBeats ===
-                                                        beats
-                                                            ? " active-seg"
-                                                            : ""
-                                                    }`}
-                                                    onClick={() =>
-                                                        onChange(
-                                                            "fastScrollBeats",
-                                                            beats,
-                                                        )
-                                                    }
-                                                >
-                                                    {beats === 1
-                                                        ? "1/1"
-                                                        : `${beats}×1/1`}
-                                                </button>
-                                            ))}
-                                            <div className="unit-input">
-                                                <NumberField
-                                                    value={
-                                                        settings.fastScrollBeats
-                                                    }
-                                                    min={MIN_FAST_SCROLL_BEATS}
-                                                    max={MAX_FAST_SCROLL_BEATS}
-                                                    step={1}
-                                                    width={48}
-                                                    onChange={(v) =>
-                                                        onChange(
-                                                            "fastScrollBeats",
-                                                            clampFastScrollBeats(
-                                                                v,
-                                                            ),
-                                                        )
-                                                    }
-                                                />
-                                                <span className="unit">
-                                                    × 1/1
-                                                </span>
-                                            </div>
-                                        </div>
-                                    )}
-                                </div>
-                            </section>
-
-                            <section className="options-section">
-                                <div className="section-header-row">
-                                    <h4 className="section-title">
-                                        Snap Grid Colors
-                                    </h4>
-                                    <button
-                                        type="button"
-                                        className="btn-compact"
-                                        onClick={() =>
-                                            onChange(
-                                                "snapColors",
-                                                cloneSnapColors(
-                                                    DEFAULT_SNAP_COLORS,
-                                                ),
-                                            )
-                                        }
-                                    >
-                                        Reset defaults
-                                    </button>
-                                </div>
-                                <p className="batch-modal-sub">
-                                    Grid lines are colored by each line&apos;s
-                                    irreducible beat divisor. Unlisted divisors
-                                    use the Default color.
-                                </p>
-
-                                <div className="snap-color-grid">
-                                    <label className="snap-color-item">
-                                        <input
-                                            type="color"
-                                            className="snap-color-swatch"
-                                            value={settings.snapColors.measure}
-                                            onChange={(e) =>
-                                                onChange("snapColors", {
-                                                    ...settings.snapColors,
-                                                    measure: e.target.value,
-                                                })
-                                            }
-                                        />
-                                        <span className="snap-color-label">
-                                            Measure
-                                        </span>
-                                    </label>
-
-                                    {snapDivisorKeys.map((key) => {
-                                        const isBuiltIn =
-                                            defaultDivisorSet.has(key);
-                                        return (
-                                            <div
-                                                key={key}
-                                                className="snap-color-item"
-                                            >
-                                                <input
-                                                    type="color"
-                                                    className="snap-color-swatch"
-                                                    aria-label={`1/${key} snap color`}
-                                                    value={
-                                                        settings.snapColors
-                                                            .byDivisor[key]
-                                                    }
-                                                    onChange={(e) =>
-                                                        onChange(
-                                                            "snapColors",
-                                                            setSnapDivisorColor(
-                                                                settings.snapColors,
-                                                                key,
-                                                                e.target.value,
-                                                            ),
-                                                        )
-                                                    }
-                                                />
-                                                <span className="snap-color-label">
-                                                    1/{key}
-                                                </span>
-                                                {!isBuiltIn && (
-                                                    <button
-                                                        type="button"
-                                                        className="snap-color-remove"
-                                                        title={`Remove 1/${key} color (falls back to Default)`}
-                                                        onClick={() =>
-                                                            onChange(
-                                                                "snapColors",
-                                                                removeSnapDivisorColor(
-                                                                    settings.snapColors,
-                                                                    key,
-                                                                ),
-                                                            )
-                                                        }
-                                                    >
-                                                        ×
-                                                    </button>
-                                                )}
-                                            </div>
-                                        );
-                                    })}
-
-                                    <label className="snap-color-item">
-                                        <input
-                                            type="color"
-                                            className="snap-color-swatch"
-                                            value={settings.snapColors.default}
-                                            onChange={(e) =>
-                                                onChange("snapColors", {
-                                                    ...settings.snapColors,
-                                                    default: e.target.value,
-                                                })
-                                            }
-                                        />
-                                        <span className="snap-color-label">
-                                            Default
-                                        </span>
-                                    </label>
-                                </div>
-
-                                <div className="snap-color-add">
-                                    <input
-                                        type="text"
-                                        placeholder="Custom snap (e.g. 1/5 or 1.5)"
-                                        value={customSnapInput}
-                                        onChange={(e) => {
-                                            setCustomSnapInput(e.target.value);
-                                            if (customSnapError)
-                                                setCustomSnapError(null);
-                                        }}
-                                        onKeyDown={(e) => {
-                                            if (e.key === "Enter") {
-                                                e.preventDefault();
-                                                handleAddCustomSnapColor();
-                                            }
-                                        }}
-                                    />
-                                    <input
-                                        type="color"
-                                        className="snap-color-swatch"
-                                        aria-label="Custom snap color"
-                                        value={customSnapColor}
-                                        onChange={(e) =>
-                                            setCustomSnapColor(e.target.value)
-                                        }
-                                    />
-                                    <button
-                                        type="button"
-                                        className="btn-compact"
-                                        onClick={handleAddCustomSnapColor}
-                                    >
-                                        + Add
-                                    </button>
-                                </div>
-                                {customSnapError && (
-                                    <span className="snap-color-error">
-                                        {customSnapError}
-                                    </span>
-                                )}
-                            </section>
-                        </>
-                    )}
-
-                    {tab === "appearance" && (
-                        <>
-                            <section className="options-section">
-                                <h4 className="section-title">
-                                    Performance &amp; FPS
-                                </h4>
-                                <label
-                                    className="check-row"
-                                    title="Display live FPS, average frame time (ms), and 1% low across all screens"
+                        <section className="options-section">
+                            <h4 className="section-title">Audio Decoder</h4>
+                            <p className="batch-modal-sub">
+                                Rust decodes songs natively, which is faster,
+                                and plays StepMania MP3s on StepMania&apos;s
+                                own timeline, so they need no automatic
+                                compensation. If it fails, the song is
+                                decoded by Chromium instead. Chromium uses
+                                the browser engine. Applies the next time a
+                                map is opened.
+                            </p>
+                            <label className="field-row">
+                                <span className="field-label">Decoder</span>
+                                <select
+                                    value={settings.audioDecoder}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "audioDecoder",
+                                            e.target.value as AudioDecoder,
+                                        )
+                                    }
                                 >
+                                    <option value="rust">
+                                        Rust (default)
+                                    </option>
+                                    <option value="chromium">Chromium</option>
+                                </select>
+                            </label>
+                        </section>
+                    </>
+                )}
+
+                {tab === "editor" && (
+                    <>
+                        <section className="options-section">
+                            <h4 className="section-title">
+                                Playfield View
+                            </h4>
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Background dim</span>
+                                    <span className="field-value">
+                                        {Math.round(
+                                            settings.backgroundDim * 100,
+                                        )}
+                                        %
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    value={settings.backgroundDim}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "backgroundDim",
+                                            Number(e.target.value),
+                                        )
+                                    }
+                                />
+                            </div>
+
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Field opacity</span>
+                                    <span className="field-value">
+                                        {Math.round(
+                                            settings.fieldOpacity * 100,
+                                        )}
+                                        %
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.01}
+                                    value={settings.fieldOpacity}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "fieldOpacity",
+                                            Number(e.target.value),
+                                        )
+                                    }
+                                />
+                            </div>
+
+                            <div className="options-checks-row">
+                                <label className="check-row">
                                     <input
                                         type="checkbox"
-                                        checked={settings.showFpsCounter}
+                                        checked={settings.upscroll}
                                         onChange={(e) =>
                                             onChange(
-                                                "showFpsCounter",
+                                                "upscroll",
                                                 e.target.checked,
                                             )
                                         }
                                     />
-                                    <span>Show FPS counter</span>
+                                    <span>Upscroll</span>
                                 </label>
-                            </section>
 
-                            <section className="options-section">
-                                <div className="section-header-row">
-                                    <h4 className="section-title">Skins</h4>
-                                    <button
-                                        className="btn-compact"
-                                        onClick={() => {
-                                            onClose();
-                                            onOpenSkins();
-                                        }}
+                                <label
+                                    className="check-row"
+                                    title="Show BPM red lines, SV green lines, and SM/SSC gimmick markers on the playfield"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.showTimingLines}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "showTimingLines",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Show timing lines</span>
+                                </label>
+
+                                <label
+                                    className="check-row"
+                                    title="Play beatmap background videos (.mp4 / .webm) when available"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.videoEnabled}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "videoEnabled",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Background videos</span>
+                                </label>
+
+                                <label className="check-row">
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.invertScroll}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "invertScroll",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Invert wheel scroll</span>
+                                </label>
+                            </div>
+
+                            <div
+                                className="inline-row"
+                                title="How the density graph in the bottom bar is colored"
+                            >
+                                <span>Timeline density colors</span>
+                                <select
+                                    value={settings.densityColorMode}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "densityColorMode",
+                                            e.target.value === "type"
+                                                ? "type"
+                                                : "nps",
+                                        )
+                                    }
+                                >
+                                    <option value="nps">
+                                        By intensity (10 NPS steps)
+                                    </option>
+                                    <option value="type">
+                                        By note type (rice / LN)
+                                    </option>
+                                </select>
+                            </div>
+
+                            <div className="inline-row">
+                                <label
+                                    className="check-row"
+                                    title="Scroll by whole beats (multiples of 1/1) while playing instead of the active snap divisor. Paused scrolling is unchanged."
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.fastScrollOnPlay}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "fastScrollOnPlay",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Fast scroll while playing</span>
+                                </label>
+
+                                {settings.fastScrollOnPlay && (
+                                    <div className="seg-inline">
+                                        {[1, 2, 4].map((beats) => (
+                                            <button
+                                                key={beats}
+                                                type="button"
+                                                className={`btn-compact${
+                                                    settings.fastScrollBeats ===
+                                                    beats
+                                                        ? " active-seg"
+                                                        : ""
+                                                }`}
+                                                onClick={() =>
+                                                    onChange(
+                                                        "fastScrollBeats",
+                                                        beats,
+                                                    )
+                                                }
+                                            >
+                                                {beats === 1
+                                                    ? "1/1"
+                                                    : `${beats}×1/1`}
+                                            </button>
+                                        ))}
+                                        <div className="unit-input">
+                                            <NumberField
+                                                value={
+                                                    settings.fastScrollBeats
+                                                }
+                                                min={MIN_FAST_SCROLL_BEATS}
+                                                max={MAX_FAST_SCROLL_BEATS}
+                                                step={1}
+                                                width={48}
+                                                onChange={(v) =>
+                                                    onChange(
+                                                        "fastScrollBeats",
+                                                        clampFastScrollBeats(
+                                                            v,
+                                                        ),
+                                                    )
+                                                }
+                                            />
+                                            <span className="unit">
+                                                × 1/1
+                                            </span>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </section>
+
+                        <section className="options-section">
+                            <div className="section-header-row">
+                                <h4 className="section-title">
+                                    Snap Grid Colors
+                                </h4>
+                                <button
+                                    type="button"
+                                    className="btn-compact"
+                                    onClick={() =>
+                                        onChange(
+                                            "snapColors",
+                                            cloneSnapColors(
+                                                DEFAULT_SNAP_COLORS,
+                                            ),
+                                        )
+                                    }
+                                >
+                                    Reset defaults
+                                </button>
+                            </div>
+                            <p className="batch-modal-sub">
+                                Grid lines are colored by each line&apos;s
+                                irreducible beat divisor. Unlisted divisors
+                                use the Default color.
+                            </p>
+
+                            <div className="snap-color-grid">
+                                <label className="snap-color-item">
+                                    <input
+                                        type="color"
+                                        className="snap-color-swatch"
+                                        value={settings.snapColors.measure}
+                                        onChange={(e) =>
+                                            onChange("snapColors", {
+                                                ...settings.snapColors,
+                                                measure: e.target.value,
+                                            })
+                                        }
+                                    />
+                                    <span className="snap-color-label">
+                                        Measure
+                                    </span>
+                                </label>
+
+                                {snapDivisorKeys.map((key) => {
+                                    const isBuiltIn =
+                                        defaultDivisorSet.has(key);
+                                    return (
+                                        <div
+                                            key={key}
+                                            className="snap-color-item"
+                                        >
+                                            <input
+                                                type="color"
+                                                className="snap-color-swatch"
+                                                aria-label={`1/${key} snap color`}
+                                                value={
+                                                    settings.snapColors
+                                                        .byDivisor[key]
+                                                }
+                                                onChange={(e) =>
+                                                    onChange(
+                                                        "snapColors",
+                                                        setSnapDivisorColor(
+                                                            settings.snapColors,
+                                                            key,
+                                                            e.target.value,
+                                                        ),
+                                                    )
+                                                }
+                                            />
+                                            <span className="snap-color-label">
+                                                1/{key}
+                                            </span>
+                                            {!isBuiltIn && (
+                                                <button
+                                                    type="button"
+                                                    className="snap-color-remove"
+                                                    title={`Remove 1/${key} color (falls back to Default)`}
+                                                    onClick={() =>
+                                                        onChange(
+                                                            "snapColors",
+                                                            removeSnapDivisorColor(
+                                                                settings.snapColors,
+                                                                key,
+                                                            ),
+                                                        )
+                                                    }
+                                                >
+                                                    ×
+                                                </button>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+
+                                <label className="snap-color-item">
+                                    <input
+                                        type="color"
+                                        className="snap-color-swatch"
+                                        value={settings.snapColors.default}
+                                        onChange={(e) =>
+                                            onChange("snapColors", {
+                                                ...settings.snapColors,
+                                                default: e.target.value,
+                                            })
+                                        }
+                                    />
+                                    <span className="snap-color-label">
+                                        Default
+                                    </span>
+                                </label>
+                            </div>
+
+                            <div className="snap-color-add">
+                                <input
+                                    type="text"
+                                    placeholder="Custom snap (e.g. 1/5 or 1.5)"
+                                    value={customSnapInput}
+                                    onChange={(e) => {
+                                        setCustomSnapInput(e.target.value);
+                                        if (customSnapError)
+                                            setCustomSnapError(null);
+                                    }}
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            handleAddCustomSnapColor();
+                                        }
+                                    }}
+                                />
+                                <input
+                                    type="color"
+                                    className="snap-color-swatch"
+                                    aria-label="Custom snap color"
+                                    value={customSnapColor}
+                                    onChange={(e) =>
+                                        setCustomSnapColor(e.target.value)
+                                    }
+                                />
+                                <button
+                                    type="button"
+                                    className="btn-compact"
+                                    onClick={handleAddCustomSnapColor}
+                                >
+                                    + Add
+                                </button>
+                            </div>
+                            {customSnapError && (
+                                <span className="snap-color-error">
+                                    {customSnapError}
+                                </span>
+                            )}
+                        </section>
+                    </>
+                )}
+
+                {tab === "appearance" && (
+                    <>
+                        <section className="options-section">
+                            <h4 className="section-title">
+                                Performance &amp; FPS
+                            </h4>
+                            <label
+                                className="check-row"
+                                title="Display live FPS, average frame time (ms), and 1% low across all screens"
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.showFpsCounter}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "showFpsCounter",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Show FPS counter</span>
+                            </label>
+                        </section>
+
+                        <section className="options-section">
+                            <div className="section-header-row">
+                                <h4 className="section-title">Skins</h4>
+                                <button
+                                    className="btn-compact"
+                                    onClick={() => {
+                                        onClose();
+                                        onOpenSkins();
+                                    }}
+                                >
+                                    Manage / Import Skins…
+                                </button>
+                            </div>
+
+                            <div className="options-grid-3">
+                                <label className="field-row">
+                                    <span className="field-label">
+                                        Editor
+                                    </span>
+                                    <select
+                                        value={settings.editorSkinId}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "editorSkinId",
+                                                e.target.value,
+                                            )
+                                        }
                                     >
-                                        Manage / Import Skins…
-                                    </button>
-                                </div>
-
-                                <div className="options-grid-3">
-                                    <label className="field-row">
-                                        <span className="field-label">
-                                            Editor
-                                        </span>
-                                        <select
-                                            value={settings.editorSkinId}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "editorSkinId",
-                                                    e.target.value,
-                                                )
-                                            }
-                                        >
-                                            {skins.map((s) => (
-                                                <option key={s.id} value={s.id}>
-                                                    {s.name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
-
-                                    <label className="field-row">
-                                        <span className="field-label">
-                                            Playtest
-                                        </span>
-                                        <select
-                                            value={settings.playtestSkinId}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "playtestSkinId",
-                                                    e.target.value,
-                                                )
-                                            }
-                                        >
-                                            <option value={INHERIT_SKIN_ID}>
-                                                Same as Editor
+                                        {skins.map((s) => (
+                                            <option key={s.id} value={s.id}>
+                                                {s.name}
                                             </option>
-                                            {skins.map((s) => (
-                                                <option key={s.id} value={s.id}>
-                                                    {s.name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
+                                        ))}
+                                    </select>
+                                </label>
 
-                                    <label className="field-row">
-                                        <span className="field-label">
-                                            Reference
-                                        </span>
-                                        <select
-                                            value={settings.referenceSkinId}
-                                            onChange={(e) =>
-                                                onChange(
-                                                    "referenceSkinId",
-                                                    e.target.value,
-                                                )
-                                            }
-                                        >
-                                            <option value={INHERIT_SKIN_ID}>
-                                                Same as Editor
+                                <label className="field-row">
+                                    <span className="field-label">
+                                        Playtest
+                                    </span>
+                                    <select
+                                        value={settings.playtestSkinId}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "playtestSkinId",
+                                                e.target.value,
+                                            )
+                                        }
+                                    >
+                                        <option value={INHERIT_SKIN_ID}>
+                                            Same as Editor
+                                        </option>
+                                        {skins.map((s) => (
+                                            <option key={s.id} value={s.id}>
+                                                {s.name}
                                             </option>
-                                            {skins.map((s) => (
-                                                <option key={s.id} value={s.id}>
-                                                    {s.name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
-                                </div>
-                            </section>
-                        </>
-                    )}
+                                        ))}
+                                    </select>
+                                </label>
 
-                    {tab === "controls" && (
-                        <KeybindsPanel
-                            initialKeyCount={activeKeyCount}
-                            laneKeybinds={settings.laneKeybinds}
-                            shortcuts={settings.shortcuts}
-                            onChangeLaneKeybinds={(next) =>
-                                onChange("laneKeybinds", next)
-                            }
-                            onChangeShortcuts={(next) =>
-                                onChange("shortcuts", next)
-                            }
-                            onCapturingChange={handleKeyCapturingChange}
-                        />
-                    )}
-                </div>
+                                <label className="field-row">
+                                    <span className="field-label">
+                                        Reference
+                                    </span>
+                                    <select
+                                        value={settings.referenceSkinId}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "referenceSkinId",
+                                                e.target.value,
+                                            )
+                                        }
+                                    >
+                                        <option value={INHERIT_SKIN_ID}>
+                                            Same as Editor
+                                        </option>
+                                        {skins.map((s) => (
+                                            <option key={s.id} value={s.id}>
+                                                {s.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            </div>
+                        </section>
+                    </>
+                )}
+
+                {tab === "controls" && (
+                    <KeybindsPanel
+                        initialKeyCount={activeKeyCount}
+                        laneKeybinds={settings.laneKeybinds}
+                        shortcuts={settings.shortcuts}
+                        onChangeLaneKeybinds={(next) =>
+                            onChange("laneKeybinds", next)
+                        }
+                        onChangeShortcuts={(next) =>
+                            onChange("shortcuts", next)
+                        }
+                        onCapturingChange={handleKeyCapturingChange}
+                    />
+                )}
             </div>
-        </div>
+        </Modal>
     );
 }

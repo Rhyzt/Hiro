@@ -17,6 +17,8 @@ import {
     type ClipboardNote,
 } from "../core/edit";
 import { chartFormat, isNoteTypeSupported, type Chart } from "../core/model";
+import { formatModTimestamp } from "../core/modTimestamp";
+import { writeClipboardText } from "../platform/clipboard";
 import {
     copyReferenceSelection,
     type LoadedReferenceMap,
@@ -170,10 +172,16 @@ export function useEditorActions(
         edit((c) => toggleFakeNotes(c, ids, c.sections));
     }
 
+    // Notes go to Hiro's own clipboard; their osu! modding timestamp goes to
+    // the system clipboard, like the osu! editor does
     function copySelected() {
         const ids = selectedIdsRef.current;
         if (ids.size === 0) return;
-        setClipboard(copyNotes(chartRef.current.notes, ids));
+        const notes = chartRef.current.notes;
+        setClipboard(copyNotes(notes, ids));
+        void writeClipboardText(
+            formatModTimestamp(notes.filter((n) => ids.has(n.id))),
+        );
     }
 
     function selectEditorNotes(ids: ReadonlySet<number>) {

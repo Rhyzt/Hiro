@@ -232,7 +232,8 @@ export async function deleteBeatmapsetFolder(
     });
 }
 
-// Deletes a single .osu difficulty file inside `libraryRoot`.
+// Deletes a single chart file inside `libraryRoot`: .osu / .qua, or a .sm /
+// .ssc that holds only one chart (see core/deleteChart.ts for the others).
 export async function deleteOsuFile(
     libraryRoot: string,
     mapPath: string,

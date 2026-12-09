@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { usePlaybackTime } from "../app/playbackTime";
+import { parseSeekInput, type ParsedModTimestamp } from "../core/modTimestamp";
 import { clampRate, MAX_RATE, MIN_RATE } from "../core/settings";
 import { NumberField } from "./NumberField";
 import type { Chart } from "../core/model";
@@ -13,6 +15,7 @@ import {
     findBookmarkNear,
     nextBookmark,
     prevBookmark,
+    type DensityColorMode,
 } from "../core/timelineOverview";
 import { TimelineOverview } from "./TimelineOverview";
 import { SnapPicker } from "./SnapPicker";
@@ -25,7 +28,7 @@ interface TransportBarProps {
     maxTime: number;
     divisor: number;
     playbackRate: number;
-    preservePitch: boolean;
+    densityColorMode: DensityColorMode;
     chart: Chart;
     customSnaps: readonly number[];
     sections?: readonly ChartSection[];
@@ -37,9 +40,10 @@ interface TransportBarProps {
     onNextBookmark: () => void;
     onTogglePlay: () => void;
     onSeek: (ms: number) => void;
+    // Time typed or osu! timestamp pasted into the time readout
+    onGoToTimestamp: (stamp: ParsedModTimestamp) => void;
     onDivisorChange: (divisor: number) => void;
     onRateChange: (rate: number) => void;
-    onPreservePitchChange: (preserve: boolean) => void;
 }
 
 function formatTime(ms: number): string {
@@ -56,6 +60,60 @@ function formatTime(ms: number): string {
     );
 }
 
+// Shows the live time; click it to type a time (mm:ss.mmm, mm:ss or ms) or
+// paste an osu! timestamp, which jumps there and selects the listed notes
+function TimeReadout({
+    time,
+    onGoTo,
+}: {
+    time: number;
+    onGoTo: (stamp: ParsedModTimestamp) => void;
+}) {
+    // null while not editing: the live time is shown
+    const [draft, setDraft] = useState<string | null>(null);
+    const invalid =
+        draft !== null && draft.trim() !== "" && !parseSeekInput(draft);
+
+    function finish(input: HTMLInputElement, text: string | null) {
+        const stamp = text === null ? null : parseSeekInput(text);
+        setDraft(null);
+        input.blur();
+        if (stamp) onGoTo(stamp);
+    }
+
+    return (
+        <input
+            type="text"
+            className={`time-readout${invalid ? " invalid" : ""}`}
+            spellCheck={false}
+            value={draft ?? formatTime(time)}
+            title={`${Math.round(time)} ms — click to type a time or paste an osu! timestamp`}
+            aria-label="Current time"
+            onFocus={(e) => {
+                setDraft(formatTime(time));
+                e.currentTarget.select();
+            }}
+            onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+                const text = e.clipboardData.getData("text");
+                if (!parseSeekInput(text)) return;
+                e.preventDefault();
+                finish(e.currentTarget, text);
+            }}
+            onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    finish(e.currentTarget, draft);
+                } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    finish(e.currentTarget, null);
+                }
+            }}
+            onBlur={() => setDraft(null)}
+        />
+    );
+}
+
 export function TransportBar({
     playing,
     player,
@@ -63,7 +121,7 @@ export function TransportBar({
     maxTime,
     divisor,
     playbackRate,
-    preservePitch,
+    densityColorMode,
     chart,
     customSnaps,
     sections,
@@ -75,9 +133,9 @@ export function TransportBar({
     onNextBookmark,
     onTogglePlay,
     onSeek,
+    onGoToTimestamp,
     onDivisorChange,
     onRateChange,
-    onPreservePitchChange,
 }: TransportBarProps) {
     const time = usePlaybackTime();
     const onBookmark = findBookmarkNear(chart.bookmarks, time) !== -1;
@@ -109,9 +167,7 @@ export function TransportBar({
                 {playing ? "❚❚" : "▶"}
             </button>
 
-            <span className="time-readout" title={`${Math.round(time)} ms`}>
-                {formatTime(time)}
-            </span>
+            <TimeReadout time={time} onGoTo={onGoToTimestamp} />
 
             <TimelineOverview
                 chart={chart}
@@ -120,6 +176,7 @@ export function TransportBar({
                 player={player}
                 playing={playing}
                 sections={sections}
+                colorMode={densityColorMode}
                 onSeek={onSeek}
                 onToggleBookmark={(t) => onToggleBookmark(t)}
             />
@@ -164,7 +221,7 @@ export function TransportBar({
             <div className="transport-sep" />
 
             <div
-                className="transport-group"
+                className="transport-group transport-pill"
                 title="Playback speed (0.10x to 3.00x)"
             >
                 <span className="transport-label">Rate</span>
@@ -199,27 +256,7 @@ export function TransportBar({
                     </button>
                 </div>
                 <span className="unit">x</span>
-                <button
-                    className="btn-compact"
-                    disabled={playbackRate === 1}
-                    title={tip("Reset speed to 1.0x", "rateReset")}
-                    onClick={() => onRateChange(1)}
-                >
-                    1x
-                </button>
             </div>
-
-            <label
-                className="check-compact"
-                title="Shift musical pitch with playback speed (uncheck to preserve original pitch)"
-            >
-                <input
-                    type="checkbox"
-                    checked={!preservePitch}
-                    onChange={(e) => onPreservePitchChange(!e.target.checked)}
-                />
-                <span>Pitch</span>
-            </label>
         </footer>
     );
 }

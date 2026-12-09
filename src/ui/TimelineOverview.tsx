@@ -3,10 +3,13 @@ import type { Chart } from "../core/model";
 import type { Player } from "../platform/player";
 import {
     buildDensityGraph,
+    densityTierIndex,
+    DENSITY_TIER_RGB,
     findBookmarkNear,
     OVERVIEW_PAD_X,
     overviewTimeToX,
     overviewXToTime,
+    type DensityColorMode,
 } from "../core/timelineOverview";
 import { sectionAtTime, type ChartSection } from "../core/sections";
 import { useFrameThrottle } from "./useFrameThrottle";
@@ -19,6 +22,8 @@ interface TimelineOverviewProps {
     player?: Player;
     playing?: boolean;
     sections?: readonly ChartSection[];
+    // Bar colors: NPS intensity tiers or rice / LN split
+    colorMode?: DensityColorMode;
     onSeek: (ms: number) => void;
     onToggleBookmark: (timeMs: number) => void;
 }
@@ -44,6 +49,7 @@ export function TimelineOverview({
     player,
     playing = false,
     sections,
+    colorMode = "nps",
     onSeek,
     onToggleBookmark,
 }: TimelineOverviewProps) {
@@ -154,8 +160,39 @@ export function TimelineOverview({
                 }
             }
 
-            // Batched stacked density bars (2 fillStyle switches total)
-            if (density.points.length > 0 && density.maxNps > 0) {
+            // Intensity mode: one color per 10 NPS tier, batched per tier
+            if (
+                colorMode === "nps" &&
+                density.points.length > 0 &&
+                density.maxNps > 0
+            ) {
+                const count = density.points.length;
+                const stepW = usableW / count;
+                const barW = Math.max(1, stepW - (stepW >= 3 ? 0.6 : 0));
+                const alpha = played ? 0.92 : 0.5;
+                for (let tier = 0; tier < DENSITY_TIER_RGB.length; tier++) {
+                    const [r, g, b] = DENSITY_TIER_RGB[tier];
+                    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+                    for (let i = 0; i < count; i++) {
+                        const pt = density.points[i];
+                        if (pt.totalNps <= 0) continue;
+                        if (densityTierIndex(pt.totalNps) !== tier) continue;
+                        const totalH = Math.max(
+                            1.5,
+                            (pt.totalNps / density.maxNps) * graphH,
+                        );
+                        const x = OVERVIEW_PAD_X + i * stepW;
+                        ctx.fillRect(x, bottomY - totalH, barW, totalH);
+                    }
+                }
+            }
+
+            // Note type mode: batched stacked rice / LN bars (2 fillStyle switches total)
+            if (
+                colorMode === "type" &&
+                density.points.length > 0 &&
+                density.maxNps > 0
+            ) {
                 const count = density.points.length;
                 const stepW = usableW / count;
                 const barW = Math.max(1, stepW - (stepW >= 3 ? 0.6 : 0));
@@ -222,7 +259,7 @@ export function TimelineOverview({
 
         renderLayer(unplayedCanvasRef, false);
         renderLayer(playedCanvasRef, true);
-    }, [chart, maxTime, size, density, sections]);
+    }, [chart, maxTime, size, density, sections, colorMode]);
 
     // Latest values for the composite, read by the playback frame loop too
     const compositeStateRef = useRef({ size, maxTime, hoverX });
@@ -296,6 +333,7 @@ export function TimelineOverview({
         density,
         hoverX,
         sections,
+        colorMode,
         playing,
         player,
     ]);

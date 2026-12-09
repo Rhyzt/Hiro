@@ -277,6 +277,10 @@ export function keyLabel(code: string): string {
             return "→";
         case "Delete":
             return "Del";
+        case "PageUp":
+            return "PgUp";
+        case "PageDown":
+            return "PgDn";
         case "Backspace":
             return "Bksp";
         case "Enter":
@@ -302,6 +306,7 @@ export const SHORTCUT_ACTIONS = [
     "rateDown",
     "rateUp",
     "rateReset",
+    "togglePreservePitch",
     "playtestFromCursor",
     "playtestFromStart",
     "toggleReference",
@@ -311,6 +316,12 @@ export const SHORTCUT_ACTIONS = [
     "toggleBookmark",
     "prevBookmark",
     "nextBookmark",
+    "jumpToStart",
+    "jumpToEnd",
+    "prevTimingPoint",
+    "nextTimingPoint",
+    "zoomIn",
+    "zoomOut",
     "modeEdit",
     "toggleHidePlayfield",
     "modeRice",
@@ -445,6 +456,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         defaultCombo: { code: "Digit0", ctrl: true },
     },
     {
+        action: "togglePreservePitch",
+        label: "Toggle keep pitch (WSOLA)",
+        category: "playback",
+        defaultCombo: { code: "Digit9", ctrl: true },
+    },
+    {
         action: "toggleBookmark",
         label: "Toggle bookmark",
         category: "playback",
@@ -461,6 +478,31 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         label: "Next bookmark",
         category: "playback",
         defaultCombo: { code: "ArrowRight", ctrl: true },
+    },
+    {
+        action: "jumpToStart",
+        label: "Jump to start",
+        category: "playback",
+        defaultCombo: { code: "Home" },
+    },
+    {
+        action: "jumpToEnd",
+        label: "Jump to end",
+        category: "playback",
+        defaultCombo: { code: "End" },
+    },
+    // Up = forward in time, like Arrow Up stepping forward
+    {
+        action: "nextTimingPoint",
+        label: "Next timing point",
+        category: "playback",
+        defaultCombo: { code: "PageUp", ctrl: true },
+    },
+    {
+        action: "prevTimingPoint",
+        label: "Previous timing point",
+        category: "playback",
+        defaultCombo: { code: "PageDown", ctrl: true },
     },
     {
         action: "playtestFromCursor",
@@ -522,6 +564,18 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         label: "Hide / show playfield (clean BG)",
         category: "tools",
         defaultCombo: { code: "Tab", shift: true },
+    },
+    {
+        action: "zoomIn",
+        label: "Zoom playfield in",
+        category: "tools",
+        defaultCombo: { code: "PageUp" },
+    },
+    {
+        action: "zoomOut",
+        label: "Zoom playfield out",
+        category: "tools",
+        defaultCombo: { code: "PageDown" },
     },
     // Editing & Selection
     {
@@ -683,6 +737,64 @@ export function setShortcut(
     }
     return next;
 }
+
+export function shortcutLabel(action: ShortcutAction): string {
+    return SHORTCUT_DEF_MAP.get(action)?.label ?? action;
+}
+
+// Action other than `except` currently bound to `combo` (the one setShortcut
+// would unbind when `combo` is assigned to `except`)
+export function shortcutOwner(
+    overrides: ShortcutOverrides,
+    combo: ShortcutCombo,
+    except?: ShortcutAction,
+): ShortcutAction | null {
+    const resolved = resolveShortcuts(overrides);
+    for (const def of SHORTCUT_DEFINITIONS) {
+        if (def.action === except) continue;
+        if (sameCombo(resolved[def.action], normalizeCombo(combo))) {
+            return def.action;
+        }
+    }
+    return null;
+}
+
+export interface LaneShortcutConflict {
+    lane: number;
+    action: ShortcutAction;
+}
+
+// Shortcuts without modifiers whose key is also a lane key: while keyboard
+// placement is on, the lane key wins and the shortcut never fires
+export function laneShortcutConflicts(
+    laneKeys: readonly string[],
+    shortcuts: Readonly<Record<ShortcutAction, ShortcutCombo | null>>,
+): LaneShortcutConflict[] {
+    const out: LaneShortcutConflict[] = [];
+    for (const def of SHORTCUT_DEFINITIONS) {
+        const combo = shortcuts[def.action];
+        if (!combo || combo.ctrl || combo.alt || combo.shift) continue;
+        const lane = laneKeys.indexOf(combo.code);
+        if (lane !== -1) out.push({ lane, action: def.action });
+    }
+    return out.sort((a, b) => a.lane - b.lane);
+}
+
+// Built-in shortcuts that cannot be rebound (listed read-only in Options)
+export const FIXED_SHORTCUTS: readonly { keys: string; label: string }[] = [
+    { keys: "Shift+Space", label: "Play / Pause (while Space is a lane key)" },
+    { keys: "Backspace", label: "Delete selection (while Delete is its key)" },
+    { keys: "Ctrl+Shift+Z", label: "Redo (while Redo is Ctrl+Y)" },
+    { keys: "Shift+1 – Shift+0", label: "Snap 1/1 – 1/10" },
+    { keys: "Shift+Wheel", label: "Cycle common snaps" },
+    { keys: "Ctrl+Wheel", label: "Zoom playfield" },
+    { keys: "Alt+Wheel", label: "Volume mixer" },
+    { keys: "Ctrl+Numpad + / −", label: "Change playback rate" },
+    {
+        keys: "Esc",
+        label: "Leave layout editing, close the selection toolbar, show the playfield, cancel range select, then go to Library Explorer",
+    },
+];
 
 export function resetShortcut(
     overrides: ShortcutOverrides,

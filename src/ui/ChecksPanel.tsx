@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { isStandardSnapDivisor, type ChartIssue } from "../core/checks";
+import {
+    canAllowSnap,
+    countIssueSeverities,
+    filterIssues,
+    manualOnlySnaps as listManualOnlySnaps,
+    type ChartIssue,
+    type IssueFilter,
+} from "../core/checks";
 
 const MAX_RENDERED_ISSUES = 200;
 
@@ -54,9 +61,7 @@ export function ChecksPanel({
     onAddAllowedSnap,
     onRemoveAllowedSnap,
 }: ChecksPanelProps) {
-    const [filter, setFilter] = useState<
-        "all" | "error" | "warning" | "ignored"
-    >("all");
+    const [filter, setFilter] = useState<IssueFilter>("all");
 
     useEffect(() => {
         if (filter === "ignored" && ignoredIssues.length === 0) {
@@ -64,37 +69,29 @@ export function ChecksPanel({
         }
     }, [filter, ignoredIssues.length]);
 
-    const { errorCount, warningCount } = useMemo(() => {
-        let errors = 0;
-        let warnings = 0;
-        for (const item of issues) {
-            if (item.severity === "error") errors++;
-            else warnings++;
-        }
-        return { errorCount: errors, warningCount: warnings };
-    }, [issues]);
+    const { errorCount, warningCount } = useMemo(
+        () => countIssueSeverities(issues),
+        [issues],
+    );
 
-    const filtered = useMemo(() => {
-        if (filter === "ignored") return ignoredIssues;
-        if (filter === "all") return issues;
-        return issues.filter((i) => i.severity === filter);
-    }, [issues, ignoredIssues, filter]);
+    const filtered = useMemo(
+        () => filterIssues(issues, ignoredIssues, filter),
+        [issues, ignoredIssues, filter],
+    );
 
     const visible = filtered.slice(0, MAX_RENDERED_ISSUES);
     const hiddenCount = filtered.length - visible.length;
 
     const manualOnlySnaps = useMemo(
-        () =>
-            allowedSnaps.filter(
-                (d) => !autoDetectedSnaps.some((a) => Math.abs(a - d) < 1e-6),
-            ),
+        () => listManualOnlySnaps(allowedSnaps, autoDetectedSnaps),
         [allowedSnaps, autoDetectedSnaps],
     );
 
-    const canAllowCurrentSnap =
-        !isStandardSnapDivisor(currentDivisor) &&
-        !allowedSnaps.some((s) => Math.abs(s - currentDivisor) < 1e-6) &&
-        !autoDetectedSnaps.some((a) => Math.abs(a - currentDivisor) < 1e-6);
+    const canAllowCurrentSnap = canAllowSnap(
+        currentDivisor,
+        allowedSnaps,
+        autoDetectedSnaps,
+    );
 
     const showSnapBox =
         manualOnlySnaps.length > 0 ||

@@ -3,9 +3,9 @@ import {
     COMMON_SNAP_DIVISORS,
     cycleCommonSnap,
     formatSnapDivisor,
-    formatSnapNumber,
+    initialSnapDraft,
     isCommonSnap,
-    parseSnapInput,
+    resolveSnapDraft,
     directShortcutForSnap,
 } from "../core/snaps";
 
@@ -31,7 +31,7 @@ export function SnapPicker({
 
     useEffect(() => {
         if (!open) return;
-        setDraft(isCommonSnap(divisor) ? "" : formatSnapNumber(divisor));
+        setDraft(initialSnapDraft(divisor));
 
         function onMouseDown(e: MouseEvent) {
             if (!anchorRef.current?.contains(e.target as Node)) {
@@ -55,13 +55,13 @@ export function SnapPicker({
         };
     }, [open, divisor]);
 
-    const parsedDraft = parseSnapInput(draft);
-    const canSaveDraft = parsedDraft !== null && !isCommonSnap(parsedDraft);
+    const { value: parsedDraft, canSave: canSaveDraft } =
+        resolveSnapDraft(draft);
     const isCustomActive = !isCommonSnap(divisor);
 
     function applyDraft(andSave: boolean) {
         if (parsedDraft === null) return;
-        if (andSave && !isCommonSnap(parsedDraft)) {
+        if (andSave && canSaveDraft) {
             onAddCustom(parsedDraft);
         }
         onChange(parsedDraft);
@@ -70,7 +70,7 @@ export function SnapPicker({
 
     return (
         <div className="snap-anchor" ref={anchorRef}>
-            <div className="transport-group">
+            <div className="transport-group transport-pill">
                 <span className="transport-label">Snap</span>
                 <button
                     className={`snap-trigger${open ? " open" : ""}${isCustomActive ? " custom" : ""}`}

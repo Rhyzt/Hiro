@@ -5,12 +5,14 @@ import {
     type RefObject,
     type SetStateAction,
 } from "react";
-import type { Chart } from "../core/model";
+import { noteEnd, type Chart } from "../core/model";
 import type { Settings } from "../core/settings";
 import { stepPlaybackBeats, stepSnap } from "../core/timing";
 import {
     nextBookmark,
+    nextTimingPointTime,
     prevBookmark,
+    prevTimingPointTime,
     toggleBookmark,
 } from "../core/timelineOverview";
 import { clampZoom } from "../core/view";
@@ -41,7 +43,11 @@ export interface UsePlaybackOptions {
     effectiveAudioOffset: number;
     setSeekVersion: Dispatch<SetStateAction<number>>;
     setPlaytestRun: Dispatch<
-        SetStateAction<{ startTimeMs: number; runId: number }>
+        SetStateAction<{
+            startTimeMs: number;
+            runId: number;
+            startPaused?: boolean;
+        }>
     >;
     edit: UseChartSessionResult["edit"];
     startPlaytest: (fromMs: number) => void;
@@ -59,8 +65,11 @@ export interface UsePlaybackOptions {
 export interface UsePlaybackResult {
     togglePlay: () => void;
     seek: (ms: number) => void;
+    seekAndPause: (ms: number) => void;
     toggleBookmarkAt: (ms?: number) => void;
     jumpBookmark: (direction: -1 | 1) => void;
+    jumpTimingPoint: (direction: -1 | 1) => void;
+    seekToEnd: () => void;
     scrollStep: (direction: 1 | -1) => void;
     wheelScroll: (direction: 1 | -1) => void;
     zoomStep: (direction: 1 | -1) => void;
@@ -140,6 +149,26 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         metronome.reset();
     }
 
+    // Moves to `ms` and stays paused there: stops the preview, and in
+    // playtest restarts the run at `ms` without playing it (Play resumes)
+    function seekAndPause(ms: number) {
+        if (sideModeRef.current === "playtest") {
+            clock.publish(ms);
+            setSeekVersion((v) => v + 1);
+            setPlaytestRun((prev) => ({
+                startTimeMs: Math.max(0, ms),
+                runId: prev.runId + 1,
+                startPaused: true,
+            }));
+            return;
+        }
+        if (playing) {
+            player.pause();
+            setPlaying(false);
+        }
+        seek(ms);
+    }
+
     function toggleBookmarkAt(ms?: number) {
         const target = ms !== undefined ? ms : clock.getNow();
         edit((c) => toggleBookmark(c, target));
@@ -152,6 +181,26 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
                 ? prevBookmark(chartRef.current.bookmarks, current)
                 : nextBookmark(chartRef.current.bookmarks, current);
         if (target !== null) seek(target);
+    }
+
+    function jumpTimingPoint(direction: -1 | 1) {
+        const current = clock.getNow();
+        const points = chartRef.current.timingPoints;
+        const target =
+            direction < 0
+                ? prevTimingPointTime(points, current)
+                : nextTimingPointTime(points, current);
+        if (target !== null) seek(target);
+    }
+
+    // End of the map: the end of its last note, or of the song with no notes
+    function seekToEnd() {
+        const notes = chartRef.current.notes;
+        if (notes.length === 0) {
+            seek(maxTime);
+            return;
+        }
+        seek(notes.reduce((max, n) => Math.max(max, noteEnd(n)), 0));
     }
 
     // Paused: steps one active snap line. Playing + Fast scroll: steps multiples of 1/1 beat.
@@ -301,8 +350,11 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
     return {
         togglePlay,
         seek,
+        seekAndPause,
         toggleBookmarkAt,
         jumpBookmark,
+        jumpTimingPoint,
+        seekToEnd,
         scrollStep,
         wheelScroll,
         zoomStep,

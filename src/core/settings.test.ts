@@ -98,6 +98,7 @@ describe("settings", () => {
             metronomeOn: true,
             masterVolume: 0.75,
             showTimingLines: false,
+            densityColorMode: "type",
             snapColors: {
                 measure: "#ffffff",
                 default: "#444455",
@@ -131,8 +132,7 @@ describe("settings", () => {
             smartPasteAdapt: false,
             videoEnabled: false,
             hideLazerStableLinks: false,
-            libraryAutoPreviewSet: false,
-            libraryAutoPreviewDiff: true,
+            libraryAutoPreviewDiff: false,
             playtestJudgmentMode: "custom",
             playtestCustomWindows: {
                 max: 16,

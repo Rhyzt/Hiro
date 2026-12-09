@@ -3,6 +3,7 @@ import {
     libraryKindLabel,
     type LibraryKind,
 } from "../core/library";
+import { Modal } from "./Modal";
 
 interface AddLibraryModalProps {
     kind: Exclude<LibraryKind, "hiro">;
@@ -30,70 +31,72 @@ export function AddLibraryModal({
         EXTERNAL_LIBRARY_KINDS[0];
 
     return (
-        <div className="modal-backdrop">
-            <div className="modal-card batch-modal">
-                <h3 className="batch-modal-title">Add External Library</h3>
-                <p className="batch-modal-sub">{selectedLibKindMeta.hint}</p>
+        <Modal
+            className="modal-card batch-modal"
+            ariaLabel="Add external library"
+            onClose={onCancel}
+        >
+            <h3 className="batch-modal-title">Add External Library</h3>
+            <p className="batch-modal-sub">{selectedLibKindMeta.hint}</p>
 
-                <label className="field-row">
-                    <span className="field-label">Game / Format</span>
-                    <select
-                        value={kind}
-                        onChange={(e) =>
-                            onChangeKind(
-                                e.target.value as Exclude<LibraryKind, "hiro">,
-                            )
-                        }
-                    >
-                        {EXTERNAL_LIBRARY_KINDS.map((opt) => (
-                            <option key={opt.kind} value={opt.kind}>
-                                {opt.label}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+            <label className="field-row">
+                <span className="field-label">Game / Format</span>
+                <select
+                    value={kind}
+                    onChange={(e) =>
+                        onChangeKind(
+                            e.target.value as Exclude<LibraryKind, "hiro">,
+                        )
+                    }
+                >
+                    {EXTERNAL_LIBRARY_KINDS.map((opt) => (
+                        <option key={opt.kind} value={opt.kind}>
+                            {opt.label}
+                        </option>
+                    ))}
+                </select>
+            </label>
 
-                <label className="field-row">
-                    <span className="field-label">Songs Folder</span>
-                    <div className="inline-row">
-                        <input
-                            type="text"
-                            readOnly
-                            placeholder="Select a Songs directory…"
-                            value={path}
-                            style={{ flex: 1, minWidth: 0 }}
-                        />
-                        <button
-                            type="button"
-                            className="btn-compact"
-                            onClick={onPickFolder}
-                        >
-                            Browse…
-                        </button>
-                    </div>
-                </label>
-
-                <label className="field-row">
-                    <span className="field-label">Display Name (optional)</span>
+            <label className="field-row">
+                <span className="field-label">Songs Folder</span>
+                <div className="inline-row">
                     <input
                         type="text"
-                        placeholder={libraryKindLabel(kind)}
-                        value={name}
-                        onChange={(e) => onChangeName(e.target.value)}
+                        readOnly
+                        placeholder="Select a Songs directory…"
+                        value={path}
+                        style={{ flex: 1, minWidth: 0 }}
                     />
-                </label>
-
-                <div className="modal-actions">
-                    <button onClick={onCancel}>Cancel</button>
                     <button
-                        className="btn-primary"
-                        disabled={!path.trim()}
-                        onClick={onConfirm}
+                        type="button"
+                        className="btn-compact"
+                        onClick={onPickFolder}
                     >
-                        Add &amp; Scan
+                        Browse…
                     </button>
                 </div>
+            </label>
+
+            <label className="field-row">
+                <span className="field-label">Display Name (optional)</span>
+                <input
+                    type="text"
+                    placeholder={libraryKindLabel(kind)}
+                    value={name}
+                    onChange={(e) => onChangeName(e.target.value)}
+                />
+            </label>
+
+            <div className="modal-actions">
+                <button onClick={onCancel}>Cancel</button>
+                <button
+                    className="btn-primary"
+                    disabled={!path.trim()}
+                    onClick={onConfirm}
+                >
+                    Add &amp; Scan
+                </button>
             </div>
-        </div>
+        </Modal>
     );
 }

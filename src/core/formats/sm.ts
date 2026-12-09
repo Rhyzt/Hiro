@@ -2338,3 +2338,60 @@ export function appendSscDifficulty(
         parsed: added,
     };
 }
+
+// Start of the comment lines ("//--- dance-single ---") right above `pos`,
+// never reaching back past `floor` (the end of the previous tag)
+function chartLeadStart(text: string, pos: number, floor: number): number {
+    let start = text.lastIndexOf("\n", pos - 1) + 1;
+    if (start < floor || text.slice(start, pos).trim() !== "") return pos;
+    while (start > floor) {
+        const prevStart = text.lastIndexOf("\n", start - 2) + 1;
+        if (prevStart < floor) break;
+        if (!text.slice(prevStart, start).trim().startsWith("//")) break;
+        start = prevStart;
+    }
+    return start;
+}
+
+// Cuts chart `chartIndex` (numbered like parseSmCharts) out of a .sm / .ssc
+// text, together with the comment lines right above it. The header, the other
+// charts and their comments stay byte for byte. null: no chart with that index.
+export function removeSmChartFromText(
+    text: string,
+    chartIndex: number,
+): string | null {
+    const spans = findSmTagSpans(text);
+    // Tag that starts each chart (#NOTES in .sm, #NOTEDATA in .ssc) and the
+    // end of the tag before it
+    const starts: { span: SmTagSpan; floor: number }[] = [];
+    let inSsc = false;
+    for (let i = 0; i < spans.length; i++) {
+        const span = spans[i];
+        const isChartStart =
+            span.name === "NOTEDATA" ||
+            (!inSsc && (span.name === "NOTES" || span.name === "NOTES2"));
+        if (span.name === "NOTEDATA") inSsc = true;
+        if (isChartStart) {
+            starts.push({ span, floor: i > 0 ? spans[i - 1].end : 0 });
+        }
+    }
+    const target = starts[chartIndex];
+    if (!target) return null;
+
+    const cutStart = chartLeadStart(text, target.span.start, target.floor);
+    let cutEnd: number;
+    if (target.span.name === "NOTEDATA") {
+        // A .ssc chart owns every tag up to the next chart's comments
+        const next = starts[chartIndex + 1];
+        cutEnd = next
+            ? chartLeadStart(text, next.span.start, next.floor)
+            : text.length;
+    } else {
+        // A .sm chart is its #NOTES tag, plus the rest of its line
+        cutEnd = target.span.end;
+        while (cutEnd < text.length && /[ \t]/.test(text[cutEnd])) cutEnd++;
+        if (text[cutEnd] === "\r") cutEnd++;
+        if (text[cutEnd] === "\n") cutEnd++;
+    }
+    return text.slice(0, cutStart) + text.slice(cutEnd);
+}

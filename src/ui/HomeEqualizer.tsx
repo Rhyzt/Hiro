@@ -19,6 +19,10 @@ interface BandMap {
     count: number;
     startBin: Int32Array;
     endBin: Int32Array;
+    // Fractional bin at the band center, or -1 when the band spans several
+    // bins (averaged instead). Bands narrower than one bin interpolate
+    // between neighbor bins so adjacent bass bars do not move as one block.
+    centerBin: Float32Array;
     // Tilt boost expressed in byte units of getByteFrequencyData
     boost: Float32Array;
 }
@@ -29,6 +33,7 @@ function buildBandMap(count: number, analyser: AnalyserNode): BandMap {
     const dbRange = Math.max(1, analyser.maxDecibels - analyser.minDecibels);
     const startBin = new Int32Array(count);
     const endBin = new Int32Array(count);
+    const centerBin = new Float32Array(count);
     const boost = new Float32Array(count);
     const ratio = MAX_HZ / MIN_HZ;
     for (let k = 0; k < count; k++) {
@@ -39,13 +44,17 @@ function buildBandMap(count: number, analyser: AnalyserNode): BandMap {
         startBin[k] = b0;
         endBin[k] = b1;
         const center = Math.sqrt(f0 * f1);
+        centerBin[k] =
+            f1 - f0 < binHz
+                ? Math.min(binCount - 1.001, Math.max(0, center / binHz))
+                : -1;
         const tiltDb = Math.max(
             0,
             TILT_DB_PER_OCTAVE * Math.log2(center / TILT_PIVOT_HZ),
         );
         boost[k] = (tiltDb / dbRange) * 255;
     }
-    return { count, startBin, endBin, boost };
+    return { count, startBin, endBin, centerBin, boost };
 }
 
 // Decorative mirrored thin-bar spectrum (bass in the center, treble towards
@@ -108,11 +117,19 @@ export function HomeEqualizer({ analyser, active }: HomeEqualizerProps) {
             for (let k = 0; k < half; k++) {
                 let target = 0;
                 if (listening && data && bands) {
-                    const b0 = bands.startBin[k];
-                    const b1 = bands.endBin[k];
-                    let sum = 0;
-                    for (let b = b0; b < b1; b++) sum += data[b];
-                    const avg = sum / Math.max(1, b1 - b0);
+                    let avg: number;
+                    const c = bands.centerBin[k];
+                    if (c >= 0) {
+                        const lo = Math.floor(c);
+                        const t = c - lo;
+                        avg = data[lo] * (1 - t) + data[lo + 1] * t;
+                    } else {
+                        const b0 = bands.startBin[k];
+                        const b1 = bands.endBin[k];
+                        let sum = 0;
+                        for (let b = b0; b < b1; b++) sum += data[b];
+                        avg = sum / Math.max(1, b1 - b0);
+                    }
                     // Silent bins stay silent; the tilt only lifts real signal
                     const lifted = avg > 0 ? avg + bands.boost[k] : 0;
                     target = Math.pow(Math.min(1, lifted / 255), 1.6);
@@ -124,7 +141,8 @@ export function HomeEqualizer({ analyser, active }: HomeEqualizerProps) {
                 if (levels[k] === 0) continue;
                 anyVisible = true;
                 const barH = Math.max(1, levels[k] * h);
-                const offset = (k + 0.5) * pitch;
+                // The two center bars keep the same gap as any other pair
+                const offset = (pitch - barW) / 2 + k * pitch;
                 ctx.fillRect(
                     Math.round(centerX + offset),
                     h - barH,

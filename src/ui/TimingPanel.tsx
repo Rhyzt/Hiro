@@ -15,6 +15,7 @@ import {
 import type { BpmDetectionResult } from "../core/bpmDetector";
 import { BpmDetectorSection } from "./BpmDetectorSection";
 import { NumberField } from "./NumberField";
+import { OffsetStepper } from "./OffsetStepper";
 import type {
     Chart,
     ChartFormat,
@@ -47,6 +48,8 @@ interface TimingPanelProps {
         scope: "full" | "selection",
     ) => Promise<BpmDetectionResult | null>;
     onSeek: (ms: number) => void;
+    // Double click on a line: jump there and pause (preview or playtest)
+    onSeekAndPause?: (ms: number) => void;
     onAdd: (time: number, bpm?: number) => void;
     onConvertToSsc?: () => void;
     onAddSmRangeFromSelection?: (field: "warps" | "fakes") => void;
@@ -155,6 +158,7 @@ export function TimingPanel({
     onConvertToSsc,
     onAddSmRangeFromSelection,
     onSeek,
+    onSeekAndPause,
     onAdd,
     onUpdate,
     onRemove,
@@ -246,6 +250,7 @@ export function TimingPanel({
                 onAddRangeFromSelection={onAddSmRangeFromSelection}
                 onToggleSvPreview={onToggleSvPreview}
                 onSeek={onSeek}
+                onSeekAndPause={onSeekAndPause}
                 onApply={onApplySmTiming}
             />
         );
@@ -304,6 +309,11 @@ export function TimingPanel({
                                             setSelectedIndex(i);
                                             if (tp.time >= 0) onSeek(tp.time);
                                         }}
+                                        onDoubleClick={() => {
+                                            if (tp.time >= 0) {
+                                                onSeekAndPause?.(tp.time);
+                                            }
+                                        }}
                                     >
                                         <span className="timing-time">
                                             {formatShortTime(tp.time)}
@@ -344,48 +354,32 @@ export function TimingPanel({
                             <div className="inline-row">
                                 <span>Offset</span>
                                 <div className="unit-input">
-                                    <NumberField
-                                        value={Math.round(selected.time)}
+                                    <OffsetStepper
+                                        value={selected.time}
+                                        fieldValue={Math.round(selected.time)}
                                         min={-36000000}
                                         max={360000000}
-                                        step={1}
-                                        width={76}
+                                        coarseStep={5}
+                                        fineStep={1}
                                         onChange={(v) =>
                                             handleUpdate({ time: v })
                                         }
                                     />
                                     <span className="unit">ms</span>
-                                </div>
-                            </div>
-
-                            <div className="nudge-row">
-                                {[-5, -1, 1, 5].map((delta) => (
                                     <button
-                                        key={delta}
                                         className="btn-compact"
-                                        title={`Shift offset by ${delta > 0 ? `+${delta}` : delta} ms`}
+                                        title="Move offset to current playback time"
                                         onClick={() =>
                                             handleUpdate({
-                                                time: selected.time + delta,
+                                                time: Math.round(
+                                                    playbackClock.getSnapshot(),
+                                                ),
                                             })
                                         }
                                     >
-                                        {delta > 0 ? `+${delta}` : delta}
+                                        Here
                                     </button>
-                                ))}
-                                <button
-                                    className="btn-compact"
-                                    title="Move offset to current playback time"
-                                    onClick={() =>
-                                        handleUpdate({
-                                            time: Math.round(
-                                                playbackClock.getSnapshot(),
-                                            ),
-                                        })
-                                    }
-                                >
-                                    Here
-                                </button>
+                                </div>
                             </div>
 
                             <div className="inline-row">
@@ -614,6 +608,7 @@ export function TimingPanel({
                     svPreview={svPreview}
                     onToggleSvPreview={onToggleSvPreview}
                     onSeek={onSeek}
+                    onSeekAndPause={onSeekAndPause}
                     onAdd={onAddSv}
                     onUpdate={onUpdateSv}
                     onRemove={onRemoveSv}

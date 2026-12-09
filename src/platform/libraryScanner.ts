@@ -16,11 +16,16 @@ interface ScannedOsuMap {
     beatmapsetId?: number;
     minBpm: number;
     maxBpm: number;
+    lengthMs?: number;
     backgroundFile?: string;
     modifiedMs: number;
     packName?: string;
     chartIndex?: number;
 }
+
+// Bumped when entries gain fields (v4: lengthMs); an older cache is ignored
+// and the libraries are rescanned once
+const LIBRARY_CACHE_VERSION = 4;
 
 interface RawScanProgress {
     foldersScanned: number;
@@ -37,7 +42,7 @@ export interface ScanProgress {
 }
 
 interface LibraryCacheFile {
-    version: 3;
+    version: typeof LIBRARY_CACHE_VERSION;
     scannedAt: number;
     maps: LibraryMapEntry[];
     fingerprints?: Record<string, string>;
@@ -96,6 +101,7 @@ export async function scanLibrary(
         keyCount: item.keyCount,
         minBpm: item.minBpm,
         maxBpm: item.maxBpm,
+        lengthMs: item.lengthMs,
         backgroundFile: item.backgroundFile,
         modifiedMs: item.modifiedMs,
     }));
@@ -198,7 +204,12 @@ export async function loadLibraryCacheState(
         if (!(await tauriFs.exists(path))) return null;
         const text = await tauriFs.readText(path);
         const parsed = JSON.parse(text) as Partial<LibraryCacheFile>;
-        if (parsed.version !== 3 || !Array.isArray(parsed.maps)) return null;
+        if (
+            parsed.version !== LIBRARY_CACHE_VERSION ||
+            !Array.isArray(parsed.maps)
+        ) {
+            return null;
+        }
 
         const validIds = new Set(libraries.map((l) => l.id));
         const nameById = new Map(libraries.map((l) => [l.id, l.name]));
@@ -247,7 +258,7 @@ export async function saveLibraryCache(
         cachedFingerprints = { ...fingerprints };
     }
     const payload: LibraryCacheFile = {
-        version: 3,
+        version: LIBRARY_CACHE_VERSION,
         scannedAt: Date.now(),
         maps: [...maps],
         fingerprints: cachedFingerprints,

@@ -200,7 +200,8 @@
 .tool-rail {
     width: var(--rail-w);
     background: var(--bg-surface);
-    border-right: 1px solid var(--border-subtle);
+    /* Divider between the tool rail (edit modes) and the dock strip */
+    border-right: 1px solid var(--border-strong);
     padding: 8px 6px;
     display: flex;
     flex-direction: column;
@@ -231,10 +232,14 @@
     border-color: var(--accent);
 }
 
-.rail-key {
-    font-size: 12px;
-    font-weight: 700;
-    line-height: 1;
+.rail-icon {
+    display: block;
+    color: var(--text-muted);
+}
+
+.rail-btn:hover:not(:disabled) .rail-icon,
+.rail-btn.active .rail-icon {
+    color: var(--text-primary);
 }
 
 .rail-label {
@@ -487,6 +492,29 @@
     flex-shrink: 0;
 }
 
+/* Editable readout: looks like plain text until hovered or focused */
+.transport-bar input.time-readout {
+    width: 92px;
+    padding: 2px 5px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    cursor: text;
+}
+
+.transport-bar input.time-readout:hover {
+    border-color: var(--border-subtle);
+}
+
+.transport-bar input.time-readout:focus {
+    background: var(--bg-control);
+    border-color: var(--accent);
+}
+
+.transport-bar input.time-readout.invalid {
+    border-color: var(--danger);
+}
+
 .timeline-slider {
     flex: 1;
     min-width: 120px;
@@ -502,6 +530,31 @@
 .transport-label {
     color: var(--text-muted);
     font-size: 11px;
+}
+
+/* Snap and Rate: pill containers that stand out at the bottom right */
+.transport-pill {
+    padding: 2px 4px 2px 10px;
+    background: var(--bg-control);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+}
+
+.transport-pill .transport-label {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.transport-pill .snap-trigger {
+    border-radius: 999px;
+}
+
+.transport-pill .btn-step:first-child {
+    border-radius: 999px 4px 4px 999px;
+}
+
+.transport-pill .btn-step:last-child {
+    border-radius: 4px 999px 999px 4px;
 }
 
 .transport-sep {
@@ -723,16 +776,12 @@
 }
 
 /* Circular Volume HUD */
+/* No container: each dial carries its own outline so it reads on any background */
 .volume-hud {
     position: fixed;
     right: 18px;
     bottom: calc(var(--transport-h) + 16px);
     padding: 12px 14px 9px;
-    background: rgba(18, 20, 28, 0.9);
-    border: 1px solid var(--border-strong);
-    border-radius: 16px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
-    backdrop-filter: blur(8px);
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -805,11 +854,15 @@
     height: 100%;
     display: block;
     overflow: visible;
+    /* Dark outer outline + soft shadow: contrast on light and dark backgrounds */
+    filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, 0.95))
+        drop-shadow(0 3px 8px rgba(0, 0, 0, 0.55));
 }
 
+/* Light inner outline on top of the dark disc */
 .volume-dial-bg {
     fill: rgba(15, 16, 22, 0.92);
-    stroke: var(--border-subtle);
+    stroke: rgba(255, 255, 255, 0.42);
     stroke-width: 1.8;
     transition: stroke 150ms ease;
 }
@@ -893,42 +946,6 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
     pointer-events: none;
-}
-
-.volume-hud-hint {
-    font-size: 10px;
-    color: var(--text-muted);
-    letter-spacing: 0.02em;
-    padding-right: 2px;
-}
-
-.volume-hud-footer {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-}
-
-.volume-hud-toggle {
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 10px;
-    font-weight: 600;
-    background: transparent;
-    border: 1px solid var(--border-subtle);
-    color: var(--text-muted);
-    cursor: pointer;
-}
-
-.volume-hud-toggle:hover {
-    border-color: #5a7bd8;
-    color: var(--text-primary);
-}
-
-.volume-hud-toggle.on {
-    background: rgba(110, 196, 255, 0.14);
-    border-color: rgba(110, 196, 255, 0.5);
-    color: #bfe4ff;
 }
 
 /* Stage Floating Notices & Drag-and-Drop Overlay */

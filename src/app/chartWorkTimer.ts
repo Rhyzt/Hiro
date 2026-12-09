@@ -1,3 +1,4 @@
+import { remapChartIndexKey, shiftChartIndexKeys } from "../core/mapData";
 import {
     addWorkTime,
     countableWorkMs,
@@ -95,6 +96,20 @@ export class ChartWorkTimer {
     renameKey(fromKey: string, toKey: string): void {
         this.store = renameWorkTimeKey(this.store, fromKey, toKey);
         if (this.key === fromKey) this.key = toKey;
+        this.dirty = true;
+        this.flush();
+        this.emit();
+    }
+
+    // Chart `removedIndex` was cut out of the multi-chart file `mapPath`
+    shiftAfterChartRemoval(mapPath: string, removedIndex: number): void {
+        this.tick();
+        const next = shiftChartIndexKeys(this.store, mapPath, removedIndex);
+        if (this.key !== null) {
+            this.key = remapChartIndexKey(this.key, mapPath, removedIndex);
+        }
+        if (next === this.store) return;
+        this.store = next;
         this.dirty = true;
         this.flush();
         this.emit();

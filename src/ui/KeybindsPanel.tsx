@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import {
     eventToCombo,
+    FIXED_SHORTCUTS,
     formatShortcut,
     isModifierCode,
     keyLabel,
+    laneShortcutConflicts,
     MAX_KEYMODE,
     MIN_KEYMODE,
     resetLaneKeybinds,
@@ -14,8 +16,11 @@ import {
     setLaneKey,
     setShortcut,
     SHORTCUT_DEFINITIONS,
+    shortcutLabel,
+    shortcutOwner,
     type LaneKeybindMap,
     type ShortcutAction,
+    type ShortcutCombo,
     type ShortcutCategory,
     type ShortcutOverrides,
 } from "../core/keybinds";
@@ -62,6 +67,11 @@ export function KeybindsPanel({
     } | null>(null);
     const [capturingAction, setCapturingAction] =
         useState<ShortcutAction | null>(null);
+    // Shown after a rebind took the combo from another action
+    const [rebindNotice, setRebindNotice] = useState<{
+        text: string;
+        previous: ShortcutOverrides;
+    } | null>(null);
 
     const activeLanes = resolveLaneKeybinds(laneKeybinds, selectedKeyCount);
     const displayLanes = sweep ? sweep.keys : activeLanes;
@@ -72,10 +82,33 @@ export function KeybindsPanel({
     const isCapturing =
         capturingLane !== null || sweep !== null || capturingAction !== null;
 
+    // Plain shortcuts that lane keys of the selected keymode override
+    // while keyboard placement is on
+    const laneConflicts = laneShortcutConflicts(activeLanes, resolvedShortcuts);
+
     function cancelCaptures() {
         setCapturingLane(null);
         setSweep(null);
         setCapturingAction(null);
+    }
+
+    // Applies a shortcut change; when it unbinds another action, offers Undo
+    function changeShortcuts(
+        next: ShortcutOverrides,
+        takenCombo?: { combo: ShortcutCombo; by: ShortcutAction },
+    ) {
+        const owner = takenCombo
+            ? shortcutOwner(shortcuts, takenCombo.combo, takenCombo.by)
+            : null;
+        setRebindNotice(
+            owner && takenCombo
+                ? {
+                      text: `${formatShortcut(takenCombo.combo)} was bound to "${shortcutLabel(owner)}", which is now unbound.`,
+                      previous: shortcuts,
+                  }
+                : null,
+        );
+        onChangeShortcuts(next);
     }
 
     useEffect(() => {
@@ -144,8 +177,12 @@ export function KeybindsPanel({
             if (capturingAction !== null) {
                 const combo = eventToCombo(e);
                 if (!combo) return;
-                onChangeShortcuts(
+                changeShortcuts(
                     setShortcut(shortcuts, capturingAction, combo),
+                    {
+                        combo,
+                        by: capturingAction,
+                    },
                 );
                 setCapturingAction(null);
             }
@@ -334,6 +371,9 @@ export function KeybindsPanel({
                             const isDoneInSweep =
                                 sweep !== null && i < sweep.step;
                             const unbound = !code && !isListening;
+                            const overrides = sweep
+                                ? []
+                                : laneConflicts.filter((c) => c.lane === i);
                             return (
                                 <button
                                     key={i}
@@ -341,11 +381,18 @@ export function KeybindsPanel({
                                         isListening ? " listening" : ""
                                     }${unbound ? " unbound" : ""}${
                                         isDoneInSweep ? " done" : ""
-                                    }`}
+                                    }${overrides.length > 0 ? " conflict" : ""}`}
                                     title={
-                                        code
+                                        (code
                                             ? `K${i + 1}: ${code} — click to rebind`
-                                            : `K${i + 1}: Unbound — click to bind`
+                                            : `K${i + 1}: Unbound — click to bind`) +
+                                        (overrides.length > 0
+                                            ? `\nOverrides in keyboard placement: ${overrides
+                                                  .map((c) =>
+                                                      shortcutLabel(c.action),
+                                                  )
+                                                  .join(", ")}`
+                                            : "")
                                     }
                                     onClick={() => {
                                         setSweep(null);
@@ -368,6 +415,19 @@ export function KeybindsPanel({
                             );
                         })}
                     </div>
+
+                    {!sweep && laneConflicts.length > 0 && (
+                        <div className="panel-hint">
+                            While keyboard placement is on, these lane keys take
+                            over their shortcut:{" "}
+                            {laneConflicts
+                                .map(
+                                    (c) =>
+                                        `K${c.lane + 1} (${keyLabel(activeLanes[c.lane])}) → ${shortcutLabel(c.action)}`,
+                                )
+                                .join(" · ")}
+                        </div>
+                    )}
                 </div>
             ) : (
                 <div className="kb-body">
@@ -381,12 +441,27 @@ export function KeybindsPanel({
                             disabled={!hasCustomShortcuts}
                             onClick={() => {
                                 cancelCaptures();
-                                onChangeShortcuts({});
+                                changeShortcuts({});
                             }}
                         >
                             Reset all
                         </button>
                     </div>
+
+                    {rebindNotice && (
+                        <div className="kb-status listening">
+                            <span>{rebindNotice.text}</span>
+                            <button
+                                className="btn-compact"
+                                onClick={() => {
+                                    onChangeShortcuts(rebindNotice.previous);
+                                    setRebindNotice(null);
+                                }}
+                            >
+                                Undo
+                            </button>
+                        </div>
+                    )}
 
                     <div className="kb-shortcuts-scroll">
                         {CATEGORY_ORDER.map((cat) => {
@@ -405,6 +480,9 @@ export function KeybindsPanel({
                                             capturingAction === def.action;
                                         const isCustom =
                                             def.action in shortcuts;
+                                        const laneHit = laneConflicts.find(
+                                            (c) => c.action === def.action,
+                                        );
                                         return (
                                             <div
                                                 key={def.action}
@@ -414,6 +492,15 @@ export function KeybindsPanel({
                                                     {def.label}
                                                 </span>
                                                 <div className="kb-shortcut-controls">
+                                                    {laneHit && (
+                                                        <span
+                                                            className="pill warn-pill"
+                                                            title={`Lane K${laneHit.lane + 1} of ${selectedKeyCount}K uses this key and takes over while keyboard placement is on`}
+                                                        >
+                                                            Lane K
+                                                            {laneHit.lane + 1}
+                                                        </span>
+                                                    )}
                                                     <button
                                                         className={`kb-bind-btn${
                                                             isListening
@@ -453,7 +540,7 @@ export function KeybindsPanel({
                                                             setCapturingAction(
                                                                 null,
                                                             );
-                                                            onChangeShortcuts(
+                                                            changeShortcuts(
                                                                 setShortcut(
                                                                     shortcuts,
                                                                     def.action,
@@ -472,11 +559,15 @@ export function KeybindsPanel({
                                                             setCapturingAction(
                                                                 null,
                                                             );
-                                                            onChangeShortcuts(
+                                                            changeShortcuts(
                                                                 resetShortcut(
                                                                     shortcuts,
                                                                     def.action,
                                                                 ),
+                                                                {
+                                                                    combo: def.defaultCombo,
+                                                                    by: def.action,
+                                                                },
                                                             );
                                                         }}
                                                     >
@@ -489,6 +580,23 @@ export function KeybindsPanel({
                                 </div>
                             );
                         })}
+
+                        <div className="kb-cat-group">
+                            <h4 className="section-title">Fixed shortcuts</h4>
+                            {FIXED_SHORTCUTS.map((fixed) => (
+                                <div
+                                    key={fixed.keys}
+                                    className="kb-shortcut-row"
+                                >
+                                    <span className="kb-shortcut-label">
+                                        {fixed.label}
+                                    </span>
+                                    <kbd className="kb-fixed-key">
+                                        {fixed.keys}
+                                    </kbd>
+                                </div>
+                            ))}
+                        </div>
                     </div>
                 </div>
             )}

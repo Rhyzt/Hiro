@@ -61,6 +61,43 @@ export function mapDataKeyPath(key: string): string {
     return key.replace(/#\d+$/, "");
 }
 
+function normalizeKeyPath(path: string): string {
+    return path.replace(/\\/g, "/").toLowerCase();
+}
+
+// Key of a chart after chart `removedIndex` was cut out of `mapPath`:
+// unchanged for other maps and earlier charts, one index lower for later
+// charts, null for the removed chart itself
+export function remapChartIndexKey(
+    key: string,
+    mapPath: string,
+    removedIndex: number,
+): string | null {
+    const match = /^(.*)#(\d+)$/.exec(key);
+    if (!match || normalizeKeyPath(match[1]) !== normalizeKeyPath(mapPath)) {
+        return key;
+    }
+    const index = Number(match[2]);
+    if (index === removedIndex) return null;
+    return index > removedIndex ? `${match[1]}#${index - 1}` : key;
+}
+
+// Applies remapChartIndexKey to every key of a slice (same object if unchanged)
+export function shiftChartIndexKeys<T>(
+    slice: Readonly<Record<string, T>>,
+    mapPath: string,
+    removedIndex: number,
+): Record<string, T> {
+    let changed = false;
+    const out: Record<string, T> = {};
+    for (const [key, value] of Object.entries(slice)) {
+        const next = remapChartIndexKey(key, mapPath, removedIndex);
+        if (next !== key) changed = true;
+        if (next !== null) out[next] = value;
+    }
+    return changed ? out : (slice as Record<string, T>);
+}
+
 // Every distinct map path referenced by the data
 export function mapDataPaths(data: MapData): string[] {
     const paths = new Set<string>();

@@ -47,6 +47,10 @@ export interface PaletteCommandActions {
     toggleBookmarkAtCursor: () => void;
     jumpBookmark: (direction: -1 | 1) => void;
     seekToStart: () => void;
+    seekToEnd: () => void;
+    jumpTimingPoint: (direction: -1 | 1) => void;
+    zoomField: (direction: 1 | -1) => void;
+    copySelectionTimestamp: () => void;
     setMode: (mode: ToolMode) => void;
     toggleKeyboardMode: () => void;
     undo: () => void;
@@ -336,20 +340,8 @@ function buildLibraryCommands(
             run: actions.shuffleLibraryOrder,
         },
         {
-            id: "lib.preview.set",
-            title: "Toggle Auto-Preview on Set Selection",
-            category: "Audio",
-            badge: settings.libraryAutoPreviewSet ? "ON" : "OFF",
-            badgeTone: settings.libraryAutoPreviewSet ? "ok" : "default",
-            run: () =>
-                actions.setSetting(
-                    "libraryAutoPreviewSet",
-                    !settings.libraryAutoPreviewSet,
-                ),
-        },
-        {
             id: "lib.preview.diff",
-            title: "Toggle Auto-Preview on Difficulty Click",
+            title: "Toggle Library Audio Preview (Off / Diff)",
             category: "Audio",
             badge: settings.libraryAutoPreviewDiff ? "ON" : "OFF",
             badgeTone: settings.libraryAutoPreviewDiff ? "ok" : "default",
@@ -669,7 +661,52 @@ function buildEditorCommands(
             title: "Jump to Start (00:00)",
             category: "Navigation",
             keywords: ["seek", "beginning", "top"],
+            shortcut: sc("jumpToStart"),
             run: actions.seekToStart,
+        },
+        {
+            id: "nav.end",
+            title: "Jump to End",
+            category: "Navigation",
+            keywords: ["seek", "last", "bottom"],
+            shortcut: sc("jumpToEnd"),
+            run: actions.seekToEnd,
+        },
+        {
+            id: "nav.timing-prev",
+            title: "Jump to Previous Timing Point",
+            category: "Navigation",
+            keywords: ["red line", "bpm", "uninherited"],
+            shortcut: sc("prevTimingPoint"),
+            disabled: chart.timingPoints.length === 0,
+            disabledReason: "No timing points",
+            run: () => actions.jumpTimingPoint(-1),
+        },
+        {
+            id: "nav.timing-next",
+            title: "Jump to Next Timing Point",
+            category: "Navigation",
+            keywords: ["red line", "bpm", "uninherited"],
+            shortcut: sc("nextTimingPoint"),
+            disabled: chart.timingPoints.length === 0,
+            disabledReason: "No timing points",
+            run: () => actions.jumpTimingPoint(1),
+        },
+        {
+            id: "view.zoom-in",
+            title: "Zoom Playfield In",
+            category: "View",
+            keywords: ["scale", "spacing"],
+            shortcut: sc("zoomIn"),
+            run: () => actions.zoomField(1),
+        },
+        {
+            id: "view.zoom-out",
+            title: "Zoom Playfield Out",
+            category: "View",
+            keywords: ["scale", "spacing"],
+            shortcut: sc("zoomOut"),
+            run: () => actions.zoomField(-1),
         },
 
         // Tools
@@ -801,6 +838,16 @@ function buildEditorCommands(
             shortcut: sc("copy"),
             disabled: !hasSel,
             run: actions.copySelected,
+        },
+        {
+            id: "edit.copy-timestamp",
+            title: "Copy Timestamp of Selection",
+            subtitle: "osu! modding format, e.g. 01:24:500 (84500|2) -",
+            category: "Edit",
+            keywords: ["mod", "modding", "time", "link"],
+            disabled: !hasSel,
+            disabledReason: "Select notes first",
+            run: actions.copySelectionTimestamp,
         },
         {
             id: "edit.cut",
@@ -1074,6 +1121,19 @@ function buildEditorCommands(
                 ),
         },
         {
+            id: "view.density-colors",
+            title: "Toggle Timeline Density Colors (NPS / Note type)",
+            category: "View",
+            keywords: ["nps", "density", "timeline", "ln", "rice"],
+            badge: settings.densityColorMode === "nps" ? "NPS" : "Type",
+            badgeTone: "accent",
+            run: () =>
+                actions.setSetting(
+                    "densityColorMode",
+                    settings.densityColorMode === "nps" ? "type" : "nps",
+                ),
+        },
+        {
             id: "view.hide-notes",
             title: "Toggle Hide Notes (Inspect Audio)",
             category: "View",
@@ -1177,6 +1237,7 @@ function buildEditorCommands(
             title: "Toggle Keep Pitch (WSOLA)",
             category: "Audio",
             keywords: ["rate", "speed"],
+            shortcut: sc("togglePreservePitch"),
             badge: settings.preservePitch ? "ON" : "OFF",
             badgeTone: settings.preservePitch ? "ok" : "default",
             run: () =>

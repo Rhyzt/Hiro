@@ -38,6 +38,22 @@ export function isCommonSnap(divisor: number): boolean {
     return COMMON_SNAP_DIVISORS.some((d) => Math.abs(d - divisor) < SNAP_EPS);
 }
 
+// Text the snap picker's custom field starts with: the active snap when it
+// is custom, empty for common snaps (they have their own buttons)
+export function initialSnapDraft(divisor: number): string {
+    return isCommonSnap(divisor) ? "" : formatSnapNumber(divisor);
+}
+
+// Custom divisor typed in the snap picker: the snap to apply (null while the
+// text is not a valid divisor) and whether it can be saved as a custom snap
+export function resolveSnapDraft(draft: string): {
+    value: number | null;
+    canSave: boolean;
+} {
+    const value = parseSnapInput(draft);
+    return { value, canSave: value !== null && !isCommonSnap(value) };
+}
+
 // Cycles to the next finer (+1) or coarser (-1) divisor in COMMON_SNAP_DIVISORS,
 // clamping at 1/1 and 1/32. Works smoothly even when starting from a custom snap.
 export function cycleCommonSnap(current: number, direction: 1 | -1): number {

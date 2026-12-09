@@ -64,6 +64,7 @@ import {
     saveMap,
 } from "../core/saveMap";
 import { normalizeMapSectionKey, type ChartSection } from "../core/sections";
+import { shiftChartIndexKeys } from "../core/mapData";
 import type { Settings } from "../core/settings";
 import {
     checkExternalDiskChange,
@@ -288,13 +289,18 @@ export interface UseChartSessionResult {
         mergeKey?: string,
     ) => void;
 
-    guardUnsaved: (action: () => void) => void;
+    // `reason` completes "Save changes before …?", e.g. "closing the map"
+    guardUnsaved: (action: () => void, reason?: string) => void;
     save: () => Promise<boolean>;
     saveAndExitMap: (returnToHub?: boolean) => Promise<void>;
     requestCloseMap: (returnToHub?: boolean) => void;
     closeActiveMap: (returnToHub?: boolean) => void;
     openMapByPath: OpenMapByPath;
     reloadCleanActiveMap: (active: Session) => Promise<void>;
+    shiftSectionsAfterChartRemoval: (
+        mapPath: string,
+        removedIndex: number,
+    ) => void;
     applyActiveSmTextUpdate: (mapPath: string, updatedText: string) => void;
 
     externalChange: "modified" | "missing" | null;
@@ -478,6 +484,7 @@ export function useChartSession(
     const [savedChart, setSavedChart] = useState<Chart>(EMPTY_CHART);
     // Action waiting for the user to decide what to do with unsaved changes
     const [pending, setPending] = useState<(() => void) | null>(null);
+    const [pendingReason, setPendingReason] = useState("continuing");
 
     const chart = history.present.chart;
     const selectedIds = history.present.selectedIds;
@@ -534,6 +541,22 @@ export function useChartSession(
         } else {
             nextStore[key] = [...nextSections];
         }
+        sectionStoreRef.current = nextStore;
+        setSectionStore(nextStore);
+        saveSectionStoreToStorage(nextStore);
+    }
+
+    // Chart `removedIndex` was cut out of the multi-chart file `mapPath`
+    function shiftSectionsAfterChartRemoval(
+        mapPath: string,
+        removedIndex: number,
+    ) {
+        const nextStore = shiftChartIndexKeys(
+            sectionStoreRef.current,
+            mapPath,
+            removedIndex,
+        );
+        if (nextStore === sectionStoreRef.current) return;
         sectionStoreRef.current = nextStore;
         setSectionStore(nextStore);
         saveSectionStoreToStorage(nextStore);
@@ -1111,13 +1134,17 @@ export function useChartSession(
     }
 
     function requestCloseMap(returnToHub: boolean = true) {
-        guardUnsaved(() => closeActiveMap(returnToHub));
+        guardUnsaved(() => closeActiveMap(returnToHub), "closing the map");
     }
 
     // Runs `action` now, or after asking what to do with unsaved changes
-    function guardUnsaved(action: () => void) {
-        if (!dirty) action();
-        else setPending(() => action);
+    function guardUnsaved(action: () => void, reason: string = "continuing") {
+        if (!dirty) {
+            action();
+            return;
+        }
+        setPendingReason(reason);
+        setPending(() => action);
     }
 
     // Background autosave timer (resets cleanly after every save)
@@ -1164,6 +1191,7 @@ export function useChartSession(
             flushSettingsSave();
             if (dirtyRef.current) {
                 event.preventDefault();
+                setPendingReason("exiting Hiro");
                 setPending(() => () => {
                     void Promise.all([
                         flushMapData(),
@@ -1820,6 +1848,8 @@ export function useChartSession(
     const unsavedModalProps: UseChartSessionResult["unsavedModalProps"] =
         pending !== null
             ? {
+                  mapName: `${chart.metadata.artist} - ${chart.metadata.title} [${chart.metadata.diffName}]`,
+                  reason: pendingReason,
                   onCancel: () => setPending(null),
                   onDiscard: continuePending,
                   onSave: async () => {
@@ -1900,6 +1930,7 @@ export function useChartSession(
         closeActiveMap,
         openMapByPath,
         reloadCleanActiveMap,
+        shiftSectionsAfterChartRemoval,
         applyActiveSmTextUpdate,
         externalChange,
         reloadMapFromDisk,

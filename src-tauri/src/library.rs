@@ -34,6 +34,9 @@ pub struct ScannedOsuMap {
     pub key_count: u8,
     pub min_bpm: f64,
     pub max_bpm: f64,
+    // Chart length (ms); None when it could not be read
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_ms: Option<f64>,
     pub background_file: Option<String>,
     pub modified_ms: u64,
 }
@@ -57,6 +60,9 @@ pub struct ScannedLibraryMap {
     pub key_count: u8,
     pub min_bpm: f64,
     pub max_bpm: f64,
+    // Chart length (ms); None when it could not be read
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_ms: Option<f64>,
     pub background_file: Option<String>,
     pub modified_ms: u64,
 }
@@ -78,6 +84,7 @@ impl From<ScannedOsuMap> for ScannedLibraryMap {
             key_count: m.key_count,
             min_bpm: m.min_bpm,
             max_bpm: m.max_bpm,
+            length_ms: m.length_ms,
             background_file: m.background_file,
             modified_ms: m.modified_ms,
         }
@@ -132,6 +139,78 @@ fn file_modified_ms(file: &File) -> u64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+// Bytes read from the end of a chart file to find its last notes
+const LENGTH_TAIL_BYTES: u64 = 16 * 1024;
+
+// Text of the hit object section found in the last LENGTH_TAIL_BYTES of the
+// file (hit objects are the last section of .osu and .qua files). When the
+// section header is not in the tail, the first (possibly cut) line is dropped.
+fn hit_object_tail(file: &mut File, marker: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(LENGTH_TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if let Some(pos) = text.rfind(marker) {
+        return Some(text[pos + marker.len()..].to_string());
+    }
+    if start == 0 {
+        // Whole file read and no hit object section
+        return None;
+    }
+    text.split_once('\n').map(|(_, rest)| rest.to_string())
+}
+
+// End time (ms) of the latest .osu hit object in `section` text
+fn osu_hit_objects_end_ms(section: &str) -> Option<f64> {
+    let mut end = 0.0_f64;
+    for line in section.lines() {
+        let parts: Vec<&str> = line.trim().split(',').collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        let Ok(time) = parts[2].trim().parse::<f64>() else {
+            continue;
+        };
+        let Ok(kind) = parts[3].trim().parse::<u32>() else {
+            continue;
+        };
+        let mut obj_end = time;
+        // osu!mania hold: "endTime:hitSample" in the sixth field
+        if kind & 128 != 0 && parts.len() > 5 {
+            if let Some(Ok(hold_end)) = parts[5].split(':').next().map(|s| s.trim().parse::<f64>()) {
+                obj_end = obj_end.max(hold_end);
+            }
+        }
+        if obj_end.is_finite() {
+            end = end.max(obj_end);
+        }
+    }
+    (end > 0.0).then_some(end)
+}
+
+// End time (ms) of the latest .qua hit object in `section` text
+fn qua_hit_objects_end_ms(section: &str) -> Option<f64> {
+    let mut end = 0.0_f64;
+    for line in section.lines() {
+        let body = line.trim().trim_start_matches('-').trim();
+        let Some((key, value)) = body.split_once(':') else {
+            continue;
+        };
+        if key.trim() != "StartTime" && key.trim() != "EndTime" {
+            continue;
+        }
+        if let Ok(t) = unquote_yaml(value).parse::<f64>() {
+            if t.is_finite() {
+                end = end.max(t);
+            }
+        }
+    }
+    (end > 0.0).then_some(end)
 }
 
 fn path_modified_ms(path: &Path) -> u64 {
@@ -352,7 +431,10 @@ pub(crate) fn parse_osu_header(path: &Path, folder_name: &str) -> Option<Scanned
         return None;
     }
     let key_count = key_count?;
-    let modified_ms = file_modified_ms(&reader.into_inner());
+    let mut file = reader.into_inner();
+    let modified_ms = file_modified_ms(&file);
+    let length_ms = hit_object_tail(&mut file, "[HitObjects]")
+        .and_then(|section| osu_hit_objects_end_ms(&section));
 
     if title.is_empty() {
         title = path
@@ -383,6 +465,7 @@ pub(crate) fn parse_osu_header(path: &Path, folder_name: &str) -> Option<Scanned
         key_count,
         min_bpm,
         max_bpm,
+        length_ms,
         background_file,
         modified_ms,
     })
@@ -643,7 +726,10 @@ fn parse_qua_header(path: &Path, folder_name: &str) -> Option<ScannedLibraryMap>
     }
 
     let key_count = parse_qua_mode_keys(&mode, has_scratch)?;
-    let modified_ms = file_modified_ms(&reader.into_inner());
+    let mut file = reader.into_inner();
+    let modified_ms = file_modified_ms(&file);
+    let length_ms = hit_object_tail(&mut file, "HitObjects:")
+        .and_then(|section| qua_hit_objects_end_ms(&section));
 
     if title.is_empty() {
         title = path
@@ -684,6 +770,7 @@ fn parse_qua_header(path: &Path, folder_name: &str) -> Option<ScannedLibraryMap>
         key_count,
         min_bpm: final_min,
         max_bpm: final_max,
+        length_ms,
         background_file,
         modified_ms,
     })
@@ -1773,6 +1860,8 @@ fn parse_sm_or_ssc_file(
                 key_count,
                 min_bpm,
                 max_bpm,
+                // Needs beat-to-time conversion of the notes: not read yet
+                length_ms: None,
                 background_file: bg_file.clone(),
                 modified_ms,
             },
@@ -2329,6 +2418,42 @@ mod tests {
         }
         out.extend_from_slice(&[0u8; 4]); // user permissions
         out
+    }
+
+    #[test]
+    fn osu_length_is_the_end_of_the_latest_hit_object() {
+        let section = "\n64,192,1000,1,0,0:0:0:0:\n192,192,2000,128,0,5000:0:0:0:0:\n320,192,3000,1,0,0:0:0:0:\n";
+        // The hold ending at 5000 ms outlasts the last tap at 3000 ms
+        assert_eq!(osu_hit_objects_end_ms(section), Some(5000.0));
+        assert_eq!(osu_hit_objects_end_ms("\n"), None);
+    }
+
+    #[test]
+    fn qua_length_is_the_latest_start_or_end_time() {
+        let section = "\n- StartTime: 1000\n  Lane: 1\n- StartTime: 2500\n  Lane: 2\n  EndTime: 4200\n- StartTime: 3000\n  Lane: 3\n";
+        assert_eq!(qua_hit_objects_end_ms(section), Some(4200.0));
+        assert_eq!(qua_hit_objects_end_ms(" []\n"), None);
+    }
+
+    #[test]
+    fn osu_header_reads_the_chart_length_from_the_file_tail() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("hiro_osu_length_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("len.osu");
+        let mut text = mania_osu("Length");
+        // Timing points before [HitObjects] must not count as notes
+        text = text.replace(
+            "[HitObjects]\n",
+            "[TimingPoints]\n90000,500,4,1,0,100,1,0\n\n[HitObjects]\n64,192,1500,1,0,0:0:0:0:\n64,192,61500,128,0,62000:0:0:0:0:\n",
+        );
+        fs::write(&path, text).unwrap();
+        let parsed = parse_osu_header(&path, "set").expect("mania map");
+        assert_eq!(parsed.length_ms, Some(62000.0));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn mania_osu(title: &str) -> String {

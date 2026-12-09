@@ -260,7 +260,7 @@ pub fn scan_from_quaver_db(
     })?;
 
     let sql = format!(
-        "SELECT {dir}, {path}, {title}, {artist}, {creator}, {diff}, {bg}, {mode}, {scratch}, {bpm} FROM {tbl} m",
+        "SELECT {dir}, {path}, {title}, {artist}, {creator}, {diff}, {bg}, {mode}, {scratch}, {bpm}, {length} FROM {tbl} m",
         dir = col_dir,
         path = col_path,
         title = opt_col_expr(&cols, "m", &["title"]),
@@ -271,6 +271,8 @@ pub fn scan_from_quaver_db(
         mode = opt_col_expr(&cols, "m", &["mode"]),
         scratch = opt_col_expr(&cols, "m", &["hasscratchkey"]),
         bpm = opt_col_expr(&cols, "m", &["bpm"]),
+        // Song length in ms
+        length = opt_col_expr(&cols, "m", &["songlength"]),
         tbl = quote_ident(&table),
     );
 
@@ -360,6 +362,8 @@ pub fn scan_from_quaver_db(
         let bpm = val_to_f64(row.get_ref(9).unwrap_or(ValueRef::Null))
             .map(round_bpm_1)
             .unwrap_or(0.0);
+        let length_ms = val_to_f64(row.get_ref(10).unwrap_or(ValueRef::Null))
+            .filter(|&ms| ms.is_finite() && ms > 0.0);
 
         let full_path = join_rel_path(&join_rel_path(&effective_root, &dir_norm), &file_clean);
         folders_seen.insert(dir_norm.clone());
@@ -379,6 +383,7 @@ pub fn scan_from_quaver_db(
             key_count,
             min_bpm: bpm,
             max_bpm: bpm,
+            length_ms,
             background_file,
             modified_ms: 0,
         });
@@ -616,7 +621,8 @@ pub fn scan_from_etterna_db(
             {song_credit}, {step_credit}, {bg}, {banner}, \
             {stepstype}, {diff}, {meter}, {desc}, {chartname}, \
             {st_min_bpm}, {st_max_bpm}, {s_min_bpm}, {s_max_bpm}, \
-            {st_bpms}, {s_bpms}, {disp_bpm} \
+            {st_bpms}, {s_bpms}, {disp_bpm}, \
+            {st_length}, {s_length} \
          FROM {steps} st \
          JOIN {songs} s ON {st_fk} = {s_pk} \
          ORDER BY {s_pk} ASC, {ord} ASC",
@@ -655,6 +661,10 @@ pub fn scan_from_etterna_db(
         st_bpms = opt_col_expr(&st_cols, "st", &["bpms", "timingdata"]),
         s_bpms = opt_col_expr(&s_cols, "s", &["bpms", "timingdata"]),
         disp_bpm = opt_col_expr(&s_cols, "s", &["displaybpm"]),
+        // Lengths in seconds: the chart's last note, else the song / music
+        // length (NULL when this cache.db version lacks the columns)
+        st_length = opt_col_expr(&st_cols, "st", &["lastsecond", "lastsecondhint"]),
+        s_length = opt_col_expr(&s_cols, "s", &["lastsecondhint", "musiclength"]),
         steps = quote_ident(&steps_tbl),
         songs = quote_ident(&songs_tbl),
         st_fk = col_step_song_id,
@@ -840,6 +850,12 @@ pub fn scan_from_etterna_db(
             min_bpm = max_bpm;
         }
 
+        let length_ms = [23, 24]
+            .into_iter()
+            .filter_map(|i| val_to_f64(row.get_ref(i).unwrap_or(ValueRef::Null)))
+            .find(|&sec| sec.is_finite() && sec > 0.0)
+            .map(|sec| (sec * 1000.0).round());
+
         folders_seen.insert(folder_norm.clone());
         maps.push(ScannedLibraryMap {
             map_path,
@@ -856,6 +872,7 @@ pub fn scan_from_etterna_db(
             key_count,
             min_bpm,
             max_bpm,
+            length_ms,
             background_file,
             modified_ms: 0,
         });

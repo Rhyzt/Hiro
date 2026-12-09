@@ -18,6 +18,11 @@
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
+/* The dialog itself takes focus when it opens; no ring around the card */
+.modal-dialog:focus {
+    outline: none;
+}
+
 .modal-card p {
     margin: 0 0 16px;
     font-size: 13px;
@@ -467,6 +472,22 @@
 .kb-bind-btn.unbound {
     color: var(--text-muted);
     border-style: dashed;
+}
+
+/* Lane key that also triggers a plain shortcut */
+.kb-lane-card.conflict {
+    border-color: rgba(255, 209, 102, 0.6);
+}
+
+.kb-fixed-key {
+    flex-shrink: 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
 }
 
 /* Custom Note Skins Modal */

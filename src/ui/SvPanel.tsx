@@ -4,8 +4,8 @@ import type { SVPoint } from "../core/model";
 import { clampSv, formatSv, type SvPatch } from "../core/svEdit";
 import { DEFAULT_LINE_SOUND, isKiaiEffect } from "../core/hitsounds";
 import { NumberField } from "./NumberField";
+import { OffsetStepper } from "./OffsetStepper";
 
-const SV_PRESETS = [-1, 0, 0.5, 1, 1.5, 2];
 const ROW_HEIGHT = 28;
 const OVERSCAN = 8;
 
@@ -14,6 +14,8 @@ interface SvPanelProps {
     svPreview: boolean;
     onToggleSvPreview: (enabled: boolean) => void;
     onSeek: (ms: number) => void;
+    // Double click on a line: jump there and pause (preview or playtest)
+    onSeekAndPause?: (ms: number) => void;
     onAdd: (time: number) => void;
     onUpdate: (index: number, patch: SvPatch) => void;
     onRemove: (index: number) => void;
@@ -107,6 +109,7 @@ export function SvPanel({
     svPreview,
     onToggleSvPreview,
     onSeek,
+    onSeekAndPause,
     onAdd,
     onUpdate,
     onRemove,
@@ -318,6 +321,13 @@ export function SvPanel({
                                                     if (sv.time >= 0)
                                                         onSeek(sv.time);
                                                 }}
+                                                onDoubleClick={() => {
+                                                    if (sv.time >= 0) {
+                                                        onSeekAndPause?.(
+                                                            sv.time,
+                                                        );
+                                                    }
+                                                }}
                                             >
                                                 <span className="timing-time">
                                                     {formatShortTime(sv.time)}
@@ -364,46 +374,30 @@ export function SvPanel({
                     <div className="inline-row">
                         <span>Offset</span>
                         <div className="unit-input">
-                            <NumberField
-                                value={Math.round(selected.time)}
+                            <OffsetStepper
+                                value={selected.time}
+                                fieldValue={Math.round(selected.time)}
                                 min={-36000000}
                                 max={360000000}
-                                step={1}
-                                width={76}
+                                coarseStep={5}
+                                fineStep={1}
                                 onChange={(v) => handleUpdate({ time: v })}
                             />
                             <span className="unit">ms</span>
-                        </div>
-                    </div>
-
-                    <div className="nudge-row">
-                        {[-5, -1, 1, 5].map((delta) => (
                             <button
-                                key={delta}
                                 className="btn-compact"
-                                title={`Shift offset by ${delta > 0 ? `+${delta}` : delta} ms`}
+                                title="Move offset to current playback time"
                                 onClick={() =>
                                     handleUpdate({
-                                        time: selected.time + delta,
+                                        time: Math.round(
+                                            playbackClock.getSnapshot(),
+                                        ),
                                     })
                                 }
                             >
-                                {delta > 0 ? `+${delta}` : delta}
+                                Here
                             </button>
-                        ))}
-                        <button
-                            className="btn-compact"
-                            title="Move offset to current playback time"
-                            onClick={() =>
-                                handleUpdate({
-                                    time: Math.round(
-                                        playbackClock.getSnapshot(),
-                                    ),
-                                })
-                            }
-                        >
-                            Here
-                        </button>
+                        </div>
                     </div>
 
                     <div className="inline-row">
@@ -416,32 +410,7 @@ export function SvPanel({
                                 }
                             />
                             <span className="unit">x</span>
-                            <button
-                                className="btn-compact"
-                                title="Invert SV sign"
-                                onClick={() =>
-                                    handleUpdate({
-                                        multiplier: -selected.multiplier,
-                                    })
-                                }
-                            >
-                                ±
-                            </button>
                         </div>
-                    </div>
-
-                    <div className="nudge-row">
-                        {SV_PRESETS.map((preset) => (
-                            <button
-                                key={preset}
-                                className="btn-compact"
-                                onClick={() =>
-                                    handleUpdate({ multiplier: preset })
-                                }
-                            >
-                                {preset}x
-                            </button>
-                        ))}
                     </div>
 
                     <div

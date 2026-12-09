@@ -11,6 +11,7 @@ import {
     chartHasSmGimmicks,
     type NewDifficultyOptions,
 } from "../core/newDifficulty";
+import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
 
 export interface NewDifficultySubmission extends NewDifficultyOptions {
@@ -105,18 +106,6 @@ export function NewDifficultyModal({
         }
     }, [sameKeymode, includeNotes]);
 
-    useEffect(() => {
-        function onKeyDown(e: KeyboardEvent) {
-            if (e.key === "Escape" && !creating) {
-                e.preventDefault();
-                e.stopPropagation();
-                onCancel();
-            }
-        }
-        window.addEventListener("keydown", onKeyDown, true);
-        return () => window.removeEventListener("keydown", onKeyDown, true);
-    }, [creating, onCancel]);
-
     const canSubmit = !creating && (isSmFamily || diffName.trim().length > 0);
 
     function handleSubmit(e: React.FormEvent) {
@@ -140,325 +129,298 @@ export function NewDifficultyModal({
     }
 
     return (
-        <div
-            className="modal-backdrop"
-            onMouseDown={(e) => {
-                if (e.target === e.currentTarget && !creating) onCancel();
-            }}
+        <Modal
+            as="form"
+            className="modal-card new-chart-modal"
+            ariaLabel="New difficulty in set"
+            busy={creating}
+            onClose={onCancel}
+            onSubmit={handleSubmit}
         >
-            <form
-                className="modal-card new-chart-modal"
-                onSubmit={handleSubmit}
-            >
-                <div className="section-header-row">
-                    <h3 className="batch-modal-title">New Difficulty in Set</h3>
-                    <span className="pill">.{format}</span>
-                </div>
+            <div className="section-header-row">
+                <h3 className="batch-modal-title">New Difficulty in Set</h3>
+                <span className="pill">.{format}</span>
+            </div>
 
-                <p className="batch-modal-sub">
-                    {isSmFamily
-                        ? `Appends a new difficulty inside this .${format} file, sharing its audio, background, and song metadata.`
-                        : `Creates a new .${format} difficulty inside "${chart.metadata.title || "this beatmapset"}", sharing its audio, background, and metadata.`}
-                </p>
+            <p className="batch-modal-sub">
+                {isSmFamily
+                    ? `Appends a new difficulty inside this .${format} file, sharing its audio, background, and song metadata.`
+                    : `Creates a new .${format} difficulty inside "${chart.metadata.title || "this beatmapset"}", sharing its audio, background, and metadata.`}
+            </p>
 
-                <div className="new-chart-grid">
-                    {isSmFamily ? (
-                        <>
-                            <label className="field-row">
-                                <span className="field-label">
-                                    Difficulty slot
-                                </span>
-                                <select
-                                    value={smDifficultySlot}
-                                    disabled={creating}
-                                    onChange={(e) =>
-                                        setSmDifficultySlot(e.target.value)
-                                    }
-                                >
-                                    {SM_DIFFICULTY_SLOTS.map((slot) => (
-                                        <option key={slot} value={slot}>
-                                            {slot}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
+            <div className="new-chart-grid">
+                {isSmFamily ? (
+                    <>
+                        <label className="field-row">
+                            <span className="field-label">Difficulty slot</span>
+                            <select
+                                value={smDifficultySlot}
+                                disabled={creating}
+                                onChange={(e) =>
+                                    setSmDifficultySlot(e.target.value)
+                                }
+                            >
+                                {SM_DIFFICULTY_SLOTS.map((slot) => (
+                                    <option key={slot} value={slot}>
+                                        {slot}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
 
-                            <label className="field-row">
-                                <span className="field-label">
-                                    Meter (Level)
-                                </span>
-                                <NumberField
-                                    value={smMeter}
-                                    min={1}
-                                    max={99}
-                                    step={1}
-                                    width={96}
-                                    onChange={(v) =>
-                                        setSmMeter(Math.round(v) || 1)
-                                    }
-                                />
-                            </label>
+                        <label className="field-row">
+                            <span className="field-label">Meter (Level)</span>
+                            <NumberField
+                                value={smMeter}
+                                min={1}
+                                max={99}
+                                step={1}
+                                width={96}
+                                onChange={(v) => setSmMeter(Math.round(v) || 1)}
+                            />
+                        </label>
 
-                            <label className="field-row">
-                                <span className="field-label">
-                                    Description (optional)
-                                </span>
-                                <input
-                                    type="text"
-                                    value={diffName}
-                                    disabled={creating}
-                                    placeholder="e.g. Chordjack, LN, Stamina…"
-                                    autoFocus
-                                    onChange={(e) =>
-                                        setDiffName(e.target.value)
-                                    }
-                                />
-                            </label>
+                        <label className="field-row">
+                            <span className="field-label">
+                                Description (optional)
+                            </span>
+                            <input
+                                type="text"
+                                value={diffName}
+                                disabled={creating}
+                                placeholder="e.g. Chordjack, LN, Stamina…"
+                                autoFocus
+                                onChange={(e) => setDiffName(e.target.value)}
+                            />
+                        </label>
 
-                            <label className="field-row">
-                                <span className="field-label">Keymode</span>
-                                <select
-                                    value={keyCount}
-                                    disabled={creating}
-                                    onChange={(e) =>
-                                        setKeyCount(Number(e.target.value))
-                                    }
-                                >
-                                    {allowedKeys.map((k) => (
-                                        <option key={k} value={k}>
-                                            {k}K
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
+                        <label className="field-row">
+                            <span className="field-label">Keymode</span>
+                            <select
+                                value={keyCount}
+                                disabled={creating}
+                                onChange={(e) =>
+                                    setKeyCount(Number(e.target.value))
+                                }
+                            >
+                                {allowedKeys.map((k) => (
+                                    <option key={k} value={k}>
+                                        {k}K
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
 
-                            {isSsc && (
-                                <label className="field-row span-2">
-                                    <span className="field-label">
-                                        Credit / Step artist
-                                    </span>
-                                    <input
-                                        type="text"
-                                        value={mapper}
-                                        disabled={creating}
-                                        placeholder="Step artist"
-                                        onChange={(e) =>
-                                            setMapper(e.target.value)
-                                        }
-                                    />
-                                </label>
-                            )}
-                        </>
-                    ) : (
-                        <>
+                        {isSsc && (
                             <label className="field-row span-2">
                                 <span className="field-label">
-                                    Difficulty name
+                                    Credit / Step artist
                                 </span>
-                                <input
-                                    type="text"
-                                    value={diffName}
-                                    disabled={creating}
-                                    placeholder="e.g. 4K Hard, Insane, Another…"
-                                    autoFocus
-                                    onChange={(e) =>
-                                        setDiffName(e.target.value)
-                                    }
-                                />
-                            </label>
-
-                            <label className="field-row">
-                                <span className="field-label">Mapper</span>
                                 <input
                                     type="text"
                                     value={mapper}
                                     disabled={creating}
-                                    placeholder="Creator"
+                                    placeholder="Step artist"
                                     onChange={(e) => setMapper(e.target.value)}
                                 />
                             </label>
-
-                            <label className="field-row">
-                                <span className="field-label">Keymode</span>
-                                <select
-                                    value={keyCount}
-                                    disabled={creating}
-                                    onChange={(e) =>
-                                        setKeyCount(Number(e.target.value))
-                                    }
-                                >
-                                    {allowedKeys.map((k) => (
-                                        <option key={k} value={k}>
-                                            {k}K
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
-                        </>
-                    )}
-                </div>
-
-                {isOsu && (
-                    <div className="new-chart-stats">
-                        <div className="field-row">
-                            <span className="field-label">HP Drain</span>
-                            <NumberField
-                                value={hp}
-                                min={MIN_DIFF_STAT}
-                                max={MAX_DIFF_STAT}
-                                step={0.1}
-                                width={72}
-                                onChange={setHp}
-                            />
-                        </div>
-                        <div className="field-row">
-                            <span className="field-label">OD (Accuracy)</span>
-                            <NumberField
-                                value={od}
-                                min={MIN_DIFF_STAT}
-                                max={MAX_DIFF_STAT}
-                                step={0.1}
-                                width={72}
-                                onChange={setOd}
-                            />
-                        </div>
-                    </div>
-                )}
-
-                <div className="batch-group">
-                    <span className="section-title">
-                        Inherit from current difficulty
-                    </span>
-
-                    <label className="check-row">
-                        <input
-                            type="checkbox"
-                            checked={isSm ? true : inheritTiming}
-                            disabled={creating || isSm}
-                            onChange={(e) => setInheritTiming(e.target.checked)}
-                        />
-                        <span>
-                            Inherit timing ({chart.timingPoints.length}{" "}
-                            {chart.timingPoints.length === 1
-                                ? "BPM point"
-                                : "BPM points"}
-                            )
-                        </span>
-                    </label>
-
-                    {isSm && (
-                        <div className="panel-hint">
-                            .sm files share one song-level timing section across
-                            all difficulties. Convert to .ssc in the Timing tab
-                            if you need independent per-difficulty timing.
-                        </div>
-                    )}
-
-                    {!isSm && !inheritTiming && (
-                        <div className="new-chart-grid">
-                            <div className="field-row">
-                                <span className="field-label">Initial BPM</span>
-                                <NumberField
-                                    value={initialBpm}
-                                    min={MIN_NEW_BPM}
-                                    max={MAX_NEW_BPM}
-                                    step={1}
-                                    width={96}
-                                    onChange={setInitialBpm}
-                                />
-                            </div>
-                            <div className="field-row">
-                                <span className="field-label">
-                                    Time signature
-                                </span>
-                                <div className="unit-input">
-                                    <NumberField
-                                        value={initialMeter}
-                                        min={1}
-                                        max={16}
-                                        step={1}
-                                        width={58}
-                                        onChange={(v) =>
-                                            setInitialMeter(Math.round(v) || 4)
-                                        }
-                                    />
-                                    <span className="unit">/ 4</span>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {!isSm && inheritTiming && hasSvsOrGimmicks && (
-                        <label className="check-row">
+                        )}
+                    </>
+                ) : (
+                    <>
+                        <label className="field-row span-2">
+                            <span className="field-label">Difficulty name</span>
                             <input
-                                type="checkbox"
-                                checked={includeSvs}
+                                type="text"
+                                value={diffName}
+                                disabled={creating}
+                                placeholder="e.g. 4K Hard, Insane, Another…"
+                                autoFocus
+                                onChange={(e) => setDiffName(e.target.value)}
+                            />
+                        </label>
+
+                        <label className="field-row">
+                            <span className="field-label">Mapper</span>
+                            <input
+                                type="text"
+                                value={mapper}
+                                disabled={creating}
+                                placeholder="Creator"
+                                onChange={(e) => setMapper(e.target.value)}
+                            />
+                        </label>
+
+                        <label className="field-row">
+                            <span className="field-label">Keymode</span>
+                            <select
+                                value={keyCount}
                                 disabled={creating}
                                 onChange={(e) =>
-                                    setIncludeSvs(e.target.checked)
+                                    setKeyCount(Number(e.target.value))
                                 }
-                            />
-                            <span>
-                                {isSsc
-                                    ? "Include gimmicks (stops, delays, warps, scrolls, speeds)"
-                                    : `Include SVs (${chart.svPoints.length} green ${chart.svPoints.length === 1 ? "line" : "lines"})`}
-                            </span>
+                            >
+                                {allowedKeys.map((k) => (
+                                    <option key={k} value={k}>
+                                        {k}K
+                                    </option>
+                                ))}
+                            </select>
                         </label>
-                    )}
+                    </>
+                )}
+            </div>
 
-                    <label className="check-row">
-                        <input
-                            type="checkbox"
-                            checked={sameKeymode && includeNotes}
-                            disabled={
-                                creating ||
-                                !sameKeymode ||
-                                chart.notes.length === 0
-                            }
-                            onChange={(e) => setIncludeNotes(e.target.checked)}
+            {isOsu && (
+                <div className="new-chart-stats">
+                    <div className="field-row">
+                        <span className="field-label">HP Drain</span>
+                        <NumberField
+                            value={hp}
+                            min={MIN_DIFF_STAT}
+                            max={MAX_DIFF_STAT}
+                            step={0.1}
+                            width={72}
+                            onChange={setHp}
                         />
-                        <span>
-                            Clone notes from current difficulty (
-                            {chart.notes.length}{" "}
-                            {chart.notes.length === 1 ? "note" : "notes"})
-                        </span>
-                    </label>
-
-                    {!sameKeymode && chart.notes.length > 0 && (
-                        <div className="panel-hint">
-                            Notes can only be cloned when keeping the same
-                            keymode ({chart.keyCount}K).
-                        </div>
-                    )}
+                    </div>
+                    <div className="field-row">
+                        <span className="field-label">OD (Accuracy)</span>
+                        <NumberField
+                            value={od}
+                            min={MIN_DIFF_STAT}
+                            max={MAX_DIFF_STAT}
+                            step={0.1}
+                            width={72}
+                            onChange={setOd}
+                        />
+                    </div>
                 </div>
+            )}
+
+            <div className="batch-group">
+                <span className="section-title">
+                    Inherit from current difficulty
+                </span>
 
                 <label className="check-row">
                     <input
                         type="checkbox"
-                        checked={openImmediately}
-                        disabled={creating}
-                        onChange={(e) => setOpenImmediately(e.target.checked)}
+                        checked={isSm ? true : inheritTiming}
+                        disabled={creating || isSm}
+                        onChange={(e) => setInheritTiming(e.target.checked)}
                     />
-                    <span>Open new difficulty immediately</span>
+                    <span>
+                        Inherit timing ({chart.timingPoints.length}{" "}
+                        {chart.timingPoints.length === 1
+                            ? "BPM point"
+                            : "BPM points"}
+                        )
+                    </span>
                 </label>
 
-                <div className="modal-actions">
-                    <button
-                        type="button"
-                        disabled={creating}
-                        onClick={onCancel}
-                    >
-                        Cancel
-                    </button>
-                    <button
-                        type="submit"
-                        className="btn-primary"
-                        disabled={!canSubmit}
-                    >
-                        {creating ? "Creating…" : "Create Difficulty"}
-                    </button>
-                </div>
-            </form>
-        </div>
+                {isSm && (
+                    <div className="panel-hint">
+                        .sm files share one song-level timing section across all
+                        difficulties. Convert to .ssc in the Timing tab if you
+                        need independent per-difficulty timing.
+                    </div>
+                )}
+
+                {!isSm && !inheritTiming && (
+                    <div className="new-chart-grid">
+                        <div className="field-row">
+                            <span className="field-label">Initial BPM</span>
+                            <NumberField
+                                value={initialBpm}
+                                min={MIN_NEW_BPM}
+                                max={MAX_NEW_BPM}
+                                step={1}
+                                width={96}
+                                onChange={setInitialBpm}
+                            />
+                        </div>
+                        <div className="field-row">
+                            <span className="field-label">Time signature</span>
+                            <div className="unit-input">
+                                <NumberField
+                                    value={initialMeter}
+                                    min={1}
+                                    max={16}
+                                    step={1}
+                                    width={58}
+                                    onChange={(v) =>
+                                        setInitialMeter(Math.round(v) || 4)
+                                    }
+                                />
+                                <span className="unit">/ 4</span>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {!isSm && inheritTiming && hasSvsOrGimmicks && (
+                    <label className="check-row">
+                        <input
+                            type="checkbox"
+                            checked={includeSvs}
+                            disabled={creating}
+                            onChange={(e) => setIncludeSvs(e.target.checked)}
+                        />
+                        <span>
+                            {isSsc
+                                ? "Include gimmicks (stops, delays, warps, scrolls, speeds)"
+                                : `Include SVs (${chart.svPoints.length} green ${chart.svPoints.length === 1 ? "line" : "lines"})`}
+                        </span>
+                    </label>
+                )}
+
+                <label className="check-row">
+                    <input
+                        type="checkbox"
+                        checked={sameKeymode && includeNotes}
+                        disabled={
+                            creating || !sameKeymode || chart.notes.length === 0
+                        }
+                        onChange={(e) => setIncludeNotes(e.target.checked)}
+                    />
+                    <span>
+                        Clone notes from current difficulty (
+                        {chart.notes.length}{" "}
+                        {chart.notes.length === 1 ? "note" : "notes"})
+                    </span>
+                </label>
+
+                {!sameKeymode && chart.notes.length > 0 && (
+                    <div className="panel-hint">
+                        Notes can only be cloned when keeping the same keymode (
+                        {chart.keyCount}K).
+                    </div>
+                )}
+            </div>
+
+            <label className="check-row">
+                <input
+                    type="checkbox"
+                    checked={openImmediately}
+                    disabled={creating}
+                    onChange={(e) => setOpenImmediately(e.target.checked)}
+                />
+                <span>Open new difficulty immediately</span>
+            </label>
+
+            <div className="modal-actions">
+                <button type="button" disabled={creating} onClick={onCancel}>
+                    Cancel
+                </button>
+                <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={!canSubmit}
+                >
+                    {creating ? "Creating…" : "Create Difficulty"}
+                </button>
+            </div>
+        </Modal>
     );
 }

@@ -7,6 +7,7 @@ import {
     type RecentMapEntry,
     type RecentMapGroup,
 } from "../core/library";
+import { isModalLayerOpen } from "../app/modalLayer";
 import { loadAppVersion } from "../platform/appWindow";
 import type { ScanProgress } from "../platform/libraryScanner";
 import { tauriFs } from "../platform/tauriFs";
@@ -80,13 +81,10 @@ interface HomeViewProps {
     activeSession: OpenSessionSummary | null;
     optionsShortcut?: string;
     newChartShortcut?: string;
-    // False while a modal or the command palette owns the keyboard
-    keyboardNavEnabled: boolean;
     // Effective Master x Music volume for the background music
     musicVolume: number;
-    musicMuted: boolean;
     homeMusicEnabled: boolean;
-    onToggleMusicMute: () => void;
+    onToggleHomeMusic: () => void;
     onOpenOptions: () => void;
     onNewChart: () => void;
     onOpenExplorer: (libraryId?: string | "all") => void;
@@ -234,11 +232,9 @@ export function HomeView({
     activeSession,
     optionsShortcut,
     newChartShortcut,
-    keyboardNavEnabled,
     musicVolume,
-    musicMuted,
     homeMusicEnabled,
-    onToggleMusicMute,
+    onToggleHomeMusic,
     onOpenOptions,
     onNewChart,
     onOpenExplorer,
@@ -335,11 +331,11 @@ export function HomeView({
     // Keyboard navigation: Up/Down across menu buttons and recent sets,
     // Left/Right across a set's difficulties, Enter activates the focused button
     useEffect(() => {
-        if (!keyboardNavEnabled) return;
         function onKeyDown(e: KeyboardEvent) {
             if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) {
                 return;
             }
+            if (isModalLayerOpen()) return;
             if (contextMenuRef.current) return;
             if (isTextInput(e.target as HTMLElement)) return;
             const root = rootRef.current;
@@ -402,7 +398,7 @@ export function HomeView({
         }
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [keyboardNavEnabled]);
+    }, []);
 
     function openContextMenu(e: React.MouseEvent, menu: RecentContextTarget) {
         e.preventDefault();
@@ -636,18 +632,14 @@ export function HomeView({
                                 </span>
                             </span>
                             <button
-                                className={`home-chip-btn${musicMuted ? " active" : ""}`}
-                                title={musicMuted ? "Unmute music" : "Mute music"}
+                                className="home-chip-btn"
+                                title="Home music: On — click to turn off"
                                 onClick={(e) => {
                                     e.currentTarget.blur();
-                                    onToggleMusicMute();
+                                    onToggleHomeMusic();
                                 }}
                             >
-                                {musicMuted ? (
-                                    <MutedIcon size={14} />
-                                ) : (
-                                    <VolumeIcon size={14} />
-                                )}
+                                <VolumeIcon size={14} />
                             </button>
                             <button
                                 className="home-chip-btn"
@@ -658,6 +650,30 @@ export function HomeView({
                                 }}
                             >
                                 <SkipIcon size={14} />
+                            </button>
+                        </div>
+                    )}
+
+                    {activeSession === null && !homeMusicEnabled && (
+                        <div className="home-now-playing compact">
+                            <MusicIcon
+                                size={14}
+                                className="home-now-playing-icon"
+                            />
+                            <span className="home-now-playing-text">
+                                <span className="home-now-playing-artist">
+                                    Home music: Off
+                                </span>
+                            </span>
+                            <button
+                                className="home-chip-btn active"
+                                title="Home music: Off — click to play random songs from your libraries"
+                                onClick={(e) => {
+                                    e.currentTarget.blur();
+                                    onToggleHomeMusic();
+                                }}
+                            >
+                                <MutedIcon size={14} />
                             </button>
                         </div>
                     )}

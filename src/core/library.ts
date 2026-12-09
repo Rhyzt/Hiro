@@ -1,4 +1,4 @@
-import type { Chart } from "./model";
+import { noteEnd, type Chart } from "./model";
 import { relativePathInside } from "./openMap";
 
 export type LibraryKind =
@@ -59,6 +59,8 @@ export interface LibraryMapEntry {
     beatmapsetId?: number;
     minBpm: number;
     maxBpm: number;
+    // Chart length in ms; missing when the scanner could not read it
+    lengthMs?: number;
     backgroundFile?: string;
     modifiedMs: number;
     packName?: string;
@@ -536,6 +538,24 @@ export function filterAndSortSets(
     );
 }
 
+// Placeholder shown while a chart's length is unknown
+export const UNKNOWN_LENGTH_LABEL = "??:??";
+
+// "m:ss" (or "h:mm:ss" past one hour); unknown lengths show "??:??"
+export function formatChartLength(lengthMs: number | undefined): string {
+    if (lengthMs === undefined || !Number.isFinite(lengthMs) || lengthMs <= 0) {
+        return UNKNOWN_LENGTH_LABEL;
+    }
+    const totalSec = Math.round(lengthMs / 1000);
+    const hours = Math.floor(totalSec / 3600);
+    const minutes = Math.floor((totalSec % 3600) / 60);
+    const seconds = totalSec % 60;
+    const ss = String(seconds).padStart(2, "0");
+    return hours > 0
+        ? `${hours}:${String(minutes).padStart(2, "0")}:${ss}`
+        : `${minutes}:${ss}`;
+}
+
 export function formatBpmRange(minBpm: number, maxBpm: number): string {
     if (maxBpm <= 0) return "— BPM";
     const lo = Math.round(minBpm);
@@ -687,12 +707,19 @@ export function chartToLibraryEntry(
             if (tp.bpm > maxBpm) maxBpm = tp.bpm;
         }
     }
+    // Same meaning as the scanner's length: end of the latest note
+    let lengthMs = 0;
+    for (const note of chart.notes) {
+        const end = noteEnd(note);
+        if (end > lengthMs) lengthMs = end;
+    }
     return {
         libraryId: library.id,
         libraryName: library.name,
         libraryKind: library.kind,
         mapPath,
         folderName,
+        ...(lengthMs > 0 ? { lengthMs } : {}),
         title: chart.metadata.title || folderName,
         titleUnicode: "",
         artist: chart.metadata.artist,
@@ -740,6 +767,43 @@ export function removeLibraryMapByPath(
 ): LibraryMapEntry[] {
     const key = normalizeRootForCompare(mapPath);
     return maps.filter((m) => normalizeRootForCompare(m.mapPath) !== key);
+}
+
+const SINGLE_DELETE_EXTENSIONS = [".osu", ".qua", ".sm", ".ssc"];
+
+// A difficulty can be deleted on its own while its set keeps another one:
+// .osu / .qua lose their file, .sm / .ssc charts are cut out of theirs
+export function canDeleteDifficultyAlone(
+    set: Pick<BeatmapSetGroup, "libraryKind" | "difficulties">,
+    diff: Pick<LibraryMapEntry, "mapPath">,
+): boolean {
+    if (set.libraryKind === "osu-lazer" || set.difficulties.length < 2) {
+        return false;
+    }
+    const lower = diff.mapPath.toLowerCase();
+    return SINGLE_DELETE_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+// After chart `chartIndex` was cut out of a multi-chart file: drops its entry
+// and moves the later charts of that file down by one
+export function removeChartFromEntries<
+    T extends { mapPath: string; chartIndex?: number },
+>(entries: readonly T[], mapPath: string, chartIndex: number): T[] {
+    const key = normalizeRootForCompare(mapPath);
+    const out: T[] = [];
+    for (const entry of entries) {
+        if (
+            entry.chartIndex === undefined ||
+            normalizeRootForCompare(entry.mapPath) !== key
+        ) {
+            out.push(entry);
+        } else if (entry.chartIndex > chartIndex) {
+            out.push({ ...entry, chartIndex: entry.chartIndex - 1 });
+        } else if (entry.chartIndex < chartIndex) {
+            out.push(entry);
+        }
+    }
+    return out;
 }
 
 export function removeRecentMapsByPaths(

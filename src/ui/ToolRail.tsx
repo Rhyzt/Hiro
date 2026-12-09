@@ -1,3 +1,4 @@
+import type { ComponentType } from "react";
 import type { NoteType } from "../core/model";
 import type { ToolMode } from "./Field";
 import {
@@ -5,6 +6,19 @@ import {
     type ShortcutAction,
     type ShortcutCombo,
 } from "../core/keybinds";
+import {
+    EditToolIcon,
+    KeyboardModeIcon,
+    LiftToolIcon,
+    LnToolIcon,
+    MineToolIcon,
+    NotesHiddenIcon,
+    NotesVisibleIcon,
+    RiceToolIcon,
+    RollToolIcon,
+} from "./editorIcons";
+
+const RAIL_ICON_SIZE = 18;
 
 interface ToolRailProps {
     mode: ToolMode;
@@ -23,12 +37,14 @@ const MODES: readonly {
     action: ShortcutAction;
     label: string;
     tip: string;
+    icon: ComponentType<{ size?: number; className?: string }>;
 }[] = [
     {
         id: "edit",
         action: "modeEdit",
         label: "Edit",
         tip: "Select & move notes",
+        icon: EditToolIcon,
     },
     {
         id: "rice",
@@ -36,6 +52,7 @@ const MODES: readonly {
         action: "modeRice",
         label: "Rice",
         tip: "Place rice notes (Ctrl+drag to fill a column)",
+        icon: RiceToolIcon,
     },
     {
         id: "ln",
@@ -43,6 +60,7 @@ const MODES: readonly {
         action: "modeLn",
         label: "LN",
         tip: "Place & resize long notes",
+        icon: LnToolIcon,
     },
     {
         id: "roll",
@@ -50,6 +68,7 @@ const MODES: readonly {
         action: "modeRoll",
         label: "Roll",
         tip: "Place & resize roll notes",
+        icon: RollToolIcon,
     },
     {
         id: "mine",
@@ -57,6 +76,7 @@ const MODES: readonly {
         action: "modeMine",
         label: "Mine",
         tip: "Place mines (Ctrl+drag to fill a column)",
+        icon: MineToolIcon,
     },
     {
         id: "lift",
@@ -64,6 +84,7 @@ const MODES: readonly {
         action: "modeLift",
         label: "Lift",
         tip: "Place lift notes (Ctrl+drag to fill a column)",
+        icon: LiftToolIcon,
     },
 ];
 
@@ -96,9 +117,7 @@ export function ToolRail({
                     title={tip(item.tip, item.action)}
                     onClick={() => onModeChange(item.id)}
                 >
-                    <span className="rail-key">
-                        {formatShortcut(shortcuts[item.action]) || "—"}
-                    </span>
+                    <item.icon className="rail-icon" size={RAIL_ICON_SIZE} />
                     <span className="rail-label">{item.label}</span>
                 </button>
             ))}
@@ -116,9 +135,7 @@ export function ToolRail({
                     onToggleKeyboard();
                 }}
             >
-                <span className="rail-key">
-                    {formatShortcut(shortcuts.toggleKeyboardMode) || "—"}
-                </span>
+                <KeyboardModeIcon className="rail-icon" size={RAIL_ICON_SIZE} />
                 <span className="rail-label">Keys</span>
             </button>
 
@@ -133,9 +150,14 @@ export function ToolRail({
                     onToggleHideNotes();
                 }}
             >
-                <span className="rail-key">
-                    {formatShortcut(shortcuts.toggleHideNotes) || "—"}
-                </span>
+                {notesHidden ? (
+                    <NotesHiddenIcon className="rail-icon" size={RAIL_ICON_SIZE} />
+                ) : (
+                    <NotesVisibleIcon
+                        className="rail-icon"
+                        size={RAIL_ICON_SIZE}
+                    />
+                )}
                 <span className="rail-label">
                     {notesHidden ? "Hidden" : "Notes"}
                 </span>

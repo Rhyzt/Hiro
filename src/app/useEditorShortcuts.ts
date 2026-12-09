@@ -47,7 +47,7 @@ import {
     type AppView,
     type EditorSideMode,
 } from "./storage";
-import { isModalLayerOpen } from "./modalLayer";
+import { isModalLayerOpen, modalLayerCount } from "./modalLayer";
 import type { PlaybackClock } from "./playbackClock";
 import { usePlaybackSelector } from "./playbackTime";
 import type { UseChartSessionResult } from "./useChartSession";
@@ -88,20 +88,11 @@ export interface UseEditorShortcutsOptions {
         selectionToolbarOpenRef: RefObject<boolean>;
         optionsOpenRef: RefObject<boolean>;
         commandPaletteOpenRef: RefObject<boolean>;
-        refPickerOpenRef: RefObject<boolean>;
         saveRef: RefObject<() => Promise<boolean>>;
     };
 
+    // Open modals are tracked by the modal layer stack (app/modalLayer.ts)
     modals: {
-        isSkinsOpen: () => boolean;
-        isFlowModalOpen: () => boolean;
-        isPluginsModalOpen: () => boolean;
-        isAddLibraryOpen: () => boolean;
-        isBatchMetadataOpen: () => boolean;
-        isVersionHistoryOpen: () => boolean;
-        isUnsavedPromptOpen: () => boolean;
-        isMissingAudioOpen: () => boolean;
-        isLayoutPresetsOpen: () => boolean;
         isVolumeHudHovered: () => boolean;
     };
 
@@ -138,7 +129,11 @@ export interface UseEditorShortcutsOptions {
         togglePlay: () => void;
         scrollStep: (direction: 1 | -1) => void;
         setPlaybackRate: (rate: number) => void;
+        togglePreservePitch: () => void;
         seek: (ms: number) => void;
+        seekToEnd: () => void;
+        jumpTimingPoint: (direction: -1 | 1) => void;
+        zoomStep: (direction: 1 | -1) => void;
         startPlaytest: (fromMs: number) => void;
         toggleReferenceMode: () => void;
         toggleReferenceSync: () => void;
@@ -192,21 +187,9 @@ export function useEditorShortcuts(
         selectionToolbarOpenRef,
         optionsOpenRef,
         commandPaletteOpenRef,
-        refPickerOpenRef,
         saveRef,
     } = options.refs;
-    const {
-        isSkinsOpen,
-        isFlowModalOpen,
-        isPluginsModalOpen,
-        isAddLibraryOpen,
-        isBatchMetadataOpen,
-        isVersionHistoryOpen,
-        isUnsavedPromptOpen,
-        isMissingAudioOpen,
-        isLayoutPresetsOpen,
-        isVolumeHudHovered,
-    } = options.modals;
+    const { isVolumeHudHovered } = options.modals;
     const {
         setOptionsOpen,
         setCommandPaletteOpen,
@@ -239,7 +222,11 @@ export function useEditorShortcuts(
         togglePlay,
         scrollStep,
         setPlaybackRate,
+        togglePreservePitch,
         seek,
+        seekToEnd,
+        jumpTimingPoint,
+        zoomStep,
         startPlaytest,
         toggleReferenceMode,
         toggleReferenceSync,
@@ -363,18 +350,13 @@ export function useEditorShortcuts(
     }
 
     function onKeyDown(e: KeyboardEvent) {
+        // Options and the Command Palette are modal layers too, but their own
+        // shortcut toggles them, so only a layer beyond them blocks it
+        const ownLayers =
+            (optionsOpenRef.current ? 1 : 0) +
+            (commandPaletteOpenRef.current ? 1 : 0);
         const otherModalOpen =
-            isSkinsOpen() ||
-            isFlowModalOpen() ||
-            isPluginsModalOpen() ||
-            isAddLibraryOpen() ||
-            isBatchMetadataOpen() ||
-            isVersionHistoryOpen() ||
-            isUnsavedPromptOpen() ||
-            refPickerOpenRef.current ||
-            isMissingAudioOpen() ||
-            isLayoutPresetsOpen() ||
-            isModalLayerOpen() ||
+            modalLayerCount() > ownLayers ||
             sideModeRef.current === "playtest";
 
         if (
@@ -647,6 +629,11 @@ export function useEditorShortcuts(
             setPlaybackRate(1);
             return;
         }
+        if (match("togglePreservePitch")) {
+            e.preventDefault();
+            togglePreservePitch();
+            return;
+        }
 
         // Playtest shortcuts
         if (match("playtestFromStart")) {
@@ -759,6 +746,40 @@ export function useEditorShortcuts(
             const bm = nextBookmark(chartRef.current.bookmarks, now);
             if (bm !== null) seek(bm);
             return;
+        }
+
+        // Navigation & zoom (focused selects and sliders keep these keys)
+        if (target.tagName !== "SELECT" && target.tagName !== "INPUT") {
+            if (match("jumpToStart")) {
+                e.preventDefault();
+                seek(0);
+                return;
+            }
+            if (match("jumpToEnd")) {
+                e.preventDefault();
+                seekToEnd();
+                return;
+            }
+            if (match("prevTimingPoint")) {
+                e.preventDefault();
+                jumpTimingPoint(-1);
+                return;
+            }
+            if (match("nextTimingPoint")) {
+                e.preventDefault();
+                jumpTimingPoint(1);
+                return;
+            }
+            if (match("zoomIn")) {
+                e.preventDefault();
+                zoomStep(1);
+                return;
+            }
+            if (match("zoomOut")) {
+                e.preventDefault();
+                zoomStep(-1);
+                return;
+            }
         }
 
         // Selection & batch editing
@@ -880,13 +901,7 @@ export function useEditorShortcuts(
 
     function onKeyUp(e: KeyboardEvent) {
         if (
-            refPickerOpenRef.current ||
-            isFlowModalOpen() ||
-            commandPaletteOpenRef.current ||
-            optionsOpenRef.current ||
-            isSkinsOpen() ||
-            isMissingAudioOpen() ||
-            isPluginsModalOpen() ||
+            isModalLayerOpen() ||
             playfieldHiddenRef.current ||
             sideModeRef.current === "playtest" ||
             viewRef.current !== "editor"

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+    cycleFocusIndex,
     isModalLayerOpen,
     isTopModalLayer,
+    modalLayerCount,
     pushModalLayer,
     removeModalLayer,
 } from "./modalLayer";
@@ -30,5 +32,31 @@ describe("modal layer stack", () => {
         removeModalLayer(a);
         removeModalLayer(a);
         expect(isModalLayerOpen()).toBe(false);
+    });
+
+    it("counts the open layers", () => {
+        const a = pushModalLayer();
+        const b = pushModalLayer();
+        expect(modalLayerCount()).toBe(2);
+        removeModalLayer(a);
+        expect(modalLayerCount()).toBe(1);
+        removeModalLayer(b);
+        expect(modalLayerCount()).toBe(0);
+    });
+});
+
+describe("cycleFocusIndex", () => {
+    it("wraps Tab and Shift+Tab around the focusable elements", () => {
+        expect(cycleFocusIndex(0, 3, false)).toBe(1);
+        expect(cycleFocusIndex(2, 3, false)).toBe(0);
+        expect(cycleFocusIndex(0, 3, true)).toBe(2);
+        expect(cycleFocusIndex(1, 3, true)).toBe(0);
+    });
+
+    it("starts at the edge when nothing inside has focus", () => {
+        expect(cycleFocusIndex(-1, 3, false)).toBe(0);
+        expect(cycleFocusIndex(-1, 3, true)).toBe(2);
+        expect(cycleFocusIndex(5, 3, false)).toBe(0);
+        expect(cycleFocusIndex(0, 0, false)).toBe(-1);
     });
 });

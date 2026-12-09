@@ -1629,9 +1629,16 @@ pub async fn delete_beatmapset_folder(
     .map_err(|e| format!("Delete set task failed: {e}"))?
 }
 
+// Deletes one chart file (.osu / .qua, or a .sm / .ssc holding a single chart;
+// multi-chart files are edited in TypeScript instead)
 fn do_delete_osu_file(library_root: &Path, map_path: &Path) -> Result<(), String> {
-    if ext_lower(&map_path.to_string_lossy()) != "osu" {
-        return Err("Only .osu chart files can be deleted individually.".to_string());
+    if !matches!(
+        ext_lower(&map_path.to_string_lossy()).as_str(),
+        "osu" | "qua" | "sm" | "ssc"
+    ) {
+        return Err(
+            "Only .osu, .qua, .sm and .ssc chart files can be deleted individually.".to_string(),
+        );
     }
     reject_lazer_paths(library_root, map_path)?;
     let canon_root = fs::canonicalize(library_root)
@@ -1646,7 +1653,7 @@ fn do_delete_osu_file(library_root: &Path, map_path: &Path) -> Result<(), String
         return Err("Refusing to delete a file outside the selected library.".to_string());
     }
 
-    fs::remove_file(&canon_file).map_err(|e| format!("Could not delete .osu file: {e}"))
+    fs::remove_file(&canon_file).map_err(|e| format!("Could not delete chart file: {e}"))
 }
 
 #[tauri::command]
@@ -2216,6 +2223,25 @@ mod import_source_tests {
 
         let _ = fs::remove_dir_all(&lazer_root);
         let _ = fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn deletes_single_chart_files_of_every_format() {
+        let root = make_temp_dir("chart_delete");
+        let set = root.join("Set");
+        fs::create_dir_all(&set).unwrap();
+        for name in ["a.osu", "b.qua", "c.sm", "d.ssc"] {
+            let path = set.join(name);
+            fs::write(&path, b"chart").unwrap();
+            assert!(super::do_delete_osu_file(&root, &path).is_ok(), "{name}");
+            assert!(!path.exists(), "{name}");
+        }
+        let audio = set.join("audio.mp3");
+        fs::write(&audio, b"x").unwrap();
+        assert!(super::do_delete_osu_file(&root, &audio).is_err());
+        assert!(audio.is_file());
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

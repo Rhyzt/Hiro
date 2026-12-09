@@ -94,18 +94,15 @@ describe("Library Explorer random sort and collapsible packs", () => {
         expect(expanded[4].kind === "set" && expanded[4].indented).toBe(false);
     });
 
-    it("enables both library preview toggles by default and allows toggling independently", () => {
-        expect(DEFAULT_SETTINGS.libraryAutoPreviewSet).toBe(true);
+    it("enables the library audio preview by default and allows turning it off", () => {
         expect(DEFAULT_SETTINGS.libraryAutoPreviewDiff).toBe(true);
 
         const parsed = parseSettings(
-            JSON.stringify({
-                libraryAutoPreviewSet: false,
-                libraryAutoPreviewDiff: true,
-            }),
+            JSON.stringify({ libraryAutoPreviewDiff: false }),
         );
-        expect(parsed.libraryAutoPreviewSet).toBe(false);
-        expect(parsed.libraryAutoPreviewDiff).toBe(true);
+        expect(parsed.libraryAutoPreviewDiff).toBe(false);
+        // The old per-set toggle is no longer a setting
+        expect("libraryAutoPreviewSet" in parsed).toBe(false);
     });
 
     it("interleaves packs with standalone sets when sorting randomly", () => {

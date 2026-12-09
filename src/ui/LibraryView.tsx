@@ -1,8 +1,10 @@
 import {
     buildExplorerRows,
+    canDeleteDifficultyAlone,
     DEFAULT_LIBRARY_FILTER,
     filterBeatmapSets,
     formatBpmRange,
+    formatChartLength,
     groupBeatmapSets,
     libraryKindLabel,
     mapEntryKey,
@@ -18,6 +20,7 @@ import {
     type LibrarySource,
     type PackGroup,
 } from "../core/library";
+import { isModalLayerOpen } from "../app/modalLayer";
 import { AudioPreviewPlayer } from "../platform/audioPreview";
 import {
     getCachedThumbnail,
@@ -28,7 +31,7 @@ import { useCardThumbnail } from "./useCardThumbnail";
 import type { ScanProgress } from "../platform/libraryScanner";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { LibrarySidebar } from "./LibrarySidebar";
-import { NewChartIcon, OptionsIcon } from "./homeIcons";
+import { OptionsIcon } from "./homeIcons";
 import "./LibraryView.css";
 
 const SET_ROW_HEIGHT = 62;
@@ -354,38 +357,48 @@ interface LibraryViewProps {
         folderName: string;
         nonce: number;
     } | null;
-    hideLazerStableLinks: boolean;
-    autoPreviewSet?: boolean;
+    // Audio preview (Off / Diff), set in Options
     autoPreviewDiff?: boolean;
     refreshNotice?: string | null;
     optionsShortcut?: string;
-    newChartShortcut?: string;
     previewVolume: number;
     sortBy?: LibrarySortBy;
     randomSeed?: number;
     onCreateRatesForDiff: (diff: LibraryMapEntry) => void;
+    // Multi-selection: rates for every selected .osu chart at once
+    onCreateRatesForDiffs: (diffs: LibraryMapEntry[]) => void;
     onBatchEditSets: (sets: BeatmapSetGroup[]) => void;
     onChangeSortBy?: (sortBy: LibrarySortBy) => void;
     onReshuffleRandom?: () => void;
     onOpenOptions?: () => void;
     onDismissRefreshNotice?: () => void;
-    onChangeAutoPreviewSet?: (enabled: boolean) => void;
-    onChangeAutoPreviewDiff?: (enabled: boolean) => void;
-    onToggleHideLazerStableLinks: (hide: boolean) => void;
     onExportSet: (set: BeatmapSetGroup) => void;
     onCloneLazerSet: (set: BeatmapSetGroup) => void;
     onChangeLibraryFilter?: (libraryId: string | "all") => void;
     onOpenFolder: (mapPath: string) => void;
     onDeleteSet: (set: BeatmapSetGroup) => void;
     onDeleteDifficulty: (diff: LibraryMapEntry, set: BeatmapSetGroup) => void;
+    // Multi-selection: deletes several difficulties after one confirmation
+    onDeleteDifficulties: (
+        items: { diff: LibraryMapEntry; set: BeatmapSetGroup }[],
+    ) => void;
     onSaveAndCloseSession: () => void;
-    onNewChart: () => void;
     onGoHome: () => void;
     onResumeEditor: () => void;
     onAddLibrary: () => void;
     onRescan: () => void;
-    onOpenFileDialog: () => void;
     onOpenMap: (entry: LibraryMapEntry) => void;
+}
+
+// Copy of `set` keeping only the difficulties whose keys are in `keys`
+function setWithDifficulties(
+    set: BeatmapSetGroup,
+    keys: ReadonlySet<string>,
+): BeatmapSetGroup {
+    return {
+        ...set,
+        difficulties: set.difficulties.filter((d) => keys.has(mapEntryKey(d))),
+    };
 }
 
 export function LibraryView({
@@ -398,37 +411,31 @@ export function LibraryView({
     openingPath,
     activeSession,
     focusSet,
-    hideLazerStableLinks,
-    autoPreviewSet,
     autoPreviewDiff,
     refreshNotice,
     optionsShortcut,
-    newChartShortcut,
     previewVolume,
     sortBy,
     randomSeed,
     onCreateRatesForDiff,
+    onCreateRatesForDiffs,
     onBatchEditSets,
     onChangeSortBy,
     onReshuffleRandom,
     onOpenOptions,
     onDismissRefreshNotice,
-    onChangeAutoPreviewSet,
-    onChangeAutoPreviewDiff,
-    onToggleHideLazerStableLinks,
     onCloneLazerSet,
     onExportSet,
     onChangeLibraryFilter,
     onOpenFolder,
     onDeleteSet,
     onDeleteDifficulty,
+    onDeleteDifficulties,
     onSaveAndCloseSession,
-    onNewChart,
     onGoHome,
     onResumeEditor,
     onAddLibrary,
     onRescan,
-    onOpenFileDialog,
     onOpenMap,
 }: LibraryViewProps) {
     const [filter, setFilter] = useState<LibraryFilter>({
@@ -460,7 +467,6 @@ export function LibraryView({
             keymode,
         }));
     }
-    const [groupByPack, setGroupByPack] = useState(true);
     const [expandedPackIds, setExpandedPackIds] = useState<Set<string>>(
         () => new Set(),
     );
@@ -472,27 +478,17 @@ export function LibraryView({
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(
         null,
     );
-    const [multiSelectMode, setMultiSelectMode] = useState(false);
+    // Multi-selection (Ctrl / Shift + Click): whole sets and single charts
     const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(
         () => new Set(),
     );
+    const [batchSelectedDiffKeys, setBatchSelectedDiffKeys] = useState<
+        Set<string>
+    >(() => new Set());
+    // Last clicked difficulty: start of a Shift+Click range
+    const diffAnchorKeyRef = useRef<string | null>(null);
 
-    const [localAutoPreviewSet, setLocalAutoPreviewSet] = useState(true);
-    const [localAutoPreviewDiff, setLocalAutoPreviewDiff] = useState(true);
-    const effectiveAutoPreviewSet = autoPreviewSet ?? localAutoPreviewSet;
-    const effectiveAutoPreviewDiff = autoPreviewDiff ?? localAutoPreviewDiff;
-
-    function updateAutoPreviewSet(next: boolean) {
-        if (onChangeAutoPreviewSet) onChangeAutoPreviewSet(next);
-        else setLocalAutoPreviewSet(next);
-        if (!next) stopPreview();
-    }
-
-    function updateAutoPreviewDiff(next: boolean) {
-        if (onChangeAutoPreviewDiff) onChangeAutoPreviewDiff(next);
-        else setLocalAutoPreviewDiff(next);
-        if (!next) stopPreview();
-    }
+    const effectiveAutoPreviewDiff = autoPreviewDiff ?? true;
 
     const listRef = useRef<HTMLDivElement>(null);
     const [scrollTop, setScrollTop] = useState(0);
@@ -572,7 +568,7 @@ export function LibraryView({
     const explorerRows = useMemo(
         () =>
             buildExplorerRows(filteredSets, {
-                groupByPack: groupByPack && hasPackSets,
+                groupByPack: hasPackSets,
                 expandedPackIds,
                 autoExpandAll: hasSearchQuery,
                 collapsedWhileSearching,
@@ -581,7 +577,6 @@ export function LibraryView({
             }),
         [
             filteredSets,
-            groupByPack,
             hasPackSets,
             expandedPackIds,
             hasSearchQuery,
@@ -632,6 +627,48 @@ export function LibraryView({
         [batchSelectedSets],
     );
 
+    // Selected charts that still exist, with the set each one belongs to
+    const batchSelectedDiffs = useMemo(() => {
+        const list: { diff: LibraryMapEntry; set: BeatmapSetGroup }[] = [];
+        if (batchSelectedDiffKeys.size === 0) return list;
+        for (const set of allSets) {
+            for (const diff of set.difficulties) {
+                if (batchSelectedDiffKeys.has(mapEntryKey(diff))) {
+                    list.push({ diff, set });
+                }
+            }
+        }
+        return list;
+    }, [batchSelectedDiffKeys, allSets]);
+
+    // Selected charts grouped into sets that keep only those charts
+    const batchSelectedChartSets = useMemo(() => {
+        const keysBySet = new Map<string, Set<string>>();
+        const setById = new Map<string, BeatmapSetGroup>();
+        for (const { diff, set } of batchSelectedDiffs) {
+            const keys = keysBySet.get(set.id) ?? new Set<string>();
+            keys.add(mapEntryKey(diff));
+            keysBySet.set(set.id, keys);
+            setById.set(set.id, set);
+        }
+        return [...keysBySet].map(([id, keys]) =>
+            setWithDifficulties(setById.get(id)!, keys),
+        );
+    }, [batchSelectedDiffs]);
+
+    // Batch metadata targets: whole selected sets plus the selected charts
+    // of the other sets
+    const batchEditTargets = useMemo(() => {
+        const wholeIds = new Set(batchSelectedSets.map((s) => s.id));
+        return [
+            ...batchSelectedSets,
+            ...batchSelectedChartSets.filter((s) => !wholeIds.has(s.id)),
+        ];
+    }, [batchSelectedSets, batchSelectedChartSets]);
+
+    const hasBatchSelection =
+        batchSelectedIds.size > 0 || batchSelectedDiffs.length > 0;
+
     function toggleBatchSetId(setId: string) {
         setBatchSelectedIds((prev) => {
             const next = new Set(prev);
@@ -641,9 +678,19 @@ export function LibraryView({
         });
     }
 
+    function toggleBatchDiffKey(key: string) {
+        setBatchSelectedDiffKeys((prev) => {
+            const next = new Set(prev);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+        });
+    }
+
     function clearBatchSelection() {
         setBatchSelectedIds(new Set());
-        setMultiSelectMode(false);
+        setBatchSelectedDiffKeys(new Set());
+        diffAnchorKeyRef.current = null;
     }
 
     function selectAllVisibleEditableSets() {
@@ -657,7 +704,6 @@ export function LibraryView({
     }
 
     function selectPackSets(pack: PackGroup) {
-        setMultiSelectMode(true);
         setBatchSelectedIds((prev) => {
             const next = new Set(prev);
             for (const s of pack.sets) {
@@ -686,7 +732,7 @@ export function LibraryView({
         if (pendingFocusRef.current !== null) return;
         if (listRef.current) listRef.current.scrollTop = 0;
         setScrollTop(0);
-    }, [filter, effectiveRandomSeed, groupByPack]);
+    }, [filter, effectiveRandomSeed]);
 
     const selectedSet = useMemo(() => {
         if (visibleSetLayouts.length === 0) return null;
@@ -731,7 +777,7 @@ export function LibraryView({
         );
         if (!targetSet) return;
 
-        if (targetSet.packName?.trim() && groupByPack) {
+        if (targetSet.packName?.trim()) {
             const pid = packGroupId(targetSet.libraryId, targetSet.packName);
             if (!expandedPackIds.has(pid)) {
                 setExpandedPackIds((prev) => {
@@ -767,7 +813,7 @@ export function LibraryView({
             el.scrollTop = targetTop;
             setScrollTop(targetTop);
         }
-    }, [filteredSets, rowLayouts, focusSet, groupByPack, expandedPackIds]);
+    }, [filteredSets, rowLayouts, focusSet, expandedPackIds]);
 
     const stickyPack = useMemo<StickyPackInfo | null>(() => {
         if (scrollTop <= 0 || rowLayouts.length === 0) return null;
@@ -896,13 +942,14 @@ export function LibraryView({
     const togglePreviewRef = useRef(togglePreviewForSelected);
     togglePreviewRef.current = togglePreviewForSelected;
 
-    // Switching sets stops the previous preview; if Set auto-preview is ON, starts the new one
+    // Switching sets stops the previous preview; with audio preview on (Diff),
+    // the set's first difficulty (selected by default) starts playing
     useEffect(() => {
         if (!selectedSetKey || !selectedSetFirstPath) {
             stopPreview();
             return;
         }
-        if (!effectiveAutoPreviewSet) {
+        if (!effectiveAutoPreviewDiff) {
             if (previewState.mapPath) {
                 stopPreview();
             }
@@ -914,7 +961,7 @@ export function LibraryView({
         }, 160);
         return () => window.clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedSetKey, selectedSetFirstPath, effectiveAutoPreviewSet]);
+    }, [selectedSetKey, selectedSetFirstPath, effectiveAutoPreviewDiff]);
 
     function handleSelectSet(set: BeatmapSetGroup, e?: React.MouseEvent) {
         setContextMenu(null);
@@ -943,21 +990,52 @@ export function LibraryView({
                     return next;
                 });
             }
-        } else if ((e && (e.ctrlKey || e.metaKey)) || (e && multiSelectMode)) {
+        } else if (e && (e.ctrlKey || e.metaKey)) {
             if (set.libraryKind !== "osu-lazer") {
                 toggleBatchSetId(set.id);
             }
         }
 
+        if (selectedSet?.id !== set.id) diffAnchorKeyRef.current = null;
         setSelectedSetId(set.id);
         setSelectedDiffKey(
             set.difficulties[0] ? mapEntryKey(set.difficulties[0]) : null,
         );
     }
 
-    function handleSelectDifficulty(diff: LibraryMapEntry) {
+    function handleSelectDifficulty(
+        diff: LibraryMapEntry,
+        e?: React.MouseEvent,
+    ) {
         setContextMenu(null);
-        setSelectedDiffKey(mapEntryKey(diff));
+        const key = mapEntryKey(diff);
+        const canBatch = selectedSet?.libraryKind !== "osu-lazer";
+
+        if (e && e.shiftKey && selectedSet && canBatch) {
+            // Range from the last clicked difficulty of this set
+            const list = selectedSet.difficulties;
+            const anchorKey = diffAnchorKeyRef.current ?? selectedDiffKeyResolved;
+            const a = list.findIndex((d) => mapEntryKey(d) === anchorKey);
+            const b = list.findIndex((d) => mapEntryKey(d) === key);
+            if (b !== -1) {
+                const lo = a === -1 ? b : Math.min(a, b);
+                const hi = a === -1 ? b : Math.max(a, b);
+                setBatchSelectedDiffKeys((prev) => {
+                    const next = new Set(prev);
+                    for (let i = lo; i <= hi; i++) {
+                        next.add(mapEntryKey(list[i]));
+                    }
+                    return next;
+                });
+            }
+        } else if (e && (e.ctrlKey || e.metaKey) && canBatch) {
+            toggleBatchDiffKey(key);
+            diffAnchorKeyRef.current = key;
+        } else {
+            diffAnchorKeyRef.current = key;
+        }
+
+        setSelectedDiffKey(key);
         if (effectiveAutoPreviewDiff) {
             void startPreview(diff.mapPath, { keepIfSameAudio: true });
         }
@@ -1013,13 +1091,52 @@ export function LibraryView({
         };
     }, [contextMenu]);
 
-    // Keyboard navigation: Up/Down through visible sets, Enter opens selected diff, Space toggles preview
+    // Keyboard navigation: Up/Down through visible sets, Enter opens selected diff,
+    // Space toggles preview, Ctrl+F focuses the search box, Delete removes the
+    // selected difficulty and Shift+Delete the whole set (both ask first)
     useEffect(() => {
         function onKeyDown(e: KeyboardEvent) {
-            if (visibleSetLayouts.length === 0) return;
-            if (document.querySelector(".modal-backdrop")) return;
+            if (isModalLayerOpen()) return;
             const target = e.target as HTMLElement;
+
+            if (
+                e.code === "KeyF" &&
+                (e.ctrlKey || e.metaKey) &&
+                !e.shiftKey &&
+                !e.altKey
+            ) {
+                e.preventDefault();
+                searchInputRef.current?.focus();
+                searchInputRef.current?.select();
+                return;
+            }
+
+            if (visibleSetLayouts.length === 0) return;
             if (target.tagName === "SELECT") return;
+
+            if (
+                e.code === "Delete" &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !e.altKey &&
+                target.tagName !== "INPUT" &&
+                target.tagName !== "TEXTAREA" &&
+                openingPath === null &&
+                selectedSet &&
+                selectedSet.libraryKind !== "osu-lazer"
+            ) {
+                e.preventDefault();
+                if (e.shiftKey) {
+                    deleteSetKeepingPlace(selectedSet);
+                } else if (
+                    selectedDiff &&
+                    canDeleteDifficultyAlone(selectedSet, selectedDiff)
+                ) {
+                    stopPreview();
+                    onDeleteDifficulty(selectedDiff, selectedSet);
+                }
+                return;
+            }
 
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
@@ -1080,7 +1197,14 @@ export function LibraryView({
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [visibleSetLayouts, selectedSet, selectedDiff, openingPath, onOpenMap]);
+    }, [
+        visibleSetLayouts,
+        selectedSet,
+        selectedDiff,
+        openingPath,
+        onOpenMap,
+        onDeleteDifficulty,
+    ]);
 
     const startIndex = Math.max(
         0,
@@ -1098,6 +1222,87 @@ export function LibraryView({
         () => filteredSets.reduce((sum, s) => sum + s.difficulties.length, 0),
         [filteredSets],
     );
+
+    // Right-click on one of several selected charts: actions on all of them
+    function renderMultiChartMenu(menuSet: BeatmapSetGroup) {
+        const keysInSet = new Set(
+            batchSelectedDiffs
+                .filter((item) => item.set.id === menuSet.id)
+                .map((item) => mapEntryKey(item.diff)),
+        );
+        const osuDiffs = batchSelectedDiffs
+            .map((item) => item.diff)
+            .filter((d) => d.mapPath.toLowerCase().endsWith(".osu"));
+        const count = batchSelectedDiffs.length;
+        const busy = openingPath !== null;
+        return (
+            <>
+                <button
+                    disabled={busy || keysInSet.size === 0}
+                    title="Export this beatmapset with only the selected charts"
+                    onClick={() => {
+                        const target = setWithDifficulties(menuSet, keysInSet);
+                        setContextMenu(null);
+                        stopPreview();
+                        onExportSet(target);
+                    }}
+                >
+                    Export Set ({keysInSet.size}{" "}
+                    {keysInSet.size === 1 ? "chart" : "charts"})…
+                </button>
+                <button
+                    disabled={busy || osuDiffs.length === 0}
+                    title={
+                        osuDiffs.length === 0
+                            ? "Rates can only be created for .osu charts"
+                            : "Create the same rates for every selected .osu chart"
+                    }
+                    onClick={() => {
+                        setContextMenu(null);
+                        stopPreview();
+                        onCreateRatesForDiffs(osuDiffs);
+                    }}
+                >
+                    Create Rates ({osuDiffs.length}{" "}
+                    {osuDiffs.length === 1 ? "chart" : "charts"})…
+                </button>
+                <button
+                    onClick={() => {
+                        setContextMenu(null);
+                        stopPreview();
+                        onBatchEditSets(batchSelectedChartSets);
+                    }}
+                >
+                    Batch Edit Metadata ({count} charts)…
+                </button>
+                <div className="explorer-context-sep" />
+                <button
+                    className="danger"
+                    disabled={busy}
+                    onClick={() => {
+                        const items = batchSelectedDiffs;
+                        setContextMenu(null);
+                        stopPreview();
+                        // Chart indexes inside .sm / .ssc files shift after a
+                        // removal, so the selection is not kept
+                        setBatchSelectedDiffKeys(new Set());
+                        diffAnchorKeyRef.current = null;
+                        onDeleteDifficulties(items);
+                    }}
+                >
+                    Delete Difficulties ({count})…
+                </button>
+            </>
+        );
+    }
+
+    const chartCountsByLibrary = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const m of maps) {
+            counts.set(m.libraryId, (counts.get(m.libraryId) ?? 0) + 1);
+        }
+        return counts;
+    }, [maps]);
 
     return (
         <main className="hub-page">
@@ -1145,19 +1350,6 @@ export function LibraryView({
                         </>
                     )}
 
-                    <button
-                        className="hub-btn with-icon"
-                        title={
-                            newChartShortcut
-                                ? `Create a new chart (${newChartShortcut})`
-                                : "Create a new chart"
-                        }
-                        onClick={onNewChart}
-                    >
-                        <NewChartIcon size={14} />
-                        New Chart
-                    </button>
-
                     <button className="hub-btn" onClick={onAddLibrary}>
                         + Add Library
                     </button>
@@ -1168,10 +1360,6 @@ export function LibraryView({
                         onClick={onRescan}
                     >
                         {scanning ? "Scanning…" : "Rescan"}
-                    </button>
-
-                    <button className="hub-btn" onClick={onOpenFileDialog}>
-                        Open / Import…
                     </button>
 
                     {onOpenOptions && (
@@ -1260,57 +1448,6 @@ export function LibraryView({
                         )}
                     </div>
 
-                    {hasPackSets && (
-                        <label
-                            className="preview-auto"
-                            title="Group StepMania / Etterna maps into collapsible packs"
-                        >
-                            <input
-                                type="checkbox"
-                                checked={groupByPack}
-                                onChange={(e) =>
-                                    setGroupByPack(e.target.checked)
-                                }
-                            />
-                            <span>Group packs</span>
-                        </label>
-                    )}
-
-                    {libraries.some((l) => l.kind === "osu-lazer") && (
-                        <label
-                            className="preview-auto"
-                            title="Hide osu!lazer charts hard-linked from osu!stable"
-                        >
-                            <input
-                                type="checkbox"
-                                checked={hideLazerStableLinks}
-                                disabled={scanning}
-                                onChange={(e) =>
-                                    onToggleHideLazerStableLinks(
-                                        e.target.checked,
-                                    )
-                                }
-                            />
-                            <span>Hide stable links</span>
-                        </label>
-                    )}
-
-                    <button
-                        className={`filter-pill${multiSelectMode || batchSelectedIds.size > 0 ? " active" : ""}`}
-                        title="Toggle multi-select mode to batch edit metadata across multiple sets (or use Ctrl+Click / Shift+Click)"
-                        onClick={() => {
-                            if (multiSelectMode || batchSelectedIds.size > 0) {
-                                clearBatchSelection();
-                            } else {
-                                setMultiSelectMode(true);
-                            }
-                        }}
-                    >
-                        {batchSelectedIds.size > 0
-                            ? `Selected (${batchSelectedIds.size})`
-                            : "Multi-select"}
-                    </button>
-
                     <span className="explorer-stats">
                         {scanning
                             ? scanProgress
@@ -1381,6 +1518,7 @@ export function LibraryView({
                         libraries={libraries}
                         libraryId={filter.libraryId}
                         keymode={filter.keymode}
+                        chartCounts={chartCountsByLibrary}
                         onSelectLibrary={selectLibraryFilter}
                         onSelectKeymode={selectKeymodeFilter}
                     />
@@ -1408,8 +1546,7 @@ export function LibraryView({
                     ) : (
                         <div className="explorer-body">
                             <div className="explorer-sets-pane">
-                                {(multiSelectMode ||
-                                    batchSelectedIds.size > 0) && (
+                                {hasBatchSelection && (
                                     <div className="batch-selection-bar">
                                         <span className="batch-selection-info">
                                             <strong>
@@ -1418,6 +1555,13 @@ export function LibraryView({
                                             {editableBatchCount === 1
                                                 ? "set"
                                                 : "sets"}{" "}
+                                            ·{" "}
+                                            <strong>
+                                                {batchSelectedDiffs.length}
+                                            </strong>{" "}
+                                            {batchSelectedDiffs.length === 1
+                                                ? "chart"
+                                                : "charts"}{" "}
                                             selected
                                             <span className="batch-selection-hint">
                                                 {" "}
@@ -1443,12 +1587,16 @@ export function LibraryView({
                                             <button
                                                 className="hub-btn primary"
                                                 disabled={
-                                                    editableBatchCount === 0
+                                                    batchEditTargets.every(
+                                                        (s) =>
+                                                            s.libraryKind ===
+                                                            "osu-lazer",
+                                                    )
                                                 }
                                                 onClick={() => {
                                                     stopPreview();
                                                     onBatchEditSets(
-                                                        batchSelectedSets,
+                                                        batchEditTargets,
                                                     );
                                                 }}
                                             >
@@ -1560,9 +1708,8 @@ export function LibraryView({
                                                             set.id,
                                                         )}
                                                         showCheckbox={
-                                                            multiSelectMode ||
                                                             batchSelectedIds.size >
-                                                                0
+                                                            0
                                                         }
                                                         onSelect={(e) =>
                                                             handleSelectSet(
@@ -1730,44 +1877,6 @@ export function LibraryView({
                                                           : "Audio preview"}
                                                 </span>
                                             </div>
-                                            <div className="preview-auto-group">
-                                                <label
-                                                    className="preview-auto"
-                                                    title="Automatically play audio preview when selecting a beatmapset"
-                                                >
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={
-                                                            effectiveAutoPreviewSet
-                                                        }
-                                                        onChange={(e) =>
-                                                            updateAutoPreviewSet(
-                                                                e.target
-                                                                    .checked,
-                                                            )
-                                                        }
-                                                    />
-                                                    <span>Set</span>
-                                                </label>
-                                                <label
-                                                    className="preview-auto"
-                                                    title="Automatically play each difficulty's own audio preview on single-click"
-                                                >
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={
-                                                            effectiveAutoPreviewDiff
-                                                        }
-                                                        onChange={(e) =>
-                                                            updateAutoPreviewDiff(
-                                                                e.target
-                                                                    .checked,
-                                                            )
-                                                        }
-                                                    />
-                                                    <span>Diff</span>
-                                                </label>
-                                            </div>
                                         </div>
 
                                         <div className="detail-actions">
@@ -1869,6 +1978,7 @@ export function LibraryView({
                                         <div className="diff-list-hint">
                                             Click to select &amp; preview ·
                                             Double-click or Enter to open ·
+                                            Ctrl/Shift+Click to multi-select ·
                                             Right-click for options
                                         </div>
 
@@ -1891,16 +2001,10 @@ export function LibraryView({
                                                     const isSsc = diff.mapPath
                                                         .toLowerCase()
                                                         .endsWith(".ssc");
-                                                    const isLazerSet =
-                                                        selectedSet.libraryKind ===
-                                                        "osu-lazer";
-                                                    const canDeleteSingle =
-                                                        !isLazerSet &&
-                                                        selectedSet.difficulties
-                                                            .length > 1 &&
-                                                        diff.mapPath
-                                                            .toLowerCase()
-                                                            .endsWith(".osu");
+                                                    const isBatchSelected =
+                                                        batchSelectedDiffKeys.has(
+                                                            diffKey,
+                                                        );
 
                                                     return (
                                                         <div
@@ -1908,7 +2012,7 @@ export function LibraryView({
                                                             className="diff-row-wrap"
                                                         >
                                                             <button
-                                                                className={`diff-row${isSelectedDiff ? " selected" : ""}`}
+                                                                className={`diff-row${isSelectedDiff ? " selected" : ""}${isBatchSelected ? " batch-selected" : ""}`}
                                                                 disabled={
                                                                     openingPath !==
                                                                     null
@@ -1919,6 +2023,7 @@ export function LibraryView({
                                                                     e.currentTarget.blur();
                                                                     handleSelectDifficulty(
                                                                         diff,
+                                                                        e,
                                                                     );
                                                                 }}
                                                                 onDoubleClick={() => {
@@ -1968,6 +2073,18 @@ export function LibraryView({
                                                                     )}
                                                                 </div>
                                                                 <div className="diff-row-right">
+                                                                    <span
+                                                                        className={`diff-length${diff.lengthMs ? "" : " unknown"}`}
+                                                                        title={
+                                                                            diff.lengthMs
+                                                                                ? "Chart length"
+                                                                                : "Length not available for this chart"
+                                                                        }
+                                                                    >
+                                                                        {formatChartLength(
+                                                                            diff.lengthMs,
+                                                                        )}
+                                                                    </span>
                                                                     <span>
                                                                         {formatBpmRange(
                                                                             diff.minBpm,
@@ -1981,34 +2098,13 @@ export function LibraryView({
                                                                         </span>
                                                                     )}
 
-                                                                    <span>
-                                                                        {isOpening
-                                                                            ? "Opening…"
-                                                                            : isLazerSet
-                                                                              ? "Open →"
-                                                                              : "Edit →"}
-                                                                    </span>
+                                                                    {isOpening && (
+                                                                        <span>
+                                                                            Opening…
+                                                                        </span>
+                                                                    )}
                                                                 </div>
                                                             </button>
-                                                            {canDeleteSingle && (
-                                                                <button
-                                                                    className="diff-delete-btn"
-                                                                    disabled={
-                                                                        openingPath !==
-                                                                        null
-                                                                    }
-                                                                    title={`Delete [${diff.diffName}] (.osu file only)`}
-                                                                    onClick={() => {
-                                                                        stopPreview();
-                                                                        onDeleteDifficulty(
-                                                                            diff,
-                                                                            selectedSet,
-                                                                        );
-                                                                    }}
-                                                                >
-                                                                    ✕
-                                                                </button>
-                                                            )}
                                                         </div>
                                                     );
                                                 },
@@ -2078,6 +2174,12 @@ export function LibraryView({
                         >
                             Copy Set to Workspace…
                         </button>
+                    ) : contextMenu.kind === "diff" &&
+                      batchSelectedDiffs.length > 1 &&
+                      batchSelectedDiffKeys.has(
+                          mapEntryKey(contextMenu.diff),
+                      ) ? (
+                        renderMultiChartMenu(contextMenu.set)
                     ) : contextMenu.kind === "diff" ? (
                         <>
                             <button
@@ -2136,27 +2238,27 @@ export function LibraryView({
                                     ? `Batch Edit Metadata (${batchSelectedSets.length} sets)…`
                                     : "Batch Edit Metadata…"}
                             </button>
-                            {contextMenu.set.difficulties.length > 1 &&
-                                contextMenu.diff.mapPath
-                                    .toLowerCase()
-                                    .endsWith(".osu") && (
-                                    <>
-                                        <div className="explorer-context-sep" />
-                                        <button
-                                            className="danger"
-                                            disabled={openingPath !== null}
-                                            onClick={() => {
-                                                const d = contextMenu.diff;
-                                                const s = contextMenu.set;
-                                                setContextMenu(null);
-                                                stopPreview();
-                                                onDeleteDifficulty(d, s);
-                                            }}
-                                        >
-                                            Delete Difficulty…
-                                        </button>
-                                    </>
-                                )}
+                            {canDeleteDifficultyAlone(
+                                contextMenu.set,
+                                contextMenu.diff,
+                            ) && (
+                                <>
+                                    <div className="explorer-context-sep" />
+                                    <button
+                                        className="danger"
+                                        disabled={openingPath !== null}
+                                        onClick={() => {
+                                            const d = contextMenu.diff;
+                                            const s = contextMenu.set;
+                                            setContextMenu(null);
+                                            stopPreview();
+                                            onDeleteDifficulty(d, s);
+                                        }}
+                                    >
+                                        Delete Difficulty…
+                                    </button>
+                                </>
+                            )}
                             <button
                                 className="danger"
                                 disabled={openingPath !== null}

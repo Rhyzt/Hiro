@@ -56,6 +56,60 @@ export function isStandardSnapDivisor(divisor: number): boolean {
     return 12 % rounded === 0 || 16 % rounded === 0;
 }
 
+// --- Chart Checker panel helpers ---
+
+export type IssueFilter = "all" | "error" | "warning" | "ignored";
+
+const SNAP_MATCH_EPS = 1e-6;
+
+function hasSnap(list: readonly number[], divisor: number): boolean {
+    return list.some((d) => Math.abs(d - divisor) < SNAP_MATCH_EPS);
+}
+
+export function countIssueSeverities(issues: readonly ChartIssue[]): {
+    errorCount: number;
+    warningCount: number;
+} {
+    let errorCount = 0;
+    let warningCount = 0;
+    for (const item of issues) {
+        if (item.severity === "error") errorCount++;
+        else warningCount++;
+    }
+    return { errorCount, warningCount };
+}
+
+export function filterIssues(
+    issues: readonly ChartIssue[],
+    ignoredIssues: readonly ChartIssue[],
+    filter: IssueFilter,
+): readonly ChartIssue[] {
+    if (filter === "ignored") return ignoredIssues;
+    if (filter === "all") return issues;
+    return issues.filter((i) => i.severity === filter);
+}
+
+// Snaps the mapper allowed by hand that auto-detection did not find
+export function manualOnlySnaps(
+    allowedSnaps: readonly number[],
+    autoDetectedSnaps: readonly number[],
+): number[] {
+    return allowedSnaps.filter((d) => !hasSnap(autoDetectedSnaps, d));
+}
+
+// The current snap can be allowed when it is neither standard nor allowed yet
+export function canAllowSnap(
+    divisor: number,
+    allowedSnaps: readonly number[],
+    autoDetectedSnaps: readonly number[],
+): boolean {
+    return (
+        !isStandardSnapDivisor(divisor) &&
+        !hasSnap(allowedSnaps, divisor) &&
+        !hasSnap(autoDetectedSnaps, divisor)
+    );
+}
+
 // Breaks that contain at least one note (a real error).
 export function breakConflicts(chart: Chart): BreakPeriod[] {
     return chart.breaks.filter((b) =>

@@ -13,7 +13,7 @@
 /* Editor Dock Strips (left: editing blocks, right: map blocks) */
 .dock-strip {
     width: var(--dock-strip-w);
-    background: var(--bg-surface);
+    background: var(--bg-dock);
     padding: 8px 4px;
     display: flex;
     flex-direction: column;
@@ -90,7 +90,7 @@
 }
 
 .dock-strip.customizing {
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface));
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg-dock));
 }
 
 .dock-strip.customizing .dock-btn {

@@ -11,11 +11,13 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import {
     changedLibraryMapPaths,
     computeLibraryDelta,
+    canDeleteDifficultyAlone,
     createLibrarySource,
     ensureHiroLibrary,
     nextRandomSeed,
     recordRecentMap,
     removeRecentMaps,
+    removeChartFromEntries,
     removeLibraryMapByPath,
     removeLibrarySetMaps,
     removeRecentMapsByPaths,
@@ -39,7 +41,13 @@ import {
     type SharedMetadataField,
     type SiblingMapInfo,
 } from "../core/mapMeta";
+import {
+    planSmChartDeletion,
+    removeSmChartOnDisk,
+    type ChartDeletePlan,
+} from "../core/deleteChart";
 import type { Chart } from "../core/model";
+import { readTextStrict } from "../core/textEncoding";
 import { dirName, relativePathInside } from "../core/openMap";
 import type { Settings } from "../core/settings";
 import {
@@ -92,6 +100,9 @@ export interface UseLibraryOptions {
     closeActiveMap: (returnToHub: boolean) => void;
     pruneMapAudioOffsets: (mapPaths: readonly string[]) => void;
     reloadCleanActiveMap: (active: Session) => Promise<void>;
+    // Chart `chartIndex` was cut out of the .sm / .ssc file `mapPath`: the
+    // per-chart data kept by index (sections, check prefs, work time) moves
+    onChartRemoved: (mapPath: string, chartIndex: number) => void;
 }
 
 type LibraryViewOwnedKey =
@@ -102,8 +113,6 @@ type LibraryViewOwnedKey =
     | "scanProgress"
     | "scanError"
     | "focusSet"
-    | "hideLazerStableLinks"
-    | "autoPreviewSet"
     | "autoPreviewDiff"
     | "refreshNotice"
     | "sortBy"
@@ -112,13 +121,11 @@ type LibraryViewOwnedKey =
     | "onChangeSortBy"
     | "onReshuffleRandom"
     | "onDismissRefreshNotice"
-    | "onChangeAutoPreviewSet"
-    | "onChangeAutoPreviewDiff"
-    | "onToggleHideLazerStableLinks"
     | "onChangeLibraryFilter"
     | "onOpenFolder"
     | "onDeleteSet"
     | "onDeleteDifficulty"
+    | "onDeleteDifficulties"
     | "onAddLibrary"
     | "onRescan";
 
@@ -754,25 +761,64 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         }
     }
 
-    async function handleDeleteDifficulty(
-        diff: LibraryMapEntry,
-        set: BeatmapSetGroup,
-    ) {
-        const lib = libraries.find((l) => l.id === set.libraryId);
-        if (!lib) return;
-
-        const confirmed = await ask(
-            `Permanently delete the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
-                "Only this .osu file will be removed; other difficulties and media files will be kept.",
-            { title: "Hiro — Delete Difficulty", kind: "warning" },
-        );
-        if (!confirmed) return;
-
-        if (
+    function isSessionFile(mapPath: string): boolean {
+        return (
             session !== null &&
-            session.mapPath.toLowerCase() === diff.mapPath.toLowerCase()
+            session.mapPath.toLowerCase() === mapPath.toLowerCase()
+        );
+    }
+
+    // How a difficulty would be deleted right now, or null (after telling the
+    // user why) when it cannot be
+    async function planDifficultyDeletion(
+        diff: LibraryMapEntry,
+    ): Promise<ChartDeletePlan | null> {
+        const fileName = diff.mapPath.split(/[\\/]/).pop() ?? diff.mapPath;
+        const ext = fileName.slice(fileName.lastIndexOf(".")).toLowerCase();
+
+        // A .sm / .ssc file can hold several charts: only this one is cut out
+        let plan: ChartDeletePlan = { kind: "file" };
+        if (ext === ".sm" || ext === ".ssc") {
+            try {
+                plan = planSmChartDeletion(
+                    await readTextStrict(tauriFs, diff.mapPath),
+                    diff,
+                );
+            } catch (e) {
+                await message(e instanceof Error ? e.message : String(e), {
+                    title: "Hiro",
+                    kind: "error",
+                });
+                return null;
+            }
+        }
+
+        // Another chart of the same file is open with edits: its in-memory
+        // copy of the file would bring the removed chart back on save
+        if (
+            plan.kind === "chart" &&
+            isSessionFile(diff.mapPath) &&
+            optionsRef.current.dirty
         ) {
-            closeActiveMap(false);
+            await message(
+                `Save or close [${optionsRef.current.chart.metadata.diffName}] first: it is stored in the same file as [${diff.diffName}].`,
+                { title: "Hiro", kind: "warning" },
+            );
+            return null;
+        }
+        return plan;
+    }
+
+    // Deletes the difficulty from disk and from the library index (the
+    // caller already confirmed and closed the open map when needed)
+    async function performDifficultyDeletion(
+        lib: LibrarySource,
+        diff: LibraryMapEntry,
+        plan: ChartDeletePlan,
+    ) {
+        if (plan.kind === "chart") {
+            await removeChartFromSmFile(lib, diff.mapPath, plan.chartIndex);
+            return;
         }
 
         const prevMaps = libraryMapsRef.current;
@@ -794,6 +840,153 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 kind: "error",
             });
         }
+    }
+
+    async function handleDeleteDifficulty(
+        diff: LibraryMapEntry,
+        set: BeatmapSetGroup,
+    ) {
+        const lib = libraries.find((l) => l.id === set.libraryId);
+        if (!lib) return;
+
+        const fileName = diff.mapPath.split(/[\\/]/).pop() ?? diff.mapPath;
+        const ext = fileName.slice(fileName.lastIndexOf(".")).toLowerCase();
+
+        const plan = await planDifficultyDeletion(diff);
+        if (plan === null) return;
+        const sameFileOpen = isSessionFile(diff.mapPath);
+
+        const confirmed = await ask(
+            plan.kind === "chart"
+                ? `Permanently remove the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
+                      `It is cut out of ${fileName}; the other charts in that file and the media files are kept, and a backup of the file is saved.`
+                : `Permanently delete the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
+                      `Only this ${ext} file will be removed; other difficulties and media files will be kept.`,
+            { title: "Hiro — Delete Difficulty", kind: "warning" },
+        );
+        if (!confirmed) return;
+
+        if (sameFileOpen) {
+            closeActiveMap(false);
+        }
+
+        await performDifficultyDeletion(lib, diff, plan);
+    }
+
+    // Library multi-selection: one confirmation, then every difficulty is
+    // deleted in turn. Each set must keep at least one difficulty.
+    async function handleDeleteDifficulties(
+        items: readonly { diff: LibraryMapEntry; set: BeatmapSetGroup }[],
+    ) {
+        if (items.length === 0) return;
+        if (items.length === 1) {
+            await handleDeleteDifficulty(items[0].diff, items[0].set);
+            return;
+        }
+
+        const selectedPerSet = new Map<string, number>();
+        for (const { set } of items) {
+            selectedPerSet.set(set.id, (selectedPerSet.get(set.id) ?? 0) + 1);
+        }
+        for (const { diff, set } of items) {
+            if ((selectedPerSet.get(set.id) ?? 0) >= set.difficulties.length) {
+                await message(
+                    `Every difficulty of "${set.title}" is selected. Delete the whole beatmapset instead (right-click the set).`,
+                    { title: "Hiro — Delete Difficulties", kind: "warning" },
+                );
+                return;
+            }
+            if (!canDeleteDifficultyAlone(set, diff)) {
+                await message(
+                    `[${diff.diffName}] from "${set.title}" cannot be deleted on its own.`,
+                    { title: "Hiro — Delete Difficulties", kind: "warning" },
+                );
+                return;
+            }
+        }
+
+        // Validate everything before asking (nothing is changed yet)
+        for (const { diff } of items) {
+            if ((await planDifficultyDeletion(diff)) === null) return;
+        }
+
+        const listed = items
+            .slice(0, 10)
+            .map(
+                ({ diff, set }) =>
+                    `• [${diff.diffName}] (${diff.keyCount}K) — ${set.title}`,
+            )
+            .join("\n");
+        const more =
+            items.length > 10 ? `\n…and ${items.length - 10} more` : "";
+        const confirmed = await ask(
+            `Permanently delete ${items.length} difficulties?\n\n${listed}${more}\n\n` +
+                `.osu / .qua files are removed; charts inside .sm / .ssc files are cut out of their file (a backup is saved). Media files and other difficulties are kept.`,
+            { title: "Hiro — Delete Difficulties", kind: "warning" },
+        );
+        if (!confirmed) return;
+
+        if (items.some(({ diff }) => isSessionFile(diff.mapPath))) {
+            closeActiveMap(false);
+        }
+
+        // Within one multi-chart file, later charts go first so the indexes
+        // of the remaining selected charts stay valid
+        const ordered = [...items].sort((a, b) => {
+            const pa = a.diff.mapPath.toLowerCase();
+            const pb = b.diff.mapPath.toLowerCase();
+            if (pa !== pb) return pa < pb ? -1 : 1;
+            return (b.diff.chartIndex ?? 0) - (a.diff.chartIndex ?? 0);
+        });
+        for (const { diff, set } of ordered) {
+            const lib = libraries.find((l) => l.id === set.libraryId);
+            if (!lib) continue;
+            // Re-planned: the file may have changed with the previous removal
+            const plan = await planDifficultyDeletion(diff);
+            if (plan === null) continue;
+            await performDifficultyDeletion(lib, diff, plan);
+        }
+    }
+
+    async function removeChartFromSmFile(
+        lib: LibrarySource,
+        mapPath: string,
+        chartIndex: number,
+    ) {
+        const prevMaps = libraryMapsRef.current;
+        const nextMaps = removeChartFromEntries(prevMaps, mapPath, chartIndex);
+        libraryMapsRef.current = nextMaps;
+        setLibraryMaps(nextMaps);
+        invalidateThumbnail(mapPath);
+
+        try {
+            const rel = relativePathInside(lib.rootPath, mapPath);
+            if (rel === null) {
+                throw new Error("This chart is outside its library folder.");
+            }
+            await removeSmChartOnDisk(
+                tauriFs,
+                mapPath,
+                await backupDirFor(lib.id, rel),
+                chartIndex,
+            );
+        } catch (e) {
+            libraryMapsRef.current = prevMaps;
+            setLibraryMaps(prevMaps);
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro",
+                kind: "error",
+            });
+            return;
+        }
+
+        // The later charts of the file moved down by one index
+        setRecentMaps((prev) =>
+            removeChartFromEntries(prev, mapPath, chartIndex),
+        );
+        optionsRef.current.onChartRemoved(mapPath, chartIndex);
+        scheduleSaveLibraryCache(libraryMapsRef.current);
+        syncLibraryFingerprint(lib);
     }
 
     async function loadSiblingMaps(): Promise<SiblingMapInfo[]> {
@@ -986,8 +1179,6 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         scanProgress,
         scanError,
         focusSet: explorerFocusSet,
-        hideLazerStableLinks: settings.hideLazerStableLinks,
-        autoPreviewSet: settings.libraryAutoPreviewSet,
         autoPreviewDiff: settings.libraryAutoPreviewDiff,
         refreshNotice: libraryRefreshNotice,
         sortBy: settings.librarySortBy,
@@ -996,17 +1187,12 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         onChangeSortBy: (next) => setSetting("librarySortBy", next),
         onReshuffleRandom: () => reshuffleRandomSeed(),
         onDismissRefreshNotice: () => showLibraryRefreshNotice(null),
-        onChangeAutoPreviewSet: (enabled) =>
-            setSetting("libraryAutoPreviewSet", enabled),
-        onChangeAutoPreviewDiff: (enabled) =>
-            setSetting("libraryAutoPreviewDiff", enabled),
-        onToggleHideLazerStableLinks: (hide) =>
-            void handleToggleHideLazerStableLinks(hide),
         onChangeLibraryFilter: setExplorerLibraryId,
         onOpenFolder: (mapPath) => void handleOpenFolder(mapPath, true),
         onDeleteSet: (set) => void handleDeleteBeatmapSet(set),
         onDeleteDifficulty: (diff, set) =>
             void handleDeleteDifficulty(diff, set),
+        onDeleteDifficulties: (items) => void handleDeleteDifficulties(items),
         onAddLibrary: () => void addLibraryFolder(),
         onRescan: () => void rescanLibraries(libraries),
     };

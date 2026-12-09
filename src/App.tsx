@@ -71,6 +71,15 @@ import {
 } from "./core/commandPalette";
 import { MENU_COMMAND_PALETTE_ID, MENU_OPEN_IMPORT_ID } from "./core/menuBar";
 import {
+    formatModTimestamp,
+    noteIdsForTimestamp,
+    timestampSeekTime,
+    type ModTimestampNote,
+    type ParsedModTimestamp,
+} from "./core/modTimestamp";
+import { writeClipboardText } from "./platform/clipboard";
+import { shiftChartIndexKeys } from "./core/mapData";
+import {
     clampDockWindows,
     closeDockWindow,
     dockBlockDef,
@@ -365,7 +374,6 @@ export default function App() {
         refSelectedIdsRef,
         refLoading,
         setRefPickerOpen,
-        refPickerOpenRef,
         refSeekVersion,
         clearSideMode,
         resetReferenceForOpen,
@@ -512,6 +520,7 @@ export default function App() {
         closeActiveMap,
         openMapByPath,
         reloadCleanActiveMap,
+        shiftSectionsAfterChartRemoval,
         applyActiveSmTextUpdate,
         externalChange,
         reloadMapFromDisk,
@@ -519,9 +528,6 @@ export default function App() {
         openVersionHistory,
         missingAudioOpen,
         receiveMissingAudioDrop,
-        isUnsavedPromptOpen,
-        isVersionHistoryOpen,
-        isMissingAudioOpen,
         unsavedModalProps,
         versionHistoryModalProps,
         missingAudioModalProps,
@@ -615,7 +621,6 @@ export default function App() {
     const {
         skinsOpen,
         setSkinsOpen,
-        isSkinsOpen,
         allSkins,
         editorSkinCtx,
         playtestSkinCtx,
@@ -736,8 +741,6 @@ export default function App() {
         handleOpenFolder,
         loadSiblingMaps,
         applyBatchMetadataToSet,
-        isAddLibraryOpen,
-        isBatchMetadataOpen,
         addLibraryModalProps,
         batchMetadataModalProps,
         libraryViewProps,
@@ -754,6 +757,13 @@ export default function App() {
         closeActiveMap,
         pruneMapAudioOffsets,
         reloadCleanActiveMap,
+        onChartRemoved: (mapPath, chartIndex) => {
+            shiftSectionsAfterChartRemoval(mapPath, chartIndex);
+            setCheckPrefsStore((prev) =>
+                shiftChartIndexKeys(prev, mapPath, chartIndex),
+            );
+            workTimer.shiftAfterChartRemoval(mapPath, chartIndex);
+        },
     });
 
     const defaultHitsound = useDefaultHitsound({
@@ -803,7 +813,6 @@ export default function App() {
         openExportForActiveSession,
         canCreateDifficulty,
         canCreateRates,
-        isFlowModalOpen,
         dropOverlayMessage,
         homeViewFlowProps,
         libraryViewFlowProps,
@@ -852,7 +861,6 @@ export default function App() {
         setPluginsOpen,
         pluginsModalOpen,
         setPluginsModalOpen,
-        isPluginsModalOpen,
         pluginCatalog,
         pluginsHydrated,
         handleRunPlugin,
@@ -1047,6 +1055,38 @@ export default function App() {
 
     saveRef.current = save;
 
+    // Reads refs: the palette commands are memoized and may outlive a render
+    async function copySelectionTimestamp() {
+        const ids = selectedIdsRef.current;
+        const notes = chartRef.current.notes.filter((n) => ids.has(n.id));
+        if (notes.length === 0) return;
+        const text = formatModTimestamp(notes);
+        if (await writeClipboardText(text)) {
+            showStageToast(
+                `Copied timestamp ${text.slice(0, 9)} (${notes.length} ${notes.length === 1 ? "note" : "notes"})`,
+            );
+        } else {
+            showStageToast("Could not copy the timestamp to the clipboard", "warn");
+        }
+    }
+
+    // Selects the notes an osu! timestamp lists (reads refs, see above)
+    function selectTimestampNotes(refs: readonly ModTimestampNote[]) {
+        if (refs.length === 0) return;
+        const ids = noteIdsForTimestamp(chartRef.current.notes, refs);
+        if (ids.length === 0) {
+            showStageToast("No notes match the timestamp", "warn");
+            return;
+        }
+        changeSelection(new Set(ids));
+        if (ids.length < refs.length) {
+            showStageToast(
+                `Selected ${ids.length} of ${refs.length} notes from the timestamp`,
+                "warn",
+            );
+        }
+    }
+
     const {
         startPlaytest,
         exitPlaytest,
@@ -1120,8 +1160,11 @@ export default function App() {
     const {
         togglePlay,
         seek,
+        seekAndPause,
         toggleBookmarkAt,
         jumpBookmark,
+        jumpTimingPoint,
+        seekToEnd,
         scrollStep,
         wheelScroll,
         zoomStep,
@@ -1294,19 +1337,9 @@ export default function App() {
             selectionToolbarOpenRef,
             optionsOpenRef,
             commandPaletteOpenRef,
-            refPickerOpenRef,
             saveRef,
         },
         modals: {
-            isSkinsOpen,
-            isFlowModalOpen,
-            isPluginsModalOpen,
-            isAddLibraryOpen,
-            isBatchMetadataOpen,
-            isVersionHistoryOpen,
-            isUnsavedPromptOpen,
-            isMissingAudioOpen,
-            isLayoutPresetsOpen: () => uiLayoutState.presetsModalOpen,
             isVolumeHudHovered,
         },
         actions: {
@@ -1341,7 +1374,15 @@ export default function App() {
             togglePlay,
             scrollStep,
             setPlaybackRate: (rate) => setSetting("playbackRate", rate),
+            togglePreservePitch: () => {
+                const next = !settings.preservePitch;
+                setSetting("preservePitch", next);
+                showStageToast(`Keep pitch: ${next ? "ON" : "OFF"}`, "ok");
+            },
             seek,
+            seekToEnd,
+            jumpTimingPoint,
+            zoomStep,
             startPlaytest,
             toggleReferenceMode,
             toggleReferenceSync,
@@ -1464,6 +1505,11 @@ export default function App() {
                 toggleBookmarkAtCursor: () => toggleBookmarkAt(),
                 jumpBookmark,
                 seekToStart: () => seek(0),
+                seekToEnd,
+                jumpTimingPoint,
+                zoomField: zoomStep,
+                copySelectionTimestamp: () =>
+                    void copySelectionTimestamp(),
                 setMode,
                 toggleKeyboardMode: () => setKeyboardMode((on) => !on),
                 undo: handleUndo,
@@ -1861,6 +1907,7 @@ export default function App() {
                     ? {
                           maxTimeMs: maxTime,
                           onSeek: seek,
+                          onSelectTimestampNotes: selectTimestampNotes,
                           onSetSnap: setDivisor,
                           onSetRate: (r) => setSetting("playbackRate", r),
                       }
@@ -2006,36 +2053,19 @@ export default function App() {
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
                     newChartShortcut={formatShortcut(shortcuts.newChart)}
-                    keyboardNavEnabled={
-                        !optionsOpen &&
-                        !commandPaletteOpen &&
-                        !skinsOpen &&
-                        !isFlowModalOpen() &&
-                        !isAddLibraryOpen() &&
-                        !isUnsavedPromptOpen() &&
-                        !isMissingAudioOpen()
-                    }
                     musicVolume={effectiveMusicVolume}
-                    musicMuted={settings.musicMuted}
                     homeMusicEnabled={settings.homeMusicEnabled}
-                    onToggleMusicMute={() =>
-                        volumeOverlayProps.onToggleMute("music")
+                    onToggleHomeMusic={() =>
+                        setSetting(
+                            "homeMusicEnabled",
+                            !settings.homeMusicEnabled,
+                        )
                     }
                     onOpenOptions={() => openOptions()}
                     onExit={requestAppExit}
                     onResumeEditor={() => setView("editor")}
                 />
-                <VolumeOverlay
-                    {...volumeOverlayProps}
-                    homeMusic={{
-                        enabled: settings.homeMusicEnabled,
-                        onToggle: () =>
-                            setSetting(
-                                "homeMusicEnabled",
-                                !settings.homeMusicEnabled,
-                            ),
-                    }}
-                />
+                {volumeOverlay}
                 {unsavedModal}
                 {importModal}
                 {dropOverlay}
@@ -2060,7 +2090,6 @@ export default function App() {
                     openingPath={openingPath}
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
-                    newChartShortcut={formatShortcut(shortcuts.newChart)}
                     previewVolume={effectiveMusicVolume}
                     onOpenOptions={() => openOptions()}
                     onSaveAndCloseSession={() => void saveAndExitMap(false)}
@@ -2580,6 +2609,7 @@ export default function App() {
                                     hasAudio={session !== null && !audioLoading}
                                     startTimeMs={playtestRun.startTimeMs}
                                     runId={playtestRun.runId}
+                                    startPaused={playtestRun.startPaused}
                                     maxTime={maxTime}
                                     skin={playtestSkinCtx}
                                     pxPerMs={settings.playtestPxPerMs}
@@ -2739,7 +2769,10 @@ export default function App() {
                             ? libraries.find((l) => l.id === session.libraryId)
                             : undefined;
                         if (!lib) return;
-                        guardUnsaved(() => void openMapByPath(lib, mapPath));
+                        guardUnsaved(
+                            () => void openMapByPath(lib, mapPath),
+                            "opening another map",
+                        );
                     }}
                     onLoadCreatedInReference={(mapPath) =>
                         void loadReferenceTarget({ mapPath })
@@ -2798,6 +2831,7 @@ export default function App() {
                             selectedIds: validSelectedIds,
                             selectedCount: validSelectedIds.size,
                             onSeek: seek,
+                            onSeekAndPause: seekAndPause,
                         }}
                         view={{
                             settings,
@@ -3157,7 +3191,7 @@ export default function App() {
                 maxTime={maxTime}
                 divisor={divisor}
                 playbackRate={settings.playbackRate}
-                preservePitch={settings.preservePitch}
+                densityColorMode={settings.densityColorMode}
                 customSnaps={settings.customSnaps}
                 sections={sections}
                 shortcuts={shortcuts}
@@ -3175,14 +3209,17 @@ export default function App() {
                 }
                 onTogglePlay={togglePlay}
                 onSeek={seek}
+                onGoToTimestamp={(stamp: ParsedModTimestamp) => {
+                    seek(
+                        Math.min(Math.max(0, timestampSeekTime(stamp)), maxTime),
+                    );
+                    selectTimestampNotes(stamp.notes);
+                }}
                 onToggleBookmark={toggleBookmarkAt}
                 onPrevBookmark={() => jumpBookmark(-1)}
                 onNextBookmark={() => jumpBookmark(1)}
                 onDivisorChange={setDivisor}
                 onRateChange={(rate) => setSetting("playbackRate", rate)}
-                onPreservePitchChange={(preserve) =>
-                    setSetting("preservePitch", preserve)
-                }
             />
             {selectionToolbar !== null && validSelectedIds.size > 0 && (
                 <SelectionToolbar

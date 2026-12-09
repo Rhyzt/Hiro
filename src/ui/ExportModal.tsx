@@ -20,6 +20,7 @@ import {
     readTextTemplate,
     writeExportFile,
 } from "../platform/tauriFs";
+import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
 
 const CUSTOM_TEMPLATE_STORAGE_KEY = "hiro.exportTemplate";
@@ -123,14 +124,6 @@ export function ExportModal({
             // Ignore storage errors
         }
     }, [templateText, templateExt]);
-
-    useEffect(() => {
-        function onKeyDown(e: KeyboardEvent) {
-            if (e.key === "Escape" && !exporting) onClose();
-        }
-        window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
-    }, [exporting, onClose]);
 
     const targetOpt = getExportTargetOption(target);
     const singleChartOnly =
@@ -373,477 +366,181 @@ export function ExportModal({
             : templatePlan !== null && templatePlan.errors.length === 0);
 
     return (
-        <div className="modal-backdrop">
-            <div
-                className={`modal-card batch-modal export-modal${tab === "template" ? " wide" : ""}`}
-            >
-                <div className="section-header-row">
-                    <h3 className="batch-modal-title">Export beatmap</h3>
-                    <div className="export-tabs">
-                        <button
-                            type="button"
-                            className={`btn-compact${tab === "standard" ? " active-seg" : ""}`}
-                            disabled={exporting}
-                            onClick={() => {
-                                setTab("standard");
-                                setDone(null);
-                                setError(null);
-                            }}
-                        >
-                            Formats &amp; Packages
-                        </button>
-                        <button
-                            type="button"
-                            className={`btn-compact${tab === "template" ? " active-seg" : ""}`}
-                            disabled={exporting}
-                            onClick={() => {
-                                setTab("template");
-                                setDone(null);
-                                setError(null);
-                            }}
-                        >
-                            Custom Template (.txt)
-                        </button>
-                    </div>
+        <Modal
+            className={`modal-card batch-modal export-modal${tab === "template" ? " wide" : ""}`}
+            ariaLabel="Export beatmap"
+            busy={exporting}
+            onClose={onClose}
+        >
+            <div className="section-header-row">
+                <h3 className="batch-modal-title">Export beatmap</h3>
+                <div className="export-tabs">
+                    <button
+                        type="button"
+                        className={`btn-compact${tab === "standard" ? " active-seg" : ""}`}
+                        disabled={exporting}
+                        onClick={() => {
+                            setTab("standard");
+                            setDone(null);
+                            setError(null);
+                        }}
+                    >
+                        Formats &amp; Packages
+                    </button>
+                    <button
+                        type="button"
+                        className={`btn-compact${tab === "template" ? " active-seg" : ""}`}
+                        disabled={exporting}
+                        onClick={() => {
+                            setTab("template");
+                            setDone(null);
+                            setError(null);
+                        }}
+                    >
+                        Custom Template (.txt)
+                    </button>
                 </div>
+            </div>
 
-                <p className="batch-modal-sub">
-                    {setTitle || "Untitled"} —{" "}
-                    {tab === "standard"
-                        ? "convert and package charts for osu!mania, Quaver, or StepMania / Etterna."
-                        : "render chart data using your own .txt template with optional audio & background .zip packaging."}
-                </p>
+            <p className="batch-modal-sub">
+                {setTitle || "Untitled"} —{" "}
+                {tab === "standard"
+                    ? "convert and package charts for osu!mania, Quaver, or StepMania / Etterna."
+                    : "render chart data using your own .txt template with optional audio & background .zip packaging."}
+            </p>
 
-                {loading ? (
-                    <div className="panel-hint">Loading difficulties…</div>
-                ) : loadError ? (
-                    <div className="export-warnings">{loadError}</div>
-                ) : tab === "standard" ? (
-                    <>
-                        <label className="field-row">
-                            <span className="field-label">Export format</span>
-                            <select
-                                value={target}
-                                disabled={exporting}
-                                onChange={(e) => {
-                                    setTarget(e.target.value as ExportTarget);
-                                    setDone(null);
-                                }}
-                            >
-                                <optgroup label="Complete Packages">
-                                    {EXPORT_TARGETS.filter(
-                                        (t) => t.isPackage,
-                                    ).map((opt) => (
+            {loading ? (
+                <div className="panel-hint">Loading difficulties…</div>
+            ) : loadError ? (
+                <div className="export-warnings">{loadError}</div>
+            ) : tab === "standard" ? (
+                <>
+                    <label className="field-row">
+                        <span className="field-label">Export format</span>
+                        <select
+                            value={target}
+                            disabled={exporting}
+                            onChange={(e) => {
+                                setTarget(e.target.value as ExportTarget);
+                                setDone(null);
+                            }}
+                        >
+                            <optgroup label="Complete Packages">
+                                {EXPORT_TARGETS.filter((t) => t.isPackage).map(
+                                    (opt) => (
                                         <option key={opt.id} value={opt.id}>
                                             {opt.label}
                                         </option>
-                                    ))}
-                                </optgroup>
-                                <optgroup label="Chart File Only">
-                                    {EXPORT_TARGETS.filter(
-                                        (t) => !t.isPackage,
-                                    ).map((opt) => (
+                                    ),
+                                )}
+                            </optgroup>
+                            <optgroup label="Chart File Only">
+                                {EXPORT_TARGETS.filter((t) => !t.isPackage).map(
+                                    (opt) => (
                                         <option key={opt.id} value={opt.id}>
                                             {opt.label}
                                         </option>
-                                    ))}
-                                </optgroup>
-                            </select>
-                            <span className="export-desc">
-                                {targetOpt.description}
-                            </span>
-                        </label>
+                                    ),
+                                )}
+                            </optgroup>
+                        </select>
+                        <span className="export-desc">
+                            {targetOpt.description}
+                        </span>
+                    </label>
 
-                        {charts.length > 1 && (
-                            <div className="field-row">
-                                <div className="section-header-row">
-                                    <span className="field-label">
-                                        {singleChartOnly
-                                            ? "Difficulty to export"
-                                            : `Difficulties (${chosenCharts.length}/${charts.length})`}
-                                    </span>
-                                    {!singleChartOnly && (
-                                        <div
-                                            style={{ display: "flex", gap: 4 }}
+                    {charts.length > 1 && (
+                        <div className="field-row">
+                            <div className="section-header-row">
+                                <span className="field-label">
+                                    {singleChartOnly
+                                        ? "Difficulty to export"
+                                        : `Difficulties (${chosenCharts.length}/${charts.length})`}
+                                </span>
+                                {!singleChartOnly && (
+                                    <div style={{ display: "flex", gap: 4 }}>
+                                        <button
+                                            type="button"
+                                            className="btn-compact"
+                                            disabled={exporting}
+                                            onClick={() =>
+                                                setSelectedIndices(
+                                                    new Set(
+                                                        charts.map((_, i) => i),
+                                                    ),
+                                                )
+                                            }
                                         >
-                                            <button
-                                                type="button"
-                                                className="btn-compact"
-                                                disabled={exporting}
-                                                onClick={() =>
-                                                    setSelectedIndices(
-                                                        new Set(
-                                                            charts.map(
-                                                                (_, i) => i,
-                                                            ),
-                                                        ),
-                                                    )
-                                                }
-                                            >
-                                                All
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="btn-compact"
-                                                disabled={exporting}
-                                                onClick={() =>
-                                                    setSelectedIndices(
-                                                        new Set([
-                                                            safeActiveIdx,
-                                                        ]),
-                                                    )
-                                                }
-                                            >
-                                                Active only
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="export-diff-list">
-                                    {charts.map((c, idx) => {
-                                        const checked = singleChartOnly
-                                            ? chosenCharts[0] === c
-                                            : selectedIndices.has(idx);
-                                        return (
-                                            <label
-                                                key={`${c.metadata.diffName}-${idx}`}
-                                                className="check-row"
-                                            >
-                                                <input
-                                                    type={
-                                                        singleChartOnly
-                                                            ? "radio"
-                                                            : "checkbox"
-                                                    }
-                                                    name="export-single-diff"
-                                                    checked={checked}
-                                                    disabled={exporting}
-                                                    onChange={() =>
-                                                        toggleIndex(idx)
-                                                    }
-                                                />
-                                                <span className="export-diff-name">
-                                                    [{c.metadata.diffName}]
-                                                </span>
-                                                <span className="pill">
-                                                    {c.keyCount}K
-                                                </span>
-                                                <span className="pill muted">
-                                                    {c.notes.length} notes
-                                                </span>
-                                            </label>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        )}
-
-                        {targetOpt.isPackage && (
-                            <div className="field-row">
-                                <span className="field-label">
-                                    Media assets
-                                </span>
-                                <div className="export-assets-row">
-                                    <label className="check-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={includeAudio}
+                                            All
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn-compact"
                                             disabled={exporting}
-                                            onChange={(e) => {
-                                                setIncludeAudio(
-                                                    e.target.checked,
-                                                );
-                                                setDone(null);
-                                            }}
-                                        />
-                                        <span>Audio</span>
-                                    </label>
-                                    <label className="check-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={includeBackground}
-                                            disabled={exporting}
-                                            onChange={(e) => {
-                                                setIncludeBackground(
-                                                    e.target.checked,
-                                                );
-                                                setDone(null);
-                                            }}
-                                        />
-                                        <span>Background</span>
-                                    </label>
-                                    <label className="check-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={includeHitsounds}
-                                            disabled={exporting}
-                                            onChange={(e) => {
-                                                setIncludeHitsounds(
-                                                    e.target.checked,
-                                                );
-                                                setDone(null);
-                                            }}
-                                        />
-                                        <span>Hitsounds</span>
-                                    </label>
-                                </div>
-                            </div>
-                        )}
-
-                        <div className="inline-row">
-                            <span
-                                className="field-label"
-                                title="Optional timestamp shift baked only into the exported copy"
-                            >
-                                Export offset shift
-                            </span>
-                            <div className="unit-input">
-                                <NumberField
-                                    value={offsetMs}
-                                    min={-10000}
-                                    max={10000}
-                                    step={1}
-                                    width={76}
-                                    onChange={(v) => {
-                                        setOffsetMs(Math.round(v));
-                                        setDone(null);
-                                    }}
-                                />
-                                <span className="unit">ms</span>
-                                {offsetMs !== 0 && (
-                                    <button
-                                        type="button"
-                                        className="btn-compact"
-                                        onClick={() => setOffsetMs(0)}
-                                    >
-                                        0
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-
-                        {standardPlan && (
-                            <div className="export-summary">
-                                <span>
-                                    Output:{" "}
-                                    <strong>
-                                        {standardPlan.suggestedFileName}
-                                    </strong>
-                                </span>
-                                <span>
-                                    {standardPlan.chartFiles.length}{" "}
-                                    {standardPlan.chartFiles.length === 1
-                                        ? "chart file"
-                                        : "chart files"}
-                                    {standardPlan.isPackage
-                                        ? ` · ${standardPlan.assetFiles.length} ${standardPlan.assetFiles.length === 1 ? "asset" : "assets"}`
-                                        : ""}
-                                    {standardPlan.wrapperFolder
-                                        ? ` · folder "${standardPlan.wrapperFolder}/"`
-                                        : ""}
-                                </span>
-                            </div>
-                        )}
-
-                        {standardPlan &&
-                            standardPlan.compatibility.warnings.length > 0 && (
-                                <div className="export-warnings">
-                                    <strong>Compatibility notes:</strong>
-                                    <ul>
-                                        {standardPlan.compatibility.warnings.map(
-                                            (w, i) => (
-                                                <li key={i}>{w}</li>
-                                            ),
-                                        )}
-                                    </ul>
-                                </div>
-                            )}
-                    </>
-                ) : (
-                    <>
-                        <div className="template-toolbar">
-                            <div className="template-toolbar-left">
-                                {charts.length > 1 && (
-                                    <select
-                                        value={templateChartIdx}
-                                        disabled={exporting}
-                                        title="Difficulty to render"
-                                        onChange={(e) => {
-                                            setTemplateChartIdx(
-                                                Number(e.target.value),
-                                            );
-                                            setDone(null);
-                                        }}
-                                    >
-                                        {charts.map((c, idx) => (
-                                            <option
-                                                key={`${c.metadata.diffName}-${idx}`}
-                                                value={idx}
-                                            >
-                                                [{c.metadata.diffName}] (
-                                                {c.keyCount}K)
-                                            </option>
-                                        ))}
-                                    </select>
-                                )}
-                                <select
-                                    value={templatePresetId}
-                                    disabled={exporting}
-                                    title="Built-in template preset"
-                                    onChange={(e) => {
-                                        if (e.target.value !== "custom") {
-                                            applyPreset(e.target.value);
-                                        }
-                                    }}
-                                >
-                                    <option value="custom">
-                                        Custom template
-                                    </option>
-                                    {BUILTIN_EXPORT_TEMPLATES.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                            Preset: {p.name}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div className="template-toolbar-right">
-                                <button
-                                    type="button"
-                                    className="btn-compact"
-                                    disabled={exporting}
-                                    onClick={() =>
-                                        void handleLoadTemplateFile()
-                                    }
-                                >
-                                    Load .txt…
-                                </button>
-                                <button
-                                    type="button"
-                                    className="btn-compact"
-                                    disabled={exporting}
-                                    onClick={() =>
-                                        void handleSaveTemplateFile()
-                                    }
-                                >
-                                    Save .txt…
-                                </button>
-                                <button
-                                    type="button"
-                                    className={`btn-compact${showGuide ? " active-seg" : ""}`}
-                                    onClick={() => setShowGuide((g) => !g)}
-                                >
-                                    {showGuide ? "Hide tags" : "Tags ?"}
-                                </button>
-                            </div>
-                        </div>
-
-                        {showGuide && (
-                            <div className="template-guide">
-                                {TEMPLATE_GUIDE_SECTIONS.map((sec) => (
-                                    <div key={sec.title}>
-                                        <strong>{sec.title}</strong>
-                                        <ul>
-                                            {sec.items.map((item) => (
-                                                <li key={item.token}>
-                                                    <code>{item.token}</code> —{" "}
-                                                    {item.hint}
-                                                </li>
-                                            ))}
-                                        </ul>
+                                            onClick={() =>
+                                                setSelectedIndices(
+                                                    new Set([safeActiveIdx]),
+                                                )
+                                            }
+                                        >
+                                            Active only
+                                        </button>
                                     </div>
-                                ))}
-                            </div>
-                        )}
-
-                        <div className="template-split">
-                            <div className="field-row">
-                                <span className="field-label">
-                                    Template (.txt)
-                                </span>
-                                <textarea
-                                    className="template-textarea"
-                                    spellCheck={false}
-                                    value={templateText}
-                                    disabled={exporting}
-                                    onChange={(e) => {
-                                        setTemplatePresetId("custom");
-                                        setTemplateText(e.target.value);
-                                        setDone(null);
-                                    }}
-                                />
+                                )}
                             </div>
 
-                            <div className="field-row">
-                                <span className="field-label">
-                                    Live preview (
-                                    {previewInfo.truncated
-                                        ? `first ${PREVIEW_MAX_LINES} of ${previewInfo.totalLines} lines`
-                                        : `${previewInfo.totalLines} lines`}
-                                    )
-                                </span>
-                                <pre className="template-preview">
-                                    {previewInfo.text || "(empty output)"}
-                                </pre>
+                            <div className="export-diff-list">
+                                {charts.map((c, idx) => {
+                                    const checked = singleChartOnly
+                                        ? chosenCharts[0] === c
+                                        : selectedIndices.has(idx);
+                                    return (
+                                        <label
+                                            key={`${c.metadata.diffName}-${idx}`}
+                                            className="check-row"
+                                        >
+                                            <input
+                                                type={
+                                                    singleChartOnly
+                                                        ? "radio"
+                                                        : "checkbox"
+                                                }
+                                                name="export-single-diff"
+                                                checked={checked}
+                                                disabled={exporting}
+                                                onChange={() =>
+                                                    toggleIndex(idx)
+                                                }
+                                            />
+                                            <span className="export-diff-name">
+                                                [{c.metadata.diffName}]
+                                            </span>
+                                            <span className="pill">
+                                                {c.keyCount}K
+                                            </span>
+                                            <span className="pill muted">
+                                                {c.notes.length} notes
+                                            </span>
+                                        </label>
+                                    );
+                                })}
                             </div>
                         </div>
+                    )}
 
-                        <div className="template-options-row">
-                            <div className="unit-input">
-                                <span className="field-label">Ext</span>
-                                <input
-                                    type="text"
-                                    value={templateExt}
-                                    disabled={exporting}
-                                    style={{ width: 64 }}
-                                    placeholder="txt"
-                                    onChange={(e) => {
-                                        setTemplateExt(e.target.value);
-                                        setDone(null);
-                                    }}
-                                />
-                            </div>
-
-                            <div className="unit-input">
-                                <span className="field-label">Offset</span>
-                                <NumberField
-                                    value={offsetMs}
-                                    min={-10000}
-                                    max={10000}
-                                    step={1}
-                                    width={68}
-                                    onChange={(v) => {
-                                        setOffsetMs(Math.round(v));
-                                        setDone(null);
-                                    }}
-                                />
-                                <span className="unit">ms</span>
-                            </div>
-
-                            <label className="check-row">
-                                <input
-                                    type="checkbox"
-                                    checked={templatePackZip}
-                                    disabled={exporting}
-                                    onChange={(e) => {
-                                        setTemplatePackZip(e.target.checked);
-                                        setDone(null);
-                                    }}
-                                />
-                                <span>Pack with media (.zip)</span>
-                            </label>
-                        </div>
-
-                        {templatePackZip && (
+                    {targetOpt.isPackage && (
+                        <div className="field-row">
+                            <span className="field-label">Media assets</span>
                             <div className="export-assets-row">
                                 <label className="check-row">
                                     <input
                                         type="checkbox"
                                         checked={includeAudio}
                                         disabled={exporting}
-                                        onChange={(e) =>
-                                            setIncludeAudio(e.target.checked)
-                                        }
+                                        onChange={(e) => {
+                                            setIncludeAudio(e.target.checked);
+                                            setDone(null);
+                                        }}
                                     />
                                     <span>Audio</span>
                                 </label>
@@ -852,11 +549,12 @@ export function ExportModal({
                                         type="checkbox"
                                         checked={includeBackground}
                                         disabled={exporting}
-                                        onChange={(e) =>
+                                        onChange={(e) => {
                                             setIncludeBackground(
                                                 e.target.checked,
-                                            )
-                                        }
+                                            );
+                                            setDone(null);
+                                        }}
                                     />
                                     <span>Background</span>
                                 </label>
@@ -865,108 +563,376 @@ export function ExportModal({
                                         type="checkbox"
                                         checked={includeHitsounds}
                                         disabled={exporting}
-                                        onChange={(e) =>
+                                        onChange={(e) => {
                                             setIncludeHitsounds(
                                                 e.target.checked,
-                                            )
-                                        }
+                                            );
+                                            setDone(null);
+                                        }}
                                     />
                                     <span>Hitsounds</span>
                                 </label>
-                                <label className="check-row">
-                                    <input
-                                        type="checkbox"
-                                        checked={templateWrapFolder}
-                                        disabled={exporting}
-                                        onChange={(e) =>
-                                            setTemplateWrapFolder(
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Song folder</span>
-                                </label>
                             </div>
-                        )}
+                        </div>
+                    )}
 
-                        {templatePlan && templatePlan.errors.length > 0 && (
+                    <div className="inline-row">
+                        <span
+                            className="field-label"
+                            title="Optional timestamp shift baked only into the exported copy"
+                        >
+                            Export offset shift
+                        </span>
+                        <div className="unit-input">
+                            <NumberField
+                                value={offsetMs}
+                                min={-10000}
+                                max={10000}
+                                step={1}
+                                width={76}
+                                onChange={(v) => {
+                                    setOffsetMs(Math.round(v));
+                                    setDone(null);
+                                }}
+                            />
+                            <span className="unit">ms</span>
+                            {offsetMs !== 0 && (
+                                <button
+                                    type="button"
+                                    className="btn-compact"
+                                    onClick={() => setOffsetMs(0)}
+                                >
+                                    0
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {standardPlan && (
+                        <div className="export-summary">
+                            <span>
+                                Output:{" "}
+                                <strong>
+                                    {standardPlan.suggestedFileName}
+                                </strong>
+                            </span>
+                            <span>
+                                {standardPlan.chartFiles.length}{" "}
+                                {standardPlan.chartFiles.length === 1
+                                    ? "chart file"
+                                    : "chart files"}
+                                {standardPlan.isPackage
+                                    ? ` · ${standardPlan.assetFiles.length} ${standardPlan.assetFiles.length === 1 ? "asset" : "assets"}`
+                                    : ""}
+                                {standardPlan.wrapperFolder
+                                    ? ` · folder "${standardPlan.wrapperFolder}/"`
+                                    : ""}
+                            </span>
+                        </div>
+                    )}
+
+                    {standardPlan &&
+                        standardPlan.compatibility.warnings.length > 0 && (
                             <div className="export-warnings">
-                                <strong>Template syntax error:</strong>
+                                <strong>Compatibility notes:</strong>
                                 <ul>
-                                    {templatePlan.errors.map((err, i) => (
-                                        <li key={i}>{err}</li>
-                                    ))}
+                                    {standardPlan.compatibility.warnings.map(
+                                        (w, i) => (
+                                            <li key={i}>{w}</li>
+                                        ),
+                                    )}
                                 </ul>
                             </div>
                         )}
+                </>
+            ) : (
+                <>
+                    <div className="template-toolbar">
+                        <div className="template-toolbar-left">
+                            {charts.length > 1 && (
+                                <select
+                                    value={templateChartIdx}
+                                    disabled={exporting}
+                                    title="Difficulty to render"
+                                    onChange={(e) => {
+                                        setTemplateChartIdx(
+                                            Number(e.target.value),
+                                        );
+                                        setDone(null);
+                                    }}
+                                >
+                                    {charts.map((c, idx) => (
+                                        <option
+                                            key={`${c.metadata.diffName}-${idx}`}
+                                            value={idx}
+                                        >
+                                            [{c.metadata.diffName}] (
+                                            {c.keyCount}K)
+                                        </option>
+                                    ))}
+                                </select>
+                            )}
+                            <select
+                                value={templatePresetId}
+                                disabled={exporting}
+                                title="Built-in template preset"
+                                onChange={(e) => {
+                                    if (e.target.value !== "custom") {
+                                        applyPreset(e.target.value);
+                                    }
+                                }}
+                            >
+                                <option value="custom">Custom template</option>
+                                {BUILTIN_EXPORT_TEMPLATES.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                        Preset: {p.name}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div className="template-toolbar-right">
+                            <button
+                                type="button"
+                                className="btn-compact"
+                                disabled={exporting}
+                                onClick={() => void handleLoadTemplateFile()}
+                            >
+                                Load .txt…
+                            </button>
+                            <button
+                                type="button"
+                                className="btn-compact"
+                                disabled={exporting}
+                                onClick={() => void handleSaveTemplateFile()}
+                            >
+                                Save .txt…
+                            </button>
+                            <button
+                                type="button"
+                                className={`btn-compact${showGuide ? " active-seg" : ""}`}
+                                onClick={() => setShowGuide((g) => !g)}
+                            >
+                                {showGuide ? "Hide tags" : "Tags ?"}
+                            </button>
+                        </div>
+                    </div>
 
-                        {templatePlan && templatePlan.errors.length === 0 && (
-                            <div className="export-summary">
-                                <span>
-                                    Output:{" "}
-                                    <strong>
-                                        {templatePlan.suggestedFileName}
-                                    </strong>
-                                </span>
-                                <span>
-                                    Chart file:{" "}
-                                    <code>
-                                        {templatePlan.chartFile.fileName}
-                                    </code>
-                                    {templatePlan.isPackage
-                                        ? ` · ${templatePlan.assetFiles.length} ${templatePlan.assetFiles.length === 1 ? "asset" : "assets"}`
-                                        : ""}
-                                </span>
+                    {showGuide && (
+                        <div className="template-guide">
+                            {TEMPLATE_GUIDE_SECTIONS.map((sec) => (
+                                <div key={sec.title}>
+                                    <strong>{sec.title}</strong>
+                                    <ul>
+                                        {sec.items.map((item) => (
+                                            <li key={item.token}>
+                                                <code>{item.token}</code> —{" "}
+                                                {item.hint}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    <div className="template-split">
+                        <div className="field-row">
+                            <span className="field-label">Template (.txt)</span>
+                            <textarea
+                                className="template-textarea"
+                                spellCheck={false}
+                                value={templateText}
+                                disabled={exporting}
+                                onChange={(e) => {
+                                    setTemplatePresetId("custom");
+                                    setTemplateText(e.target.value);
+                                    setDone(null);
+                                }}
+                            />
+                        </div>
+
+                        <div className="field-row">
+                            <span className="field-label">
+                                Live preview (
+                                {previewInfo.truncated
+                                    ? `first ${PREVIEW_MAX_LINES} of ${previewInfo.totalLines} lines`
+                                    : `${previewInfo.totalLines} lines`}
+                                )
+                            </span>
+                            <pre className="template-preview">
+                                {previewInfo.text || "(empty output)"}
+                            </pre>
+                        </div>
+                    </div>
+
+                    <div className="template-options-row">
+                        <div className="unit-input">
+                            <span className="field-label">Ext</span>
+                            <input
+                                type="text"
+                                value={templateExt}
+                                disabled={exporting}
+                                style={{ width: 64 }}
+                                placeholder="txt"
+                                onChange={(e) => {
+                                    setTemplateExt(e.target.value);
+                                    setDone(null);
+                                }}
+                            />
+                        </div>
+
+                        <div className="unit-input">
+                            <span className="field-label">Offset</span>
+                            <NumberField
+                                value={offsetMs}
+                                min={-10000}
+                                max={10000}
+                                step={1}
+                                width={68}
+                                onChange={(v) => {
+                                    setOffsetMs(Math.round(v));
+                                    setDone(null);
+                                }}
+                            />
+                            <span className="unit">ms</span>
+                        </div>
+
+                        <label className="check-row">
+                            <input
+                                type="checkbox"
+                                checked={templatePackZip}
+                                disabled={exporting}
+                                onChange={(e) => {
+                                    setTemplatePackZip(e.target.checked);
+                                    setDone(null);
+                                }}
+                            />
+                            <span>Pack with media (.zip)</span>
+                        </label>
+                    </div>
+
+                    {templatePackZip && (
+                        <div className="export-assets-row">
+                            <label className="check-row">
+                                <input
+                                    type="checkbox"
+                                    checked={includeAudio}
+                                    disabled={exporting}
+                                    onChange={(e) =>
+                                        setIncludeAudio(e.target.checked)
+                                    }
+                                />
+                                <span>Audio</span>
+                            </label>
+                            <label className="check-row">
+                                <input
+                                    type="checkbox"
+                                    checked={includeBackground}
+                                    disabled={exporting}
+                                    onChange={(e) =>
+                                        setIncludeBackground(e.target.checked)
+                                    }
+                                />
+                                <span>Background</span>
+                            </label>
+                            <label className="check-row">
+                                <input
+                                    type="checkbox"
+                                    checked={includeHitsounds}
+                                    disabled={exporting}
+                                    onChange={(e) =>
+                                        setIncludeHitsounds(e.target.checked)
+                                    }
+                                />
+                                <span>Hitsounds</span>
+                            </label>
+                            <label className="check-row">
+                                <input
+                                    type="checkbox"
+                                    checked={templateWrapFolder}
+                                    disabled={exporting}
+                                    onChange={(e) =>
+                                        setTemplateWrapFolder(e.target.checked)
+                                    }
+                                />
+                                <span>Song folder</span>
+                            </label>
+                        </div>
+                    )}
+
+                    {templatePlan && templatePlan.errors.length > 0 && (
+                        <div className="export-warnings">
+                            <strong>Template syntax error:</strong>
+                            <ul>
+                                {templatePlan.errors.map((err, i) => (
+                                    <li key={i}>{err}</li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
+
+                    {templatePlan && templatePlan.errors.length === 0 && (
+                        <div className="export-summary">
+                            <span>
+                                Output:{" "}
+                                <strong>
+                                    {templatePlan.suggestedFileName}
+                                </strong>
+                            </span>
+                            <span>
+                                Chart file:{" "}
+                                <code>{templatePlan.chartFile.fileName}</code>
+                                {templatePlan.isPackage
+                                    ? ` · ${templatePlan.assetFiles.length} ${templatePlan.assetFiles.length === 1 ? "asset" : "assets"}`
+                                    : ""}
+                            </span>
+                        </div>
+                    )}
+                </>
+            )}
+
+            {error && <div className="export-warnings">{error}</div>}
+
+            {done && (
+                <div className="export-success">
+                    <div>
+                        <strong>Export complete!</strong> Saved{" "}
+                        <code>{folderBaseName(done.outputPath)}</code> (
+                        {done.filesWritten}{" "}
+                        {done.filesWritten === 1 ? "file" : "files"}).
+                        {done.missingAssets.length > 0 && (
+                            <div className="export-missing-note">
+                                Skipped missing assets:{" "}
+                                {done.missingAssets.join(", ")}
                             </div>
                         )}
-                    </>
-                )}
-
-                {error && <div className="export-warnings">{error}</div>}
-
-                {done && (
-                    <div className="export-success">
-                        <div>
-                            <strong>Export complete!</strong> Saved{" "}
-                            <code>{folderBaseName(done.outputPath)}</code> (
-                            {done.filesWritten}{" "}
-                            {done.filesWritten === 1 ? "file" : "files"}).
-                            {done.missingAssets.length > 0 && (
-                                <div className="export-missing-note">
-                                    Skipped missing assets:{" "}
-                                    {done.missingAssets.join(", ")}
-                                </div>
-                            )}
-                        </div>
-                        <button
-                            type="button"
-                            className="btn-compact"
-                            onClick={() =>
-                                void openInFileManager(done.outputPath)
-                            }
-                        >
-                            Show in folder
-                        </button>
                     </div>
-                )}
-
-                <div className="modal-actions">
-                    <button disabled={exporting} onClick={onClose}>
-                        {done ? "Close" : "Cancel"}
-                    </button>
                     <button
-                        className="btn-primary"
-                        disabled={!canExport}
-                        onClick={() => void handleExport()}
+                        type="button"
+                        className="btn-compact"
+                        onClick={() => void openInFileManager(done.outputPath)}
                     >
-                        {exporting
-                            ? "Exporting…"
-                            : done
-                              ? "Export again…"
-                              : "Export…"}
+                        Show in folder
                     </button>
                 </div>
+            )}
+
+            <div className="modal-actions">
+                <button disabled={exporting} onClick={onClose}>
+                    {done ? "Close" : "Cancel"}
+                </button>
+                <button
+                    className="btn-primary"
+                    disabled={!canExport}
+                    onClick={() => void handleExport()}
+                >
+                    {exporting
+                        ? "Exporting…"
+                        : done
+                          ? "Export again…"
+                          : "Export…"}
+                </button>
             </div>
-        </div>
+        </Modal>
     );
 }

@@ -4,6 +4,38 @@ export const OVERVIEW_PAD_X = 6;
 const BOOKMARK_MATCH_MS = 20;
 export const PREV_BOOKMARK_GRACE_MS = 500;
 
+// How the density bars are colored: by intensity (NPS tiers) or by note
+// type (rice vs long notes)
+export type DensityColorMode = "nps" | "type";
+export const DENSITY_COLOR_MODES: readonly DensityColorMode[] = ["nps", "type"];
+
+// One color tier every 10 NPS; every density from 70 NPS up shares the last
+export const DENSITY_TIER_STEP_NPS = 10;
+export const DENSITY_TIER_CAP_NPS = 70;
+
+// RGB per tier: 0–10, 10–20, …, 60–70, 70+ NPS
+export const DENSITY_TIER_RGB: readonly (readonly [number, number, number])[] =
+    [
+        [90, 123, 216], // blue
+        [64, 182, 196], // teal
+        [86, 196, 120], // green
+        [226, 206, 84], // yellow
+        [240, 150, 64], // orange
+        [232, 82, 82], // red
+        [214, 92, 206], // magenta
+        [242, 236, 250], // near white
+    ];
+
+// Tier index (0 … DENSITY_TIER_RGB.length - 1) for a notes-per-second value
+export function densityTierIndex(nps: number): number {
+    if (!Number.isFinite(nps) || nps <= 0) return 0;
+    const capped = Math.min(nps, DENSITY_TIER_CAP_NPS);
+    return Math.min(
+        Math.floor(capped / DENSITY_TIER_STEP_NPS),
+        DENSITY_TIER_RGB.length - 1,
+    );
+}
+
 export interface DensityPoint {
     timeMs: number;
     riceNps: number;
@@ -148,6 +180,25 @@ export function nextBookmark(
         if (bm > currentTime + 2) return bm;
     }
     return null;
+}
+
+// Red lines sorted by time (same jump tolerances as bookmarks)
+function timingPointTimes(points: readonly { time: number }[]): number[] {
+    return points.map((p) => p.time).sort((a, b) => a - b);
+}
+
+export function nextTimingPointTime(
+    points: readonly { time: number }[],
+    currentTime: number,
+): number | null {
+    return nextBookmark(timingPointTimes(points), currentTime);
+}
+
+export function prevTimingPointTime(
+    points: readonly { time: number }[],
+    currentTime: number,
+): number | null {
+    return prevBookmark(timingPointTimes(points), currentTime);
 }
 
 export function prevBookmark(

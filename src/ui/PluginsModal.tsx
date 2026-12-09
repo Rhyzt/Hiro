@@ -4,6 +4,7 @@ import type {
     LoadedUserPlugin,
     PluginCatalogEntry,
 } from "../core/plugins/types";
+import { Modal } from "./Modal";
 
 interface PluginsModalProps {
     catalog: readonly PluginCatalogEntry[];
@@ -32,7 +33,14 @@ export function PluginsModal({
 }: PluginsModalProps) {
     const [showApi, setShowApi] = useState(false);
     const [busy, setBusy] = useState(false);
-    const [status, setStatus] = useState<string | null>(null);
+    const [status, setStatus] = useState<{
+        text: string;
+        error: boolean;
+    } | null>(null);
+    // File name waiting for a second click to confirm its deletion
+    const [confirmDeleteFile, setConfirmDeleteFile] = useState<string | null>(
+        null,
+    );
 
     const brokenUser = userPlugins.filter((u) => Boolean(u.loadError));
 
@@ -41,9 +49,12 @@ export function PluginsModal({
         setStatus(null);
         try {
             await fn();
-            if (okMsg) setStatus(okMsg);
+            if (okMsg) setStatus({ text: okMsg, error: false });
         } catch (e) {
-            setStatus(e instanceof Error ? e.message : String(e));
+            setStatus({
+                text: e instanceof Error ? e.message : String(e),
+                error: true,
+            });
         } finally {
             setBusy(false);
         }
@@ -71,187 +82,196 @@ export function PluginsModal({
         );
     }
 
-    return (
-        <div className="modal-backdrop" onMouseDown={onClose}>
-            <div
-                className="modal-card plugins-modal"
-                onMouseDown={(e) => e.stopPropagation()}
+    // First click arms the button, the second one deletes the .js file
+    function requestDelete(fileName: string) {
+        if (confirmDeleteFile !== fileName) {
+            setConfirmDeleteFile(fileName);
+            return;
+        }
+        setConfirmDeleteFile(null);
+        void runAction(
+            () => onDeleteUserPlugin(fileName),
+            `Deleted ${fileName}.`,
+        );
+    }
+
+    function deleteButton(fileName: string) {
+        const armed = confirmDeleteFile === fileName;
+        return (
+            <button
+                className={`btn-compact${armed ? " btn-danger-solid" : " danger-text"}`}
+                disabled={busy}
+                title={
+                    armed
+                        ? `Click again to delete ${fileName} from disk`
+                        : `Delete ${fileName} from the plugins folder`
+                }
+                onClick={() => requestDelete(fileName)}
+                onBlur={() => {
+                    if (armed) setConfirmDeleteFile(null);
+                }}
             >
-                <div className="section-header-row">
-                    <h3 className="batch-modal-title">Manage Plugins</h3>
-                    <div className="skins-header-actions">
-                        <button
-                            className="btn-compact"
-                            disabled={busy || loading}
-                            onClick={() => void handleBrowseImport()}
-                        >
-                            + Import .js…
-                        </button>
-                        <button
-                            className="btn-compact"
-                            disabled={busy || loading}
-                            onClick={() =>
-                                void runAction(
-                                    onCreateSample,
-                                    "Sample plugin created in your plugins folder.",
-                                )
-                            }
-                        >
-                            Create Sample
-                        </button>
-                        <button
-                            className="btn-compact"
-                            disabled={busy || loading}
-                            onClick={() =>
-                                void runAction(
-                                    onReloadUserPlugins,
-                                    "Reloaded user plugins from disk.",
-                                )
-                            }
-                        >
-                            Reload
-                        </button>
-                        <button
-                            className="btn-compact"
-                            disabled={busy}
-                            onClick={() => void runAction(onOpenPluginsFolder)}
-                        >
-                            Open Folder
-                        </button>
-                    </div>
-                </div>
+                {armed ? "Confirm delete" : "Delete"}
+            </button>
+        );
+    }
 
-                <p className="batch-modal-sub">
-                    User plugins are plain <code>.js</code> files stored inside
-                    Hiro&apos;s plugins folder and run in an isolated Web Worker
-                    sandbox. Transform plugins respect Undo/Redo and locked
-                    sections; keymode converters always create a new difficulty
-                    file.
-                </p>
-
-                {status && <div className="panel-hint ok-hint">{status}</div>}
-
-                <div className="plugins-modal-list">
-                    {catalog.length === 0 && brokenUser.length === 0 ? (
-                        <div className="panel-hint">
-                            No plugins loaded yet. Click{" "}
-                            <strong>Create Sample</strong> to generate a ready
-                            to run example plugin.
-                        </div>
-                    ) : (
-                        <>
-                            {catalog.map((entry) => (
-                                <div
-                                    key={entry.meta.id}
-                                    className="plugin-mgr-row"
-                                >
-                                    <label className="plugin-mgr-main">
-                                        <input
-                                            type="checkbox"
-                                            checked={entry.enabled}
-                                            onChange={(e) =>
-                                                onToggleEnabled(
-                                                    entry.meta.id,
-                                                    e.target.checked,
-                                                )
-                                            }
-                                        />
-                                        <div className="plugin-mgr-info">
-                                            <div className="plugin-mgr-top">
-                                                <strong>
-                                                    {entry.meta.name}
-                                                </strong>
-                                                {entry.pendingApproval ? (
-                                                    <span className="pill muted">
-                                                        Not approved yet
-                                                    </span>
-                                                ) : (
-                                                    <span className="pill muted">
-                                                        v{entry.meta.version}
-                                                    </span>
-                                                )}
-                                                <span
-                                                    className={`plugin-kind-tag ${entry.meta.kind}`}
-                                                >
-                                                    {entry.meta.kind}
-                                                </span>
-                                                <span className="pill muted">
-                                                    {entry.meta.source ===
-                                                    "builtin"
-                                                        ? "Built-in"
-                                                        : entry.meta.fileName}
-                                                </span>
-                                            </div>
-                                            {entry.meta.description && (
-                                                <span className="plugin-mgr-desc">
-                                                    {entry.meta.description}
-                                                </span>
-                                            )}
-                                        </div>
-                                    </label>
-                                    {entry.user && (
-                                        <button
-                                            className="btn-compact danger-text"
-                                            disabled={busy}
-                                            onClick={() =>
-                                                void runAction(
-                                                    () =>
-                                                        onDeleteUserPlugin(
-                                                            entry.user!
-                                                                .fileName,
-                                                        ),
-                                                    `Deleted ${entry.user!.fileName}.`,
-                                                )
-                                            }
-                                        >
-                                            Delete
-                                        </button>
-                                    )}
-                                </div>
-                            ))}
-
-                            {brokenUser.map((u) => (
-                                <div
-                                    key={u.fileName}
-                                    className="plugin-mgr-row broken"
-                                >
-                                    <div className="plugin-mgr-info">
-                                        <div className="plugin-mgr-top">
-                                            <strong>{u.fileName}</strong>
-                                            <span className="pill danger-pill">
-                                                Load Error
-                                            </span>
-                                        </div>
-                                        <span className="plugin-mgr-desc">
-                                            {u.loadError}
-                                        </span>
-                                    </div>
-                                    <button
-                                        className="btn-compact danger-text"
-                                        disabled={busy}
-                                        onClick={() =>
-                                            void runAction(() =>
-                                                onDeleteUserPlugin(u.fileName),
-                                            )
-                                        }
-                                    >
-                                        Delete
-                                    </button>
-                                </div>
-                            ))}
-                        </>
-                    )}
-                </div>
-
-                <div className="plugin-api-box">
+    return (
+        <Modal
+            className="modal-card plugins-modal"
+            ariaLabel="Manage plugins"
+            busy={busy}
+            onClose={onClose}
+        >
+            <div className="section-header-row">
+                <h3 className="batch-modal-title">Manage Plugins</h3>
+                <div className="skins-header-actions">
                     <button
                         className="btn-compact"
-                        onClick={() => setShowApi((v) => !v)}
+                        disabled={busy || loading}
+                        onClick={() => void handleBrowseImport()}
                     >
-                        {showApi ? "▾ Hide Plugin API" : "▸ Quick Plugin API"}
+                        + Import .js…
                     </button>
-                    {showApi && (
-                        <pre className="plugin-api-pre">{`module.exports = {
+                    <button
+                        className="btn-compact"
+                        disabled={busy || loading}
+                        onClick={() =>
+                            void runAction(
+                                onCreateSample,
+                                "Sample plugin created in your plugins folder.",
+                            )
+                        }
+                    >
+                        Create Sample
+                    </button>
+                    <button
+                        className="btn-compact"
+                        disabled={busy || loading}
+                        onClick={() =>
+                            void runAction(
+                                onReloadUserPlugins,
+                                "Reloaded user plugins from disk.",
+                            )
+                        }
+                    >
+                        Reload
+                    </button>
+                    <button
+                        className="btn-compact"
+                        disabled={busy}
+                        onClick={() => void runAction(onOpenPluginsFolder)}
+                    >
+                        Open Folder
+                    </button>
+                </div>
+            </div>
+
+            <p className="batch-modal-sub">
+                User plugins are plain <code>.js</code> files stored inside
+                Hiro&apos;s plugins folder and run in an isolated Web Worker
+                sandbox. Transform plugins respect Undo/Redo and locked
+                sections; keymode converters always create a new difficulty
+                file.
+            </p>
+
+            {status && (
+                <div
+                    className={`panel-hint ${status.error ? "danger-hint" : "ok-hint"}`}
+                >
+                    {status.text}
+                </div>
+            )}
+
+            <div className="plugins-modal-list">
+                {catalog.length === 0 && brokenUser.length === 0 ? (
+                    <div className="panel-hint">
+                        No plugins loaded yet. Click{" "}
+                        <strong>Create Sample</strong> to generate a ready to
+                        run example plugin.
+                    </div>
+                ) : (
+                    <>
+                        {catalog.map((entry) => (
+                            <div key={entry.meta.id} className="plugin-mgr-row">
+                                <label className="plugin-mgr-main">
+                                    <input
+                                        type="checkbox"
+                                        checked={entry.enabled}
+                                        onChange={(e) =>
+                                            onToggleEnabled(
+                                                entry.meta.id,
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <div className="plugin-mgr-info">
+                                        <div className="plugin-mgr-top">
+                                            <strong>{entry.meta.name}</strong>
+                                            {entry.pendingApproval ? (
+                                                <span className="pill muted">
+                                                    Not approved yet
+                                                </span>
+                                            ) : (
+                                                <span className="pill muted">
+                                                    v{entry.meta.version}
+                                                </span>
+                                            )}
+                                            <span
+                                                className={`plugin-kind-tag ${entry.meta.kind}`}
+                                            >
+                                                {entry.meta.kind}
+                                            </span>
+                                            <span className="pill muted">
+                                                {entry.meta.source === "builtin"
+                                                    ? "Built-in"
+                                                    : entry.meta.fileName}
+                                            </span>
+                                        </div>
+                                        {entry.meta.description && (
+                                            <span className="plugin-mgr-desc">
+                                                {entry.meta.description}
+                                            </span>
+                                        )}
+                                    </div>
+                                </label>
+                                {entry.user &&
+                                    deleteButton(entry.user.fileName)}
+                            </div>
+                        ))}
+
+                        {brokenUser.map((u) => (
+                            <div
+                                key={u.fileName}
+                                className="plugin-mgr-row broken"
+                            >
+                                <div className="plugin-mgr-info">
+                                    <div className="plugin-mgr-top">
+                                        <strong>{u.fileName}</strong>
+                                        <span className="pill danger-pill">
+                                            Load Error
+                                        </span>
+                                    </div>
+                                    <span className="plugin-mgr-desc">
+                                        {u.loadError}
+                                    </span>
+                                </div>
+                                {deleteButton(u.fileName)}
+                            </div>
+                        ))}
+                    </>
+                )}
+            </div>
+
+            <div className="plugin-api-box">
+                <button
+                    className="btn-compact"
+                    onClick={() => setShowApi((v) => !v)}
+                >
+                    {showApi ? "▾ Hide Plugin API" : "▸ Quick Plugin API"}
+                </button>
+                {showApi && (
+                    <pre className="plugin-api-pre">{`module.exports = {
   id: "user.my-plugin",
   name: "My Plugin",
   version: "1.0.0",
@@ -274,15 +294,18 @@ export function PluginsModal({
     return { type: "chart", chart: ctx.chart, summary: "Done!", seekTo: ctx.currentTime };
   },
 };`}</pre>
-                    )}
-                </div>
-
-                <div className="modal-actions">
-                    <button className="btn-primary" onClick={onClose}>
-                        Close
-                    </button>
-                </div>
+                )}
             </div>
-        </div>
+
+            <div className="modal-actions">
+                <button
+                    className="btn-primary"
+                    disabled={busy}
+                    onClick={onClose}
+                >
+                    Close
+                </button>
+            </div>
+        </Modal>
     );
 }
