@@ -187,6 +187,7 @@ describe("settings", () => {
             },
             discordPresenceEnabled: false,
             discordShowMapDetails: false,
+            checkUpdatesOnStartup: false,
             waveformPresets: [
                 {
                     id: "wf-quiet-hats",

@@ -46,9 +46,24 @@ fn install_panic_logger(log_dir: Option<std::path::PathBuf>) {
     }));
 }
 
+// Brings the existing window to the front (used when Hiro is launched again)
+fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must stay the first plugin: a second launch exits right away and
+        // only focuses this window, so two instances never share the same
+        // settings, library cache and map files
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            focus_main_window(app);
+        }))
         .setup(|app| {
             install_panic_logger(app.path().app_log_dir().ok());
             Ok(())
@@ -57,6 +72,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_persisted_scope::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             library::scan_osu_library,
             library::read_osu_bt_thumbnail,
@@ -84,6 +100,7 @@ pub fn run() {
             workspace::delete_osu_file,
             workspace::export_chart_package,
             workspace::write_export_file,
+            workspace::write_text_file_synced,
             workspace::read_text_template,
             workspace::import_chart_source,
             plugins::list_user_plugins,

@@ -91,6 +91,9 @@ export interface FileOps {
     readTextStrict?(path: string): Promise<string>;
     readBytes?(path: string): Promise<Uint8Array>;
     writeText(path: string, content: string): Promise<void>;
+    // Optional: like writeText, but the data is flushed to disk before it
+    // resolves. Used for the temporary file a save renames into place.
+    writeTextSynced?(path: string, content: string): Promise<void>;
     copy(from: string, to: string): Promise<void>;
     rename(from: string, to: string): Promise<void>; // replaces an existing target
     remove(path: string): Promise<void>;
@@ -272,8 +275,14 @@ export async function saveMap(
     let swapped = false;
     let writtenStamp: FileStamp | undefined;
     try {
-        // 1. Write the new version under a temporary name; the real file is untouched
-        await ops.writeText(tempPath, newText);
+        // 1. Write the new version under a temporary name; the real file is
+        // untouched. Flushed to disk when the platform can, so the rename in
+        // step 4 never swaps in data that a power loss would wipe.
+        if (ops.writeTextSynced) {
+            await ops.writeTextSynced(tempPath, newText);
+        } else {
+            await ops.writeText(tempPath, newText);
+        }
 
         // 2. Read it back; if it does not match, stop before touching the real file
         const check = parseChartText(format, await ops.readText(tempPath), {

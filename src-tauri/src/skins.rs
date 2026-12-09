@@ -726,14 +726,14 @@ fn unique_skin_id(skins_dir: &Path, base_slug: &str) -> String {
 
 fn validate_skin_id(skin_id: &str) -> Result<&str, String> {
     let trimmed = skin_id.trim();
-    // "." (or a name of dots only) would make skins/<id> the skins folder
-    // itself, so deleting that "skin" would delete every skin
+    // Only the characters Hiro itself generates (sanitize_slug here and
+    // sanitizeSkinId in core/skin.ts). A deny-list is not enough on Windows:
+    // ". ." or "x." resolve to another folder (". ." is the skins folder
+    // itself, so deleting that "skin" would delete every skin).
     if trimmed.is_empty()
-        || trimmed.chars().all(|c| c == '.')
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-        || trimmed.contains(':')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err("Invalid skin identifier.".to_string());
     }
@@ -1240,6 +1240,19 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
+
+    #[test]
+    fn skin_ids_only_accept_generated_characters() {
+        assert_eq!(validate_skin_id("my-skin_2"), Ok("my-skin_2"));
+        // Surrounding spaces are trimmed, not rejected
+        assert_eq!(validate_skin_id("  Arrow-HD  "), Ok("Arrow-HD"));
+        // Ids Hiro generates itself stay valid
+        assert!(validate_skin_id(&sanitize_slug("Some Skin! (HD)")).is_ok());
+        // Windows resolves some of these to another folder (". ." = skins itself)
+        for bad in ["", "   ", ".", "..", ". .", "skin.", "a/b", r"a\b", "c:x", "a b"] {
+            assert!(validate_skin_id(bad).is_err(), "accepted {bad:?}");
+        }
+    }
 
     #[test]
     fn prefix_and_extension_helpers_tolerate_non_ascii() {

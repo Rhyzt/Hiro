@@ -28,6 +28,7 @@ import {
 import { useStageMedia } from "./app/useStageMedia";
 import { useWorkspaceFlows } from "./app/useWorkspaceFlows";
 import { useDiscordPresence } from "./app/useDiscordPresence";
+import { useUpdater } from "./app/useUpdater";
 import { PlaybackClock } from "./app/playbackClock";
 import { PlaybackClockContext, PlaybackTime } from "./app/playbackTime";
 import {
@@ -227,6 +228,7 @@ import {
     smTextHasDisplayBpm,
 } from "./core/formats/sm";
 import { VolumeOverlay } from "./ui/VolumeOverlay";
+import { UpdateNotice } from "./ui/UpdateNotice";
 import { MetronomeScheduler } from "./platform/metronome";
 import {
     addTimingPoint,
@@ -832,6 +834,11 @@ export default function App() {
         keyCount: chart.keyCount,
         format: activeFormat,
         workTimer,
+    });
+
+    const updater = useUpdater({
+        checkOnStartup: settings.checkUpdatesOnStartup,
+        guardUnsaved,
     });
 
     function pruneMapAudioOffsets(mapPaths: readonly string[]) {
@@ -1628,6 +1635,7 @@ export default function App() {
                 openOptions: () => openOptions(),
                 openSkins: () => setSkinsOpen(true),
                 openKeybinds: () => openOptions("controls"),
+                checkForUpdates: updater.checkNow,
                 exitApp: requestAppExit,
                 showVolumeHud: () => showVolumeHud("master"),
                 setSetting,
@@ -2238,7 +2246,16 @@ export default function App() {
             }}
             onChangeLibraryAudioOffset={handleChangeLibraryAudioOffset}
             onOpenSkins={() => setSkinsOpen(true)}
+            onCheckForUpdates={updater.checkNow}
             onClose={() => setOptionsOpen(false)}
+        />
+    );
+
+    const updateNotice = (
+        <UpdateNotice
+            state={updater.state}
+            onInstall={updater.install}
+            onDismiss={updater.dismiss}
         />
     );
 
@@ -2312,6 +2329,7 @@ export default function App() {
                     onResumeEditor={() => setView("editor")}
                 />
                 {volumeOverlay}
+                {updateNotice}
                 {unsavedModal}
                 {importModal}
                 {dropOverlay}
@@ -2343,6 +2361,7 @@ export default function App() {
                     onResumeEditor={() => setView("editor")}
                 />
                 {volumeOverlay}
+                {updateNotice}
                 {unsavedModal}
                 {importModal}
                 {dropOverlay}
@@ -3550,6 +3569,7 @@ export default function App() {
                 />
             )}
             {volumeOverlay}
+            {updateNotice}
             {unsavedModal}
             {smSnapBpmModal}
             {importModal}

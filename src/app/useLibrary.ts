@@ -587,7 +587,14 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 silent: true,
             });
         }
-        void hydrateLibraryIndex();
+        void hydrateLibraryIndex().catch(async (e: unknown) => {
+            if (cancelled) return;
+            console.error("[hiro] could not load the libraries", e);
+            await message(
+                `Hiro could not load your libraries: ${e instanceof Error ? e.message : String(e)}`,
+                { title: "Hiro", kind: "error" },
+            ).catch(() => {});
+        });
         return () => {
             cancelled = true;
         };

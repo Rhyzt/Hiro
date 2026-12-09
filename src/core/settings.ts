@@ -209,6 +209,8 @@ export interface Settings {
     // Discord Rich Presence; map details hide the title and difficulty
     discordPresenceEnabled: boolean;
     discordShowMapDetails: boolean;
+    // Look for a new Hiro release a few seconds after starting
+    checkUpdatesOnStartup: boolean;
 }
 
 export type PluginParamValue = string | number | boolean;
@@ -288,6 +290,7 @@ export const DEFAULT_SETTINGS: Settings = {
     pluginParams: {},
     discordPresenceEnabled: true,
     discordShowMapDetails: true,
+    checkUpdatesOnStartup: true,
 };
 
 // Keeps only JSON-safe primitive values (booleans, finite numbers, strings)
@@ -778,6 +781,11 @@ export function parseSettings(raw: string | null): Settings {
                 obj,
                 "discordShowMapDetails",
                 DEFAULT_SETTINGS.discordShowMapDetails,
+            ),
+            checkUpdatesOnStartup: readBoolean(
+                obj,
+                "checkUpdatesOnStartup",
+                DEFAULT_SETTINGS.checkUpdatesOnStartup,
             ),
             editorSkinId: readString(
                 obj,

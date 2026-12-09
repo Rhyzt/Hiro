@@ -1970,6 +1970,27 @@ pub async fn write_export_file(
     .map_err(|e| format!("Write export file task failed: {e}"))?
 }
 
+// Writes a text file and flushes it to disk before returning. Chart saves
+// write their temporary file through here, so the rename that follows never
+// swaps in a file whose data still sits only in the OS cache (a power loss
+// could otherwise leave a zero-length chart, see fs_util.rs).
+#[tauri::command]
+pub async fn write_text_file_synced(
+    app: AppHandle,
+    path: String,
+    content: String,
+) -> Result<(), String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = Path::new(&path);
+        gate.check(target)?;
+        crate::fs_util::write_synced(target, content.as_bytes())
+            .map_err(|e| format!("Could not write \"{}\": {e}", target.display()))
+    })
+    .await
+    .map_err(|e| format!("Write file task failed: {e}"))?
+}
+
 const MAX_TEMPLATE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB
 
 #[tauri::command]

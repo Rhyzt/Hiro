@@ -1113,6 +1113,84 @@
     box-shadow: 0 0 6px rgba(255, 209, 102, 0.7);
 }
 
+/* In-app updater card (ui/UpdateNotice.tsx), on every screen. Below modals
+   (z-index 50) so the unsaved-changes prompt shows above it */
+.update-notice {
+    position: fixed;
+    right: 14px;
+    bottom: 14px;
+    z-index: 48;
+    width: 300px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(var(--bg-surface-rgb), 0.96);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(6px);
+}
+
+.update-notice.available {
+    border-color: var(--accent);
+}
+
+.update-notice.error {
+    border-color: rgba(224, 82, 82, 0.6);
+}
+
+.update-notice-title {
+    font-weight: 600;
+}
+
+.update-notice-notes {
+    max-height: 120px;
+    overflow-y: auto;
+    white-space: pre-line;
+    color: var(--text-muted);
+    line-height: 1.4;
+    user-select: text;
+}
+
+.update-notice-hint {
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.update-notice-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+}
+
+.update-notice-progress {
+    height: 5px;
+    border-radius: 3px;
+    background: var(--bg-control);
+    overflow: hidden;
+}
+
+.update-notice-progress-bar {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.2s ease;
+}
+
+.update-notice-progress-bar.indeterminate {
+    width: 35%;
+    animation: update-notice-sweep 1.1s ease-in-out infinite;
+}
+
+@keyframes update-notice-sweep {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(290%);
+    }
+}
+
 .drop-overlay {
     position: fixed;
     inset: 0;

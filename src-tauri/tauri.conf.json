@@ -1,7 +1,7 @@
 {
     "$schema": "https://schema.tauri.app/config/2",
     "productName": "Hiro",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "identifier": "com.rhyzt.hiro",
     "build": {
         "beforeDevCommand": "npm run dev",
@@ -17,7 +17,7 @@
                 "height": 800,
                 "minWidth": 960,
                 "minHeight": 600,
-                "additionalBrowserArgs": "--disable-features=AudioServiceOutOfProcess"
+                "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess"
             }
         ],
         "security": {
@@ -30,9 +30,27 @@
             }
         }
     },
+    "plugins": {
+        "updater": {
+            "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJBRkQ4NTE1OUYzQkFFMjEKUldRaHJqdWZGWVg5dXNkdHhDcmxaTzFVK3N3VWZXQkdwTXN2TUpwQXljaXU3NmEyU3RyVWJUZ0cK",
+            "endpoints": [
+                "https://github.com/Rhyzt/Hiro/releases/latest/download/latest.json"
+            ],
+            "windows": {
+                "installMode": "passive"
+            }
+        }
+    },
     "bundle": {
         "active": true,
         "targets": ["nsis"],
+        "publisher": "rhyzt",
+        "copyright": "Copyright (c) 2026 rhyzt",
+        "license": "MIT",
+        "resources": {
+            "../LICENSE": "LICENSE.txt",
+            "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.txt"
+        },
         "icon": [
             "icons/32x32.png",
             "icons/128x128.png",

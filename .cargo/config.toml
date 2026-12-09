@@ -1,0 +1,9 @@
+# Link the whole C/C++ runtime statically on Windows. MinaCalc (minacalc-sys)
+# is C++, and with the default dynamic CRT the release exe imports
+# msvcp140.dll, so Hiro would not start on a PC without the Visual C++
+# Redistributable. tauri-build already links the VC runtime statically
+# (static_vcruntime), which recommends this flag as well.
+# Kept at the repository root so it applies both to `cargo ... --manifest-path
+# src-tauri/Cargo.toml` from here and to the Tauri CLI running in src-tauri.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

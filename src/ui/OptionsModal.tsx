@@ -90,6 +90,7 @@ interface OptionsModalProps {
     onRemoveLibrary: (id: string) => void;
     onOpenLibraryFolder: (rootPath: string) => void;
     onOpenSkins: () => void;
+    onCheckForUpdates: () => void;
     onClose: () => void;
 }
 
@@ -119,6 +120,7 @@ export function OptionsModal({
     onRemoveLibrary,
     onOpenLibraryFolder,
     onOpenSkins,
+    onCheckForUpdates,
     onClose,
 }: OptionsModalProps) {
     const [tab, setTab] = useState<OptionsTab>(initialTab);
@@ -393,6 +395,32 @@ export function OptionsModal({
                                 />
                                 <span>Show map title and difficulty</span>
                             </label>
+                        </section>
+
+                        <section className="options-section">
+                            <h4 className="section-title">Updates</h4>
+                            <label
+                                className="check-row"
+                                title="A few seconds after Hiro starts, look for a new version on GitHub"
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.checkUpdatesOnStartup}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "checkUpdatesOnStartup",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Check for updates on startup</span>
+                            </label>
+                            <button
+                                className="btn-compact"
+                                onClick={onCheckForUpdates}
+                            >
+                                Check now
+                            </button>
                         </section>
                     </>
                 )}

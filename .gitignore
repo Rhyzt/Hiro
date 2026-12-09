@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# Release files built by `npm run release` (uploaded to GitHub Releases)
+/release
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

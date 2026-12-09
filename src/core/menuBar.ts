@@ -166,6 +166,8 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "app.options", label: "Options…" },
             { id: "app.keybinds", label: "Keybinds…" },
             { id: "app.skins", label: "Skins…" },
+            "sep",
+            { id: "app.check-updates", label: "Check for updates…" },
         ],
     },
 ];

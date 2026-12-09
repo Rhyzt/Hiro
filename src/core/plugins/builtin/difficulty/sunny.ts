@@ -5,6 +5,8 @@
  *   commit b6c1d8915fc06060804389a1120424d493a4f06e (2025-04-15)
  * All credit for the algorithm goes to its author. The repository ships no
  * license file; this port only reproduces the math to show the rating.
+ * Because of that, this file is NOT covered by Hiro's MIT License and Hiro
+ * grants no license to it (see THIRD-PARTY-NOTICES.md).
  *
  * Deviations, all required to run inside an editor:
  * - Notes come from the Hiro chart instead of a .osu file (mines ignored,

@@ -139,6 +139,9 @@ import {
 import type { OpenMapByPath } from "./useWorkspaceFlows";
 import { registerRecoverySource } from "./crashRecovery";
 
+// Minimum gap between two "read-only map" toasts
+const READ_ONLY_TOAST_INTERVAL_MS = 2500;
+
 // Opt-in (dev builds only): a second full Chromium decode after every Rust
 // decode competes for CPU right after opening and skews map-open traces.
 // Enable with localStorage "hiro.decoderParity" = "1".
@@ -637,11 +640,29 @@ export function useChartSession(
         return chartFormat(c) === "osu" ? osuWholeMsNotes(c) : c;
     }
 
+    // Read-only maps (osu!lazer, non-UTF-8 files) can't be saved, so edits are
+    // refused instead of being silently discarded later. The toast is
+    // throttled so a drag or a held key doesn't spam it.
+    const readOnlyToastAtRef = useRef(0);
+    function blockReadOnlyEdit(): boolean {
+        if (!sessionRef.current?.readOnly) return false;
+        const now = performance.now();
+        if (now - readOnlyToastAtRef.current > READ_ONLY_TOAST_INTERVAL_MS) {
+            readOnlyToastAtRef.current = now;
+            showStageToast("This map is read-only — edits are disabled", "warn", {
+                label: "Make editable",
+                run: () => void save(),
+            });
+        }
+        return true;
+    }
+
     function edit(
         change: (c: Chart) => Chart,
         mergeKey?: string,
         nextSelectedIds?: ReadonlySet<number>,
     ) {
+        if (blockReadOnlyEdit()) return;
         setHistory((h) => {
             const nextChart = wholeMsForOsu(change(h.present.chart));
             if (nextChart === h.present.chart) return h;
@@ -908,7 +929,8 @@ export function useChartSession(
             setHistory((h) => breakMerge(h));
             return true;
         } catch (e) {
-            await message((e as Error).message, {
+            // The fs plugin rejects with a plain string, not an Error
+            await message(e instanceof Error ? e.message : String(e), {
                 title: "Hiro",
                 kind: "error",
             });
@@ -1111,6 +1133,7 @@ export function useChartSession(
     ): Promise<void> {
         const activeSession = sessionRef.current;
         if (!activeSession) return;
+        if (blockReadOnlyEdit()) return;
         const restored = await loadBackupVersion(
             tauriFs,
             activeSession.backupDir,
@@ -1430,12 +1453,31 @@ export function useChartSession(
         if (token !== shownMapTokenRef.current) return;
         if (outcome.status === "rejected") {
             setAudioLoading(false);
-            closeActiveMap(true);
             const reason = outcome.reason;
-            await message(
-                reason instanceof Error ? reason.message : String(reason),
-                { title: "Hiro", kind: "error" },
-            );
+            const text =
+                reason instanceof Error ? reason.message : String(reason);
+            if (dirtyRef.current) {
+                // The editor was usable while the song decoded: offer to keep
+                // those edits before the map closes
+                const saveFirst = await ask(
+                    `${text}\n\nThe map will be closed. Save your changes first?`,
+                    {
+                        title: "Hiro",
+                        kind: "warning",
+                        okLabel: "Save",
+                        cancelLabel: "Discard",
+                    },
+                );
+                if (token !== shownMapTokenRef.current) return;
+                // A failed save keeps the map open (without audio) so the
+                // edits are not lost; the save error was already shown
+                if (saveFirst && !(await save())) return;
+                if (token !== shownMapTokenRef.current) return;
+                closeActiveMap(true);
+                return;
+            }
+            closeActiveMap(true);
+            await message(text, { title: "Hiro", kind: "error" });
             return;
         }
         const song = outcome.value;
@@ -1705,7 +1747,8 @@ export function useChartSession(
                 });
                 return null;
             }
-            await message((e as Error).message, {
+            // The fs plugin rejects with a plain string, not an Error
+            await message(e instanceof Error ? e.message : String(e), {
                 title: "Hiro",
                 kind: "error",
             });
@@ -1894,6 +1937,7 @@ export function useChartSession(
         rawChart: Chart,
         nextSelectedIds: ReadonlySet<number>,
     ) {
+        if (blockReadOnlyEdit()) return;
         const nextChart = wholeMsForOsu(rawChart);
         setHistory((h) =>
             commitChart(h, nextChart, { selectedIds: nextSelectedIds }),
@@ -1904,6 +1948,7 @@ export function useChartSession(
         rawChart: Chart,
         nextSelectedIds?: readonly number[],
     ) {
+        if (blockReadOnlyEdit()) return;
         const nextChart = wholeMsForOsu(rawChart);
         setHistory((h) => {
             const resolvedIds = nextSelectedIds

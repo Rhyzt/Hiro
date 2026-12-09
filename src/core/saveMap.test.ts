@@ -72,6 +72,25 @@ describe("saveMap safety", () => {
         expect(files.get(MAP_PATH)).not.toBe(demoText);
     });
 
+    it("writes the temporary file through the flushed writer when available", async () => {
+        const syncedWrites: string[] = [];
+        const fs = createFs();
+        fs.ops.writeTextSynced = async (p, c) => {
+            syncedWrites.push(p);
+            fs.files.set(p, c);
+        };
+        const edited = removeNote(demoChart, demoChart.notes[0].id);
+        const res = await saveMap(fs.ops, MAP_PATH, BACKUP_DIR, edited, NOW, {
+            text: demoText,
+        });
+        expect(res.status).toBe("saved");
+        expect(syncedWrites).toHaveLength(1);
+        expect(syncedWrites[0].endsWith(".hiro-tmp")).toBe(true);
+        // The plain writer is not used for the temporary file
+        expect(fs.tempWrites).toEqual([]);
+        expect(leftovers(fs.files)).toEqual([]);
+    });
+
     it("returns how many .sm notes had to move to a free row", async () => {
         const smPath = "lib/Sm/chart.sm";
         const smText = `#TITLE:Overlap;\n#ARTIST:Tester;\n#MUSIC:song.ogg;\n#OFFSET:0;\n#BPMS:0=120;\n#NOTES:\n     dance-single:\n     :\n     Hard:\n     5:\n     0,0,0,0,0:\n1000\n0100\n0010\n0001\n;\n`;

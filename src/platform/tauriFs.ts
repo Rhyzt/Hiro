@@ -41,6 +41,8 @@ export const tauriFs: FileOps = {
         decodeUtf8Strict(await readFile(path), path),
     readBytes: (path) => readFile(path),
     writeText: (path, content) => writeTextFile(path, content),
+    writeTextSynced: (path, content) =>
+        invoke<void>("write_text_file_synced", { path, content }),
     copy: (from, to) => copyFile(from, to),
     rename: (from, to) => rename(from, to),
     remove: (path) => remove(path),

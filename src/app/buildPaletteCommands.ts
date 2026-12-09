@@ -27,6 +27,7 @@ export interface PaletteCommandActions {
     openOptions: () => void;
     openSkins: () => void;
     openKeybinds: () => void;
+    checkForUpdates: () => void;
     exitApp: () => void;
     showVolumeHud: () => void;
     setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
@@ -260,6 +261,19 @@ function discordCommands(
     ];
 }
 
+// Manual update check, shared by every view
+function updateCommands(actions: PaletteCommandActions): PaletteCommand[] {
+    return [
+        {
+            id: "app.check-updates",
+            title: "Check for Updates…",
+            category: "View",
+            keywords: ["update", "upgrade", "new version", "release"],
+            run: actions.checkForUpdates,
+        },
+    ];
+}
+
 function buildHomeCommands(
     ctx: BuildPaletteCommandsContext,
     sc: ShortcutLookup,
@@ -356,6 +370,7 @@ function buildHomeCommands(
         },
         ...muteCommands(settings, actions),
         ...discordCommands(settings, actions),
+        ...updateCommands(actions),
         {
             id: "view.fps",
             title: "Toggle FPS Counter",
@@ -554,6 +569,7 @@ function buildLibraryCommands(
         },
         ...muteCommands(settings, actions),
         ...discordCommands(settings, actions),
+        ...updateCommands(actions),
         {
             id: "app.exit",
             title: "Exit Hiro",
@@ -1723,6 +1739,7 @@ function buildEditorCommands(
                 actions.setSetting("smartPasteAdapt", !settings.smartPasteAdapt),
         },
         ...discordCommands(settings, actions),
+        ...updateCommands(actions),
         {
             id: "app.options",
             title: "Open Options…",
