@@ -64,6 +64,18 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             focus_main_window(app);
         }))
+        // Reopens the window with the size, position and maximized state it
+        // had when Hiro was closed (saved in the app config folder). While
+        // maximized, the last windowed size is kept for when it is restored.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
         .setup(|app| {
             install_panic_logger(app.path().app_log_dir().ok());
             Ok(())
