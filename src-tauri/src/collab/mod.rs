@@ -3,19 +3,34 @@
 // reach it in order through the Channel it passes in; it sends its own
 // messages with collab_send. The network endpoint only exists while a
 // session is active.
+//
+// Map files: the host shares the files its chart uses (collab_host,
+// collab_share_assets); a guest downloads them into a session folder under
+// `<app data>/collab/sessions` (collab_download_assets) and may offer a
+// background or hitsound to the host (collab_offer_asset). Session folders
+// are kept after leaving, for "Save a copy", until the next join or start.
 
+mod assets;
 mod net;
 mod sequencer;
+mod transfer;
 mod wire;
 
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tauri::ipc::Channel;
+use tauri::{AppHandle, Runtime};
+
+use crate::path_guard::{PathGate, app_data_root};
+use assets::{AssetKind, AssetSpec, SavedCopy};
 
 const ALREADY_ACTIVE: &str = "A collab session is already active";
+const NOT_HOSTING: &str = "You are not hosting a collab session";
+const NOT_GUEST: &str = "You have not joined a collab session";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 enum Active {
@@ -48,6 +63,35 @@ fn install(session: Active) -> Result<(), Active> {
     Ok(())
 }
 
+fn hosted() -> Result<net::HostSession, String> {
+    match &*active() {
+        Some(Active::Host(session)) => Ok(session.clone()),
+        _ => Err(NOT_HOSTING.to_string()),
+    }
+}
+
+fn joined() -> Result<net::GuestSession, String> {
+    match &*active() {
+        Some(Active::Guest(session)) => Ok(session.clone()),
+        _ => Err(NOT_GUEST.to_string()),
+    }
+}
+
+fn dirs<R: Runtime>(app: &AppHandle<R>) -> Result<assets::CollabDirs, String> {
+    Ok(assets::collab_dirs(&app_data_root(app)?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostOptions {
+    // Folder of the chart; only files inside it are shared
+    map_dir: String,
+    map_file_name: String,
+    // Offset guests apply to this map (None: they keep their own)
+    audio_offset_ms: Option<f64>,
+    assets: Vec<AssetSpec>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostStarted {
@@ -55,27 +99,45 @@ pub struct HostStarted {
     client_id: u32,
     host_id: u32,
     id_blocks: Vec<sequencer::IdBlock>,
+    skipped: Vec<String>,
 }
 
 // Starts a session from `snapshot` (the chart JSON) and returns the invite.
 // `id_floor` is the first id above every note and section id of the chart.
 #[tauri::command]
 pub async fn collab_host(
+    app: AppHandle,
     snapshot: String,
     id_floor: u64,
+    options: HostOptions,
     on_message: Channel<String>,
 ) -> Result<HostStarted, String> {
     if active().is_some() {
         return Err(ALREADY_ACTIVE.to_string());
     }
+    let map_dir = PathBuf::from(&options.map_dir);
+    PathGate::from_app(&app).check(&map_dir)?;
     let snapshot = RawValue::from_string(snapshot)
         .map_err(|_| "The chart could not be shared (invalid JSON)".to_string())?;
-    let started = net::start_host(snapshot, id_floor, on_message).await?;
+    let dirs = dirs(&app)?;
+    let config = net::HostConfig {
+        snapshot,
+        id_floor,
+        info: sequencer::SessionInfo {
+            map_file_name: assets::clean_file_name(&options.map_file_name).unwrap_or_default(),
+            audio_offset_ms: options.audio_offset_ms.filter(|v| v.is_finite()),
+        },
+        map_dir,
+        assets: options.assets,
+        incoming_dir: dirs.incoming,
+    };
+    let started = net::start_host(config, on_message).await?;
     let reply = HostStarted {
         invite: started.invite,
         client_id: started.host_id,
         host_id: started.host_id,
         id_blocks: started.id_blocks,
+        skipped: started.skipped,
     };
     if let Err(session) = install(Active::Host(started.session)) {
         session.close().await;
@@ -84,19 +146,116 @@ pub async fn collab_host(
     Ok(reply)
 }
 
-// Joins the session of `invite`. Resolves once the welcome was sent to
-// `on_message` (always its first message).
+// Shares the map files the host's chart uses now; new or changed ones reach
+// every guest. Returns the files that could not be shared.
 #[tauri::command]
-pub async fn collab_join(invite: String, on_message: Channel<String>) -> Result<(), String> {
+pub async fn collab_share_assets(assets: Vec<AssetSpec>) -> Result<Vec<String>, String> {
+    Ok(hosted()?.share_assets(assets).await)
+}
+
+// Downloads a file a guest offered (the host accepted it); returns its path
+#[tauri::command]
+pub async fn collab_fetch_offer(client_id: u32, offer_id: u64) -> Result<String, String> {
+    let path = hosted()?.fetch_offer(client_id, offer_id).await?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn collab_answer_offer(
+    client_id: u32,
+    offer_id: u64,
+    accepted: bool,
+    file_name: Option<String>,
+    reason: Option<String>,
+) -> Result<(), String> {
+    hosted()?.answer_offer(
+        client_id,
+        offer_id,
+        accepted,
+        file_name.as_deref(),
+        reason.as_deref(),
+    )
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinStarted {
+    session_dir: String,
+}
+
+// A session folder to download into: the one given (a rejoin keeps its
+// files) or a new one, after removing the folders of earlier sessions
+fn prepare_session_dir(sessions_root: &Path, reuse: Option<&str>) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(sessions_root)
+        .map_err(|e| format!("Could not create the session folder: {e}"))?;
+    if let Some(reuse) = reuse {
+        let root = std::fs::canonicalize(sessions_root).map_err(|e| e.to_string())?;
+        if let Ok(dir) = std::fs::canonicalize(reuse) {
+            if dir.starts_with(&root) && dir != root && dir.is_dir() {
+                return Ok(dir);
+            }
+        }
+    }
+    assets::purge_dir_contents(sessions_root);
+    let dir = sessions_root.join(assets::new_folder_id()?);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the session folder: {e}"))?;
+    Ok(dir)
+}
+
+// Joins the session of `invite`. Resolves once the welcome was sent to
+// `on_message` (always its first message). Download progress of map files
+// goes to `on_asset`.
+#[tauri::command]
+pub async fn collab_join(
+    app: AppHandle,
+    invite: String,
+    reuse_session_dir: Option<String>,
+    on_message: Channel<String>,
+    on_asset: Channel<String>,
+) -> Result<JoinStarted, String> {
     if active().is_some() {
         return Err(ALREADY_ACTIVE.to_string());
     }
-    let session = net::join(&invite, on_message).await?;
+    let dirs = dirs(&app)?;
+    let sessions = dirs.sessions.clone();
+    let session_dir = tauri::async_runtime::spawn_blocking(move || {
+        prepare_session_dir(&sessions, reuse_session_dir.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let config = net::GuestConfig {
+        session_dir,
+        cache_dir: dirs.cache,
+        asset_events: on_asset,
+    };
+    let session = net::join(&invite, on_message, config).await?;
+    let reply = JoinStarted {
+        session_dir: session.session_dir().to_string_lossy().to_string(),
+    };
     if let Err(session) = install(Active::Guest(session)) {
         session.close().await;
         return Err(ALREADY_ACTIVE.to_string());
     }
+    Ok(reply)
+}
+
+#[tauri::command]
+pub fn collab_download_assets(ids: Vec<u64>) -> Result<(), String> {
+    joined()?.download(ids);
     Ok(())
+}
+
+// Offers a background or hitsound file to the host
+#[tauri::command]
+pub async fn collab_offer_asset(
+    app: AppHandle,
+    path: String,
+    kind: AssetKind,
+    preview: Option<String>,
+) -> Result<net::OfferSent, String> {
+    let path = PathBuf::from(path);
+    PathGate::from_app(&app).check(&path)?;
+    joined()?.offer_asset(path, kind, preview).await
 }
 
 // One encoded client message (submit / requestIdBlock)
@@ -117,6 +276,46 @@ pub async fn collab_leave() {
     }
 }
 
+// Copies the files of a guest session plus `chart_text` into a new folder
+// of `target_root` (the Hiro Workspace)
+#[tauri::command]
+pub async fn collab_save_session_copy(
+    app: AppHandle,
+    session_dir: String,
+    target_root: String,
+    folder_name: String,
+    map_file_name: String,
+    chart_text: String,
+) -> Result<SavedCopy, String> {
+    let sessions_root = dirs(&app)?.sessions;
+    let target = PathBuf::from(target_root);
+    PathGate::from_app(&app).check(&target)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::fs::canonicalize(&sessions_root).map_err(|e| e.to_string())?;
+        let dir = std::fs::canonicalize(&session_dir)
+            .map_err(|_| "The files of that session are gone".to_string())?;
+        if !dir.starts_with(&root) || dir == root {
+            return Err("That is not a collab session folder".to_string());
+        }
+        assets::save_session_copy(&dir, &target, &folder_name, &map_file_name, &chart_text)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// Removes what earlier runs left behind (session folders, unfinished
+// uploads) and trims the download cache
+pub fn cleanup_on_startup<R: Runtime>(app: &AppHandle<R>) {
+    let Ok(dirs) = dirs(app) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        assets::purge_dir_contents(&dirs.sessions);
+        assets::purge_dir_contents(&dirs.incoming);
+        assets::prune_cache(&dirs.cache);
+    });
+}
+
 // Leaves the session before the process exits, so guests learn right away
 // that the host is gone
 pub fn shutdown() {
@@ -125,5 +324,27 @@ pub fn shutdown() {
         tauri::async_runtime::block_on(async {
             let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, session.close()).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_folders_are_replaced_unless_reused() {
+        let root = std::env::temp_dir().join("hiro_collab_session_dirs");
+        let _ = std::fs::remove_dir_all(&root);
+        let first = prepare_session_dir(&root, None).unwrap();
+        std::fs::write(first.join("audio.mp3"), b"x").unwrap();
+        let reused = prepare_session_dir(&root, Some(&first.to_string_lossy())).unwrap();
+        assert_eq!(reused, std::fs::canonicalize(&first).unwrap());
+        assert!(reused.join("audio.mp3").exists());
+        // Outside the sessions folder: a new folder, the old one is gone
+        let outside = std::env::temp_dir();
+        let second = prepare_session_dir(&root, Some(&outside.to_string_lossy())).unwrap();
+        assert_ne!(second, first);
+        assert!(!first.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

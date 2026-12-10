@@ -47,6 +47,8 @@ export class HitsoundBank {
     private byBasePath = new Map<string, string>();
     private byBaseStem = new Map<string, { path: string; prio: number }>();
     private displayRelPaths = new Map<string, string>();
+    // Full disk path -> path relative to the map folder, as on disk
+    private relByPath = new Map<string, string>();
 
     // Decoded cache keyed by normalized full disk path
     private decoded = new Map<string, BankSample>();
@@ -64,6 +66,7 @@ export class HitsoundBank {
         this.decoded.clear();
         this.inflight.clear();
         this.displayRelPaths.clear();
+        this.relByPath.clear();
     }
 
     // Resolves a normalized sample key (e.g. "piano_c4.wav" or "soft-hitclap2")
@@ -91,6 +94,7 @@ export class HitsoundBank {
         this.decoded.clear();
         this.inflight.clear();
         this.displayRelPaths.clear();
+        this.relByPath.clear();
 
         if (virtualFileMap) {
             for (const [rel, fullPath] of Object.entries(virtualFileMap)) {
@@ -140,6 +144,20 @@ export class HitsoundBank {
     // Indexes a newly imported audio file in memory without rescanning the folder.
     registerFile(relPath: string, fullPath: string): void {
         this.indexAudioEntry(relPath, fullPath);
+    }
+
+    // Files of the map folder (relative paths, as on disk) the chart's notes
+    // play, default sample overrides included. Only meaningful for a map
+    // loaded from a real folder (not a virtual osu!lazer file map).
+    referencedSampleFiles(chart: Chart): string[] {
+        const out = new Set<string>();
+        for (const key of collectChartSampleKeys(chart)) {
+            const diskPath = this.resolveDiskPath(key);
+            if (!diskPath) continue;
+            const rel = this.relByPath.get(diskPath);
+            if (rel) out.add(rel);
+        }
+        return [...out];
     }
 
     // Decodes (if needed) and plays a one-shot preview of a sample file in the map folder.
@@ -210,6 +228,7 @@ export class HitsoundBank {
         if (!this.displayRelPaths.has(normRel)) {
             this.displayRelPaths.set(normRel, cleanRel);
         }
+        this.relByPath.set(fullPath, cleanRel);
 
         this.byRelPath.set(normRel, fullPath);
         const prevStem = this.byRelStem.get(stem);

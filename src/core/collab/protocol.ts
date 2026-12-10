@@ -9,10 +9,15 @@
 // The constants below are mirrored in sequencer.rs: keep both sides equal.
 
 import type { Chart } from "../model";
+import {
+    decodeAssetEntries,
+    type AssetEntry,
+    type AssetOffer,
+} from "./assets";
 import type { ChartOp } from "./chartOps";
 import type { IdBlock } from "./noteIds";
 
-export const COLLAB_PROTOCOL_VERSION = 1;
+export const COLLAB_PROTOCOL_VERSION = 2;
 export const MAX_COLLAB_PEERS = 10;
 // Largest encoded message (the welcome snapshot of a dense chart is the
 // biggest one; a plugin run over every note comes next)
@@ -42,6 +47,12 @@ export interface CollabWelcome {
     snapshot: Chart;
     backlog: SequencedBatch[];
     idBlocks: IdBlock[];
+    // File name of the chart on the host's disk ("" when unknown)
+    mapFileName: string;
+    // The host's audio offset for this map, when guests should use it
+    audioOffsetMs: number | null;
+    // Map files the host shares (see assets.ts)
+    assets: AssetEntry[];
 }
 
 export type ClientMessage =
@@ -53,8 +64,22 @@ export type ServerMessage =
     | { type: "idBlock"; block: IdBlock }
     | { type: "peerJoined"; clientId: ClientId }
     | { type: "peerLeft"; clientId: ClientId }
-    // The session is over for this client (host left, connection lost)
-    | { type: "sessionClosed"; reason: string };
+    // New or replaced map files (guests only)
+    | { type: "assetsChanged"; entries: AssetEntry[] }
+    // A guest offers a background or hitsound (host only)
+    | ({ type: "assetOffer" } & AssetOffer)
+    // The host's answer to this guest's offer
+    | {
+          type: "offerAnswered";
+          offerId: number;
+          accepted: boolean;
+          // Name the file got in the map folder (when accepted)
+          fileName?: string;
+          reason?: string;
+      }
+    // The session is over for this client (host left, connection lost).
+    // `retry`: the connection dropped, the guest may rejoin.
+    | { type: "sessionClosed"; reason: string; retry?: boolean };
 
 // A client's link to a sequencer, the same for the loopback and the network
 export interface CollabConnection {
@@ -177,9 +202,56 @@ export function decodeServerMessage(text: string): ServerMessage | null {
                 ? { type: msg.type, clientId: msg.clientId }
                 : null;
         case "sessionClosed":
-            return typeof msg.reason === "string"
-                ? { type: "sessionClosed", reason: msg.reason }
-                : null;
+            if (typeof msg.reason !== "string") return null;
+            return msg.retry === true
+                ? { type: "sessionClosed", reason: msg.reason, retry: true }
+                : { type: "sessionClosed", reason: msg.reason };
+        case "assetsChanged": {
+            const entries = decodeAssetEntries(msg.entries);
+            return entries === null ? null : { type: "assetsChanged", entries };
+        }
+        case "assetOffer": {
+            const kind = msg.assetKind;
+            if (
+                !isCount(msg.clientId) ||
+                !isCount(msg.offerId) ||
+                (kind !== "background" && kind !== "sample") ||
+                typeof msg.fileName !== "string" ||
+                msg.fileName === "" ||
+                !isCount(msg.size) ||
+                (msg.preview !== undefined &&
+                    (typeof msg.preview !== "string" ||
+                        !msg.preview.startsWith("data:image/jpeg;base64,")))
+            ) {
+                return null;
+            }
+            return {
+                type: "assetOffer",
+                clientId: msg.clientId,
+                offerId: msg.offerId,
+                kind,
+                fileName: msg.fileName,
+                size: msg.size,
+                ...(typeof msg.preview === "string"
+                    ? { preview: msg.preview }
+                    : {}),
+            };
+        }
+        case "offerAnswered":
+            if (!isCount(msg.offerId) || typeof msg.accepted !== "boolean") {
+                return null;
+            }
+            return {
+                type: "offerAnswered",
+                offerId: msg.offerId,
+                accepted: msg.accepted,
+                ...(typeof msg.fileName === "string"
+                    ? { fileName: msg.fileName }
+                    : {}),
+                ...(typeof msg.reason === "string"
+                    ? { reason: msg.reason }
+                    : {}),
+            };
         default:
             return null;
     }
@@ -223,6 +295,9 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
         if (batch === null) return null;
         backlog.push(batch);
     }
+    const assets = decodeAssetEntries(w.assets ?? []);
+    if (assets === null) return null;
+    const offset = w.audioOffsetMs;
     return {
         protocol: w.protocol,
         clientId: w.clientId as number,
@@ -230,5 +305,11 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
         snapshot: snapshot as unknown as Chart,
         backlog,
         idBlocks: w.idBlocks as IdBlock[],
+        mapFileName: typeof w.mapFileName === "string" ? w.mapFileName : "",
+        audioOffsetMs:
+            typeof offset === "number" && Number.isFinite(offset)
+                ? offset
+                : null,
+        assets,
     };
 }

@@ -82,7 +82,7 @@ import type {
     RateGenerationProgress,
     RateGenerationSummary,
 } from "../ui/RateCreatorModal";
-import type { AppView, Session } from "./storage";
+import { isCollabGuestSession, type AppView, type Session } from "./storage";
 import type { UseLibraryResult } from "./useLibrary";
 
 // Shown in the unsaved changes prompt: "Save changes before …?"
@@ -360,9 +360,20 @@ export function useWorkspaceFlows(
         };
     }, []);
 
+    // A collab guest's map lives on the host's disk: file-level actions are
+    // the host's (the guest can still Save a Copy to Workspace)
+    function blockCollabGuest(active: Session): boolean {
+        if (!isCollabGuestSession(active)) return false;
+        showStageToast(
+            "Only the host can do that — use Save a Copy to Workspace first",
+            "warn",
+        );
+        return true;
+    }
+
     async function openExportForActiveSession() {
         const active = sessionRef.current;
-        if (!active) return;
+        if (!active || blockCollabGuest(active)) return;
         if (active.libraryKind === "osu-lazer") {
             await message(
                 "Copy this osu!lazer beatmapset to an editable library first (e.g. Hiro Workspace) to export it with its media files.",
@@ -835,7 +846,7 @@ export function useWorkspaceFlows(
 
     function requestNewDifficulty() {
         const active = sessionRef.current;
-        if (!active || active.readOnly) return;
+        if (!active || active.readOnly || blockCollabGuest(active)) return;
         if (active.format === "sm" && chartFormat(chartRef.current) === "ssc") {
             void message(
                 "Save your converted .ssc file first (Ctrl+S) before creating a new difficulty inside it.",
@@ -963,7 +974,8 @@ export function useWorkspaceFlows(
 
     function openRateCreatorForActive() {
         const active = sessionRef.current;
-        if (!active || active.readOnly || active.format !== "osu") return;
+        if (!active || active.readOnly || blockCollabGuest(active)) return;
+        if (active.format !== "osu") return;
         const lib = libraries.find((l) => l.id === active.libraryId);
         if (!lib) return;
         setRateCreatorTarget({

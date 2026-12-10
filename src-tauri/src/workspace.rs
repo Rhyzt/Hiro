@@ -16,7 +16,7 @@ pub struct ImportedOsuMap {
     pub folder_name: String,
 }
 
-fn sanitize_folder_name(raw: &str) -> String {
+pub(crate) fn sanitize_folder_name(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control() {
@@ -36,7 +36,10 @@ fn sanitize_folder_name(raw: &str) -> String {
     }
 }
 
-fn unique_dest_folder(target_root: &Path, base_name: &str) -> Result<(String, PathBuf), String> {
+pub(crate) fn unique_dest_folder(
+    target_root: &Path,
+    base_name: &str,
+) -> Result<(String, PathBuf), String> {
     let first = target_root.join(base_name);
     if !first.exists() {
         return Ok((base_name.to_string(), first));
@@ -51,7 +54,7 @@ fn unique_dest_folder(target_root: &Path, base_name: &str) -> Result<(String, Pa
     Err("Could not allocate a unique destination folder.".to_string())
 }
 
-fn sanitize_chart_file_name(raw: &str) -> String {
+pub(crate) fn sanitize_chart_file_name(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches(|c| c == ' ' || c == '.');
     let lower = trimmed.to_ascii_lowercase();
     let (stem, ext) = if lower.ends_with(".qua") {

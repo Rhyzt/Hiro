@@ -114,6 +114,9 @@ describe("client state", () => {
             snapshot: demoChart,
             backlog: [],
             idBlocks: [],
+            mapFileName: "",
+            audioOffsetMs: null,
+            assets: [],
         };
         let state = createClientState(welcome);
         const lane = (l: number): ChartOp[] => [
@@ -152,6 +155,9 @@ describe("client state", () => {
             snapshot: demoChart,
             backlog: [],
             idBlocks: [],
+            mapFileName: "",
+            audioOffsetMs: null,
+            assets: [],
         };
         let state = createClientState(welcome);
         state = localEdit(state, [

@@ -1,11 +1,18 @@
 // Network collab sessions through the Rust side (src-tauri/src/collab).
 // Messages from the session arrive in order on a Channel; messages to it are
 // sent one invoke at a time, so they reach the sequencer in the order the
-// editor made them.
+// editor made them. Map files are shared and downloaded by Rust too; the
+// frontend only says which ones and gets progress events.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Chart } from "../core/model";
 import { idFloorFor, type IdBlock } from "../core/collab/noteIds";
+import {
+    decodeAssetEvent,
+    type AssetEvent,
+    type AssetKind,
+    type AssetSpec,
+} from "../core/collab/assets";
 import {
     COLLAB_PROTOCOL_VERSION,
     decodeServerMessage,
@@ -21,12 +28,30 @@ interface HostStartedPayload {
     clientId: number;
     hostId: number;
     idBlocks: IdBlock[];
+    skipped: string[];
+}
+
+export interface HostCollabOptions {
+    // Folder of the chart: only files inside it are shared
+    mapDir: string;
+    mapFileName: string;
+    // Offset guests apply to this map (null: they keep their own)
+    audioOffsetMs: number | null;
+    assets: AssetSpec[];
 }
 
 export interface HostedCollabSession {
     // Paste it on the other computer to join
     invite: string;
     connection: CollabConnection;
+    // Files that could not be shared, with the reason
+    skipped: string[];
+}
+
+export interface JoinedCollabSession {
+    connection: CollabConnection;
+    // Where this guest's copies of the map files go
+    sessionDir: string;
 }
 
 function createSender(): (msg: ClientMessage) => void {
@@ -39,12 +64,17 @@ function createSender(): (msg: ClientMessage) => void {
     };
 }
 
+// Resolves once the Rust side closed the session (safe to join again)
+export function leaveCollabSession(): Promise<void> {
+    return invoke<void>("collab_leave").catch(() => {});
+}
+
 function createCloser(): () => void {
     let closed = false;
     return () => {
         if (closed) return;
         closed = true;
-        void invoke("collab_leave").catch(() => {});
+        void leaveCollabSession();
     };
 }
 
@@ -62,15 +92,18 @@ function listen(onMessage: (msg: ServerMessage) => void): Channel<string> {
 // it keeps the snapshot object itself (nothing was sequenced yet).
 export async function hostCollabSession(
     snapshot: Chart,
+    options: HostCollabOptions,
     onMessage: (msg: ServerMessage) => void,
 ): Promise<HostedCollabSession> {
     const started = await invoke<HostStartedPayload>("collab_host", {
         snapshot: JSON.stringify(snapshot),
         idFloor: idFloorFor(snapshot),
+        options,
         onMessage: listen(onMessage),
     });
     return {
         invite: started.invite,
+        skipped: started.skipped,
         connection: {
             welcome: {
                 protocol: COLLAB_PROTOCOL_VERSION,
@@ -79,6 +112,10 @@ export async function hostCollabSession(
                 snapshot,
                 backlog: [],
                 idBlocks: started.idBlocks,
+                mapFileName: options.mapFileName,
+                audioOffsetMs: options.audioOffsetMs,
+                // The host reads its own files from disk
+                assets: [],
             },
             send: createSender(),
             close: createCloser(),
@@ -87,15 +124,24 @@ export async function hostCollabSession(
 }
 
 // Joins the session of `invite`. Resolves with the host's welcome; later
-// messages go to `onMessage`.
+// messages go to `onMessage`, download progress to `onAsset`. A rejoin
+// passes its session folder to keep the files it already has.
 export function joinCollabSession(
     invite: string,
     onMessage: (msg: ServerMessage) => void,
-): Promise<CollabConnection> {
+    onAsset: (event: AssetEvent) => void,
+    reuseSessionDir?: string,
+): Promise<JoinedCollabSession> {
     return new Promise((resolve, reject) => {
         let connection: CollabConnection | null = null;
+        let sessionDir: string | null = null;
         let failed = false;
         const close = createCloser();
+        const finish = () => {
+            if (!failed && connection !== null && sessionDir !== null) {
+                resolve({ connection, sessionDir });
+            }
+        };
         const channel = new Channel<string>();
         channel.onmessage = (text) => {
             if (failed) return;
@@ -115,15 +161,94 @@ export function joinCollabSession(
                 return;
             }
             connection = { welcome, send: createSender(), close };
-            resolve(connection);
+            finish();
         };
-        invoke("collab_join", {
+        const assets = new Channel<string>();
+        assets.onmessage = (text) => {
+            const event = decodeAssetEvent(text);
+            if (event !== null) onAsset(event);
+        };
+        invoke<{ sessionDir: string }>("collab_join", {
             invite: invite.trim(),
+            reuseSessionDir: reuseSessionDir ?? null,
             onMessage: channel,
-        }).catch((e: unknown) => {
-            if (connection !== null || failed) return;
-            failed = true;
-            reject(e instanceof Error ? e : new Error(String(e)));
-        });
+            onAsset: assets,
+        })
+            .then((joined) => {
+                sessionDir = joined.sessionDir;
+                finish();
+            })
+            .catch((e: unknown) => {
+                if (failed) return;
+                failed = true;
+                close();
+                reject(e instanceof Error ? e : new Error(String(e)));
+            });
     });
+}
+
+// --- Map files ---
+
+export function shareCollabAssets(assets: AssetSpec[]): Promise<string[]> {
+    return invoke<string[]>("collab_share_assets", { assets });
+}
+
+export function downloadCollabAssets(ids: number[]): Promise<void> {
+    if (ids.length === 0) return Promise.resolve();
+    return invoke<void>("collab_download_assets", { ids });
+}
+
+export interface OfferSent {
+    offerId: number;
+    fileName: string;
+    size: number;
+    hash: string;
+}
+
+export function offerCollabAsset(
+    path: string,
+    kind: Extract<AssetKind, "background" | "sample">,
+    preview: string | null,
+): Promise<OfferSent> {
+    return invoke<OfferSent>("collab_offer_asset", { path, kind, preview });
+}
+
+// Host: downloads an accepted upload; returns its local path
+export function fetchCollabOffer(
+    clientId: number,
+    offerId: number,
+): Promise<string> {
+    return invoke<string>("collab_fetch_offer", { clientId, offerId });
+}
+
+export function answerCollabOffer(
+    clientId: number,
+    offerId: number,
+    answer:
+        | { accepted: true; fileName: string }
+        | { accepted: false; reason: string },
+): Promise<void> {
+    return invoke<void>("collab_answer_offer", {
+        clientId,
+        offerId,
+        accepted: answer.accepted,
+        fileName: answer.accepted ? answer.fileName : null,
+        reason: answer.accepted ? null : answer.reason,
+    });
+}
+
+export interface SavedSessionCopy {
+    folderName: string;
+    folderPath: string;
+    mapPath: string;
+}
+
+export function saveCollabSessionCopy(args: {
+    sessionDir: string;
+    targetRoot: string;
+    folderName: string;
+    mapFileName: string;
+    chartText: string;
+}): Promise<SavedSessionCopy> {
+    return invoke<SavedSessionCopy>("collab_save_session_copy", args);
 }

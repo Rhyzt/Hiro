@@ -79,6 +79,7 @@ pub fn run() {
         )
         .setup(|app| {
             install_panic_logger(app.path().app_log_dir().ok());
+            collab::cleanup_on_startup(app.handle());
             Ok(())
         })
         .plugin(tauri_plugin_fs::init())
@@ -136,6 +137,12 @@ pub fn run() {
             collab::collab_join,
             collab::collab_send,
             collab::collab_leave,
+            collab::collab_share_assets,
+            collab::collab_fetch_offer,
+            collab::collab_answer_offer,
+            collab::collab_download_assets,
+            collab::collab_offer_asset,
+            collab::collab_save_session_copy,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

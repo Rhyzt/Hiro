@@ -16,8 +16,24 @@ import {
     detectChartFormat,
     parseChartText,
     resolvedChartIndex,
+    serializeChartText,
     type ChartParseOptions,
 } from "../core/formats/chartFormat";
+import {
+    assetSpecsKey,
+    autoDownloadIds,
+    collectSessionAssets,
+    formatBytes,
+    guestMapFileName,
+    type AssetEntry,
+    type AssetEvent,
+    type AssetOffer,
+    type AssetSpec,
+} from "../core/collab/assets";
+import { GuestAssetTable, type TrackedAsset } from "../core/collab/guestAssets";
+import type { CollabWelcome } from "../core/collab/protocol";
+import { setChartBackground } from "../core/mapBackground";
+import { buildSetFolderName } from "../core/newChart";
 import { LEGACY_ENCODINGS, type LegacyEncoding } from "../core/textEncoding";
 import { parseSmCharts, replaceSmExtensionWithSsc } from "../core/formats/sm";
 import { osuWholeMsNotes } from "../core/formats/osu";
@@ -34,6 +50,7 @@ import {
 import {
     chartToLibraryEntry,
     folderBaseName,
+    HIRO_LIBRARY_ID,
     mapEntryKey,
     type LibraryMapEntry,
     type LibrarySource,
@@ -49,6 +66,7 @@ import {
 } from "../core/model";
 import {
     dirName,
+    joinPath,
     MissingAudioError,
     openMap,
     relativePathInside,
@@ -81,6 +99,7 @@ import {
 import type { WaveformData } from "../core/waveform";
 import { isWaveformCompatible } from "../core/waveformCache";
 import {
+    createImagePreview,
     loadBackgroundImage,
     readAudioBytes,
     statAudioFile,
@@ -90,11 +109,21 @@ import type { Player } from "../platform/player";
 import {
     backupDirFor,
     copyAudioIntoMapDir,
+    copyBackgroundIntoMapDir,
     detectAudioPrimingMs,
+    importMapHitsounds,
     resolveLazerMapMedia,
     tauriFs,
     type AudioDecodeProfile,
 } from "../platform/tauriFs";
+import {
+    answerCollabOffer,
+    downloadCollabAssets,
+    fetchCollabOffer,
+    offerCollabAsset,
+    saveCollabSessionCopy,
+    shareCollabAssets,
+} from "../platform/collabTransport";
 import {
     abortOpenTrace,
     beginOpenTrace,
@@ -119,11 +148,13 @@ import type {
 } from "../ui/MissingAudioModal";
 import type { UnsavedChangesModal } from "../ui/UnsavedChangesModal";
 import type { ConvertEncodingModal } from "../ui/ConvertEncodingModal";
+import type { CollabOfferModal } from "../ui/CollabOfferModal";
 import type { VersionHistoryModal } from "../ui/VersionHistoryModal";
 import {
     EMPTY_CHART,
     EMPTY_SECTIONS,
     flushSettingsSave,
+    isCollabGuestSession,
     formatClockHHMM,
     loadSavedSectionStore,
     lookupSavedSections,
@@ -144,10 +175,44 @@ import {
     useCollabSession,
     type CollabLeft,
     type CollabRole,
+    type JoinResult,
 } from "./useCollabSession";
 
 // Minimum gap between two "read-only map" toasts
 const READ_ONLY_TOAST_INTERVAL_MS = 2500;
+// Collab: minimum gap between two download progress toasts, and the pause
+// before the host shares the files a changed chart uses
+const COLLAB_PROGRESS_TOAST_INTERVAL_MS = 500;
+const COLLAB_SHARE_DEBOUNCE_MS = 800;
+const COLLAB_HITSOUND_RELOAD_DEBOUNCE_MS = 400;
+
+// What "Save a copy to Workspace" needs from a guest session that ended
+interface GuestCopySource {
+    chart: Chart;
+    sessionDir: string;
+    mapFileName: string;
+    audioOffsetMs: number | null;
+}
+
+// The open guest session (see openCollabGuestMap)
+interface GuestSessionInfo {
+    sessionDir: string;
+    mapFileName: string;
+    audioOffsetMs: number | null;
+    table: GuestAssetTable;
+    // Hashes of files this guest uploaded (already in its cache)
+    ownHashes: Set<string>;
+    // Uploads waiting for the host's answer
+    offers: Map<number, { fileName: string; kind: AssetOffer["kind"] }>;
+    // Manifest ids of the song and video now in the editor
+    loadedAudioId: number | null;
+    shownVideoId: number | null;
+    // The "the host shares a video" notice was shown
+    videoOffered: boolean;
+}
+
+// Library id of a guest's session (not a real library: nothing is indexed)
+const COLLAB_GUEST_LIBRARY_ID = "collab-guest";
 
 // How a chart edit enters the history (see commitEdit)
 interface ChartCommitOptions {
@@ -257,6 +322,14 @@ export interface ChartSessionEditorBridge {
     onEntryKeyChanged: (fromKey: string, toKey: string) => void;
     // The song finished decoding after the editor was already shown
     onAudioReady: () => void;
+    // Collab: per-map audio offset override (null removes it)
+    setMapAudioOffset: (mapPath: string, offsetMs: number | null) => void;
+    // Collab guest: the video file arrived (or went away)
+    setStageVideoPath: (path: string | null) => void;
+    // Collab guest: new sample files are in the session folder
+    reloadMapHitsounds: (mapPath: string, chart: Chart) => void;
+    // Collab host: a guest's hitsound was copied into the map folder
+    registerMapSampleFile: (relPath: string, fullPath: string) => void;
 }
 
 export interface UseChartSessionOptions {
@@ -281,6 +354,8 @@ export interface UseChartSessionOptions {
         action?: StageToastAction,
     ) => void;
     onRequestLazerCopy: (library: LibrarySource, info: LazerActionInfo) => void;
+    // Collab host: hitsound files of the map folder the chart plays
+    referencedSampleFiles: (chart: Chart) => string[];
 }
 
 export interface UseChartSessionResult {
@@ -309,9 +384,23 @@ export interface UseChartSessionResult {
     // and join start a network session
     collabRole: CollabRole | null;
     toggleCollabLoopbackTest: () => void;
-    startCollabHost: () => Promise<void>;
+    // `sharedAudioOffsetMs`: the offset guests apply to this map (null:
+    // they keep their own)
+    startCollabHost: (sharedAudioOffsetMs: number | null) => Promise<void>;
     requestJoinCollabSession: () => void;
     leaveCollabSession: () => void;
+    // Collab guest: map files and uploads
+    collabMediaVersion: number;
+    downloadCollabMapFiles: () => void;
+    downloadCollabVideo: () => void;
+    uploadCollabAsset: (
+        kind: AssetOffer["kind"],
+        sourcePath: string,
+    ) => Promise<void>;
+    // A guest session (open or just ended) can be saved to the Workspace
+    canSaveCollabCopy: boolean;
+    saveCollabGuestCopy: () => Promise<void>;
+    collabOfferModalProps: ComponentProps<typeof CollabOfferModal> | null;
     commitChartWithSelection: (
         nextChart: Chart,
         selectedIds: ReadonlySet<number>,
@@ -375,6 +464,7 @@ export function useChartSession(
         isAutosaveBlocked,
         showStageToast,
         onRequestLazerCopy,
+        referencedSampleFiles,
     } = options;
 
     const [openingPath, setOpeningPath] = useState<string | null>(null);
@@ -550,10 +640,35 @@ export function useChartSession(
             }),
         showStageToast,
         onSessionEnded: (left) => {
-            showStageToast(`Collab session ended — ${left.reason}`, "warn");
-            returnToSolo(left);
+            returnToSolo(left, `Collab session ended — ${left.reason}`, "warn");
         },
+        onAssetsChanged: (entries) => handleGuestAssetsChanged(entries),
+        onAssetEvent: (event) => handleGuestAssetEvent(event),
+        onAssetOffer: (offer) => receiveCollabOffer(offer),
+        onOfferAnswered: (answer) => handleOfferAnswered(answer),
+        onReconnected: (welcome) => handleGuestReconnected(welcome),
     });
+
+    // --- Collab map files state ---
+    // Guest: the open guest session; the last one that ended (Save a copy)
+    const guestInfoRef = useRef<GuestSessionInfo | null>(null);
+    const lastGuestCopyRef = useRef<GuestCopySource | null>(null);
+    const [hasLastGuestCopy, setHasLastGuestCopy] = useState(false);
+    // Bumped when a background file arrives, so the stage reloads it
+    const [collabMediaVersion, setCollabMediaVersion] = useState(0);
+    const progressToastAtRef = useRef(0);
+    const hitsoundReloadTimerRef = useRef<number | null>(null);
+    // Host: uploads waiting for an answer, files taken from guests and the
+    // file list last shared
+    const [collabOffers, setCollabOffers] = useState<AssetOffer[]>([]);
+    const acceptedUploadsRef = useRef<Map<string, AssetSpec>>(new Map());
+    const collabReconnectingRef = useRef(false);
+    collabReconnectingRef.current = collab.reconnecting;
+    const hostSharedKeyRef = useRef<string | null>(null);
+    const autoAcceptRef = useRef(settings.collabAutoAcceptUploads);
+    autoAcceptRef.current = settings.collabAutoAcceptUploads;
+    const autoDownloadRef = useRef(settings.collabAutoDownloadFiles);
+    autoDownloadRef.current = settings.collabAutoDownloadFiles;
 
     const chart = history.present.chart;
     const selectedIds = history.present.selectedIds;
@@ -591,60 +706,66 @@ export function useChartSession(
     // Leaves a collab session before the open chart is replaced (map closed,
     // switched, reloaded or rewritten on disk)
     function endCollabForReset(reason: string) {
-        if (collab.stop() !== null) {
+        const left = collab.stop();
+        if (left !== null) {
+            if (left.role === "guest") rememberGuestCopy(left.chart);
+            clearCollabHostState();
             showStageToast(`Collab session ended — ${reason}`, "warn");
         }
     }
 
+    // A guest session is over: keep what "Save a copy" needs (its folder
+    // stays until the next join or start) and drop its map offset
+    function rememberGuestCopy(lastChart: Chart) {
+        const active = sessionRef.current;
+        const info = guestInfoRef.current;
+        guestInfoRef.current = null;
+        if (hitsoundReloadTimerRef.current !== null) {
+            window.clearTimeout(hitsoundReloadTimerRef.current);
+            hitsoundReloadTimerRef.current = null;
+        }
+        if (info === null || active?.collabGuest === undefined) return;
+        lastGuestCopyRef.current = {
+            chart: lastChart,
+            sessionDir: info.sessionDir,
+            mapFileName: info.mapFileName,
+            audioOffsetMs: info.audioOffsetMs,
+        };
+        setHasLastGuestCopy(true);
+        editor.setMapAudioOffset(active.mapPath, null);
+    }
+
+    function clearCollabHostState() {
+        setCollabOffers([]);
+        acceptedUploadsRef.current = new Map();
+        hostSharedKeyRef.current = null;
+    }
+
     // After a session: the host and the loopback test keep the chart as
-    // edited (Undo history starts over); a guest goes back to its own map
-    // as it is on disk, since it never saved anything
-    function returnToSolo(left: CollabLeft) {
+    // edited (Undo history starts over). A guest's editor closes, since the
+    // map lives on the host's disk; it can still save a copy.
+    function returnToSolo(left: CollabLeft, text: string, kind: "ok" | "warn") {
+        clearCollabHostState();
         if (left.role === "guest") {
-            void reloadAfterGuestSession();
+            rememberGuestCopy(left.chart);
+            closeActiveMap(true);
+            showStageToast(text, kind, {
+                label: "Save a copy",
+                run: () => void saveCollabGuestCopy(),
+            });
             return;
         }
         setHistory(createEditorHistory(left.chart, left.selectedIds));
-    }
-
-    async function reloadAfterGuestSession() {
-        const active = sessionRef.current;
-        if (active === null) return;
-        // The guest's own chart as it was when it joined
-        const own = savedChartRef.current;
-        let reloaded: Chart = own;
-        try {
-            const text = await tauriFs.readText(active.mapPath);
-            const parsed = parseChartText(active.format, text, {
-                chartIndex: active.chartIndex,
-                keyCount: own.keyCount,
-                diffName: own.metadata.diffName,
-            });
-            const savedSections = lookupSavedSections(
-                sectionStoreRef.current,
-                active.mapPath,
-                active.chartIndex,
-            );
-            reloaded =
-                savedSections && savedSections.length > 0
-                    ? { ...parsed, sections: savedSections }
-                    : parsed;
-            commitKnown(active.mapPath, { text });
-        } catch (e) {
-            console.warn("[collab] could not reload the map after leaving", e);
-        }
-        if (sessionRef.current?.mapPath !== active.mapPath) return;
-        setHistory(createEditorHistory(reloaded));
-        setSavedChart(reloaded);
+        showStageToast(text, kind);
     }
 
     function leaveCollabSession() {
         const left = collab.stop();
         if (left === null) return;
-        returnToSolo(left);
-        showStageToast(
+        returnToSolo(
+            left,
             left.role === "guest"
-                ? "Left the collab session — your map was reloaded from disk"
+                ? "Left the collab session"
                 : "Collab session ended — Undo history was reset",
             "ok",
         );
@@ -654,34 +775,56 @@ export function useChartSession(
         return e instanceof Error ? e.message : String(e);
     }
 
-    async function startCollabHost() {
+    async function startCollabHost(sharedAudioOffsetMs: number | null) {
         if (collab.isActive() || collab.isStarting()) {
             showStageToast("A collab session is already active", "warn");
             return;
         }
         const active = sessionRef.current;
-        if (active === null || active.readOnly) {
+        if (
+            active === null ||
+            active.readOnly ||
+            isCollabGuestSession(active)
+        ) {
             showStageToast("Open an editable map to host a collab session", "warn");
             return;
         }
         showStageToast("Starting collab session…", "ok");
         try {
-            const invite = await collab.startHost(
+            acceptedUploadsRef.current = new Map();
+            const specs = hostAssetSpecs();
+            const started = await collab.startHost(
                 chartRef.current,
                 history.present.selectedIds,
                 () => chartRef.current,
+                {
+                    mapDir: dirName(active.mapPath),
+                    mapFileName: folderBaseName(active.mapPath),
+                    audioOffsetMs: sharedAudioOffsetMs,
+                    assets: specs,
+                },
             );
+            hostSharedKeyRef.current = assetSpecsKey(specs);
+            const invite = started.invite;
             console.info("[collab] invite:", invite);
+            if (started.skipped.length > 0) {
+                console.warn("[collab] files not shared:", started.skipped);
+            }
             const copyInvite = {
                 label: "Copy invite",
                 run: () => void writeClipboardText(invite),
             };
             const copied = await writeClipboardText(invite);
+            const skippedNote =
+                started.skipped.length > 0
+                    ? ` — not shared: ${started.skipped.join(", ")}`
+                    : "";
             showStageToast(
-                copied
+                (copied
                     ? "Collab session started — invite copied to the clipboard"
-                    : "Collab session started — copy the invite to share it",
-                copied ? "ok" : "warn",
+                    : "Collab session started — copy the invite to share it") +
+                    skippedNote,
+                copied && skippedNote === "" ? "ok" : "warn",
                 copyInvite,
             );
         } catch (e) {
@@ -690,8 +833,8 @@ export function useChartSession(
         }
     }
 
-    // Unsaved changes are offered a save first: the host's chart replaces
-    // what the editor shows while the session lasts
+    // Unsaved changes are offered a save first: the host's map replaces
+    // what the editor shows
     function requestJoinCollabSession() {
         guardUnsaved(() => void joinCollab(), "joining a collab session");
     }
@@ -701,35 +844,584 @@ export function useChartSession(
             showStageToast("A collab session is already active", "warn");
             return;
         }
-        const active = sessionRef.current;
-        if (active === null || active.readOnly) {
-            showStageToast(
-                "Open an editable copy of the host's map, then join",
-                "warn",
-            );
-            return;
-        }
         let invite = (await readClipboardText())?.trim() ?? "";
         if (!invite.startsWith("HIRO1.")) {
             invite = window.prompt("Paste the collab invite from the host:")?.trim() ?? "";
         }
         if (!invite) return;
-        const local = chartRef.current;
+        // Joining replaces the files of the last guest session
+        lastGuestCopyRef.current = null;
+        setHasLastGuestCopy(false);
         showStageToast("Joining collab session…", "ok");
         try {
-            const hostChart = await collab.join(invite);
-            const sameMap =
-                hostChart.keyCount === local.keyCount &&
-                hostChart.audioFile === local.audioFile;
-            showStageToast(
-                sameMap
-                    ? "Joined the collab session — saving is off while you are a guest"
-                    : "Joined, but the host's map has another key count or audio — open the same map as the host",
-                sameMap ? "ok" : "warn",
-            );
+            const joined = await collab.join(invite);
+            openCollabGuestMap(joined);
         } catch (e) {
             if (e instanceof CollabCancelledError) return;
             showStageToast(`Could not join the collab session — ${errorText(e)}`, "warn");
+        }
+    }
+
+    // Shows the host's map as this guest's open map. Its files are
+    // downloaded into the session folder; the editor is usable at once and
+    // each file is picked up when it arrives.
+    function openCollabGuestMap({ welcome, sessionDir }: JoinResult) {
+        const hostChart = welcome.snapshot;
+        const format = chartFormat(hostChart);
+        const mapFileName = guestMapFileName(welcome.mapFileName, hostChart);
+        const mapPath = joinPath(sessionDir, mapFileName);
+        const entryKey = `collab:${mapPath}`;
+        // Replaces whatever map was open, like opening a map does
+        shownMapTokenRef.current++;
+        pendingAudioCancelRef.current?.cancel();
+        pendingAudioCancelRef.current = null;
+        player.unload();
+        loadedAudioRef.current = null;
+        editor.resetForOpen({
+            loadedBg: null,
+            backgroundPath: undefined,
+            videoPath: undefined,
+            entryKey,
+        });
+        setExternalChange(null);
+        dismissedExternalTextRef.current = null;
+        setVersionHistoryOpen(false);
+        const original = hostChart.original;
+        const nextSession: Session = {
+            libraryId: COLLAB_GUEST_LIBRARY_ID,
+            libraryName: "Collab session",
+            // Guests use their Hiro Workspace offset unless the host shares one
+            libraryKind: "hiro",
+            format,
+            readOnly: false,
+            ...(original && (original.format === "sm" || original.format === "ssc")
+                ? { chartIndex: original.chartIndex }
+                : {}),
+            entryKey,
+            autoAudioOffsetMs: 0,
+            audioAlignedByRust: false,
+            mapPath,
+            backupDir: "",
+            known: { text: undefined },
+            collabGuest: { sessionDir },
+        };
+        sessionRef.current = nextSession;
+        setSession(nextSession);
+        setSavedChart(hostChart);
+        const table = new GuestAssetTable();
+        table.add(welcome.assets);
+        guestInfoRef.current = {
+            sessionDir,
+            mapFileName,
+            audioOffsetMs: welcome.audioOffsetMs,
+            table,
+            ownHashes: new Set(),
+            offers: new Map(),
+            loadedAudioId: null,
+            shownVideoId: null,
+            videoOffered: false,
+        };
+        editor.setMapAudioOffset(mapPath, welcome.audioOffsetMs);
+        editor.onMapOpened(mapPath, hostChart);
+        setView("editor");
+        const hasSong = table.forPath(hostChart.audioFile) !== undefined;
+        setAudioLoading(hasSong);
+        showStageToast(
+            hasSong
+                ? "Joined the collab session — downloading the map files…"
+                : "Joined the collab session — the host could not share the song, playback is off",
+            hasSong ? "ok" : "warn",
+        );
+        // The video only comes down on demand
+        requestGuestDownloads(table.missingIds(["audio", "background", "sample"]));
+        if (!table.isDownloading()) offerGuestVideo();
+    }
+
+    // --- Collab guest: map files ---
+
+    function requestGuestDownloads(ids: readonly number[]) {
+        const info = guestInfoRef.current;
+        if (info === null) return;
+        const fresh = info.table.request(ids);
+        if (fresh.length === 0) return;
+        downloadCollabAssets(fresh).catch((e: unknown) => {
+            for (const id of fresh) {
+                info.table.apply({ type: "failed", assetId: id, reason: errorText(e) });
+            }
+            showStageToast(`Could not download the map files — ${errorText(e)}`, "warn", {
+                label: "Retry",
+                run: downloadCollabMapFiles,
+            });
+        });
+        showGuestProgress(true);
+    }
+
+    function showGuestProgress(force: boolean) {
+        const info = guestInfoRef.current;
+        if (info === null) return;
+        const p = info.table.progress();
+        if (p.total === 0) return;
+        if (p.active) {
+            const now = performance.now();
+            if (!force && now - progressToastAtRef.current < COLLAB_PROGRESS_TOAST_INTERVAL_MS) {
+                return;
+            }
+            progressToastAtRef.current = now;
+            showStageToast(
+                `Downloading map files… ${p.done}/${p.total} (${formatBytes(p.receivedBytes)} / ${formatBytes(p.totalBytes)})`,
+                "ok",
+            );
+            return;
+        }
+        // Failures already got their own toast
+        if (p.failed > 0) return;
+        if (offerGuestVideo()) return;
+        showStageToast(
+            p.total === 1 ? "Map file ready" : `Map files ready (${p.total})`,
+            "ok",
+        );
+    }
+
+    // Offers the host's video once (it is only downloaded on demand)
+    function offerGuestVideo(): boolean {
+        const info = guestInfoRef.current;
+        if (info === null || info.videoOffered) return false;
+        const missing = info.table.missingIds(["video"]);
+        const video = missing.length > 0 ? info.table.get(missing[0]) : undefined;
+        if (video === undefined) return false;
+        info.videoOffered = true;
+        showStageToast(
+            `Map files ready — the host also shares a video (${formatBytes(video.entry.size)})`,
+            "ok",
+            { label: "Download video", run: downloadCollabVideo },
+        );
+        return true;
+    }
+
+    function downloadCollabMapFiles() {
+        const info = guestInfoRef.current;
+        if (info === null) {
+            showStageToast("Join a collab session first", "warn");
+            return;
+        }
+        const ids = info.table.missingIds(["audio", "background", "sample"]);
+        if (ids.length === 0) {
+            showStageToast(
+                info.table.isDownloading()
+                    ? "Map files are already downloading"
+                    : "All map files are downloaded",
+                "ok",
+            );
+            return;
+        }
+        requestGuestDownloads(ids);
+    }
+
+    function downloadCollabVideo() {
+        const info = guestInfoRef.current;
+        if (info === null) {
+            showStageToast("Join a collab session first", "warn");
+            return;
+        }
+        const ids = info.table.missingIds(["video"]);
+        if (ids.length === 0) {
+            const shared = info.table.forPath(chartRef.current.videoFile);
+            showStageToast(
+                shared === undefined
+                    ? "The host does not share a video"
+                    : shared.status === "done"
+                      ? "The video is already downloaded"
+                      : "The video is downloading",
+                "ok",
+            );
+            return;
+        }
+        requestGuestDownloads(ids);
+    }
+
+    function handleGuestAssetsChanged(entries: AssetEntry[]) {
+        const info = guestInfoRef.current;
+        if (info === null) return;
+        const added = info.table.add(entries);
+        if (added.length === 0) return;
+        const auto = autoDownloadIds(added, {
+            autoDownload: autoDownloadRef.current,
+            ownHashes: info.ownHashes,
+        });
+        requestGuestDownloads(auto);
+        const waiting = added.filter(
+            (e) => e.kind !== "video" && !auto.includes(e.id),
+        );
+        if (waiting.length > 0) {
+            showStageToast(
+                `${waiting.length} new map ${waiting.length === 1 ? "file is" : "files are"} available`,
+                "ok",
+                { label: "Download", run: downloadCollabMapFiles },
+            );
+        }
+        if (added.some((e) => e.kind === "video")) {
+            info.videoOffered = false;
+            if (!info.table.isDownloading()) offerGuestVideo();
+        }
+    }
+
+    function handleGuestAssetEvent(event: AssetEvent) {
+        const info = guestInfoRef.current;
+        if (info === null) return;
+        const tracked = info.table.apply(event);
+        if (tracked === null) return;
+        if (event.type === "failed") {
+            // A rejoin asks again for what the lost connection left unfinished
+            if (collabReconnectingRef.current) return;
+            showStageToast(
+                `Could not download ${tracked.entry.path} — ${event.reason}`,
+                "warn",
+                {
+                    label: "Retry",
+                    run: () => requestGuestDownloads([tracked.entry.id]),
+                },
+            );
+            return;
+        }
+        if (event.type === "done") onGuestFileReady(tracked);
+        showGuestProgress(event.type === "done");
+    }
+
+    function onGuestFileReady(tracked: TrackedAsset) {
+        switch (tracked.entry.kind) {
+            case "background":
+                setCollabMediaVersion((v) => v + 1);
+                return;
+            case "sample":
+                scheduleGuestHitsoundReload();
+                return;
+            default:
+                syncGuestMedia();
+        }
+    }
+
+    // Puts the downloaded song and video the chart references now in the
+    // editor (the host may change them during the session)
+    function syncGuestMedia() {
+        const info = guestInfoRef.current;
+        const active = sessionRef.current;
+        if (info === null || active?.collabGuest === undefined) return;
+        const current = chartRef.current;
+        const audio = info.table.forPath(current.audioFile);
+        if (
+            audio?.status === "done" &&
+            audio.path !== undefined &&
+            audio.entry.id !== info.loadedAudioId
+        ) {
+            info.loadedAudioId = audio.entry.id;
+            void loadGuestAudio(audio.path);
+        }
+        const video = info.table.forPath(current.videoFile);
+        const videoId = video?.status === "done" ? video.entry.id : null;
+        if (videoId !== info.shownVideoId) {
+            info.shownVideoId = videoId;
+            editor.setStageVideoPath(videoId !== null ? (video?.path ?? null) : null);
+        }
+    }
+
+    async function loadGuestAudio(path: string) {
+        const active = sessionRef.current;
+        if (active?.collabGuest === undefined) return;
+        const token = shownMapTokenRef.current;
+        const entryKey = active.entryKey;
+        const isStepMania = active.format === "sm" || active.format === "ssc";
+        pendingAudioCancelRef.current?.cancel();
+        const cancel = new DecodeCancelToken();
+        pendingAudioCancelRef.current = cancel;
+        setAudioLoading(true);
+        const primingMs =
+            isStepMania && path.toLowerCase().endsWith(".mp3")
+                ? await detectAudioPrimingMs(path).catch(() => 0)
+                : 0;
+        if (token !== shownMapTokenRef.current || cancel.cancelled) return;
+        setSession((s) =>
+            s && s.entryKey === entryKey
+                ? { ...s, autoAudioOffsetMs: primingMs > 0 ? -primingMs : 0 }
+                : s,
+        );
+        let outcome: PromiseSettledResult<PreparedSongAudio>;
+        try {
+            outcome = {
+                status: "fulfilled",
+                value: await prepareSongAudio(path, isStepMania, cancel),
+            };
+        } catch (reason) {
+            if (reason instanceof DecodeCancelledError) return;
+            outcome = { status: "rejected", reason };
+        }
+        if (pendingAudioCancelRef.current === cancel) {
+            pendingAudioCancelRef.current = null;
+        }
+        await finishPendingAudio(token, entryKey, outcome);
+    }
+
+    function scheduleGuestHitsoundReload() {
+        if (hitsoundReloadTimerRef.current !== null) {
+            window.clearTimeout(hitsoundReloadTimerRef.current);
+        }
+        hitsoundReloadTimerRef.current = window.setTimeout(() => {
+            hitsoundReloadTimerRef.current = null;
+            const active = sessionRef.current;
+            if (active?.collabGuest !== undefined) {
+                editor.reloadMapHitsounds(active.mapPath, chartRef.current);
+            }
+        }, COLLAB_HITSOUND_RELOAD_DEBOUNCE_MS);
+    }
+
+    function handleGuestReconnected(welcome: CollabWelcome) {
+        const info = guestInfoRef.current;
+        if (info === null) return;
+        // Files already in the session folder keep working; what the lost
+        // connection left unfinished is asked for again
+        info.table.resetInFlight();
+        info.table.add(welcome.assets);
+        requestGuestDownloads(info.table.missingIds(["audio", "background", "sample"]));
+        syncGuestMedia();
+    }
+
+    // --- Collab guest: uploads ---
+
+    async function uploadCollabAsset(kind: AssetOffer["kind"], sourcePath: string) {
+        const info = guestInfoRef.current;
+        if (info === null || !collab.isGuest()) {
+            showStageToast("Join a collab session first", "warn");
+            return;
+        }
+        showStageToast(`Sending ${folderBaseName(sourcePath)} to the host…`, "ok");
+        try {
+            const preview =
+                kind === "background"
+                    ? await createImagePreview(sourcePath).catch(() => null)
+                    : null;
+            const sent = await offerCollabAsset(sourcePath, kind, preview);
+            // Once the host takes it, it comes back from the cache, not the network
+            info.ownHashes.add(sent.hash);
+            info.offers.set(sent.offerId, { fileName: sent.fileName, kind });
+            showStageToast(
+                `Sent ${sent.fileName} (${formatBytes(sent.size)}) — waiting for the host`,
+                "ok",
+            );
+        } catch (e) {
+            showStageToast(`Could not send the file — ${errorText(e)}`, "warn");
+        }
+    }
+
+    function handleOfferAnswered(answer: {
+        offerId: number;
+        accepted: boolean;
+        fileName?: string;
+        reason?: string;
+    }) {
+        const info = guestInfoRef.current;
+        if (info === null) return;
+        const sent = info.offers.get(answer.offerId);
+        info.offers.delete(answer.offerId);
+        const name = answer.fileName ?? sent?.fileName ?? "your file";
+        if (answer.accepted) {
+            showStageToast(
+                sent?.kind === "sample"
+                    ? `The host accepted ${name} — it is now in the sample list`
+                    : `The host accepted ${name}`,
+                "ok",
+            );
+            return;
+        }
+        showStageToast(
+            `The host declined ${sent?.fileName ?? "your file"}${answer.reason ? ` — ${answer.reason}` : ""}`,
+            "warn",
+        );
+    }
+
+    // --- Collab host: shared files and uploads ---
+
+    // The files the chart uses now, plus every upload taken this session
+    function hostAssetSpecs(): AssetSpec[] {
+        const current = chartRef.current;
+        const specs = collectSessionAssets(current, referencedSampleFiles(current));
+        const seen = new Set(specs.map((s) => s.path.toLowerCase()));
+        for (const spec of acceptedUploadsRef.current.values()) {
+            if (!seen.has(spec.path.toLowerCase())) specs.push(spec);
+        }
+        return specs;
+    }
+
+    async function shareHostAssetsNow(): Promise<void> {
+        if (!collab.isHost()) return;
+        const specs = hostAssetSpecs();
+        const key = assetSpecsKey(specs);
+        if (key === hostSharedKeyRef.current) return;
+        hostSharedKeyRef.current = key;
+        try {
+            const skipped = await shareCollabAssets(specs);
+            if (skipped.length > 0) {
+                console.warn("[collab] files not shared:", skipped);
+                showStageToast(`Not shared with guests: ${skipped.join(", ")}`, "warn");
+            }
+        } catch (e) {
+            hostSharedKeyRef.current = null;
+            console.warn("[collab] could not share the map files", e);
+        }
+    }
+
+    function receiveCollabOffer(offer: AssetOffer) {
+        if (!collab.isHost()) return;
+        if (autoAcceptRef.current) {
+            void acceptCollabOffer(offer);
+            return;
+        }
+        setCollabOffers((prev) => [...prev, offer]);
+    }
+
+    function dropCollabOffer(offer: AssetOffer) {
+        setCollabOffers((prev) =>
+            prev.filter(
+                (o) => !(o.clientId === offer.clientId && o.offerId === offer.offerId),
+            ),
+        );
+    }
+
+    async function acceptCollabOffer(offer: AssetOffer) {
+        dropCollabOffer(offer);
+        const who = `Mapper #${offer.clientId}`;
+        showStageToast(`Downloading ${offer.fileName} from ${who}…`, "ok");
+        try {
+            const downloaded = await fetchCollabOffer(offer.clientId, offer.offerId);
+            const active = sessionRef.current;
+            if (!collab.isHost() || active === null || active.readOnly) {
+                throw new Error("the session ended");
+            }
+            let fileName: string;
+            if (offer.kind === "background") {
+                const copied = await copyBackgroundIntoMapDir(active.mapPath, downloaded);
+                fileName = copied.fileName;
+            } else {
+                const [imported] = await importMapHitsounds(active.mapPath, [downloaded]);
+                if (imported === undefined) {
+                    throw new Error("the hitsound could not be imported");
+                }
+                fileName = imported.relPath;
+                editor.registerMapSampleFile(imported.relPath, imported.fullPath);
+            }
+            // Shared before the chart points at it, so guests can fetch it
+            acceptedUploadsRef.current.set(fileName.toLowerCase(), {
+                path: fileName,
+                kind: offer.kind,
+            });
+            await shareHostAssetsNow();
+            if (offer.kind === "background") {
+                edit((c) => setChartBackground(c, fileName));
+            }
+            await answerCollabOffer(offer.clientId, offer.offerId, {
+                accepted: true,
+                fileName,
+            });
+            showStageToast(
+                offer.kind === "background"
+                    ? `Background from ${who} applied — Ctrl+Z to undo`
+                    : `Hitsound ${fileName} from ${who} added`,
+                "ok",
+            );
+        } catch (e) {
+            showStageToast(`Could not take ${offer.fileName} — ${errorText(e)}`, "warn");
+            void answerCollabOffer(offer.clientId, offer.offerId, {
+                accepted: false,
+                reason: "The host could not take the file",
+            }).catch(() => {});
+        }
+    }
+
+    function rejectCollabOffer(offer: AssetOffer) {
+        dropCollabOffer(offer);
+        void answerCollabOffer(offer.clientId, offer.offerId, {
+            accepted: false,
+            reason: "The host declined it",
+        }).catch(() => {});
+    }
+
+    // --- Save a copy (guest) ---
+
+    async function saveCollabGuestCopy() {
+        const active = sessionRef.current;
+        const info = guestInfoRef.current;
+        const source: GuestCopySource | null =
+            active?.collabGuest !== undefined && info !== null
+                ? {
+                      chart: chartRef.current,
+                      sessionDir: info.sessionDir,
+                      mapFileName: info.mapFileName,
+                      audioOffsetMs: info.audioOffsetMs,
+                  }
+                : lastGuestCopyRef.current;
+        if (source === null) {
+            showStageToast("There is no collab session to save a copy of", "warn");
+            return;
+        }
+        const library = libraryAccess
+            .getLibraries()
+            .find((l) => l.id === HIRO_LIBRARY_ID);
+        if (!library) {
+            showStageToast("The Hiro Workspace library is not available", "warn");
+            return;
+        }
+        try {
+            const format = chartFormat(source.chart);
+            const text = serializeChartText(format, source.chart);
+            const m = source.chart.metadata;
+            const saved = await saveCollabSessionCopy({
+                sessionDir: source.sessionDir,
+                targetRoot: library.rootPath,
+                folderName: buildSetFolderName(m.artist, m.title),
+                mapFileName: source.mapFileName,
+                chartText: text,
+            });
+            const entries: LibraryMapEntry[] =
+                format === "sm" || format === "ssc"
+                    ? parseSmCharts(text).map((item) => ({
+                          ...chartToLibraryEntry(
+                              library,
+                              saved.mapPath,
+                              saved.folderName,
+                              item.chart,
+                          ),
+                          chartIndex: item.chartIndex,
+                      }))
+                    : [
+                          chartToLibraryEntry(
+                              library,
+                              saved.mapPath,
+                              saved.folderName,
+                              source.chart,
+                          ),
+                      ];
+            libraryAccess.upsertLibraryEntries(entries, { immediate: true });
+            if (source.audioOffsetMs !== null) {
+                editor.setMapAudioOffset(saved.mapPath, source.audioOffsetMs);
+            }
+            const original = source.chart.original;
+            const chartIndex =
+                original && (original.format === "sm" || original.format === "ssc")
+                    ? original.chartIndex
+                    : undefined;
+            showStageToast(`Saved a copy to Hiro Workspace — ${saved.folderName}`, "ok", {
+                label: "Open",
+                run: () =>
+                    guardUnsaved(
+                        () =>
+                            void openMapByPath(
+                                library,
+                                saved.mapPath,
+                                chartIndex !== undefined ? { chartIndex } : undefined,
+                            ),
+                        "opening the copy",
+                    ),
+            });
+        } catch (e) {
+            showStageToast(`Could not save a copy — ${errorText(e)}`, "warn");
         }
     }
 
@@ -740,8 +1432,13 @@ export function useChartSession(
                 return;
             }
             const left = collab.stop();
-            if (left !== null) returnToSolo(left);
-            showStageToast("Collab test mode OFF — Undo history was reset", "ok");
+            if (left !== null) {
+                returnToSolo(
+                    left,
+                    "Collab test mode OFF — Undo history was reset",
+                    "ok",
+                );
+            }
             return;
         }
         if (collab.isStarting()) {
@@ -749,7 +1446,7 @@ export function useChartSession(
             return;
         }
         const active = sessionRef.current;
-        if (active === null || active.readOnly) {
+        if (active === null || active.readOnly || isCollabGuestSession(active)) {
             showStageToast("Open an editable map to start the collab test mode", "warn");
             return;
         }
@@ -967,8 +1664,11 @@ export function useChartSession(
             });
             return false;
         }
-        if (collab.isGuest()) {
-            showStageToast("Guests can't save — the host saves the map", "warn");
+        if (collab.isGuest() || isCollabGuestSession(session)) {
+            showStageToast(
+                "Guests can't save — the host saves the map (use Save a Copy to Workspace)",
+                "warn",
+            );
             return false;
         }
         if (session.readOnly) {
@@ -1457,7 +2157,11 @@ export function useChartSession(
         dismissedExternalTextRef.current = null;
         setVersionHistoryOpen(false);
         // Closing ends the session silently (the toast would outlive the map)
-        collab.stop();
+        const left = collab.stop();
+        if (guestInfoRef.current !== null) {
+            rememberGuestCopy(left?.chart ?? chartRef.current);
+        }
+        clearCollabHostState();
         setSession(null);
         setHistory(createEditorHistory(EMPTY_CHART));
         setSavedChart(EMPTY_CHART);
@@ -1490,7 +2194,13 @@ export function useChartSession(
 
     // Background autosave timer (resets cleanly after every save)
     useEffect(() => {
-        if (!settings.autosaveEnabled || session === null) return;
+        if (
+            !settings.autosaveEnabled ||
+            session === null ||
+            isCollabGuestSession(session)
+        ) {
+            return;
+        }
         const intervalMs = settings.autosaveIntervalSec * 1000;
         const id = window.setInterval(() => {
             void runAutosaveRef.current();
@@ -1503,9 +2213,10 @@ export function useChartSession(
         savedChart,
     ]);
 
-    // Continuous watcher for external modifications on disk
+    // Continuous watcher for external modifications on disk (a collab
+    // guest's map is not a file on its disk)
     useEffect(() => {
-        if (session === null) return;
+        if (session === null || isCollabGuestSession(session)) return;
         const id = window.setInterval(() => {
             if (viewRef.current === "editor") {
                 void checkExternalNowRef.current();
@@ -1523,13 +2234,30 @@ export function useChartSession(
         };
     }, [session?.mapPath]);
 
+    // Collab host: shares the files a changed chart uses (new background,
+    // hitsounds assigned, audio relocated) a moment after the edits settle
+    useEffect(() => {
+        if (collab.role !== "host") return;
+        const id = window.setTimeout(
+            () => void shareHostAssetsNow(),
+            COLLAB_SHARE_DEBOUNCE_MS,
+        );
+        return () => window.clearTimeout(id);
+    }, [collab.role, chart]);
+
+    // Collab guest: the host may point the chart at another song or video
+    useEffect(() => {
+        syncGuestMedia();
+    }, [session?.collabGuest, chart.audioFile, chart.videoFile]);
+
     // Lets the crash screen save the open chart even after React unmounted.
     // Deliberately not unregistered on unmount: a crash unmounts this hook
     // before the error boundary runs, and the refs still hold the last state.
     useEffect(() => {
         registerRecoverySource(() => {
             const active = sessionRef.current;
-            if (!active) return null;
+            // A collab guest's map belongs to the host
+            if (!active || isCollabGuestSession(active)) return null;
             const current = chartRef.current;
             const format = chartFormat(current);
             // A deferred .sm -> .ssc conversion: the disk text is the old
@@ -2296,6 +3024,17 @@ export function useChartSession(
               }
             : null;
 
+    const firstOffer = collabOffers[0];
+    const collabOfferModalProps: UseChartSessionResult["collabOfferModalProps"] =
+        firstOffer !== undefined && collab.role === "host"
+            ? {
+                  offer: firstOffer,
+                  queued: collabOffers.length - 1,
+                  onAccept: () => void acceptCollabOffer(firstOffer),
+                  onReject: () => rejectCollabOffer(firstOffer),
+              }
+            : null;
+
     const convertEncodingModalProps: UseChartSessionResult["convertEncodingModalProps"] =
         convertEncodingOpen && session !== null && session.nonUtf8
             ? {
@@ -2329,6 +3068,15 @@ export function useChartSession(
         startCollabHost,
         requestJoinCollabSession,
         leaveCollabSession,
+        collabMediaVersion,
+        downloadCollabMapFiles,
+        downloadCollabVideo,
+        uploadCollabAsset,
+        canSaveCollabCopy:
+            hasLastGuestCopy ||
+            (collab.role === "guest" && isCollabGuestSession(session)),
+        saveCollabGuestCopy,
+        collabOfferModalProps,
         commitChartWithSelection,
         commitPluginChart,
         updateCurrentSections,
@@ -2345,7 +3093,16 @@ export function useChartSession(
         externalChange,
         reloadMapFromDisk,
         dismissExternalNotice,
-        openVersionHistory: () => setVersionHistoryOpen(true),
+        openVersionHistory: () => {
+            if (isCollabGuestSession(sessionRef.current)) {
+                showStageToast(
+                    "Version history belongs to the host's map",
+                    "warn",
+                );
+                return;
+            }
+            setVersionHistoryOpen(true);
+        },
         missingAudioOpen: missingAudio !== null,
         receiveMissingAudioDrop: setMissingAudioDrop,
         isUnsavedPromptOpen: () => pendingRef.current !== null,

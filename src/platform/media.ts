@@ -78,6 +78,30 @@ export async function loadBackgroundImage(path: string): Promise<LoadedImage> {
     }
 }
 
+// A small JPEG data URL of an image file (at most `maxSide` px per side),
+// e.g. for the host to preview a background a guest uploads
+export async function createImagePreview(
+    path: string,
+    maxSide: number = 320,
+    quality: number = 0.6,
+): Promise<string> {
+    const loaded = await loadBackgroundImage(path);
+    try {
+        const { naturalWidth: w, naturalHeight: h } = loaded.image;
+        if (w <= 0 || h <= 0) throw new Error("Empty image");
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("No canvas");
+        ctx.drawImage(loaded.image, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL("image/jpeg", quality);
+    } finally {
+        loaded.dispose();
+    }
+}
+
 export function audioMimeType(path: string): string {
     const ext = path.split(".").pop()?.toLowerCase();
     switch (ext) {

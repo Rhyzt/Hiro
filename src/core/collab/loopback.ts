@@ -120,6 +120,10 @@ export class LoopbackSequencer {
             snapshot,
             backlog: this.log.map((b) => ({ ...b })),
             idBlocks,
+            // Every loopback client shares one disk: no files to send
+            mapFileName: "",
+            audioOffsetMs: null,
+            assets: [],
         };
 
         return {

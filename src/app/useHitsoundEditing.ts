@@ -9,7 +9,7 @@ import type { Chart } from "../core/model";
 import type { Settings } from "../core/settings";
 import type { ClickScheduler } from "../platform/clicks";
 import { importMapHitsounds } from "../platform/tauriFs";
-import type { Session } from "./storage";
+import { isCollabGuestSession, type Session } from "./storage";
 import type { UseChartSessionResult } from "./useChartSession";
 
 export interface UseHitsoundEditingOptions {
@@ -20,6 +20,8 @@ export interface UseHitsoundEditingOptions {
     sections: UseChartSessionResult["sections"];
     settings: Settings;
     edit: UseChartSessionResult["edit"];
+    // A collab guest's hitsounds go to the host instead of its folder
+    uploadCollabAsset: UseChartSessionResult["uploadCollabAsset"];
 }
 
 export interface UseHitsoundEditingResult {
@@ -36,13 +38,23 @@ export interface UseHitsoundEditingResult {
     ) => void;
     reloadHitsoundsForMap: (mapPath: string, reloaded: Chart) => void;
     resetHitsoundsForClose: () => void;
+    // A sample file was copied into the map folder (collab host uploads)
+    registerImportedSample: (relPath: string, fullPath: string) => void;
 }
 
 export function useHitsoundEditing(
     options: UseHitsoundEditingOptions,
 ): UseHitsoundEditingResult {
-    const { clicker, session, chart, selectedIds, sections, settings, edit } =
-        options;
+    const {
+        clicker,
+        session,
+        chart,
+        selectedIds,
+        sections,
+        settings,
+        edit,
+        uploadCollabAsset,
+    } = options;
 
     const [mapSampleFiles, setMapSampleFiles] = useState<string[]>([]);
 
@@ -115,6 +127,13 @@ export function useHitsoundEditing(
         const paths = Array.isArray(picked) ? picked : [picked];
         if (paths.length === 0) return;
 
+        // A collab guest offers them to the host; accepted ones show up in
+        // the sample list once they arrive
+        if (isCollabGuestSession(session)) {
+            for (const path of paths) await uploadCollabAsset("sample", path);
+            return;
+        }
+
         try {
             const imported = await importMapHitsounds(session.mapPath, paths);
             for (const item of imported) {
@@ -137,6 +156,11 @@ export function useHitsoundEditing(
         }
     }
 
+    function registerImportedSample(relPath: string, fullPath: string) {
+        clicker.registerMapSampleFile(relPath, fullPath);
+        setMapSampleFiles(clicker.listMapSampleFiles(chart.audioFile));
+    }
+
     return {
         mapSampleFiles,
         handleUpdateNotesHitsound,
@@ -146,5 +170,6 @@ export function useHitsoundEditing(
         loadHitsoundsForOpenedMap,
         reloadHitsoundsForMap,
         resetHitsoundsForClose,
+        registerImportedSample,
     };
 }

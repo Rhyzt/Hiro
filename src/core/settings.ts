@@ -214,6 +214,11 @@ export interface Settings {
     discordShowMapDetails: boolean;
     // Look for a new Hiro release a few seconds after starting
     checkUpdatesOnStartup: boolean;
+    // Collab guest: download map files the host shares during a session
+    // (off: they wait for "Download map files"; the video is always on demand)
+    collabAutoDownloadFiles: boolean;
+    // Collab host: take backgrounds and hitsounds from guests without asking
+    collabAutoAcceptUploads: boolean;
 }
 
 export type PluginParamValue = string | number | boolean;
@@ -295,6 +300,8 @@ export const DEFAULT_SETTINGS: Settings = {
     discordPresenceEnabled: true,
     discordShowMapDetails: true,
     checkUpdatesOnStartup: true,
+    collabAutoDownloadFiles: true,
+    collabAutoAcceptUploads: false,
 };
 
 // Keeps only JSON-safe primitive values (booleans, finite numbers, strings)
@@ -790,6 +797,16 @@ export function parseSettings(raw: string | null): Settings {
                 obj,
                 "checkUpdatesOnStartup",
                 DEFAULT_SETTINGS.checkUpdatesOnStartup,
+            ),
+            collabAutoDownloadFiles: readBoolean(
+                obj,
+                "collabAutoDownloadFiles",
+                DEFAULT_SETTINGS.collabAutoDownloadFiles,
+            ),
+            collabAutoAcceptUploads: readBoolean(
+                obj,
+                "collabAutoAcceptUploads",
+                DEFAULT_SETTINGS.collabAutoAcceptUploads,
             ),
             editorSkinId: readString(
                 obj,

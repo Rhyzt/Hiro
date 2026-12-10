@@ -11,8 +11,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use super::assets::{AssetEntry, AssetKind};
+
 // Mirrors of src/core/collab/protocol.ts: keep both sides equal
-pub const PROTOCOL_VERSION: u32 = 1; // COLLAB_PROTOCOL_VERSION
+pub const PROTOCOL_VERSION: u32 = 2; // COLLAB_PROTOCOL_VERSION
 pub const MAX_PEERS: usize = 10; // MAX_COLLAB_PEERS
 pub const MAX_OPS_PER_BATCH: usize = 200_000; // MAX_OPS_PER_BATCH
 pub const ID_BLOCK_SIZE: u64 = 1 << 20; // ID_BLOCK_SIZE
@@ -83,6 +85,53 @@ struct ClosedMessage<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     reason: &'a str,
+    // The connection was lost (not ended on purpose): the client may rejoin
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    retry: bool,
+}
+
+#[derive(Serialize)]
+struct AssetsChangedMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    entries: &'a [AssetEntry],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssetOfferMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    client_id: ClientId,
+    offer_id: u64,
+    asset_kind: AssetKind,
+    file_name: &'a str,
+    size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfferAnsweredMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    offer_id: u64,
+    accepted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+// What every client learns about the shared map when it joins
+#[derive(Debug, Clone, Default)]
+pub struct SessionInfo {
+    // File name of the chart on the host's disk (guests use it for their
+    // session folder and for "Save a copy")
+    pub map_file_name: String,
+    // The host's audio offset for this map, when guests should use it
+    pub audio_offset_ms: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -94,6 +143,9 @@ struct WelcomeOut<'a> {
     snapshot: &'a RawValue,
     backlog: Vec<BatchOut<'a>>,
     id_blocks: Vec<IdBlock>,
+    map_file_name: &'a str,
+    audio_offset_ms: Option<f64>,
+    assets: &'a [AssetEntry],
 }
 
 #[derive(Serialize)]
@@ -135,6 +187,57 @@ pub fn peer_left_message(client_id: ClientId) -> String {
 pub fn session_closed_message(reason: &str) -> String {
     encode(&ClosedMessage {
         kind: "sessionClosed",
+        reason,
+        retry: false,
+    })
+}
+
+// The connection dropped: the guest may try to rejoin with its invite
+pub fn session_lost_message(reason: &str) -> String {
+    encode(&ClosedMessage {
+        kind: "sessionClosed",
+        reason,
+        retry: true,
+    })
+}
+
+pub fn assets_changed_message(entries: &[AssetEntry]) -> String {
+    encode(&AssetsChangedMessage {
+        kind: "assetsChanged",
+        entries,
+    })
+}
+
+pub fn asset_offer_message(
+    client_id: ClientId,
+    offer_id: u64,
+    asset_kind: AssetKind,
+    file_name: &str,
+    size: u64,
+    preview: Option<&str>,
+) -> String {
+    encode(&AssetOfferMessage {
+        kind: "assetOffer",
+        client_id,
+        offer_id,
+        asset_kind,
+        file_name,
+        size,
+        preview,
+    })
+}
+
+pub fn offer_answered_message(
+    offer_id: u64,
+    accepted: bool,
+    file_name: Option<&str>,
+    reason: Option<&str>,
+) -> String {
+    encode(&OfferAnsweredMessage {
+        kind: "offerAnswered",
+        offer_id,
+        accepted,
+        file_name,
         reason,
     })
 }
@@ -182,6 +285,7 @@ impl std::fmt::Display for SequencerError {
 pub struct Sequencer {
     // The chart at sequence 0, as the host sent it
     snapshot: Box<RawValue>,
+    info: SessionInfo,
     log: Vec<LoggedBatch>,
     seq: u64,
     clients: Vec<ClientId>,
@@ -193,9 +297,10 @@ pub struct Sequencer {
 impl Sequencer {
     // The host is the first client. `id_floor` is the first id above every
     // note and section id of the snapshot (idFloorFor in noteIds.ts).
-    pub fn new(snapshot: Box<RawValue>, id_floor: u64) -> Self {
+    pub fn new(snapshot: Box<RawValue>, id_floor: u64, info: SessionInfo) -> Self {
         Sequencer {
             snapshot,
+            info,
             log: Vec::new(),
             seq: 0,
             clients: vec![1],
@@ -228,8 +333,8 @@ impl Sequencer {
     }
 
     // Adds a guest; returns its id and the welcome message (snapshot +
-    // every batch so far + its id blocks)
-    pub fn join(&mut self) -> Result<(ClientId, String), SequencerError> {
+    // every batch so far + its id blocks + the map files shared so far)
+    pub fn join(&mut self, assets: &[AssetEntry]) -> Result<(ClientId, String), SequencerError> {
         if self.clients.len() >= MAX_PEERS {
             return Err(SequencerError::RoomFull);
         }
@@ -246,6 +351,9 @@ impl Sequencer {
                 snapshot: &self.snapshot,
                 backlog: self.log.iter().map(LoggedBatch::out).collect(),
                 id_blocks,
+                map_file_name: &self.info.map_file_name,
+                audio_offset_ms: self.info.audio_offset_ms,
+                assets,
             },
         });
         Ok((client_id, welcome))
@@ -327,7 +435,7 @@ mod tests {
 
     #[test]
     fn numbers_batches_and_keeps_ops_byte_for_byte() {
-        let mut seq = Sequencer::new(snapshot(), 10);
+        let mut seq = Sequencer::new(snapshot(), 10, SessionInfo::default());
         let ops = r#"[{"kind":"noteUpdate","id":1,"set":{"time":1234.50000001}}]"#;
         let out = seq.handle(1, &submit(7, ops)).unwrap();
         let Outcome::Broadcast(text) = out else {
@@ -342,12 +450,12 @@ mod tests {
 
     #[test]
     fn welcome_has_snapshot_backlog_and_blocks_above_the_floor() {
-        let mut seq = Sequencer::new(snapshot(), 500);
+        let mut seq = Sequencer::new(snapshot(), 500, SessionInfo::default());
         let host_blocks = seq.take_initial_blocks();
         assert_eq!(host_blocks[0].start, 500);
         seq.handle(1, &submit(1, r#"[{"kind":"noteRemove","id":3}]"#))
             .unwrap();
-        let (id, welcome) = seq.join().unwrap();
+        let (id, welcome) = seq.join(&[]).unwrap();
         assert_eq!(id, 2);
         let parsed: serde_json::Value = serde_json::from_str(&welcome).unwrap();
         let w = &parsed["welcome"];
@@ -365,7 +473,7 @@ mod tests {
 
     #[test]
     fn hands_out_id_blocks_that_never_overlap() {
-        let mut seq = Sequencer::new(snapshot(), 1);
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default());
         let a = seq.take_initial_blocks();
         let Outcome::Reply(text) = seq.handle(1, r#"{"type":"requestIdBlock"}"#).unwrap() else {
             panic!("expected a reply");
@@ -378,7 +486,7 @@ mod tests {
 
     #[test]
     fn rejects_what_clients_would_drop() {
-        let mut seq = Sequencer::new(snapshot(), 1);
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default());
         let bad = [
             submit(1, r#"{"kind":"x"}"#),
             submit(1, r#"[["noteAdd"]]"#),
@@ -397,18 +505,18 @@ mod tests {
 
     #[test]
     fn ignores_unknown_clients_and_caps_the_room() {
-        let mut seq = Sequencer::new(snapshot(), 1);
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default());
         assert_eq!(
             seq.handle(5, &submit(1, "[]")),
             Err(SequencerError::UnknownClient)
         );
         for _ in 1..MAX_PEERS {
-            seq.join().unwrap();
+            seq.join(&[]).unwrap();
         }
-        assert_eq!(seq.join().unwrap_err(), SequencerError::RoomFull);
+        assert_eq!(seq.join(&[]).unwrap_err(), SequencerError::RoomFull);
         assert!(seq.leave(2));
         assert!(!seq.leave(2));
-        assert!(seq.join().is_ok());
+        assert!(seq.join(&[]).is_ok());
     }
 
     #[test]
@@ -421,6 +529,57 @@ mod tests {
         assert_eq!(
             session_closed_message("bye"),
             r#"{"type":"sessionClosed","reason":"bye"}"#
+        );
+        assert_eq!(
+            session_lost_message("lost"),
+            r#"{"type":"sessionClosed","reason":"lost","retry":true}"#
+        );
+    }
+
+    #[test]
+    fn welcome_carries_the_session_info_and_files() {
+        let info = SessionInfo {
+            map_file_name: "map.osu".to_string(),
+            audio_offset_ms: Some(-12.5),
+        };
+        let mut seq = Sequencer::new(snapshot(), 1, info);
+        let assets = [AssetEntry {
+            id: 4,
+            path: "audio.mp3".to_string(),
+            size: 10,
+            hash: "a".repeat(64),
+            kind: AssetKind::Audio,
+        }];
+        let (_, welcome) = seq.join(&assets).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&welcome).unwrap();
+        let w = &parsed["welcome"];
+        assert_eq!(w["protocol"], PROTOCOL_VERSION);
+        assert_eq!(w["mapFileName"], "map.osu");
+        assert_eq!(w["audioOffsetMs"], -12.5);
+        assert_eq!(w["assets"][0]["kind"], "audio");
+        assert_eq!(w["assets"][0]["id"], 4);
+    }
+
+    #[test]
+    fn builds_asset_messages() {
+        let entries = [AssetEntry {
+            id: 2,
+            path: "bg.png".to_string(),
+            size: 3,
+            hash: "b".repeat(64),
+            kind: AssetKind::Background,
+        }];
+        let changed: serde_json::Value =
+            serde_json::from_str(&assets_changed_message(&entries)).unwrap();
+        assert_eq!(changed["type"], "assetsChanged");
+        assert_eq!(changed["entries"][0]["path"], "bg.png");
+        assert_eq!(
+            asset_offer_message(3, 1, AssetKind::Sample, "clap.wav", 9, None),
+            r#"{"type":"assetOffer","clientId":3,"offerId":1,"assetKind":"sample","fileName":"clap.wav","size":9}"#
+        );
+        assert_eq!(
+            offer_answered_message(1, true, Some("clap (2).wav"), None),
+            r#"{"type":"offerAnswered","offerId":1,"accepted":true,"fileName":"clap (2).wav"}"#
         );
     }
 }

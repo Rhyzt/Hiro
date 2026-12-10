@@ -38,6 +38,22 @@
     padding: 6px 12px;
 }
 
+/* Collab: a guest's upload waiting for the host */
+.collab-offer-preview {
+    display: block;
+    max-width: 320px;
+    max-height: 180px;
+    margin: 0 auto 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    object-fit: contain;
+}
+
+.modal-card p.collab-offer-note {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
 /* Layout Presets Modal */
 .layout-presets-modal {
     width: min(480px, 92vw);

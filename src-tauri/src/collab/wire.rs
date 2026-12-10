@@ -4,6 +4,7 @@
 //
 // Handshake: the guest sends `hello` (protocol version + session secret);
 // the host answers with the welcome (sequencer.rs) or `rejected` and a reason.
+// Map files travel on further streams of the same connection (transfer.rs).
 
 use std::fmt;
 use std::str::FromStr;
@@ -12,7 +13,7 @@ use iroh_tickets::endpoint::EndpointTicket;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const ALPN: &[u8] = b"hiro/collab/1";
+pub const ALPN: &[u8] = b"hiro/collab/2";
 // The welcome carries the snapshot and every batch so far
 pub const MAX_WELCOME_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_HELLO_BYTES: usize = 4096;

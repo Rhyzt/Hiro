@@ -11,20 +11,36 @@ import {
     type CollabClient,
     type LocalChangeResult,
 } from "../core/collab/clientState";
+import type {
+    AssetEntry,
+    AssetEvent,
+    AssetOffer,
+} from "../core/collab/assets";
 import { LoopbackSequencer } from "../core/collab/loopback";
 import { ensureUniqueNoteIds } from "../core/collab/noteIds";
-import type { CollabConnection, ServerMessage } from "../core/collab/protocol";
+import type {
+    CollabConnection,
+    CollabWelcome,
+    ServerMessage,
+} from "../core/collab/protocol";
 import { breakUndoMerge } from "../core/collab/undo";
 import type { Chart } from "../core/model";
 import {
     hostCollabSession,
     joinCollabSession,
+    leaveCollabSession,
+    type HostCollabOptions,
 } from "../platform/collabTransport";
 import { pruneSelectedIds } from "./storage";
 
 // One-way delay of the loopback test mode, so confirmations come back late
 // like on a real connection (local edits must still feel instant)
 export const LOOPBACK_TEST_LATENCY_MS = 100;
+
+// A guest whose connection dropped rejoins with its invite after each of
+// these waits (about 30 s in total), then gives up
+export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+const RECONNECT_TOAST_INTERVAL_MS = 2500;
 
 // loopback: test mode with an in-memory sequencer; host: this Hiro runs the
 // sequencer and owns the map file; guest: joined someone else's session
@@ -64,6 +80,30 @@ export interface UseCollabSessionOptions {
     showStageToast: (text: string, kind?: "ok" | "warn") => void;
     // The session ended from the other side (host left, connection lost)
     onSessionEnded: (left: CollabLeft & { reason: string }) => void;
+    // Map files (see core/collab/assets.ts)
+    onAssetsChanged: (entries: AssetEntry[]) => void;
+    onAssetEvent: (event: AssetEvent) => void;
+    onAssetOffer: (offer: AssetOffer) => void;
+    onOfferAnswered: (answer: {
+        offerId: number;
+        accepted: boolean;
+        fileName?: string;
+        reason?: string;
+    }) => void;
+    // A guest got back into the session after its connection dropped
+    onReconnected: (welcome: CollabWelcome) => void;
+}
+
+export interface HostStartResult {
+    invite: string;
+    // Map files that could not be shared, with the reason
+    skipped: string[];
+}
+
+export interface JoinResult {
+    welcome: CollabWelcome;
+    // This guest's folder for the map files
+    sessionDir: string;
 }
 
 export interface CollabSession {
@@ -71,9 +111,12 @@ export interface CollabSession {
     role: CollabRole | null;
     canUndo: boolean;
     canRedo: boolean;
+    // A guest is getting back into the session (edits are paused)
+    reconnecting: boolean;
     // For event handlers and async code (does not wait for a render)
     isActive: () => boolean;
     isGuest: () => boolean;
+    isHost: () => boolean;
     // A host / join is still connecting
     isStarting: () => boolean;
     startLoopbackTest: (chart: Chart, selectedIds: ReadonlySet<number>) => void;
@@ -84,9 +127,10 @@ export interface CollabSession {
         chart: Chart,
         selectedIds: ReadonlySet<number>,
         getLatest: () => Chart,
-    ) => Promise<string>;
-    // Joins with an invite; returns the host's chart (now in the editor)
-    join: (invite: string) => Promise<Chart>;
+        hostOptions: HostCollabOptions,
+    ) => Promise<HostStartResult>;
+    // Joins with an invite; the host's chart is now in the editor
+    join: (invite: string) => Promise<JoinResult>;
     // Leaves the session (or cancels a start) and returns what the editor
     // shows, or null when no session was active
     stop: () => CollabLeft | null;
@@ -101,20 +145,33 @@ interface CollabStatus {
     role: CollabRole | null;
     canUndo: boolean;
     canRedo: boolean;
+    reconnecting: boolean;
 }
 
 const INACTIVE: CollabStatus = {
     role: null,
     canUndo: false,
     canRedo: false,
+    reconnecting: false,
 };
 
 // One session, from the moment it starts connecting. Messages for a session
 // that is no longer current are dropped; messages that arrive before its
-// client exists wait in `early`.
+// client exists (or while a guest rejoins) wait in `early`.
 interface LiveSession {
     role: CollabRole;
     early: ServerMessage[];
+    // Bumped on every rejoin: messages from an older connection (its last
+    // "connection lost" included) are dropped
+    generation: number;
+    // Guests: what a rejoin needs
+    invite?: string;
+    sessionDir?: string;
+    reconnecting?: boolean;
+}
+
+function wait(ms: number): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 function sameIds(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
@@ -141,15 +198,19 @@ export function useCollabSession(
     toastRef.current = options.showStageToast;
     const endedRef = useRef(options.onSessionEnded);
     endedRef.current = options.onSessionEnded;
+    const optionsRef = useRef(options);
+    optionsRef.current = options;
 
     const liveRef = useRef<LiveSession | null>(null);
     const clientRef = useRef<CollabClient | null>(null);
     const connectionRef = useRef<CollabConnection | null>(null);
     const selectionRef = useRef<ReadonlySet<number>>(new Set());
+    const pausedToastAtRef = useRef(0);
     const [status, setStatus] = useState<CollabStatus>(INACTIVE);
 
     function syncStatus(client: CollabClient | null) {
-        const role = liveRef.current?.role ?? null;
+        const live = liveRef.current;
+        const role = live?.role ?? null;
         const next: CollabStatus =
             client === null || role === null
                 ? INACTIVE
@@ -157,14 +218,30 @@ export function useCollabSession(
                       role,
                       canUndo: canUndo(client),
                       canRedo: canRedo(client),
+                      reconnecting: live?.reconnecting === true,
                   };
         setStatus((prev) =>
             prev.role === next.role &&
             prev.canUndo === next.canUndo &&
-            prev.canRedo === next.canRedo
+            prev.canRedo === next.canRedo &&
+            prev.reconnecting === next.reconnecting
                 ? prev
                 : next,
         );
+    }
+
+    // Edits made while a guest rejoins would be lost: refuse them
+    function pausedForReconnect(): boolean {
+        if (liveRef.current?.reconnecting !== true) return false;
+        const now = performance.now();
+        if (now - pausedToastAtRef.current > RECONNECT_TOAST_INTERVAL_MS) {
+            pausedToastAtRef.current = now;
+            toastRef.current(
+                "Reconnecting to the session — edits are paused",
+                "warn",
+            );
+        }
+        return true;
     }
 
     function show(client: CollabClient, selection: ReadonlySet<number>) {
@@ -203,7 +280,30 @@ export function useCollabSession(
                     "ok",
                 );
                 return;
+            case "assetsChanged":
+                optionsRef.current.onAssetsChanged(msg.entries);
+                return;
+            case "assetOffer": {
+                const { type: _type, ...offer } = msg;
+                optionsRef.current.onAssetOffer(offer);
+                return;
+            }
+            case "offerAnswered": {
+                const { type: _type, ...answer } = msg;
+                optionsRef.current.onOfferAnswered(answer);
+                return;
+            }
             case "sessionClosed": {
+                const live = liveRef.current;
+                if (
+                    msg.retry === true &&
+                    live !== null &&
+                    live.role === "guest" &&
+                    live.invite !== undefined
+                ) {
+                    void reconnect(live, msg.reason);
+                    return;
+                }
                 const left = stop();
                 if (left !== null)
                     endedRef.current({ ...left, reason: msg.reason });
@@ -214,11 +314,75 @@ export function useCollabSession(
 
     // The listener of one session's connection
     function deliverTo(live: LiveSession) {
+        const generation = live.generation;
         return (msg: ServerMessage) => {
-            if (liveRef.current !== live) return;
-            if (clientRef.current === null) live.early.push(msg);
-            else receive(msg);
+            if (liveRef.current !== live || live.generation !== generation) {
+                return;
+            }
+            if (clientRef.current === null || live.reconnecting === true) {
+                live.early.push(msg);
+            } else receive(msg);
         };
+    }
+
+    // Files finished by an older connection are still in the session
+    // folder, so their events stay valid across a rejoin
+    function deliverAssetTo(live: LiveSession) {
+        return (event: AssetEvent) => {
+            if (liveRef.current === live) optionsRef.current.onAssetEvent(event);
+        };
+    }
+
+    // Rejoins with the same invite and session folder. The view keeps the
+    // last chart meanwhile; on success it is replaced by the host's chart
+    // (Undo starts over, edits the host had not confirmed are lost).
+    async function reconnect(live: LiveSession, reason: string) {
+        if (live.reconnecting === true || live.invite === undefined) return;
+        live.reconnecting = true;
+        live.generation++;
+        live.early = [];
+        connectionRef.current = null;
+        syncStatus(clientRef.current);
+        toastRef.current(`${reason} — reconnecting…`, "warn");
+        await leaveCollabSession();
+        for (const delay of RECONNECT_DELAYS_MS) {
+            await wait(delay);
+            if (liveRef.current !== live) return;
+            try {
+                const joined = await joinCollabSession(
+                    live.invite,
+                    deliverTo(live),
+                    deliverAssetTo(live),
+                    live.sessionDir,
+                );
+                if (liveRef.current !== live) {
+                    joined.connection.close();
+                    return;
+                }
+                live.sessionDir = joined.sessionDir;
+                live.reconnecting = false;
+                begin(live, joined.connection, selectionRef.current);
+                optionsRef.current.onReconnected(joined.connection.welcome);
+                toastRef.current(
+                    "Reconnected — Undo was reset; edits the host had not received were lost",
+                    "ok",
+                );
+                return;
+            } catch (e) {
+                if (liveRef.current !== live) return;
+                console.warn("[collab] rejoin failed", e);
+                await leaveCollabSession();
+            }
+        }
+        if (liveRef.current !== live) return;
+        live.reconnecting = false;
+        const left = stop();
+        if (left !== null) {
+            endedRef.current({
+                ...left,
+                reason: "Could not reconnect to the host",
+            });
+        }
     }
 
     function begin(
@@ -272,7 +436,7 @@ export function useCollabSession(
 
     function startLoopbackTest(chart: Chart, selectedIds: ReadonlySet<number>) {
         if (liveRef.current !== null) return;
-        const live: LiveSession = { role: "loopback", early: [] };
+        const live: LiveSession = { role: "loopback", early: [], generation: 0 };
         liveRef.current = live;
         const sequencer = new LoopbackSequencer(ensureUniqueNoteIds(chart), {
             latencyMs: LOOPBACK_TEST_LATENCY_MS,
@@ -284,15 +448,20 @@ export function useCollabSession(
         chart: Chart,
         selectedIds: ReadonlySet<number>,
         getLatest: () => Chart,
-    ): Promise<string> {
+        hostOptions: HostCollabOptions,
+    ): Promise<HostStartResult> {
         if (liveRef.current !== null) {
             throw new Error("A collab session is already active");
         }
-        const live: LiveSession = { role: "host", early: [] };
+        const live: LiveSession = { role: "host", early: [], generation: 0 };
         liveRef.current = live;
         try {
             const snapshot = ensureUniqueNoteIds(chart);
-            const hosted = await hostCollabSession(snapshot, deliverTo(live));
+            const hosted = await hostCollabSession(
+                snapshot,
+                hostOptions,
+                deliverTo(live),
+            );
             if (liveRef.current !== live) {
                 hosted.connection.close();
                 throw new CollabCancelledError();
@@ -301,27 +470,35 @@ export function useCollabSession(
             // Solo edits made while the session was starting
             const latest = getLatest();
             if (latest !== chart) commit(() => latest, { skipUnchanged: true });
-            return hosted.invite;
+            return { invite: hosted.invite, skipped: hosted.skipped };
         } catch (e) {
             if (liveRef.current === live) liveRef.current = null;
             throw e;
         }
     }
 
-    async function join(invite: string): Promise<Chart> {
+    async function join(invite: string): Promise<JoinResult> {
         if (liveRef.current !== null) {
             throw new Error("A collab session is already active");
         }
-        const live: LiveSession = { role: "guest", early: [] };
+        const live: LiveSession = { role: "guest", early: [], generation: 0, invite };
         liveRef.current = live;
         try {
-            const connection = await joinCollabSession(invite, deliverTo(live));
+            const joined = await joinCollabSession(
+                invite,
+                deliverTo(live),
+                deliverAssetTo(live),
+            );
             if (liveRef.current !== live) {
-                connection.close();
+                joined.connection.close();
                 throw new CollabCancelledError();
             }
-            begin(live, connection, new Set());
-            return connection.welcome.snapshot;
+            live.sessionDir = joined.sessionDir;
+            begin(live, joined.connection, new Set());
+            return {
+                welcome: joined.connection.welcome,
+                sessionDir: joined.sessionDir,
+            };
         } catch (e) {
             if (liveRef.current === live) liveRef.current = null;
             throw e;
@@ -346,7 +523,7 @@ export function useCollabSession(
 
     function commit(change: (c: Chart) => Chart, opts: CollabCommitOptions) {
         const client = clientRef.current;
-        if (client === null) return;
+        if (client === null || pausedForReconnect()) return;
         const base = opts.base;
         const rebased =
             base === undefined
@@ -379,7 +556,7 @@ export function useCollabSession(
 
     function runUndo(side: "undo" | "redo") {
         const client = clientRef.current;
-        if (client === null) return;
+        if (client === null || pausedForReconnect()) return;
         handle(applyLocalUndo(client, side, selectionRef.current));
     }
 
@@ -403,6 +580,8 @@ export function useCollabSession(
         isActive: () => clientRef.current !== null,
         isGuest: () =>
             clientRef.current !== null && liveRef.current?.role === "guest",
+        isHost: () =>
+            clientRef.current !== null && liveRef.current?.role === "host",
         isStarting: () =>
             liveRef.current !== null && clientRef.current === null,
         startLoopbackTest,

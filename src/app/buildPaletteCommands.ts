@@ -117,6 +117,9 @@ export interface PaletteCommandActions {
     hostCollabSession?: () => void;
     joinCollabSession?: () => void;
     leaveCollabSession?: () => void;
+    downloadCollabMapFiles?: () => void;
+    downloadCollabVideo?: () => void;
+    saveCollabCopy?: () => void;
 }
 
 export type PaletteMinimapPane = "editor" | "reference";
@@ -140,6 +143,8 @@ export interface BuildPaletteCommandsContext {
     canUndo: boolean;
     canRedo: boolean;
     collabRole?: "loopback" | "host" | "guest" | null;
+    // A guest session (open or just ended) can be saved to the Workspace
+    collabCanSaveCopy?: boolean;
     selectedCount: number;
     notesHidden: boolean;
     playfieldHidden: boolean;
@@ -588,14 +593,20 @@ function buildLibraryCommands(
     return cmds;
 }
 
+const COLLAB_KEYWORDS = ["collab", "multiplayer", "together", "session", "dev"];
+
 // Collaborative mapping commands (only when their actions are provided)
 function collabCommands(
-    actions: PaletteCommandActions,
-    role: "loopback" | "host" | "guest" | null,
-    hasEditableSession: boolean,
+    ctx: BuildPaletteCommandsContext,
+    editableSession: boolean,
 ): PaletteCommand[] {
+    const { actions } = ctx;
+    const role = ctx.collabRole ?? null;
+    // A guest's copy of the host's map cannot be hosted again
+    const hasEditableSession =
+        editableSession && ctx.session?.collabGuest === undefined;
     const cmds: PaletteCommand[] = [];
-    const keywords = ["collab", "multiplayer", "together", "session", "dev"];
+    const keywords = COLLAB_KEYWORDS;
     const noMap = "Open an editable map first";
     const busy = "A collab session is active";
     if (actions.toggleCollabLoopbackTest) {
@@ -628,19 +639,7 @@ function collabCommands(
             run: actions.hostCollabSession,
         });
     }
-    if (actions.joinCollabSession) {
-        cmds.push({
-            id: "dev.collab-join",
-            title: "Collab: Join Session (Paste Invite)",
-            category: "Tools",
-            subtitle:
-                "Open the same map as the host first; reads the invite from the clipboard",
-            keywords: [...keywords, "join", "invite", "guest"],
-            disabled: role !== null || !hasEditableSession,
-            disabledReason: role !== null ? busy : noMap,
-            run: actions.joinCollabSession,
-        });
-    }
+    cmds.push(...collabJoinCommand(ctx));
     if (actions.leaveCollabSession) {
         cmds.push({
             id: "dev.collab-leave",
@@ -655,6 +654,101 @@ function collabCommands(
             run: actions.leaveCollabSession,
         });
     }
+    const notGuest = "Only for guests of a collab session";
+    if (actions.downloadCollabMapFiles) {
+        cmds.push({
+            id: "dev.collab-download-files",
+            title: "Collab: Download Map Files",
+            category: "Tools",
+            subtitle: "The song, background and hitsounds the host shares",
+            keywords: [...keywords, "download", "files", "audio", "retry"],
+            disabled: role !== "guest",
+            disabledReason: notGuest,
+            run: actions.downloadCollabMapFiles,
+        });
+    }
+    if (actions.downloadCollabVideo) {
+        cmds.push({
+            id: "dev.collab-download-video",
+            title: "Collab: Download Video",
+            category: "Tools",
+            subtitle: "The background video is only downloaded on demand",
+            keywords: [...keywords, "download", "video", "bga"],
+            disabled: role !== "guest",
+            disabledReason: notGuest,
+            run: actions.downloadCollabVideo,
+        });
+    }
+    cmds.push(...collabHubCommands(ctx));
+    return cmds;
+}
+
+function collabJoinCommand(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
+    const { actions } = ctx;
+    const role = ctx.collabRole ?? null;
+    if (!actions.joinCollabSession) return [];
+    return [
+        {
+            id: "dev.collab-join",
+            title: "Collab: Join Session (Paste Invite)",
+            category: "Tools",
+            subtitle:
+                "Reads the invite from the clipboard; the host's map files are downloaded",
+            keywords: [...COLLAB_KEYWORDS, "join", "invite", "guest"],
+            disabled: role !== null,
+            disabledReason: "A collab session is active",
+            run: actions.joinCollabSession,
+        },
+    ];
+}
+
+// Collab commands that also make sense outside the editor
+function collabHubCommands(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
+    const { actions, settings } = ctx;
+    if (!actions.joinCollabSession) return [];
+    const cmds: PaletteCommand[] = [];
+    if (actions.saveCollabCopy) {
+        cmds.push({
+            id: "dev.collab-save-copy",
+            title: "Collab: Save a Copy to Workspace",
+            category: "Tools",
+            subtitle: "The host's map and its files, as a new map in Hiro Workspace",
+            keywords: [...COLLAB_KEYWORDS, "save", "copy", "keep", "guest"],
+            disabled: ctx.collabCanSaveCopy !== true,
+            disabledReason: "Join a collab session first",
+            run: actions.saveCollabCopy,
+        });
+    }
+    cmds.push(
+        {
+            id: "dev.collab-auto-download",
+            title: "Collab: Toggle Auto-download New Map Files",
+            category: "Tools",
+            subtitle: "As a guest, download files the host adds during a session",
+            keywords: [...COLLAB_KEYWORDS, "download", "files", "automatic"],
+            badge: settings.collabAutoDownloadFiles ? "ON" : "OFF",
+            badgeTone: settings.collabAutoDownloadFiles ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "collabAutoDownloadFiles",
+                    !settings.collabAutoDownloadFiles,
+                ),
+        },
+        {
+            id: "dev.collab-auto-accept",
+            title: "Collab: Toggle Auto-accept Uploads from Guests",
+            category: "Tools",
+            subtitle: "As the host, take guests' backgrounds and hitsounds without asking",
+            keywords: [...COLLAB_KEYWORDS, "upload", "accept", "automatic", "host"],
+            badge: settings.collabAutoAcceptUploads ? "ON" : "OFF",
+            badgeTone: settings.collabAutoAcceptUploads ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "collabAutoAcceptUploads",
+                    !settings.collabAutoAcceptUploads,
+                ),
+        },
+    );
     return cmds;
 }
 
@@ -677,7 +771,6 @@ function buildEditorCommands(
         keyboardMode,
         canUndo,
         canRedo,
-        collabRole = null,
         selectedCount,
         notesHidden,
         playfieldHidden,
@@ -1080,7 +1173,7 @@ function buildEditorCommands(
             disabled: !canRedo,
             run: actions.redo,
         },
-        ...collabCommands(actions, collabRole, hasEditableSession),
+        ...collabCommands(ctx, hasEditableSession),
         {
             id: "edit.select-all",
             title: "Select All Notes",
@@ -1946,7 +2039,11 @@ export function buildPaletteCommands(
     const sc: ShortcutLookup = (action) =>
         formatShortcut(ctx.shortcuts[action]) || undefined;
 
-    if (ctx.view === "home") return buildHomeCommands(ctx, sc);
-    if (ctx.view === "library") return buildLibraryCommands(ctx, sc);
+    // Joining needs no open map: the host's files are downloaded
+    const hubCollab = [...collabJoinCommand(ctx), ...collabHubCommands(ctx)];
+    if (ctx.view === "home") return [...buildHomeCommands(ctx, sc), ...hubCollab];
+    if (ctx.view === "library") {
+        return [...buildLibraryCommands(ctx, sc), ...hubCollab];
+    }
     return buildEditorCommands(ctx, sc);
 }

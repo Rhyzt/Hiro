@@ -41,6 +41,7 @@ import {
 } from "./app/editorViews";
 import {
     EMPTY_CHECK_PREFS,
+    isCollabGuestSession,
     loadSavedCheckPrefsStore,
     loadSavedMapAudioOffsets,
     loadSavedRecentCommands,
@@ -68,6 +69,7 @@ import {
 import { ExportModal } from "./ui/ExportModal";
 import { ImportTargetModal } from "./ui/ImportTargetModal";
 import { UnsavedChangesModal } from "./ui/UnsavedChangesModal";
+import { CollabOfferModal } from "./ui/CollabOfferModal";
 import { LazerCopyModal } from "./ui/LazerCopyModal";
 import {
     recordRecentCommand,
@@ -530,6 +532,24 @@ export default function App() {
             setDuration(player.durationMs);
             setAudioVersion((v) => v + 1);
         },
+        setMapAudioOffset: (mapPath, offsetMs) => {
+            const key = normalizeMapAudioOffsetKey(mapPath);
+            setMapAudioOffsets((prev) => {
+                if (offsetMs === null) {
+                    if (!(key in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[key];
+                    return next;
+                }
+                const clamped = clampAudioOffset(offsetMs);
+                return prev[key] === clamped ? prev : { ...prev, [key]: clamped };
+            });
+        },
+        setStageVideoPath: (path) => setStageVideoPath(path),
+        reloadMapHitsounds: (mapPath, reloaded) =>
+            reloadHitsoundsForMap(mapPath, reloaded),
+        registerMapSampleFile: (relPath, fullPath) =>
+            registerImportedSample(relPath, fullPath),
     };
 
     const {
@@ -551,6 +571,13 @@ export default function App() {
         startCollabHost,
         requestJoinCollabSession,
         leaveCollabSession,
+        collabMediaVersion,
+        downloadCollabMapFiles,
+        downloadCollabVideo,
+        uploadCollabAsset,
+        canSaveCollabCopy,
+        saveCollabGuestCopy,
+        collabOfferModalProps,
         commitChartWithSelection,
         commitPluginChart,
         updateCurrentSections,
@@ -591,6 +618,7 @@ export default function App() {
         showStageToast,
         onRequestLazerCopy: (lazerLibrary, info) =>
             promptLazerAction("open", lazerLibrary, info),
+        referencedSampleFiles: (c) => clicker.referencedMapSampleFiles(c),
     });
 
     const activeMapOffsetKey = session
@@ -609,6 +637,13 @@ export default function App() {
         settings.libraryAudioOffsets,
         mapAudioOffsetOverride,
     );
+    // Collab host: guests apply this map's offset when it does not come from
+    // the Hiro Workspace default (another library, or an override)
+    const sharedCollabAudioOffset =
+        session !== null &&
+        (session.libraryKind !== "hiro" || mapAudioOffsetOverride !== null)
+            ? mapAudioOffset
+            : null;
     // The Rust decoder bakes the MP3 compensation into the audio, so it is not added again
     const effectiveAudioOffset =
         mapAudioOffset +
@@ -824,8 +859,13 @@ export default function App() {
     }, [workTimer]);
 
     useEffect(() => {
-        workTimer.setTarget(session?.entryKey ?? null, view === "editor");
-    }, [workTimer, session?.entryKey, view]);
+        // A collab guest's copy is temporary: its time is not stored
+        const target =
+            session !== null && !isCollabGuestSession(session)
+                ? session.entryKey
+                : null;
+        workTimer.setTarget(target, view === "editor");
+    }, [workTimer, session?.entryKey, session?.collabGuest, view]);
 
     useEffect(() => {
         workTimer.setPlaying(playing);
@@ -1298,6 +1338,7 @@ export default function App() {
         videoPath,
         videoAvailable,
         setVideoAvailable,
+        setStageVideoPath,
         handleAssignBackgroundFromPath,
         handlePickBackground,
         handleRemoveBackground,
@@ -1310,6 +1351,8 @@ export default function App() {
         libraries,
         edit,
         showStageToast,
+        mediaRefreshKey: collabMediaVersion,
+        uploadCollabAsset,
         refs: { sessionRef, chartRef },
     });
     const {
@@ -1387,6 +1430,18 @@ export default function App() {
         return detectBpmFromAudioBuffer(buffer, {
             audioOffsetMs: effectiveAudioOffset,
         });
+    }
+
+    // "Apply metadata to set" rewrites the sibling files: host only
+    function openApplyMetadata() {
+        if (isCollabGuestSession(sessionRef.current)) {
+            showStageToast(
+                "Only the host can change the other difficulties",
+                "warn",
+            );
+            return;
+        }
+        setApplyMetadataOpen(true);
     }
 
     function handleChangeMapAudioOffset(offsetMs: number) {
@@ -1560,6 +1615,7 @@ export default function App() {
         loadHitsoundsForOpenedMap,
         reloadHitsoundsForMap,
         resetHitsoundsForClose,
+        registerImportedSample,
     } = useHitsoundEditing({
         clicker,
         session,
@@ -1568,6 +1624,7 @@ export default function App() {
         sections,
         settings,
         edit,
+        uploadCollabAsset,
     });
     const activeSessionSummary = session
         ? {
@@ -1608,6 +1665,7 @@ export default function App() {
             canUndo,
             canRedo,
             collabRole,
+            collabCanSaveCopy: canSaveCollabCopy,
             selectedCount: validSelectedIds.size,
             notesHidden,
             playfieldHidden,
@@ -1821,7 +1879,7 @@ export default function App() {
                 },
                 applyBackgroundToSiblings: () =>
                     void handleApplyBackgroundToSiblings(),
-                openApplyMetadata: () => setApplyMetadataOpen(true),
+                openApplyMetadata,
                 resetFieldPosition: () =>
                     uiLayoutState.setFieldAnchorFor(
                         editorFieldPane,
@@ -1865,9 +1923,13 @@ export default function App() {
                 ...(COLLAB_COMMANDS_ENABLED
                     ? {
                           toggleCollabLoopbackTest,
-                          hostCollabSession: () => void startCollabHost(),
+                          hostCollabSession: () =>
+                              void startCollabHost(sharedCollabAudioOffset),
                           joinCollabSession: requestJoinCollabSession,
                           leaveCollabSession,
+                          downloadCollabMapFiles,
+                          downloadCollabVideo,
+                          saveCollabCopy: () => void saveCollabGuestCopy(),
                       }
                     : {}),
             },
@@ -1899,6 +1961,8 @@ export default function App() {
         canUndo,
         canRedo,
         collabRole,
+        canSaveCollabCopy,
+        sharedCollabAudioOffset,
         validSelectedIds.size,
         notesHidden,
         playfieldHidden,
@@ -2299,6 +2363,9 @@ export default function App() {
 
     const convertEncodingModal = convertEncodingModalProps !== null && (
         <ConvertEncodingModal {...convertEncodingModalProps} />
+    );
+    const collabOfferModal = collabOfferModalProps !== null && (
+        <CollabOfferModal {...collabOfferModalProps} />
     );
 
     const exportModal = exportModalProps !== null && (
@@ -3325,8 +3392,7 @@ export default function App() {
                                           : "diff";
                                 edit((c) => updateDifficulty(c, patch), key);
                             },
-                            onOpenApplyMetadata: () =>
-                                setApplyMetadataOpen(true),
+                            onOpenApplyMetadata: openApplyMetadata,
                             onAddBreakAtCursor: () =>
                                 edit((c) => {
                                     const suggested = suggestBreakAt(
@@ -3597,6 +3663,7 @@ export default function App() {
             {skinsModal}
             {versionHistoryModal}
             {convertEncodingModal}
+            {collabOfferModal}
             {pluginsModal}
             {layoutPresetsModal}
             {missingAudioModal}

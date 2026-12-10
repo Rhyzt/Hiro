@@ -22,7 +22,7 @@ import {
     copyBackgroundIntoMapDir,
     tauriFs,
 } from "../platform/tauriFs";
-import type { Session } from "./storage";
+import { isCollabGuestSession, type Session } from "./storage";
 import type { UseChartSessionResult } from "./useChartSession";
 
 export interface UseStageMediaOptions {
@@ -31,6 +31,10 @@ export interface UseStageMediaOptions {
     libraries: readonly LibrarySource[];
     edit: UseChartSessionResult["edit"];
     showStageToast: (text: string, kind?: "ok" | "warn") => void;
+    // Changes when a collab guest's background file arrives (reload it)
+    mediaRefreshKey: number;
+    // A collab guest's background goes to the host instead of its folder
+    uploadCollabAsset: UseChartSessionResult["uploadCollabAsset"];
     refs: {
         sessionRef: RefObject<Session | null>;
         chartRef: RefObject<Chart>;
@@ -42,6 +46,8 @@ export interface UseStageMediaResult {
     videoPath: string | null;
     videoAvailable: boolean;
     setVideoAvailable: Dispatch<SetStateAction<boolean>>;
+    // A collab guest's video arrived (or went away)
+    setStageVideoPath: (path: string | null) => void;
     handleAssignBackgroundFromPath: (sourceBgPath: string) => Promise<void>;
     handlePickBackground: () => Promise<void>;
     handleRemoveBackground: () => void;
@@ -58,11 +64,20 @@ export interface UseStageMediaResult {
 export function useStageMedia(
     options: UseStageMediaOptions,
 ): UseStageMediaResult {
-    const { session, chart, libraries, edit, showStageToast } = options;
+    const {
+        session,
+        chart,
+        libraries,
+        edit,
+        showStageToast,
+        mediaRefreshKey,
+        uploadCollabAsset,
+    } = options;
     const { sessionRef, chartRef } = options.refs;
 
     const [background, setBackground] = useState<LoadedImage | null>(null);
     const loadedBgPathRef = useRef<string | null>(null);
+    const loadedBgKeyRef = useRef(mediaRefreshKey);
     const [videoPath, setVideoPath] = useState<string | null>(null);
     const [videoAvailable, setVideoAvailable] = useState(false);
 
@@ -97,7 +112,13 @@ export function useStageMedia(
         const targetPath = rawBg
             ? joinPath(dirName(session.mapPath), rawBg)
             : null;
-        if (targetPath === loadedBgPathRef.current) return;
+        if (
+            targetPath === loadedBgPathRef.current &&
+            mediaRefreshKey === loadedBgKeyRef.current
+        ) {
+            return;
+        }
+        loadedBgKeyRef.current = mediaRefreshKey;
 
         if (!targetPath) {
             loadedBgPathRef.current = null;
@@ -123,11 +144,20 @@ export function useStageMedia(
         return () => {
             cancelled = true;
         };
-    }, [session?.mapPath, session?.libraryKind, chart.backgroundFile]);
+    }, [
+        session?.mapPath,
+        session?.libraryKind,
+        chart.backgroundFile,
+        mediaRefreshKey,
+    ]);
 
     async function handleAssignBackgroundFromPath(sourceBgPath: string) {
         const activeSession = sessionRef.current;
         if (!activeSession) return;
+        if (isCollabGuestSession(activeSession)) {
+            await uploadCollabAsset("background", sourceBgPath);
+            return;
+        }
         if (activeSession.readOnly) {
             showStageToast(
                 "Read-only map — copy to an editable library to change background",
@@ -182,6 +212,13 @@ export function useStageMedia(
     async function handleApplyBackgroundToSiblings() {
         const activeSession = sessionRef.current;
         if (!activeSession || activeSession.readOnly) return;
+        if (isCollabGuestSession(activeSession)) {
+            showStageToast(
+                "Only the host can change the other difficulties",
+                "warn",
+            );
+            return;
+        }
         if (activeSession.format !== "osu" && activeSession.format !== "qua") {
             return;
         }
@@ -244,6 +281,10 @@ export function useStageMedia(
         videoPath,
         videoAvailable,
         setVideoAvailable,
+        setStageVideoPath: (path) => {
+            setVideoPath(path);
+            setVideoAvailable(false);
+        },
         handleAssignBackgroundFromPath,
         handlePickBackground,
         handleRemoveBackground,

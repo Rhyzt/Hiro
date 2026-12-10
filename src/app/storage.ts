@@ -64,6 +64,15 @@ export interface Session {
     mapPath: string;
     backupDir: string;
     known: DiskState;
+    // Set while this is a collab guest's copy of the host's map: its files
+    // live in a session folder, nothing is ever saved or backed up
+    collabGuest?: {
+        sessionDir: string;
+    };
+}
+
+export function isCollabGuestSession(session: Session | null): boolean {
+    return session?.collabGuest !== undefined;
 }
 
 const LEGACY_LIBRARY_KEY = "libraryRoot";

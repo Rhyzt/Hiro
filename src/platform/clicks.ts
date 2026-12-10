@@ -116,6 +116,11 @@ export class ClickScheduler {
         this.bank.registerFile(relPath, fullPath);
     }
 
+    // Map folder files the chart's hitsounds play (shared in collab sessions)
+    referencedMapSampleFiles(chart: Chart): string[] {
+        return this.bank.referencedSampleFiles(chart);
+    }
+
     async previewSampleFile(sampleKey: string): Promise<boolean> {
         const vol = Math.max(0.25, this.master.gain.value);
         return this.bank.previewSample(sampleKey, vol);

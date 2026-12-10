@@ -67,6 +67,8 @@ describe("settings", () => {
 
     it("round-trips valid settings", () => {
         const custom: Settings = {
+            collabAutoDownloadFiles: false,
+            collabAutoAcceptUploads: true,
             musicVolume: 0.45,
             clickVolume: 0.8,
             clicksOn: false,
