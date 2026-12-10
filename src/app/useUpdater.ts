@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { message } from "@tauri-apps/plugin-dialog";
 import { formatDisplayVersion } from "../core/appVersion";
 import {
     downloadPercent,
     STARTUP_UPDATE_CHECK_DELAY_MS,
     summarizeReleaseNotes,
+    UP_TO_DATE_NOTICE_MS,
     type UpdateState,
 } from "../core/updates";
 import { loadAppVersion } from "../platform/appWindow";
@@ -68,25 +68,25 @@ export function useUpdater({
                 });
                 return;
             }
-            setState({ status: "idle" });
             if (manual) {
-                const current = await loadAppVersion();
-                await message(
-                    current
-                        ? `Hiro is up to date (v${current}).`
-                        : "Hiro is up to date.",
-                    { title: "Hiro", kind: "info" },
-                );
+                setState({
+                    status: "upToDate",
+                    version: await loadAppVersion(),
+                });
+            } else {
+                setState({ status: "idle" });
             }
         } catch (e) {
             console.error("[hiro] update check failed", e);
-            setState({ status: "idle" });
-            if (manual) {
-                await message(`Could not check for updates: ${errorText(e)}`, {
-                    title: "Hiro",
-                    kind: "error",
-                }).catch(() => {});
-            }
+            setState(
+                manual
+                    ? {
+                          status: "error",
+                          title: "Could not check for updates",
+                          message: errorText(e),
+                      }
+                    : { status: "idle" },
+            );
         } finally {
             busyRef.current = false;
         }
@@ -125,6 +125,7 @@ export function useUpdater({
             console.error("[hiro] update install failed", e);
             setState({
                 status: "error",
+                title: "Update failed",
                 message: `The update could not be installed: ${errorText(e)}`,
             });
         } finally {
@@ -143,6 +144,15 @@ export function useUpdater({
         // Runs once per app start
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    // The "up to date" notice is informative only: it closes by itself
+    useEffect(() => {
+        if (state.status !== "upToDate") return;
+        const timer = window.setTimeout(() => {
+            setState((s) => (s.status === "upToDate" ? { status: "idle" } : s));
+        }, UP_TO_DATE_NOTICE_MS);
+        return () => window.clearTimeout(timer);
+    }, [state]);
 
     // Free the Rust-side update resource when the app unmounts
     useEffect(() => () => releaseUpdate(), []);

@@ -21,6 +21,20 @@ export function UpdateNotice({ state, onInstall, onDismiss }: UpdateNoticeProps)
                 <div className="update-notice-title">Checking for updates…</div>
             )}
 
+            {state.status === "upToDate" && (
+                <>
+                    <div className="update-notice-title">
+                        Hiro is up to date
+                        {state.version ? ` (v${state.version})` : ""}
+                    </div>
+                    <div className="update-notice-actions">
+                        <button className="btn-compact" onClick={onDismiss}>
+                            Close
+                        </button>
+                    </div>
+                </>
+            )}
+
             {state.status === "available" && (
                 <>
                     <div className="update-notice-title">
@@ -71,7 +85,7 @@ export function UpdateNotice({ state, onInstall, onDismiss }: UpdateNoticeProps)
 
             {state.status === "error" && (
                 <>
-                    <div className="update-notice-title">Update failed</div>
+                    <div className="update-notice-title">{state.title}</div>
                     <div className="update-notice-notes">{state.message}</div>
                     <div className="update-notice-actions">
                         <button className="btn-compact" onClick={onDismiss}>

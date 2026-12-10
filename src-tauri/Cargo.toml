@@ -1,6 +1,6 @@
 [package]
 name = "hiro"
-version = "1.0.0"
+version = "1.0.1"
 description = "Multi-format VSRG chart editor"
 authors = ["rhyzt"]
 license = "MIT"

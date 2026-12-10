@@ -4,13 +4,18 @@ export type UpdateState =
     | { status: "idle" }
     // Only shown for a manual check; the startup check stays silent
     | { status: "checking" }
+    // Manual check found nothing newer (version null if unknown)
+    | { status: "upToDate"; version: string | null }
     | { status: "available"; version: string; notes: string | null }
     // percent is null while the download size is unknown
     | { status: "downloading"; version: string; percent: number | null }
-    | { status: "error"; message: string };
+    | { status: "error"; title: string; message: string };
 
 // Wait before the startup check, so it never competes with opening the app
 export const STARTUP_UPDATE_CHECK_DELAY_MS = 5000;
+
+// The "up to date" notice closes by itself after this long
+export const UP_TO_DATE_NOTICE_MS = 4000;
 
 // Longest release notes excerpt shown in the notice
 export const MAX_UPDATE_NOTES_CHARS = 280;
