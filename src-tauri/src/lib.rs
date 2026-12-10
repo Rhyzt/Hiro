@@ -13,6 +13,7 @@ mod path_guard;
 mod discord;
 mod fs_util;
 mod minacalc;
+mod collab;
 
 use std::io::Write;
 use tauri::Manager;
@@ -131,12 +132,17 @@ pub fn run() {
             path_guard::authorize_library_roots,
             discord::set_discord_presence,
             minacalc::compute_minacalc,
+            collab::collab_host,
+            collab::collab_join,
+            collab::collab_send,
+            collab::collab_leave,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 discord::shutdown();
+                collab::shutdown();
             }
         });
 }

@@ -138,7 +138,13 @@ import {
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
 import { registerRecoverySource } from "./crashRecovery";
-import { useCollabSession } from "./useCollabSession";
+import { readClipboardText, writeClipboardText } from "../platform/clipboard";
+import {
+    CollabCancelledError,
+    useCollabSession,
+    type CollabLeft,
+    type CollabRole,
+} from "./useCollabSession";
 
 // Minimum gap between two "read-only map" toasts
 const READ_ONLY_TOAST_INTERVAL_MS = 2500;
@@ -298,10 +304,14 @@ export interface UseChartSessionResult {
     redoHistory: () => void;
     canUndo: boolean;
     canRedo: boolean;
-    // Collab loopback test mode: edits run through the collab op pipeline
-    // against an in-memory sequencer (phase 0, dev builds)
-    collabLoopbackActive: boolean;
+    // Collaborative mapping (dev builds for now): the loopback test mode
+    // runs edits through the op pipeline with an in-memory sequencer; host
+    // and join start a network session
+    collabRole: CollabRole | null;
     toggleCollabLoopbackTest: () => void;
+    startCollabHost: () => Promise<void>;
+    requestJoinCollabSession: () => void;
+    leaveCollabSession: () => void;
     commitChartWithSelection: (
         nextChart: Chart,
         selectedIds: ReadonlySet<number>,
@@ -529,9 +539,31 @@ export function useChartSession(
     const [pending, setPending] = useState<(() => void) | null>(null);
     const [pendingReason, setPendingReason] = useState("continuing");
 
+    // While a collab session is active, edits, selection and Undo / Redo go
+    // through it and the solo history only holds the chart it shows
+    const collab = useCollabSession({
+        publish: (nextChart, nextSelectedIds) =>
+            setHistory({
+                past: [],
+                present: { chart: nextChart, selectedIds: nextSelectedIds },
+                future: [],
+            }),
+        showStageToast,
+        onSessionEnded: (left) => {
+            showStageToast(`Collab session ended — ${left.reason}`, "warn");
+            returnToSolo(left);
+        },
+    });
+
     const chart = history.present.chart;
     const selectedIds = history.present.selectedIds;
-    const dirty = session !== null && !session.readOnly && chart !== savedChart;
+    // A guest never saves (the host owns the file), so its edits are never
+    // "unsaved changes"
+    const dirty =
+        session !== null &&
+        !session.readOnly &&
+        chart !== savedChart &&
+        collab.role !== "guest";
 
     const sectionStoreRef = useRef(sectionStore);
     sectionStoreRef.current = sectionStore;
@@ -556,33 +588,164 @@ export function useChartSession(
     const chartRef = useRef(chart);
     chartRef.current = chart;
 
-    // While a collab session is active, edits, selection and Undo / Redo go
-    // through it and the solo history only holds the chart it shows
-    const collab = useCollabSession({
-        publish: (nextChart, nextSelectedIds) =>
-            setHistory({
-                past: [],
-                present: { chart: nextChart, selectedIds: nextSelectedIds },
-                future: [],
-            }),
-        showStageToast,
-    });
-
     // Leaves a collab session before the open chart is replaced (map closed,
     // switched, reloaded or rewritten on disk)
     function endCollabForReset(reason: string) {
         if (collab.stop() !== null) {
-            showStageToast(`Collab test mode ended — ${reason}`, "warn");
+            showStageToast(`Collab session ended — ${reason}`, "warn");
+        }
+    }
+
+    // After a session: the host and the loopback test keep the chart as
+    // edited (Undo history starts over); a guest goes back to its own map
+    // as it is on disk, since it never saved anything
+    function returnToSolo(left: CollabLeft) {
+        if (left.role === "guest") {
+            void reloadAfterGuestSession();
+            return;
+        }
+        setHistory(createEditorHistory(left.chart, left.selectedIds));
+    }
+
+    async function reloadAfterGuestSession() {
+        const active = sessionRef.current;
+        if (active === null) return;
+        // The guest's own chart as it was when it joined
+        const own = savedChartRef.current;
+        let reloaded: Chart = own;
+        try {
+            const text = await tauriFs.readText(active.mapPath);
+            const parsed = parseChartText(active.format, text, {
+                chartIndex: active.chartIndex,
+                keyCount: own.keyCount,
+                diffName: own.metadata.diffName,
+            });
+            const savedSections = lookupSavedSections(
+                sectionStoreRef.current,
+                active.mapPath,
+                active.chartIndex,
+            );
+            reloaded =
+                savedSections && savedSections.length > 0
+                    ? { ...parsed, sections: savedSections }
+                    : parsed;
+            commitKnown(active.mapPath, { text });
+        } catch (e) {
+            console.warn("[collab] could not reload the map after leaving", e);
+        }
+        if (sessionRef.current?.mapPath !== active.mapPath) return;
+        setHistory(createEditorHistory(reloaded));
+        setSavedChart(reloaded);
+    }
+
+    function leaveCollabSession() {
+        const left = collab.stop();
+        if (left === null) return;
+        returnToSolo(left);
+        showStageToast(
+            left.role === "guest"
+                ? "Left the collab session — your map was reloaded from disk"
+                : "Collab session ended — Undo history was reset",
+            "ok",
+        );
+    }
+
+    function errorText(e: unknown): string {
+        return e instanceof Error ? e.message : String(e);
+    }
+
+    async function startCollabHost() {
+        if (collab.isActive() || collab.isStarting()) {
+            showStageToast("A collab session is already active", "warn");
+            return;
+        }
+        const active = sessionRef.current;
+        if (active === null || active.readOnly) {
+            showStageToast("Open an editable map to host a collab session", "warn");
+            return;
+        }
+        showStageToast("Starting collab session…", "ok");
+        try {
+            const invite = await collab.startHost(
+                chartRef.current,
+                history.present.selectedIds,
+                () => chartRef.current,
+            );
+            console.info("[collab] invite:", invite);
+            const copyInvite = {
+                label: "Copy invite",
+                run: () => void writeClipboardText(invite),
+            };
+            const copied = await writeClipboardText(invite);
+            showStageToast(
+                copied
+                    ? "Collab session started — invite copied to the clipboard"
+                    : "Collab session started — copy the invite to share it",
+                copied ? "ok" : "warn",
+                copyInvite,
+            );
+        } catch (e) {
+            if (e instanceof CollabCancelledError) return;
+            showStageToast(`Could not start the collab session — ${errorText(e)}`, "warn");
+        }
+    }
+
+    // Unsaved changes are offered a save first: the host's chart replaces
+    // what the editor shows while the session lasts
+    function requestJoinCollabSession() {
+        guardUnsaved(() => void joinCollab(), "joining a collab session");
+    }
+
+    async function joinCollab() {
+        if (collab.isActive() || collab.isStarting()) {
+            showStageToast("A collab session is already active", "warn");
+            return;
+        }
+        const active = sessionRef.current;
+        if (active === null || active.readOnly) {
+            showStageToast(
+                "Open an editable copy of the host's map, then join",
+                "warn",
+            );
+            return;
+        }
+        let invite = (await readClipboardText())?.trim() ?? "";
+        if (!invite.startsWith("HIRO1.")) {
+            invite = window.prompt("Paste the collab invite from the host:")?.trim() ?? "";
+        }
+        if (!invite) return;
+        const local = chartRef.current;
+        showStageToast("Joining collab session…", "ok");
+        try {
+            const hostChart = await collab.join(invite);
+            const sameMap =
+                hostChart.keyCount === local.keyCount &&
+                hostChart.audioFile === local.audioFile;
+            showStageToast(
+                sameMap
+                    ? "Joined the collab session — saving is off while you are a guest"
+                    : "Joined, but the host's map has another key count or audio — open the same map as the host",
+                sameMap ? "ok" : "warn",
+            );
+        } catch (e) {
+            if (e instanceof CollabCancelledError) return;
+            showStageToast(`Could not join the collab session — ${errorText(e)}`, "warn");
         }
     }
 
     function toggleCollabLoopbackTest() {
         if (collab.isActive()) {
-            const left = collab.stop();
-            if (left !== null) {
-                setHistory(createEditorHistory(left.chart, left.selectedIds));
+            if (collab.role !== "loopback") {
+                showStageToast("Leave the collab session first", "warn");
+                return;
             }
+            const left = collab.stop();
+            if (left !== null) returnToSolo(left);
             showStageToast("Collab test mode OFF — Undo history was reset", "ok");
+            return;
+        }
+        if (collab.isStarting()) {
+            showStageToast("A collab session is starting", "warn");
             return;
         }
         const active = sessionRef.current;
@@ -802,6 +965,10 @@ export function useChartSession(
                 title: "Hiro",
                 kind: "info",
             });
+            return false;
+        }
+        if (collab.isGuest()) {
+            showStageToast("Guests can't save — the host saves the map", "warn");
             return false;
         }
         if (session.readOnly) {
@@ -1044,6 +1211,7 @@ export function useChartSession(
             !activeSession ||
             savingRef.current ||
             activeSession.readOnly ||
+            collab.isGuest() ||
             isAutosaveBlocked() ||
             pendingRef.current !== null ||
             externalChangeRef.current !== null
@@ -2156,8 +2324,11 @@ export function useChartSession(
         redoHistory,
         canUndo: collab.active ? collab.canUndo : history.past.length > 0,
         canRedo: collab.active ? collab.canRedo : history.future.length > 0,
-        collabLoopbackActive: collab.active,
+        collabRole: collab.role,
         toggleCollabLoopbackTest,
+        startCollabHost,
+        requestJoinCollabSession,
+        leaveCollabSession,
         commitChartWithSelection,
         commitPluginChart,
         updateCurrentSections,

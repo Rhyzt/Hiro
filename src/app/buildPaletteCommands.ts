@@ -112,8 +112,11 @@ export interface PaletteCommandActions {
     stepSnap: (direction: 1 | -1) => void;
     stepPlaybackRate: (direction: 1 | -1) => void;
     resetFpsPosition: () => void;
-    // Collab loopback test mode (phase 0); absent hides the command
+    // Collab commands (dev builds); absent hides them
     toggleCollabLoopbackTest?: () => void;
+    hostCollabSession?: () => void;
+    joinCollabSession?: () => void;
+    leaveCollabSession?: () => void;
 }
 
 export type PaletteMinimapPane = "editor" | "reference";
@@ -136,7 +139,7 @@ export interface BuildPaletteCommandsContext {
     keyboardMode: boolean;
     canUndo: boolean;
     canRedo: boolean;
-    collabLoopbackActive?: boolean;
+    collabRole?: "loopback" | "host" | "guest" | null;
     selectedCount: number;
     notesHidden: boolean;
     playfieldHidden: boolean;
@@ -585,6 +588,76 @@ function buildLibraryCommands(
     return cmds;
 }
 
+// Collaborative mapping commands (only when their actions are provided)
+function collabCommands(
+    actions: PaletteCommandActions,
+    role: "loopback" | "host" | "guest" | null,
+    hasEditableSession: boolean,
+): PaletteCommand[] {
+    const cmds: PaletteCommand[] = [];
+    const keywords = ["collab", "multiplayer", "together", "session", "dev"];
+    const noMap = "Open an editable map first";
+    const busy = "A collab session is active";
+    if (actions.toggleCollabLoopbackTest) {
+        cmds.push({
+            id: "dev.collab-loopback",
+            title: "Toggle Collab Test Mode (Loopback)",
+            category: "Tools",
+            subtitle:
+                "Edits run through the collab op pipeline with a local sequencer",
+            keywords: [...keywords, "loopback", "ops"],
+            badge: role === "loopback" ? "ON" : "OFF",
+            badgeTone: role === "loopback" ? "ok" : "default",
+            disabled:
+                role === "host" ||
+                role === "guest" ||
+                (!hasEditableSession && role !== "loopback"),
+            disabledReason: role === null ? noMap : busy,
+            run: actions.toggleCollabLoopbackTest,
+        });
+    }
+    if (actions.hostCollabSession) {
+        cmds.push({
+            id: "dev.collab-host",
+            title: "Collab: Host Session (Copy Invite)",
+            category: "Tools",
+            subtitle: "Shares this map; the invite is copied to the clipboard",
+            keywords: [...keywords, "host", "invite"],
+            disabled: role !== null || !hasEditableSession,
+            disabledReason: role !== null ? busy : noMap,
+            run: actions.hostCollabSession,
+        });
+    }
+    if (actions.joinCollabSession) {
+        cmds.push({
+            id: "dev.collab-join",
+            title: "Collab: Join Session (Paste Invite)",
+            category: "Tools",
+            subtitle:
+                "Open the same map as the host first; reads the invite from the clipboard",
+            keywords: [...keywords, "join", "invite", "guest"],
+            disabled: role !== null || !hasEditableSession,
+            disabledReason: role !== null ? busy : noMap,
+            run: actions.joinCollabSession,
+        });
+    }
+    if (actions.leaveCollabSession) {
+        cmds.push({
+            id: "dev.collab-leave",
+            title: "Collab: Leave Session",
+            category: "Tools",
+            keywords: [...keywords, "leave", "disconnect", "end"],
+            ...(role === "host" || role === "guest"
+                ? { badge: role === "host" ? "HOST" : "GUEST", badgeTone: "ok" as const }
+                : {}),
+            disabled: role !== "host" && role !== "guest",
+            disabledReason: "Not in a collab session",
+            run: actions.leaveCollabSession,
+        });
+    }
+    return cmds;
+}
+
 function buildEditorCommands(
     ctx: BuildPaletteCommandsContext,
     sc: ShortcutLookup,
@@ -604,7 +677,7 @@ function buildEditorCommands(
         keyboardMode,
         canUndo,
         canRedo,
-        collabLoopbackActive,
+        collabRole = null,
         selectedCount,
         notesHidden,
         playfieldHidden,
@@ -1007,25 +1080,7 @@ function buildEditorCommands(
             disabled: !canRedo,
             run: actions.redo,
         },
-        ...(actions.toggleCollabLoopbackTest
-            ? [
-                  {
-                      id: "dev.collab-loopback",
-                      title: "Toggle Collab Test Mode (Loopback)",
-                      category: "Tools" as const,
-                      subtitle:
-                          "Edits run through the collab op pipeline with a local sequencer",
-                      keywords: ["collab", "multiplayer", "loopback", "dev", "ops"],
-                      badge: collabLoopbackActive ? "ON" : "OFF",
-                      badgeTone: collabLoopbackActive
-                          ? ("ok" as const)
-                          : ("default" as const),
-                      disabled: !hasEditableSession && !collabLoopbackActive,
-                      disabledReason: "Open an editable map first",
-                      run: actions.toggleCollabLoopbackTest,
-                  },
-              ]
-            : []),
+        ...collabCommands(actions, collabRole, hasEditableSession),
         {
             id: "edit.select-all",
             title: "Select All Notes",

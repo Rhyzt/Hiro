@@ -9,6 +9,7 @@ import {
 } from "react";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { useAudioVisuals } from "./app/useAudioVisuals";
+import { COLLAB_COMMANDS_ENABLED } from "./app/collabBuild";
 import { useLibrary } from "./app/useLibrary";
 import { useSkins } from "./app/useSkins";
 import { usePlugins } from "./app/usePlugins";
@@ -545,8 +546,11 @@ export default function App() {
         redoHistory,
         canUndo,
         canRedo,
-        collabLoopbackActive,
+        collabRole,
         toggleCollabLoopbackTest,
+        startCollabHost,
+        requestJoinCollabSession,
+        leaveCollabSession,
         commitChartWithSelection,
         commitPluginChart,
         updateCurrentSections,
@@ -1603,7 +1607,7 @@ export default function App() {
             keyboardMode,
             canUndo,
             canRedo,
-            collabLoopbackActive,
+            collabRole,
             selectedCount: validSelectedIds.size,
             notesHidden,
             playfieldHidden,
@@ -1857,8 +1861,15 @@ export default function App() {
                     ),
                 resetFpsPosition: () =>
                     uiLayoutState.setFpsPositionInLayout(null),
-                // Phase 0 collab test mode: dev builds only
-                ...(import.meta.env.DEV ? { toggleCollabLoopbackTest } : {}),
+                // Collab commands: dev and collab test builds only for now
+                ...(COLLAB_COMMANDS_ENABLED
+                    ? {
+                          toggleCollabLoopbackTest,
+                          hostCollabSession: () => void startCollabHost(),
+                          joinCollabSession: requestJoinCollabSession,
+                          leaveCollabSession,
+                      }
+                    : {}),
             },
         });
     }, [
@@ -1887,7 +1898,7 @@ export default function App() {
         keyboardMode,
         canUndo,
         canRedo,
-        collabLoopbackActive,
+        collabRole,
         validSelectedIds.size,
         notesHidden,
         playfieldHidden,

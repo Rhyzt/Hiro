@@ -17,7 +17,7 @@ import {
     INITIAL_ID_BLOCKS,
     MAX_COLLAB_PEERS,
     type ClientId,
-    type ClientMessage,
+    type CollabConnection,
     type CollabWelcome,
     type SequencedBatch,
     type ServerMessage,
@@ -31,11 +31,7 @@ export interface LoopbackOptions {
     schedule?: Schedule;
 }
 
-export interface LoopbackConnection {
-    welcome: CollabWelcome;
-    send: (msg: ClientMessage) => void;
-    close: () => void;
-}
+export type LoopbackConnection = CollabConnection;
 
 interface Peer {
     deliver: (msg: ServerMessage) => void;

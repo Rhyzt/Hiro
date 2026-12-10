@@ -11,7 +11,8 @@
         "tauri": "tauri",
         "test": "vitest run src/",
         "notices": "node scripts/generate-notices.mjs",
-        "release": "node scripts/release.mjs"
+        "release": "node scripts/release.mjs",
+        "build:collab": "node scripts/build-collab.mjs"
     },
     "dependencies": {
         "@tauri-apps/api": "^2",

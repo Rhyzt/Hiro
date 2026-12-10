@@ -1,9 +1,12 @@
 // Messages between collab clients and the sequencer.
 //
-// The sequencer (in-memory loopback today, Rust later) never looks inside
-// the ops: it numbers each submitted batch, stamps who sent it and forwards
-// it to every client, the sender included. Clients validate and apply the
-// ops themselves, all with the same rules (chartOps.ts).
+// The sequencer (loopback.ts in memory, src-tauri/src/collab/sequencer.rs
+// over the network) never looks inside the ops: it numbers each submitted
+// batch, stamps who sent it and forwards it to every client, the sender
+// included. Clients validate and apply the ops themselves, all with the same
+// rules (chartOps.ts).
+//
+// The constants below are mirrored in sequencer.rs: keep both sides equal.
 
 import type { Chart } from "../model";
 import type { ChartOp } from "./chartOps";
@@ -48,7 +51,17 @@ export type ClientMessage =
 export type ServerMessage =
     | { type: "batch"; batch: SequencedBatch }
     | { type: "idBlock"; block: IdBlock }
-    | { type: "peerLeft"; clientId: ClientId };
+    | { type: "peerJoined"; clientId: ClientId }
+    | { type: "peerLeft"; clientId: ClientId }
+    // The session is over for this client (host left, connection lost)
+    | { type: "sessionClosed"; reason: string };
+
+// A client's link to a sequencer, the same for the loopback and the network
+export interface CollabConnection {
+    welcome: CollabWelcome;
+    send: (msg: ClientMessage) => void;
+    close: () => void;
+}
 
 function isObject(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -127,41 +140,95 @@ export function decodeClientMessage(text: string): ClientMessage | null {
     return null;
 }
 
+function decodeBatch(b: unknown): SequencedBatch | null {
+    if (
+        !isObject(b) ||
+        !isCount(b.seq) ||
+        (b.seq as number) < 1 ||
+        !isCount(b.clientId) ||
+        !isCount(b.batchId) ||
+        !isOpList(b.ops)
+    ) {
+        return null;
+    }
+    return {
+        seq: b.seq as number,
+        clientId: b.clientId as number,
+        batchId: b.batchId as number,
+        ops: b.ops,
+    };
+}
+
 export function decodeServerMessage(text: string): ServerMessage | null {
     const msg = parse(text);
     if (!isObject(msg)) return null;
     switch (msg.type) {
         case "batch": {
-            const b = msg.batch;
-            if (
-                !isObject(b) ||
-                !isCount(b.seq) ||
-                (b.seq as number) < 1 ||
-                !isCount(b.clientId) ||
-                !isCount(b.batchId) ||
-                !isOpList(b.ops)
-            ) {
-                return null;
-            }
-            return {
-                type: "batch",
-                batch: {
-                    seq: b.seq as number,
-                    clientId: b.clientId as number,
-                    batchId: b.batchId as number,
-                    ops: b.ops,
-                },
-            };
+            const batch = decodeBatch(msg.batch);
+            return batch === null ? null : { type: "batch", batch };
         }
         case "idBlock":
             return isIdBlock(msg.block)
                 ? { type: "idBlock", block: msg.block }
                 : null;
+        case "peerJoined":
         case "peerLeft":
             return isCount(msg.clientId)
-                ? { type: "peerLeft", clientId: msg.clientId }
+                ? { type: msg.type, clientId: msg.clientId }
+                : null;
+        case "sessionClosed":
+            return typeof msg.reason === "string"
+                ? { type: "sessionClosed", reason: msg.reason }
                 : null;
         default:
             return null;
     }
+}
+
+// The welcome carries the snapshot and every batch so far, so it may be far
+// larger than other messages (MAX_WELCOME_BYTES in src-tauri wire.rs)
+export const MAX_WELCOME_BYTES = 256 * 1024 * 1024;
+
+// `{ type: "welcome", welcome }`, the first message of a network session
+export function decodeWelcomeMessage(text: string): CollabWelcome | null {
+    if (utf8Length(text) > MAX_WELCOME_BYTES) return null;
+    let msg: unknown;
+    try {
+        msg = JSON.parse(text);
+    } catch {
+        return null;
+    }
+    if (!isObject(msg) || msg.type !== "welcome" || !isObject(msg.welcome)) {
+        return null;
+    }
+    const w = msg.welcome;
+    const snapshot = w.snapshot;
+    if (
+        w.protocol !== COLLAB_PROTOCOL_VERSION ||
+        !isCount(w.clientId) ||
+        !isCount(w.hostId) ||
+        !isObject(snapshot) ||
+        !Array.isArray(snapshot.notes) ||
+        !Number.isInteger(snapshot.keyCount) ||
+        !isObject(snapshot.metadata) ||
+        !Array.isArray(w.backlog) ||
+        !Array.isArray(w.idBlocks) ||
+        !w.idBlocks.every(isIdBlock)
+    ) {
+        return null;
+    }
+    const backlog: SequencedBatch[] = [];
+    for (const item of w.backlog) {
+        const batch = decodeBatch(item);
+        if (batch === null) return null;
+        backlog.push(batch);
+    }
+    return {
+        protocol: w.protocol,
+        clientId: w.clientId as number,
+        hostId: w.hostId as number,
+        snapshot: snapshot as unknown as Chart,
+        backlog,
+        idBlocks: w.idBlocks as IdBlock[],
+    };
 }

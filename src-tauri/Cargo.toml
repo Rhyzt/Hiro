@@ -22,7 +22,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# raw_value: collab ops are forwarded byte for byte, never re-serialized
+serde_json = { version = "1", features = ["raw_value"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "flac", "pcm", "aac", "isomp4"] }
 mp3lame-encoder = "0.2"
 tauri-plugin-fs = "2"
@@ -38,6 +39,11 @@ tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
 # Pinned: 2.5.1+ requires tauri 2.13. Drop the "=" when Tauri is updated.
 tauri-plugin-window-state = "=2.5.0"
+# Collaborative mapping: P2P QUIC connections (relay fallback via n0)
+iroh = "1.6"
+iroh-tickets = "1"
+tokio = { version = "1", features = ["sync", "time", "macros", "io-util", "rt"] }
+getrandom = "0.4"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

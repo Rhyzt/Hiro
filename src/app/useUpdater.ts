@@ -11,6 +11,7 @@ import { loadAppVersion } from "../platform/appWindow";
 import { flushLibraryCache } from "../platform/libraryScanner";
 import { flushMapData } from "../platform/mapDataStore";
 import { checkForUpdate, type Update } from "../platform/updater";
+import { IS_COLLAB_TEST_BUILD } from "./collabBuild";
 import { flushSettingsSave } from "./storage";
 
 interface UseUpdaterOptions {
@@ -133,10 +134,17 @@ export function useUpdater({
         }
     }
 
-    // Startup check (skipped in dev builds, which are never released)
+    // Startup check (skipped in dev builds, which are never released, and in
+    // collab test builds, which would be offered the stable release)
     const checkOnStartupRef = useRef(checkOnStartup);
     useEffect(() => {
-        if (!checkOnStartupRef.current || import.meta.env.DEV) return;
+        if (
+            !checkOnStartupRef.current ||
+            import.meta.env.DEV ||
+            IS_COLLAB_TEST_BUILD
+        ) {
+            return;
+        }
         const timer = window.setTimeout(() => {
             void runCheck(false);
         }, STARTUP_UPDATE_CHECK_DELAY_MS);

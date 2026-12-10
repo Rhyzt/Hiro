@@ -7,3 +7,12 @@ export async function writeClipboardText(text: string): Promise<boolean> {
         return false;
     }
 }
+
+// Reads text from the system clipboard; null when the WebView refuses
+export async function readClipboardText(): Promise<string | null> {
+    try {
+        return await navigator.clipboard.readText();
+    } catch {
+        return null;
+    }
+}

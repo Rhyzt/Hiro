@@ -1,0 +1,6 @@
+{
+    "$schema": "https://schema.tauri.app/config/2",
+    "productName": "Hiro Collab",
+    "version": "1.1.0-collab.1",
+    "identifier": "com.rhyzt.hiro.collab"
+}
