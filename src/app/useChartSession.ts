@@ -138,9 +138,24 @@ import {
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
 import { registerRecoverySource } from "./crashRecovery";
+import { useCollabSession } from "./useCollabSession";
 
 // Minimum gap between two "read-only map" toasts
 const READ_ONLY_TOAST_INTERVAL_MS = 2500;
+
+// How a chart edit enters the history (see commitEdit)
+interface ChartCommitOptions {
+    mergeKey?: string;
+    // Selection after the edit (undefined keeps the current one)
+    selectedIds?: ReadonlySet<number>;
+    // Drop selected ids the edited chart no longer has
+    pruneSelection: boolean;
+    // Do nothing when the edit leaves the chart unchanged
+    skipUnchanged: boolean;
+    breakMerge?: boolean;
+    // Chart a precomputed edit was built from (used by collab sessions)
+    base?: Chart;
+}
 
 // Opt-in (dev builds only): a second full Chromium decode after every Rust
 // decode competes for CPU right after opening and skews map-open traces.
@@ -281,6 +296,12 @@ export interface UseChartSessionResult {
     changeSelection: (nextIds: ReadonlySet<number>) => void;
     undoHistory: () => void;
     redoHistory: () => void;
+    canUndo: boolean;
+    canRedo: boolean;
+    // Collab loopback test mode: edits run through the collab op pipeline
+    // against an in-memory sequencer (phase 0, dev builds)
+    collabLoopbackActive: boolean;
+    toggleCollabLoopbackTest: () => void;
     commitChartWithSelection: (
         nextChart: Chart,
         selectedIds: ReadonlySet<number>,
@@ -535,6 +556,47 @@ export function useChartSession(
     const chartRef = useRef(chart);
     chartRef.current = chart;
 
+    // While a collab session is active, edits, selection and Undo / Redo go
+    // through it and the solo history only holds the chart it shows
+    const collab = useCollabSession({
+        publish: (nextChart, nextSelectedIds) =>
+            setHistory({
+                past: [],
+                present: { chart: nextChart, selectedIds: nextSelectedIds },
+                future: [],
+            }),
+        showStageToast,
+    });
+
+    // Leaves a collab session before the open chart is replaced (map closed,
+    // switched, reloaded or rewritten on disk)
+    function endCollabForReset(reason: string) {
+        if (collab.stop() !== null) {
+            showStageToast(`Collab test mode ended — ${reason}`, "warn");
+        }
+    }
+
+    function toggleCollabLoopbackTest() {
+        if (collab.isActive()) {
+            const left = collab.stop();
+            if (left !== null) {
+                setHistory(createEditorHistory(left.chart, left.selectedIds));
+            }
+            showStageToast("Collab test mode OFF — Undo history was reset", "ok");
+            return;
+        }
+        const active = sessionRef.current;
+        if (active === null || active.readOnly) {
+            showStageToast("Open an editable map to start the collab test mode", "warn");
+            return;
+        }
+        collab.startLoopbackTest(chartRef.current, history.present.selectedIds);
+        showStageToast(
+            "Collab test mode ON — edits run through the collab pipeline (Undo history was reset)",
+            "ok",
+        );
+    }
+
     function updateCurrentSections(
         updater: (prev: readonly ChartSection[]) => ChartSection[],
         mergeKey?: string,
@@ -597,6 +659,7 @@ export function useChartSession(
                 ? { ...parsed, sections: currentSections }
                 : parsed;
         commitKnown(active.mapPath, { text });
+        endCollabForReset("the map was reloaded");
         setHistory(createEditorHistory(reloaded));
         setSavedChart(reloaded);
     }
@@ -604,6 +667,7 @@ export function useChartSession(
     // Keeps the open session, undo stack, and savedChart aligned with an .sm /
     // .ssc file that was rewritten on disk (e.g. a new difficulty was appended).
     function applyActiveSmTextUpdate(mapPath: string, updatedText: string) {
+        endCollabForReset("the map file was rewritten");
         const wasClean = chartRef.current === savedChartRef.current;
         const patchedPresent = patchSmRawText(chartRef.current, updatedText);
         const patchedSaved = wasClean
@@ -657,27 +721,59 @@ export function useChartSession(
         return true;
     }
 
+    // Every chart edit enters the history here: alone it becomes a snapshot
+    // step, in a collab session it becomes ops (useCollabSession)
+    function commitEdit(change: (c: Chart) => Chart, opts: ChartCommitOptions) {
+        if (collab.isActive()) {
+            collab.commit(change, {
+                skipUnchanged: opts.skipUnchanged,
+                ...(opts.mergeKey !== undefined ? { mergeKey: opts.mergeKey } : {}),
+                ...(opts.selectedIds !== undefined
+                    ? { selectedIds: opts.selectedIds }
+                    : {}),
+                ...(opts.breakMerge ? { breakMerge: true } : {}),
+                ...(opts.base !== undefined ? { base: opts.base } : {}),
+            });
+            return;
+        }
+        setHistory((h) => {
+            const nextChart = change(h.present.chart);
+            if (opts.skipUnchanged && nextChart === h.present.chart) return h;
+            const resolvedIds = opts.pruneSelection
+                ? pruneSelectedIds(
+                      nextChart,
+                      opts.selectedIds ?? h.present.selectedIds,
+                  )
+                : opts.selectedIds;
+            const next = commitChart(h, nextChart, {
+                ...(opts.mergeKey !== undefined ? { mergeKey: opts.mergeKey } : {}),
+                ...(resolvedIds !== undefined ? { selectedIds: resolvedIds } : {}),
+            });
+            return opts.breakMerge ? breakMerge(next) : next;
+        });
+    }
+
     function edit(
         change: (c: Chart) => Chart,
         mergeKey?: string,
         nextSelectedIds?: ReadonlySet<number>,
     ) {
         if (blockReadOnlyEdit()) return;
-        setHistory((h) => {
-            const nextChart = wholeMsForOsu(change(h.present.chart));
-            if (nextChart === h.present.chart) return h;
-            const resolvedIds =
-                nextSelectedIds !== undefined
-                    ? pruneSelectedIds(nextChart, nextSelectedIds)
-                    : pruneSelectedIds(nextChart, h.present.selectedIds);
-            return commitChart(h, nextChart, {
-                ...(mergeKey !== undefined ? { mergeKey } : {}),
-                selectedIds: resolvedIds,
-            });
+        commitEdit((c) => wholeMsForOsu(change(c)), {
+            ...(mergeKey !== undefined ? { mergeKey } : {}),
+            ...(nextSelectedIds !== undefined
+                ? { selectedIds: nextSelectedIds }
+                : {}),
+            pruneSelection: true,
+            skipUnchanged: true,
         });
     }
 
     function changeSelection(nextIds: ReadonlySet<number>) {
+        if (collab.isActive()) {
+            collab.setSelection(nextIds);
+            return;
+        }
         setHistory((h) =>
             commitSelection(h, pruneSelectedIds(h.present.chart, nextIds)),
         );
@@ -841,6 +937,7 @@ export function useChartSession(
                 );
                 dismissedExternalTextRef.current = null;
                 setExternalChange(null);
+                endCollabForReset("the map was saved as .ssc");
                 setSavedChart(committedChart);
                 setHistory((h) =>
                     createEditorHistory(
@@ -927,6 +1024,7 @@ export function useChartSession(
             );
             setSavedChart(toSave);
             setHistory((h) => breakMerge(h));
+            collab.breakMerge();
             return true;
         } catch (e) {
             // The fs plugin rejects with a plain string, not an Error
@@ -999,6 +1097,7 @@ export function useChartSession(
                 );
                 setSavedChart(toSave);
                 setHistory((h) => breakMerge(h));
+                collab.breakMerge();
                 if (
                     !warnMovedNotes(result.movedNotes) &&
                     !warnStoredFakes(toSave, activeSession.format)
@@ -1088,6 +1187,7 @@ export function useChartSession(
                     ? { ...parsed, sections: currentSections }
                     : parsed;
             commitKnown(activeSession.mapPath, { text });
+            endCollabForReset("the map was reloaded from disk");
             setHistory(createEditorHistory(reloaded));
             editor.onMapReloaded(activeSession.mapPath, reloaded);
             setSavedChart(reloaded);
@@ -1167,9 +1267,12 @@ export function useChartSession(
             currentSections && currentSections.length > 0
                 ? { ...rebased, sections: currentSections }
                 : rebased;
-        setHistory((h) =>
-            breakMerge(commitChart(h, nextChart, { selectedIds: new Set() })),
-        );
+        commitEdit(() => nextChart, {
+            selectedIds: new Set(),
+            pruneSelection: false,
+            skipUnchanged: false,
+            breakMerge: true,
+        });
         editor.clearSelectAnchor();
         setVersionHistoryOpen(false);
         showStageToast("Backup restored — Ctrl+Z to undo", "ok");
@@ -1185,6 +1288,8 @@ export function useChartSession(
         setExternalChange(null);
         dismissedExternalTextRef.current = null;
         setVersionHistoryOpen(false);
+        // Closing ends the session silently (the toast would outlive the map)
+        collab.stop();
         setSession(null);
         setHistory(createEditorHistory(EMPTY_CHART));
         setSavedChart(EMPTY_CHART);
@@ -1683,6 +1788,7 @@ export function useChartSession(
                 savedSections && savedSections.length > 0
                     ? { ...opened.chart, sections: savedSections }
                     : opened.chart;
+            endCollabForReset("another map was opened");
             setHistory(createEditorHistory(initialChart));
             editor.onMapOpened(mapPath, initialChart, lazerMedia?.fileMap);
             setSavedChart(initialChart);
@@ -1872,6 +1978,7 @@ export function useChartSession(
             );
             dismissedExternalTextRef.current = null;
             setExternalChange(null);
+            endCollabForReset("the map was converted to UTF-8");
             setHistory(createEditorHistory(reloaded));
             setSavedChart(reloaded);
 
@@ -1926,10 +2033,18 @@ export function useChartSession(
     }
 
     function undoHistory() {
+        if (collab.isActive()) {
+            collab.undo();
+            return;
+        }
         setHistory((h) => undo(h));
     }
 
     function redoHistory() {
+        if (collab.isActive()) {
+            collab.redo();
+            return;
+        }
         setHistory((h) => redo(h));
     }
 
@@ -1939,9 +2054,12 @@ export function useChartSession(
     ) {
         if (blockReadOnlyEdit()) return;
         const nextChart = wholeMsForOsu(rawChart);
-        setHistory((h) =>
-            commitChart(h, nextChart, { selectedIds: nextSelectedIds }),
-        );
+        commitEdit(() => nextChart, {
+            selectedIds: nextSelectedIds,
+            pruneSelection: false,
+            skipUnchanged: false,
+            base: chartRef.current,
+        });
     }
 
     function commitPluginChart(
@@ -1950,13 +2068,14 @@ export function useChartSession(
     ) {
         if (blockReadOnlyEdit()) return;
         const nextChart = wholeMsForOsu(rawChart);
-        setHistory((h) => {
-            const resolvedIds = nextSelectedIds
-                ? pruneSelectedIds(nextChart, new Set(nextSelectedIds))
-                : pruneSelectedIds(nextChart, h.present.selectedIds);
-            return breakMerge(
-                commitChart(h, nextChart, { selectedIds: resolvedIds }),
-            );
+        commitEdit(() => nextChart, {
+            ...(nextSelectedIds
+                ? { selectedIds: new Set(nextSelectedIds) }
+                : {}),
+            pruneSelection: true,
+            skipUnchanged: false,
+            breakMerge: true,
+            base: chartRef.current,
         });
     }
 
@@ -2035,6 +2154,10 @@ export function useChartSession(
         changeSelection,
         undoHistory,
         redoHistory,
+        canUndo: collab.active ? collab.canUndo : history.past.length > 0,
+        canRedo: collab.active ? collab.canRedo : history.future.length > 0,
+        collabLoopbackActive: collab.active,
+        toggleCollabLoopbackTest,
         commitChartWithSelection,
         commitPluginChart,
         updateCurrentSections,

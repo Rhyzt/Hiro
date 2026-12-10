@@ -533,7 +533,6 @@ export default function App() {
 
     const {
         session,
-        history,
         chart,
         selectedIds,
         dirty,
@@ -544,6 +543,10 @@ export default function App() {
         changeSelection,
         undoHistory,
         redoHistory,
+        canUndo,
+        canRedo,
+        collabLoopbackActive,
+        toggleCollabLoopbackTest,
         commitChartWithSelection,
         commitPluginChart,
         updateCurrentSections,
@@ -1598,8 +1601,9 @@ export default function App() {
             mode,
             allowedNoteTypes,
             keyboardMode,
-            canUndo: history.past.length > 0,
-            canRedo: history.future.length > 0,
+            canUndo,
+            canRedo,
+            collabLoopbackActive,
             selectedCount: validSelectedIds.size,
             notesHidden,
             playfieldHidden,
@@ -1853,6 +1857,8 @@ export default function App() {
                     ),
                 resetFpsPosition: () =>
                     uiLayoutState.setFpsPositionInLayout(null),
+                // Phase 0 collab test mode: dev builds only
+                ...(import.meta.env.DEV ? { toggleCollabLoopbackTest } : {}),
             },
         });
     }, [
@@ -1879,8 +1885,9 @@ export default function App() {
         mode,
         allowedNoteTypes,
         keyboardMode,
-        history.past.length,
-        history.future.length,
+        canUndo,
+        canRedo,
+        collabLoopbackActive,
         validSelectedIds.size,
         notesHidden,
         playfieldHidden,
@@ -2400,8 +2407,8 @@ export default function App() {
                 keyCount={chart.keyCount}
                 noteCount={chart.notes.length}
                 selectedCount={validSelectedIds.size}
-                canUndo={history.past.length > 0}
-                canRedo={history.future.length > 0}
+                canUndo={canUndo}
+                canRedo={canRedo}
                 docksOpen={inspectorOpen}
                 shortcuts={shortcuts}
                 playtestActive={sideMode === "playtest"}

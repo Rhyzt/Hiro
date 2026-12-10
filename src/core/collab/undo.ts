@@ -1,0 +1,200 @@
+// Local Undo / Redo while mapping together.
+//
+// The solo history stores whole chart snapshots, so undoing would also throw
+// away what the other mappers did. Here every local edit stores the ops that
+// revert it. Undo sends those ops as a new edit, minus the ones that write
+// an entity (note, section, list, field) another mapper changed after this
+// edit: their newer change wins. Remote edits never enter this stack.
+
+import { MAX_UNDO_STEPS } from "../history";
+import { opEntityKey, type ChartOp } from "./chartOps";
+
+const DEFAULT_MERGE_WINDOW_MS = 600;
+
+export interface UndoEntry {
+    // Applied in order to revert the edit
+    ops: readonly ChartOp[];
+    // Entities the ops write
+    keys: ReadonlySet<string>;
+    // Entities another mapper changed since: their ops are left out
+    skipped: ReadonlySet<string>;
+    // Selection to restore with this entry
+    selection: ReadonlySet<number>;
+}
+
+export interface OpUndoStack {
+    undo: readonly UndoEntry[];
+    redo: readonly UndoEntry[];
+    lastMergeKey?: string;
+    lastCommitAt?: number;
+}
+
+export interface RecordOptions {
+    mergeKey?: string;
+    nowMs?: number;
+    mergeWindowMs?: number;
+}
+
+const EMPTY_KEYS: ReadonlySet<string> = new Set();
+
+export function createOpUndo(): OpUndoStack {
+    return { undo: [], redo: [] };
+}
+
+function entryFor(
+    ops: readonly ChartOp[],
+    selection: ReadonlySet<number>,
+): UndoEntry {
+    return {
+        ops,
+        keys: new Set(ops.map(opEntityKey)),
+        skipped: EMPTY_KEYS,
+        selection,
+    };
+}
+
+function capped(entries: UndoEntry[]): UndoEntry[] {
+    return entries.length > MAX_UNDO_STEPS
+        ? entries.slice(entries.length - MAX_UNDO_STEPS)
+        : entries;
+}
+
+// Records a local edit. `inverse` reverts it and `selection` is the
+// selection before it. Clears Redo. Within the merge window, edits with the
+// same mergeKey (drags, sliders) fold into one step that reverts all of them.
+export function recordEdit(
+    stack: OpUndoStack,
+    inverse: readonly ChartOp[],
+    selection: ReadonlySet<number>,
+    options?: RecordOptions,
+): OpUndoStack {
+    if (inverse.length === 0) return stack;
+    const mergeKey = options?.mergeKey;
+    const nowMs = options?.nowMs ?? Date.now();
+    const windowMs = options?.mergeWindowMs ?? DEFAULT_MERGE_WINDOW_MS;
+    const top = stack.undo[stack.undo.length - 1];
+    const canMerge =
+        top !== undefined &&
+        mergeKey !== undefined &&
+        stack.lastMergeKey === mergeKey &&
+        stack.lastCommitAt !== undefined &&
+        nowMs >= stack.lastCommitAt &&
+        nowMs - stack.lastCommitAt <= windowMs;
+    const mergeState =
+        mergeKey !== undefined
+            ? { lastMergeKey: mergeKey, lastCommitAt: nowMs }
+            : {};
+
+    if (canMerge) {
+        // The newest edit is reverted first, then the older ones
+        const ops = [...inverse, ...top.ops];
+        const merged: UndoEntry = {
+            ops,
+            keys: new Set([...top.keys, ...inverse.map(opEntityKey)]),
+            skipped: top.skipped,
+            selection: top.selection,
+        };
+        return {
+            undo: [...stack.undo.slice(0, -1), merged],
+            redo: [],
+            ...mergeState,
+        };
+    }
+    return {
+        undo: capped([...stack.undo, entryFor(inverse, selection)]),
+        redo: [],
+        ...mergeState,
+    };
+}
+
+// Closes the merge window (Save, plugin runs) so the next edit is a new step
+export function breakUndoMerge(stack: OpUndoStack): OpUndoStack {
+    if (stack.lastMergeKey === undefined && stack.lastCommitAt === undefined) {
+        return stack;
+    }
+    return { undo: stack.undo, redo: stack.redo };
+}
+
+function markEntries(
+    entries: readonly UndoEntry[],
+    keys: ReadonlySet<string>,
+): readonly UndoEntry[] {
+    let out: UndoEntry[] | null = null;
+    entries.forEach((entry, i) => {
+        let hits: Set<string> | null = null;
+        const [small, large] =
+            entry.keys.size <= keys.size
+                ? [entry.keys, keys]
+                : [keys, entry.keys];
+        for (const key of small) {
+            if (large.has(key) && !entry.skipped.has(key)) {
+                (hits ??= new Set(entry.skipped)).add(key);
+            }
+        }
+        if (hits !== null) {
+            out ??= [...entries];
+            out[i] = { ...entry, skipped: hits };
+        }
+    });
+    return out ?? entries;
+}
+
+// Another mapper's edit (already applied) wrote these entities
+export function markRemote(
+    stack: OpUndoStack,
+    keys: Iterable<string>,
+): OpUndoStack {
+    const set = keys instanceof Set ? (keys as Set<string>) : new Set(keys);
+    if (set.size === 0) return stack;
+    const undo = markEntries(stack.undo, set);
+    const redo = markEntries(stack.redo, set);
+    if (undo === stack.undo && redo === stack.redo) return stack;
+    return { ...stack, undo, redo };
+}
+
+export type UndoSide = "undo" | "redo";
+
+export interface TakenEntry {
+    stack: OpUndoStack;
+    entry: UndoEntry;
+    // The entry's ops without the skipped entities
+    ops: ChartOp[];
+}
+
+// Pops the newest entry of `side`. Also closes the merge window.
+export function takeEntry(
+    stack: OpUndoStack,
+    side: UndoSide,
+): TakenEntry | null {
+    const list = stack[side];
+    const entry = list[list.length - 1];
+    if (entry === undefined) return null;
+    const rest = list.slice(0, -1);
+    const ops =
+        entry.skipped.size === 0
+            ? [...entry.ops]
+            : entry.ops.filter((op) => !entry.skipped.has(opEntityKey(op)));
+    return {
+        stack:
+            side === "undo"
+                ? { undo: rest, redo: stack.redo }
+                : { undo: stack.undo, redo: rest },
+        entry,
+        ops,
+    };
+}
+
+// Pushes what reverts an Undo (onto Redo) or a Redo (onto Undo), keeping the
+// other side as it is
+export function pushEntry(
+    stack: OpUndoStack,
+    side: UndoSide,
+    ops: readonly ChartOp[],
+    selection: ReadonlySet<number>,
+): OpUndoStack {
+    if (ops.length === 0) return stack;
+    const entry = entryFor(ops, selection);
+    return side === "undo"
+        ? { undo: capped([...stack.undo, entry]), redo: stack.redo }
+        : { undo: stack.undo, redo: capped([...stack.redo, entry]) };
+}

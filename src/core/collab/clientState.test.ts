@@ -1,0 +1,255 @@
+import { describe, expect, it } from "vitest";
+import { demoChart } from "../../demo";
+import { addNote, moveNote, removeNote } from "../edit";
+import type { Chart } from "../model";
+import { createClientState, localEdit, receive } from "./clientState";
+import { sameData, type ChartOp } from "./chartOps";
+import { CollabRoomFullError, LoopbackSequencer } from "./loopback";
+import { MAX_COLLAB_PEERS, type CollabWelcome } from "./protocol";
+import { TestClient, VirtualClock } from "./testHarness";
+
+function room(latencyMs = 50) {
+    const clock = new VirtualClock();
+    const sequencer = new LoopbackSequencer(demoChart, {
+        latencyMs,
+        schedule: clock.schedule,
+    });
+    return { clock, sequencer };
+}
+
+function note(chart: Chart, id: number) {
+    return chart.notes.find((n) => n.id === id);
+}
+
+describe("client state", () => {
+    it("shows local edits at once and keeps them until confirmed", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        a.edit((c) => moveNote(c, 1, 2, 520));
+        expect(note(a.view, 1)?.lane).toBe(2);
+        expect(note(a.confirmed, 1)?.lane).toBe(0);
+        expect(a.client.state.pending).toHaveLength(1);
+
+        const viewBefore = a.view;
+        clock.flush();
+        expect(a.client.state.pending).toHaveLength(0);
+        expect(note(a.confirmed, 1)?.lane).toBe(2);
+        // Our own batch coming back does not replace the view object
+        expect(a.view).toBe(viewBefore);
+    });
+
+    it("lets the batch sequenced last win on the same field", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        a.edit((c) => moveNote(c, 1, 1, 500));
+        clock.advance(10);
+        b.edit((c) => moveNote(c, 1, 2, 500));
+        clock.flush();
+        expect(note(a.view, 1)?.lane).toBe(2);
+        expect(note(b.view, 1)?.lane).toBe(2);
+    });
+
+    it("keeps changes to different fields of the same note", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        a.edit((c) => moveNote(c, 1, 3, 500));
+        b.edit((c) => ({
+            ...c,
+            notes: c.notes.map((n) => (n.id === 1 ? { ...n, hitSound: 8 } : n)),
+        }));
+        clock.flush();
+        for (const client of [a, b]) {
+            expect(note(client.view, 1)?.lane).toBe(3);
+            expect(note(client.view, 1)?.hitSound).toBe(8);
+        }
+    });
+
+    it("drops an edit to a note deleted before it", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        a.edit((c) => removeNote(c, 1));
+        clock.advance(10);
+        b.edit((c) => moveNote(c, 1, 2, 500));
+        clock.flush();
+        expect(note(a.view, 1)).toBeUndefined();
+        expect(note(b.view, 1)).toBeUndefined();
+    });
+
+    it("gives notes added at the same time different ids", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        a.edit((c) => addNote(c, 0, 3000, 3000));
+        b.edit((c) => addNote(c, 1, 3000, 3000));
+        clock.flush();
+        expect(a.view.notes).toHaveLength(demoChart.notes.length + 2);
+        const ids = a.view.notes.map((n) => n.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(sameData(a.view, b.view)).toBe(true);
+    });
+
+    it("selects the remapped ids of the notes a tool created", () => {
+        const { sequencer } = room();
+        // The host's first block starts right at max + 1 (the tool's id), so
+        // use a second client whose blocks start elsewhere
+        new TestClient(sequencer);
+        const a = new TestClient(sequencer);
+        const toolId = demoChart.notes.length + 1;
+        a.edit((c) => addNote(c, 0, 3000, 3000), {
+            nextSelection: new Set([toolId]),
+        });
+        const [selected] = [...a.selection];
+        expect(selected).not.toBe(toolId);
+        expect(note(a.view, selected)?.time).toBe(3000);
+    });
+
+    it("applies batches in sequence order even when they arrive out of order", () => {
+        const welcome: CollabWelcome = {
+            protocol: 1,
+            clientId: 9,
+            hostId: 1,
+            snapshot: demoChart,
+            backlog: [],
+            idBlocks: [],
+        };
+        let state = createClientState(welcome);
+        const lane = (l: number): ChartOp[] => [
+            { kind: "noteUpdate", id: 1, set: { lane: l } },
+        ];
+        state = receive(state, {
+            seq: 2,
+            clientId: 1,
+            batchId: 2,
+            ops: lane(3),
+        }).state;
+        expect(note(state.view, 1)?.lane).toBe(0);
+        state = receive(state, {
+            seq: 1,
+            clientId: 2,
+            batchId: 1,
+            ops: lane(1),
+        }).state;
+        expect(state.confirmedSeq).toBe(2);
+        expect(note(state.view, 1)?.lane).toBe(3);
+        // A duplicate is ignored
+        const again = receive(state, {
+            seq: 1,
+            clientId: 2,
+            batchId: 1,
+            ops: lane(1),
+        });
+        expect(again.state).toBe(state);
+    });
+
+    it("replays pending local edits over remote ones", () => {
+        const welcome: CollabWelcome = {
+            protocol: 1,
+            clientId: 2,
+            hostId: 1,
+            snapshot: demoChart,
+            backlog: [],
+            idBlocks: [],
+        };
+        let state = createClientState(welcome);
+        state = localEdit(state, [
+            { kind: "noteUpdate", id: 1, set: { lane: 2 } },
+        ]).state;
+        state = receive(state, {
+            seq: 1,
+            clientId: 1,
+            batchId: 1,
+            ops: [{ kind: "noteUpdate", id: 1, set: { lane: 3, hitSound: 2 } }],
+        }).state;
+        // Our pending lane wins locally until the server orders it
+        expect(note(state.view, 1)?.lane).toBe(2);
+        expect(note(state.view, 1)?.hitSound).toBe(2);
+        expect(note(state.confirmed, 1)?.lane).toBe(3);
+    });
+
+    it("lets a late joiner catch up from the backlog", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        a.edit((c) => moveNote(c, 1, 2, 520));
+        a.edit((c) => addNote(c, 3, 4000, 4000));
+        clock.flush();
+        const late = new TestClient(sequencer);
+        expect(sameData(late.view, a.view)).toBe(true);
+    });
+
+    it("rejects host-only changes from guests", () => {
+        const { clock, sequencer } = room();
+        const hostClient = new TestClient(sequencer);
+        const guest = new TestClient(sequencer);
+        guest.edit((c) => ({ ...c, keyCount: 7 }));
+        clock.flush();
+        expect(guest.view.keyCount).toBe(4);
+        expect(hostClient.view.keyCount).toBe(4);
+        hostClient.edit((c) => ({ ...c, keyCount: 7 }));
+        clock.flush();
+        expect(guest.view.keyCount).toBe(7);
+    });
+
+    it("holds at most MAX_COLLAB_PEERS clients", () => {
+        const { sequencer } = room();
+        for (let i = 0; i < MAX_COLLAB_PEERS; i++) new TestClient(sequencer);
+        expect(() => new TestClient(sequencer)).toThrow(CollabRoomFullError);
+    });
+});
+
+describe("collab undo", () => {
+    it("undoes and redoes a local edit", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        a.edit((c) => moveNote(c, 1, 2, 520));
+        a.undo();
+        expect(note(a.view, 1)).toMatchObject({ lane: 0, time: 500 });
+        a.redo();
+        expect(note(a.view, 1)).toMatchObject({ lane: 2, time: 520 });
+        clock.flush();
+        expect(note(a.confirmed, 1)).toMatchObject({ lane: 2, time: 520 });
+    });
+
+    it("does not undo other mappers' edits", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        a.edit((c) => moveNote(c, 1, 2, 500));
+        clock.flush();
+        b.edit((c) => moveNote(c, 3, 0, 1100));
+        clock.flush();
+        a.undo();
+        clock.flush();
+        expect(note(a.view, 1)?.lane).toBe(0);
+        expect(note(a.view, 3)).toMatchObject({ lane: 0, time: 1100 });
+        expect(sameData(a.view, b.view)).toBe(true);
+    });
+
+    it("leaves a note alone when someone changed it after our edit", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        a.edit((c) => moveNote(c, 1, 2, 500));
+        clock.flush();
+        b.edit((c) => moveNote(c, 1, 3, 500));
+        clock.flush();
+        a.undo();
+        clock.flush();
+        expect(note(a.view, 1)?.lane).toBe(3);
+        expect(note(b.view, 1)?.lane).toBe(3);
+    });
+
+    it("restores a deleted note with its id", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        const original = note(demoChart, 2);
+        a.edit((c) => removeNote(c, 2));
+        clock.flush();
+        a.undo();
+        clock.flush();
+        expect(note(b.view, 2)).toEqual(original);
+    });
+});

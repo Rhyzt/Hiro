@@ -1,0 +1,167 @@
+// Messages between collab clients and the sequencer.
+//
+// The sequencer (in-memory loopback today, Rust later) never looks inside
+// the ops: it numbers each submitted batch, stamps who sent it and forwards
+// it to every client, the sender included. Clients validate and apply the
+// ops themselves, all with the same rules (chartOps.ts).
+
+import type { Chart } from "../model";
+import type { ChartOp } from "./chartOps";
+import type { IdBlock } from "./noteIds";
+
+export const COLLAB_PROTOCOL_VERSION = 1;
+export const MAX_COLLAB_PEERS = 10;
+// Largest encoded message (the welcome snapshot of a dense chart is the
+// biggest one; a plugin run over every note comes next)
+export const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+export const MAX_OPS_PER_BATCH = 200_000;
+// Ids per reserved block, and blocks each client gets when it joins (the
+// second one is a reserve, so an edit never waits for a reply)
+export const ID_BLOCK_SIZE = 1 << 20;
+export const INITIAL_ID_BLOCKS = 2;
+
+export type ClientId = number;
+
+export interface SequencedBatch {
+    seq: number;
+    clientId: ClientId;
+    // Numbered by the sender, so it recognizes its own batch coming back
+    batchId: number;
+    ops: ChartOp[];
+}
+
+// Everything a client needs to join: the chart as it was at sequence 0 plus
+// every batch sequenced since then
+export interface CollabWelcome {
+    protocol: number;
+    clientId: ClientId;
+    hostId: ClientId;
+    snapshot: Chart;
+    backlog: SequencedBatch[];
+    idBlocks: IdBlock[];
+}
+
+export type ClientMessage =
+    | { type: "submit"; batchId: number; ops: ChartOp[] }
+    | { type: "requestIdBlock" };
+
+export type ServerMessage =
+    | { type: "batch"; batch: SequencedBatch }
+    | { type: "idBlock"; block: IdBlock }
+    | { type: "peerLeft"; clientId: ClientId };
+
+function isObject(v: unknown): v is Record<string, unknown> {
+    return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isCount(v: unknown): v is number {
+    return Number.isSafeInteger(v) && (v as number) >= 0;
+}
+
+function isIdBlock(v: unknown): v is IdBlock {
+    return (
+        isObject(v) &&
+        isCount(v.start) &&
+        (v.start as number) > 0 &&
+        isCount(v.size)
+    );
+}
+
+// UTF-8 length without allocating the encoded bytes
+function utf8Length(text: string): number {
+    let bytes = 0;
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        if (c < 0x80) bytes += 1;
+        else if (c < 0x800) bytes += 2;
+        else if (c >= 0xd800 && c <= 0xdbff) {
+            bytes += 4;
+            i++;
+        } else bytes += 3;
+    }
+    return bytes;
+}
+
+export class CollabMessageTooLargeError extends Error {
+    constructor(bytes: number) {
+        super(
+            `Collab message is too large (${(bytes / 1048576).toFixed(1)} MB)`,
+        );
+        this.name = "CollabMessageTooLargeError";
+    }
+}
+
+export function encodeMessage(msg: ClientMessage | ServerMessage): string {
+    const text = JSON.stringify(msg);
+    const bytes = utf8Length(text);
+    if (bytes > MAX_MESSAGE_BYTES) throw new CollabMessageTooLargeError(bytes);
+    return text;
+}
+
+function parse(text: string): unknown {
+    if (utf8Length(text) > MAX_MESSAGE_BYTES) return null;
+    try {
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
+}
+
+function isOpList(v: unknown): v is ChartOp[] {
+    // Each op is validated when it is applied (chartOps.validateOp)
+    return (
+        Array.isArray(v) &&
+        v.length <= MAX_OPS_PER_BATCH &&
+        v.every((op) => isObject(op) && typeof op.kind === "string")
+    );
+}
+
+export function decodeClientMessage(text: string): ClientMessage | null {
+    const msg = parse(text);
+    if (!isObject(msg)) return null;
+    if (msg.type === "submit") {
+        if (!isCount(msg.batchId) || !isOpList(msg.ops)) return null;
+        return { type: "submit", batchId: msg.batchId, ops: msg.ops };
+    }
+    if (msg.type === "requestIdBlock") return { type: "requestIdBlock" };
+    return null;
+}
+
+export function decodeServerMessage(text: string): ServerMessage | null {
+    const msg = parse(text);
+    if (!isObject(msg)) return null;
+    switch (msg.type) {
+        case "batch": {
+            const b = msg.batch;
+            if (
+                !isObject(b) ||
+                !isCount(b.seq) ||
+                (b.seq as number) < 1 ||
+                !isCount(b.clientId) ||
+                !isCount(b.batchId) ||
+                !isOpList(b.ops)
+            ) {
+                return null;
+            }
+            return {
+                type: "batch",
+                batch: {
+                    seq: b.seq as number,
+                    clientId: b.clientId as number,
+                    batchId: b.batchId as number,
+                    ops: b.ops,
+                },
+            };
+        }
+        case "idBlock":
+            return isIdBlock(msg.block)
+                ? { type: "idBlock", block: msg.block }
+                : null;
+        case "peerLeft":
+            return isCount(msg.clientId)
+                ? { type: "peerLeft", clientId: msg.clientId }
+                : null;
+        default:
+            return null;
+    }
+}

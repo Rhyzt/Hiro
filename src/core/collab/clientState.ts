@@ -1,0 +1,364 @@
+// What one collab client knows about the shared chart.
+//
+// `confirmed` is the chart after every batch the sequencer has delivered so
+// far, in sequence order: it is identical on every client. `pending` holds
+// this client's batches that were sent but have not come back yet, and
+// `view` (what the editor shows) is `confirmed` with `pending` applied on
+// top. Local edits apply to the view at once; when another client's batch
+// arrives it goes into `confirmed` and the pending batches are replayed over
+// it (rebase). Ops are last-writer-wins per entity, so no transform is needed.
+
+import type { Chart } from "../model";
+import {
+    applyOps,
+    diffChart,
+    opEntityKey,
+    type ApplyContext,
+    type ChartOp,
+} from "./chartOps";
+import {
+    addIdBlock,
+    availableIds,
+    createIdAllocator,
+    remapNewNoteIds,
+    remapNewSectionIds,
+    type IdAllocator,
+    type IdBlock,
+} from "./noteIds";
+import {
+    ID_BLOCK_SIZE,
+    type ClientId,
+    type CollabWelcome,
+    type SequencedBatch,
+} from "./protocol";
+import {
+    breakUndoMerge,
+    createOpUndo,
+    markRemote,
+    pushEntry,
+    recordEdit,
+    takeEntry,
+    type OpUndoStack,
+} from "./undo";
+
+export interface PendingBatch {
+    batchId: number;
+    ops: readonly ChartOp[];
+}
+
+export interface ClientState {
+    clientId: ClientId;
+    hostId: ClientId;
+    confirmed: Chart;
+    confirmedSeq: number;
+    pending: readonly PendingBatch[];
+    view: Chart;
+    nextBatchId: number;
+    // Batches that arrived ahead of a missing sequence number
+    early: ReadonlyMap<number, SequencedBatch>;
+}
+
+function contextFor(state: ClientState, clientId: ClientId): ApplyContext {
+    return { fromHost: clientId === state.hostId };
+}
+
+export function createClientState(welcome: CollabWelcome): ClientState {
+    const base: ClientState = {
+        clientId: welcome.clientId,
+        hostId: welcome.hostId,
+        confirmed: welcome.snapshot,
+        confirmedSeq: 0,
+        pending: [],
+        view: welcome.snapshot,
+        nextBatchId: 1,
+        early: new Map(),
+    };
+    let state = base;
+    for (const batch of welcome.backlog) state = receive(state, batch).state;
+    return state;
+}
+
+// Applies a local edit to the view and queues it. Returns no batch when the
+// ops changed nothing (all of them were no-ops or invalid).
+export function localEdit(
+    state: ClientState,
+    ops: readonly ChartOp[],
+): { state: ClientState; batch: PendingBatch | null } {
+    if (ops.length === 0) return { state, batch: null };
+    const view = applyOps(state.view, ops, contextFor(state, state.clientId));
+    if (view === state.view) return { state, batch: null };
+    const batch: PendingBatch = { batchId: state.nextBatchId, ops };
+    return {
+        state: {
+            ...state,
+            view,
+            pending: [...state.pending, batch],
+            nextBatchId: state.nextBatchId + 1,
+        },
+        batch,
+    };
+}
+
+function replay(state: ClientState, confirmed: Chart): Chart {
+    const ctx = contextFor(state, state.clientId);
+    let view = confirmed;
+    for (const batch of state.pending) view = applyOps(view, batch.ops, ctx);
+    return view;
+}
+
+export interface ReceiveResult {
+    state: ClientState;
+    // Entities written by other clients' batches applied in this call
+    remoteKeys: string[];
+}
+
+// Takes one batch from the sequencer (any order; duplicates are ignored) and
+// applies every batch that is now next in sequence.
+export function receive(
+    state: ClientState,
+    batch: SequencedBatch,
+): ReceiveResult {
+    if (batch.seq <= state.confirmedSeq || state.early.has(batch.seq)) {
+        return { state, remoteKeys: [] };
+    }
+    const early = new Map(state.early);
+    early.set(batch.seq, batch);
+
+    let confirmed = state.confirmed;
+    let confirmedSeq = state.confirmedSeq;
+    let pending = state.pending;
+    let mustReplay = false;
+    const remoteKeys: string[] = [];
+
+    for (;;) {
+        const next = early.get(confirmedSeq + 1);
+        if (next === undefined) break;
+        early.delete(next.seq);
+        confirmedSeq = next.seq;
+        const before = confirmed;
+        confirmed = applyOps(
+            confirmed,
+            next.ops,
+            contextFor(state, next.clientId),
+        );
+
+        if (next.clientId === state.clientId) {
+            const index = pending.findIndex((p) => p.batchId === next.batchId);
+            if (index === 0) {
+                // Our oldest batch came back: the view already has it
+                pending = pending.slice(1);
+                continue;
+            }
+            if (index > 0) pending = pending.filter((_, i) => i !== index);
+            mustReplay = true;
+            continue;
+        }
+        for (const op of next.ops) remoteKeys.push(opEntityKey(op));
+        if (confirmed !== before) mustReplay = true;
+    }
+
+    const updated: ClientState = {
+        ...state,
+        confirmed,
+        confirmedSeq,
+        pending,
+        early,
+    };
+    // Without remote changes the view is unchanged: keep the same object so
+    // the editor does not redraw (and a saved chart stays saved)
+    const view = mustReplay ? replay(updated, confirmed) : state.view;
+    return { state: { ...updated, view }, remoteKeys };
+}
+
+// --- One client as the editor uses it: state + local Undo + id blocks ---
+
+export interface CollabClient {
+    state: ClientState;
+    undo: OpUndoStack;
+    ids: IdAllocator;
+    // A new id block was requested and has not arrived yet
+    idBlockRequested: boolean;
+}
+
+export function createCollabClient(welcome: CollabWelcome): CollabClient {
+    return {
+        state: createClientState(welcome),
+        undo: createOpUndo(),
+        ids: createIdAllocator(welcome.idBlocks),
+        idBlockRequested: false,
+    };
+}
+
+export interface LocalChangeOptions {
+    mergeKey?: string;
+    // Selection the tool asked for (ids as the tool created them)
+    nextSelection?: ReadonlySet<number>;
+    // Do nothing at all when the chart did not change (selection included)
+    skipUnchanged: boolean;
+    breakMerge?: boolean;
+    nowMs?: number;
+}
+
+export interface LocalChangeResult {
+    client: CollabClient;
+    // Batch to send to the sequencer (null: nothing to send)
+    batch: PendingBatch | null;
+    // Selection after the change, not pruned yet
+    selection: ReadonlySet<number>;
+    // Ask the sequencer for another id block
+    requestIdBlock: boolean;
+    // The edit was refused: not enough reserved ids for its new notes
+    outOfIds?: boolean;
+}
+
+function mapSelection(
+    ids: ReadonlySet<number>,
+    idMap: ReadonlyMap<number, number>,
+): ReadonlySet<number> {
+    if (idMap.size === 0) return ids;
+    const out = new Set<number>();
+    for (const id of ids) out.add(idMap.get(id) ?? id);
+    return out;
+}
+
+function needsIdBlock(client: CollabClient): {
+    client: CollabClient;
+    request: boolean;
+} {
+    if (client.idBlockRequested || availableIds(client.ids) >= ID_BLOCK_SIZE) {
+        return { client, request: false };
+    }
+    return { client: { ...client, idBlockRequested: true }, request: true };
+}
+
+// Runs a local edit: `change` gets the current view. New notes and sections
+// get session-unique ids, the edit becomes ops, the view updates at once and
+// the ops that revert it go to the Undo stack.
+export function applyLocalChange(
+    client: CollabClient,
+    change: (chart: Chart) => Chart,
+    selection: ReadonlySet<number>,
+    options: LocalChangeOptions,
+): LocalChangeResult | null {
+    const prev = client.state.view;
+    const selectionOnly = (): LocalChangeResult | null =>
+        options.skipUnchanged || options.nextSelection === undefined
+            ? null
+            : {
+                  client,
+                  batch: null,
+                  selection: options.nextSelection,
+                  requestIdBlock: false,
+              };
+
+    const raw = change(prev);
+    if (raw === prev) return selectionOnly();
+
+    const notes = remapNewNoteIds(prev, raw, client.ids);
+    const sections =
+        notes && remapNewSectionIds(prev, notes.chart, notes.allocator);
+    if (notes === null || sections === null) {
+        const asked = needsIdBlock(client);
+        return {
+            client: asked.client,
+            batch: null,
+            selection,
+            requestIdBlock: asked.request,
+            outOfIds: true,
+        };
+    }
+
+    const ops = diffChart(prev, sections.chart);
+    const edited = localEdit(client.state, ops);
+    if (edited.batch === null) return selectionOnly();
+
+    // Reverts what was actually applied (invalid ops were skipped)
+    const inverse = diffChart(edited.state.view, prev);
+    let undo = recordEdit(client.undo, inverse, selection, {
+        ...(options.mergeKey !== undefined
+            ? { mergeKey: options.mergeKey }
+            : {}),
+        ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+    });
+    if (options.breakMerge) undo = breakUndoMerge(undo);
+
+    const asked = needsIdBlock({
+        ...client,
+        state: edited.state,
+        undo,
+        ids: sections.allocator,
+    });
+    return {
+        client: asked.client,
+        batch: edited.batch,
+        selection:
+            options.nextSelection !== undefined
+                ? mapSelection(options.nextSelection, notes.idMap)
+                : selection,
+        requestIdBlock: asked.request,
+    };
+}
+
+// Undo (side "undo") or Redo (side "redo") of the newest local step
+export function applyLocalUndo(
+    client: CollabClient,
+    side: "undo" | "redo",
+    selection: ReadonlySet<number>,
+): LocalChangeResult | null {
+    const taken = takeEntry(client.undo, side);
+    if (taken === null) return null;
+    const prev = client.state.view;
+    const ctx = contextFor(client.state, client.state.clientId);
+    const target = applyOps(prev, taken.ops, ctx);
+    const edited = localEdit(client.state, diffChart(prev, target));
+    // Reverting this step goes to the other side (nothing if it was a no-op)
+    const inverse =
+        edited.batch === null ? [] : diffChart(edited.state.view, prev);
+    const undo = pushEntry(
+        taken.stack,
+        side === "undo" ? "redo" : "undo",
+        inverse,
+        selection,
+    );
+    return {
+        client: { ...client, state: edited.state, undo },
+        batch: edited.batch,
+        selection: taken.entry.selection,
+        requestIdBlock: false,
+    };
+}
+
+export function receiveBatch(
+    client: CollabClient,
+    batch: SequencedBatch,
+): CollabClient {
+    const { state, remoteKeys } = receive(client.state, batch);
+    if (state === client.state) return client;
+    return {
+        ...client,
+        state,
+        undo:
+            remoteKeys.length > 0
+                ? markRemote(client.undo, remoteKeys)
+                : client.undo,
+    };
+}
+
+export function receiveIdBlock(
+    client: CollabClient,
+    block: IdBlock,
+): CollabClient {
+    return {
+        ...client,
+        ids: addIdBlock(client.ids, block),
+        idBlockRequested: false,
+    };
+}
+
+export function canUndo(client: CollabClient): boolean {
+    return client.undo.undo.length > 0;
+}
+
+export function canRedo(client: CollabClient): boolean {
+    return client.undo.redo.length > 0;
+}

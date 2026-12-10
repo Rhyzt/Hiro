@@ -112,6 +112,8 @@ export interface PaletteCommandActions {
     stepSnap: (direction: 1 | -1) => void;
     stepPlaybackRate: (direction: 1 | -1) => void;
     resetFpsPosition: () => void;
+    // Collab loopback test mode (phase 0); absent hides the command
+    toggleCollabLoopbackTest?: () => void;
 }
 
 export type PaletteMinimapPane = "editor" | "reference";
@@ -134,6 +136,7 @@ export interface BuildPaletteCommandsContext {
     keyboardMode: boolean;
     canUndo: boolean;
     canRedo: boolean;
+    collabLoopbackActive?: boolean;
     selectedCount: number;
     notesHidden: boolean;
     playfieldHidden: boolean;
@@ -601,6 +604,7 @@ function buildEditorCommands(
         keyboardMode,
         canUndo,
         canRedo,
+        collabLoopbackActive,
         selectedCount,
         notesHidden,
         playfieldHidden,
@@ -1003,6 +1007,25 @@ function buildEditorCommands(
             disabled: !canRedo,
             run: actions.redo,
         },
+        ...(actions.toggleCollabLoopbackTest
+            ? [
+                  {
+                      id: "dev.collab-loopback",
+                      title: "Toggle Collab Test Mode (Loopback)",
+                      category: "Tools" as const,
+                      subtitle:
+                          "Edits run through the collab op pipeline with a local sequencer",
+                      keywords: ["collab", "multiplayer", "loopback", "dev", "ops"],
+                      badge: collabLoopbackActive ? "ON" : "OFF",
+                      badgeTone: collabLoopbackActive
+                          ? ("ok" as const)
+                          : ("default" as const),
+                      disabled: !hasEditableSession && !collabLoopbackActive,
+                      disabledReason: "Open an editable map first",
+                      run: actions.toggleCollabLoopbackTest,
+                  },
+              ]
+            : []),
         {
             id: "edit.select-all",
             title: "Select All Notes",
