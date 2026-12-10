@@ -15,9 +15,11 @@ dist-ssr
 # Release files built by `npm run release` (uploaded to GitHub Releases)
 /release
 
+# Local notes for AI coding assistants
+AGENTS.md
+
 # Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+.vscode/
 .idea
 .DS_Store
 *.suo
