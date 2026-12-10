@@ -1,16 +1,20 @@
 import {
     chordClickGain,
     chordSampleGain,
+    collapseChordSamples,
+    equalChordGain,
     fallbackClickGain,
     generalSampleSet,
     HITSOUND_CLAP,
     HITSOUND_FINISH,
     HITSOUND_WHISTLE,
+    isRepeatedLiveChordHit,
     resolveNoteHitsound,
+    type LiveChordHit,
     type SampleSetName,
 } from "../core/hitsounds";
 import type { Chart, Note } from "../core/model";
-import { noteChordsInWindow } from "../core/schedule";
+import { CHORD_TOLERANCE_MS, noteChordsInWindow } from "../core/schedule";
 import { HitsoundBank } from "./hitsoundBank";
 import type { Player } from "./player";
 import { isChartNoteUnjudgeable } from "../core/smTiming";
@@ -18,6 +22,14 @@ import { isChartNoteUnjudgeable } from "../core/smTiming";
 const LOOKAHEAD_MS = 200; // how much of the song is scheduled in advance
 
 export type AdditionKind = "whistle" | "finish" | "clap";
+
+// Map samples of one chord, collected so repeated ones play once
+// ("Same volume for chords")
+interface ChordSample {
+    key: string;
+    buffer: AudioBuffer;
+    volume: number;
+}
 
 export class ClickScheduler {
     private ctx: AudioContext;
@@ -30,6 +42,10 @@ export class ClickScheduler {
     private defaultSample: AudioBuffer | null = null;
     private scheduledUntil = 0; // song time (ms) up to which hitsounds are scheduled
     private pending = new Set<AudioScheduledSourceNode>();
+    // "Same volume for chords": fixed click gain and one sound per chord
+    private equalChords = false;
+    // Chord whose first live hit (Playtest) already sounded
+    private lastLiveChord: LiveChordHit | null = null;
 
     constructor(player: Player) {
         this.player = player;
@@ -62,6 +78,13 @@ export class ClickScheduler {
 
     setDefaultSample(buffer: AudioBuffer | null): void {
         this.defaultSample = buffer;
+    }
+
+    // Every hit plays at the same volume whatever the chord size, and a
+    // sample repeated inside a chord plays once
+    setEqualChordVolume(on: boolean): void {
+        this.equalChords = on;
+        this.lastLiveChord = null;
     }
 
     // Decodes a default hitsound file with this scheduler's AudioContext
@@ -135,6 +158,21 @@ export class ClickScheduler {
         ) {
             return;
         }
+        // Keys of one chord arrive one by one: only the first one sounds,
+        // so a chord is as loud as a single note
+        if (this.equalChords && note) {
+            if (
+                isRepeatedLiveChordHit(
+                    this.lastLiveChord,
+                    note.time,
+                    now,
+                    CHORD_TOLERANCE_MS,
+                )
+            ) {
+                return;
+            }
+            this.lastLiveChord = { noteTime: note.time, at: now };
+        }
         if (!note || !useMapHitsounds) {
             this.click(now, 1);
             return;
@@ -146,6 +184,7 @@ export class ClickScheduler {
             now,
             generalSampleSet(chart),
             playedSynthAdds,
+            null,
         );
         if (!res.baseHandled && fallbackClickGain(1, res.volume) > 0) {
             this.click(now, 1);
@@ -155,6 +194,7 @@ export class ClickScheduler {
     // Playback started or jumped: forget what was scheduled and cancel it
     reset(songMs: number): void {
         this.scheduledUntil = songMs;
+        this.lastLiveChord = null;
         for (const src of this.pending) {
             try {
                 src.stop();
@@ -204,6 +244,9 @@ export class ClickScheduler {
             let fallbackCount = 0;
             let fallbackVolSum = 0;
             const playedSynthAdds = new Set<string>();
+            const chordSamples: ChordSample[] | null = this.equalChords
+                ? []
+                : null;
 
             for (const note of playable) {
                 const res = this.scheduleNoteMapSamples(
@@ -212,10 +255,17 @@ export class ClickScheduler {
                     playAt,
                     fallbackSet,
                     playedSynthAdds,
+                    chordSamples,
                 );
                 if (!res.baseHandled) {
                     fallbackCount++;
                     fallbackVolSum += res.volume;
+                }
+            }
+
+            if (chordSamples) {
+                for (const s of collapseChordSamples(chordSamples)) {
+                    this.playBuffer(s.buffer, playAt, s.volume);
                 }
             }
 
@@ -232,22 +282,37 @@ export class ClickScheduler {
 
     // Schedules map-folder samples for a note head, falling back to synthesized
     // default additions (Whistle / Finish / Clap) when no map file exists.
+    // With `chordSamples`, map samples are collected there instead of played,
+    // so the caller can play each distinct sample of the chord once.
     private scheduleNoteMapSamples(
         chart: Chart,
         note: Note,
         when: number,
         fallbackSet: SampleSetName,
         playedSynthAdds: Set<string>,
+        chordSamples: ChordSample[] | null,
     ): { baseHandled: boolean; volume: number } {
         const resolved = resolveNoteHitsound(chart, note, fallbackSet);
         let baseHandled = false;
+        const playSample = (
+            key: string,
+            buffer: AudioBuffer,
+            volume: number,
+        ) => {
+            if (chordSamples) chordSamples.push({ key, buffer, volume });
+            else this.playBuffer(buffer, when, volume);
+        };
 
         if (resolved.baseSample) {
             const sample = this.bank.get(resolved.baseSample.key);
             if (sample === "silent") {
                 baseHandled = true;
             } else if (sample) {
-                this.playBuffer(sample, when, resolved.baseSample.volume);
+                playSample(
+                    resolved.baseSample.key,
+                    sample,
+                    resolved.baseSample.volume,
+                );
                 baseHandled = true;
             }
         }
@@ -266,7 +331,7 @@ export class ClickScheduler {
             if (sample === "silent") {
                 if (kind) handledAddKinds.add(kind);
             } else if (sample) {
-                this.playBuffer(sample, when, add.volume);
+                playSample(add.key, sample, add.volume);
                 if (kind) handledAddKinds.add(kind);
             }
         }
@@ -438,17 +503,22 @@ export class ClickScheduler {
     }
 
     // Default click for one chord moment, played once and scaled by chord
-    // size (custom samples and the synthesized click use their own curves).
+    // size (custom samples and the synthesized click use their own curves),
+    // or at one fixed gain with "Same volume for chords".
     private click(when: number, chordSize: number): void {
         if (this.defaultSample) {
             this.playBuffer(
                 this.defaultSample,
                 when,
-                chordSampleGain(chordSize),
+                this.equalChords
+                    ? equalChordGain(chordSize)
+                    : chordSampleGain(chordSize),
             );
             return;
         }
-        const gainScale = chordClickGain(chordSize);
+        const gainScale = this.equalChords
+            ? equalChordGain(chordSize)
+            : chordClickGain(chordSize);
         if (gainScale <= 0.001) return;
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();

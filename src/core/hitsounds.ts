@@ -63,6 +63,55 @@ export function chordSampleGain(chordSize: number): number {
     return Math.min(1.3, Math.round((1.0 + (n - 4) * 0.08) * 100) / 100);
 }
 
+// "Same volume for chords": every hit, from a single note to a chord of any
+// size, uses the gain a 4-note chord has in the regular curves
+export const EQUAL_CHORD_GAIN = 1.0;
+
+export function equalChordGain(chordSize: number): number {
+    if (!Number.isFinite(chordSize) || chordSize <= 0) return 0;
+    return EQUAL_CHORD_GAIN;
+}
+
+// "Same volume for chords": a sample used by several notes of one chord
+// plays once, at the loudest of their volumes, instead of once per note.
+// Different samples (e.g. keysounds) all stay. Keeps first-seen order.
+export function collapseChordSamples<T extends { key: string; volume: number }>(
+    samples: readonly T[],
+): T[] {
+    const byKey = new Map<string, T>();
+    for (const sample of samples) {
+        const kept = byKey.get(sample.key);
+        if (!kept || sample.volume > kept.volume) byKey.set(sample.key, sample);
+    }
+    return [...byKey.values()];
+}
+
+// Live hits (Playtest) of the same chord arriving within this window (s)
+// after the first one stay silent with "Same volume for chords"
+export const LIVE_CHORD_WINDOW_S = 0.08;
+
+export interface LiveChordHit {
+    // Song time (ms) of the chord's note heads
+    noteTime: number;
+    // AudioContext time (s) the chord first sounded
+    at: number;
+}
+
+// True when a live hit belongs to the chord that already sounded
+export function isRepeatedLiveChordHit(
+    last: LiveChordHit | null,
+    noteTime: number,
+    nowS: number,
+    chordToleranceMs: number,
+): boolean {
+    if (!last) return false;
+    return (
+        Math.abs(noteTime - last.noteTime) < chordToleranceMs &&
+        nowS - last.at >= 0 &&
+        nowS - last.at < LIVE_CHORD_WINDOW_S
+    );
+}
+
 // Default click gain for notes that have no map sample while "Use map
 // hitsounds" is on. Timing-line volume only scales real map samples and
 // synthesized additions, so the fallback is exactly as loud as with map

@@ -96,6 +96,7 @@ describe("settings", () => {
             autosaveIntervalSec: 300,
             mapHitsoundsOn: false,
             playtestHitsoundsOn: false,
+            equalChordVolume: true,
             metronomeOn: true,
             masterVolume: 0.75,
             showTimingLines: false,
@@ -209,6 +210,20 @@ describe("settings", () => {
         );
         expect(parsed.discordPresenceEnabled).toBe(true);
         expect(parsed.discordShowMapDetails).toBe(true);
+    });
+
+    it("keeps chord hitsounds scaled by chord size by default", () => {
+        expect(DEFAULT_SETTINGS.equalChordVolume).toBe(false);
+        expect(parseSettings(JSON.stringify({})).equalChordVolume).toBe(false);
+        expect(
+            parseSettings(JSON.stringify({ equalChordVolume: true }))
+                .equalChordVolume,
+        ).toBe(true);
+        // A wrong type falls back to the default
+        expect(
+            parseSettings(JSON.stringify({ equalChordVolume: "yes" }))
+                .equalChordVolume,
+        ).toBe(false);
     });
 
     it("clamps out-of-range numbers and fills missing fields", () => {

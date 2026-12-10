@@ -154,6 +154,9 @@ export interface Settings {
     autosaveIntervalSec: number;
     mapHitsoundsOn: boolean;
     playtestHitsoundsOn: boolean;
+    // Every hit (single note or chord of any size) plays its hitsound at the
+    // same volume; a sample repeated inside a chord plays once
+    equalChordVolume: boolean;
     stableAudioOffsetMs: number; // legacy mirror of libraryAudioOffsets["osu-stable"]
     libraryAudioOffsets: Record<string, number>;
     referenceOpacity: number;
@@ -239,6 +242,7 @@ export const DEFAULT_SETTINGS: Settings = {
     autosaveEnabled: true,
     mapHitsoundsOn: true,
     playtestHitsoundsOn: true,
+    equalChordVolume: false,
     stableAudioOffsetMs: 26,
     hideLazerStableLinks: true,
     libraryAutoPreviewDiff: true,
@@ -899,6 +903,11 @@ export function parseSettings(raw: string | null): Settings {
                 obj,
                 "mapHitsoundsOn",
                 DEFAULT_SETTINGS.mapHitsoundsOn,
+            ),
+            equalChordVolume: readBoolean(
+                obj,
+                "equalChordVolume",
+                DEFAULT_SETTINGS.equalChordVolume,
             ),
             clicksOn: readBoolean(obj, "clicksOn", DEFAULT_SETTINGS.clicksOn),
             metronomeOn: readBoolean(

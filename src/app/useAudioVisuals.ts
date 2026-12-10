@@ -272,6 +272,10 @@ export function useAudioVisuals({
     }, [clicker, effectiveClickVolume]);
 
     useEffect(() => {
+        clicker.setEqualChordVolume(settings.equalChordVolume);
+    }, [clicker, settings.equalChordVolume]);
+
+    useEffect(() => {
         metronome.setVolume(effectiveMetronomeVolume);
     }, [metronome, effectiveMetronomeVolume]);
 

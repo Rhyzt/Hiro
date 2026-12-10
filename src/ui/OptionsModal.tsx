@@ -990,6 +990,22 @@ export function OptionsModal({
                                     />
                                     <span>Use map hitsounds</span>
                                 </label>
+                                <label
+                                    className="check-row"
+                                    title="Single notes and chords of any size play their hitsound at the same volume. A sample repeated inside a chord plays once (in Playtest, only the first key of a chord sounds)."
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.equalChordVolume}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "equalChordVolume",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Same volume for chords</span>
+                                </label>
                                 <label className="check-row">
                                     <input
                                         type="checkbox"

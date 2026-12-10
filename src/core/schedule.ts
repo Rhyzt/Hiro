@@ -36,7 +36,8 @@ export interface ChordWindowResult {
     nextFrom: number;
 }
 
-const CHORD_TOLERANCE_MS = 1.5;
+// Note heads closer than this (ms) belong to the same chord
+export const CHORD_TOLERANCE_MS = 1.5;
 
 // Groups simultaneous note heads inside [from, to) into chords.
 // Extends slightly past `to` if a chord straddles the boundary so a chord is

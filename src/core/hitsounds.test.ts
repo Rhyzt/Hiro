@@ -3,13 +3,18 @@ import {
     activeLineSoundAt,
     chordClickGain,
     chordSampleGain,
+    collapseChordSamples,
     collectChartSampleKeys,
+    EQUAL_CHORD_GAIN,
+    equalChordGain,
     fallbackClickGain,
+    isRepeatedLiveChordHit,
+    LIVE_CHORD_WINDOW_S,
     parseHitSample,
     resolveNoteHitsound,
 } from "./hitsounds";
 import type { Chart, Note } from "./model";
-import { noteChordsInWindow } from "./schedule";
+import { CHORD_TOLERANCE_MS, noteChordsInWindow } from "./schedule";
 
 function makeChart(notes: Note[]): Chart {
     return {
@@ -91,6 +96,68 @@ describe("hitsounds core", () => {
         for (const bad of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
             expect(chordSampleGain(bad)).toBe(0);
         }
+    });
+
+    it("gives every chord size the same gain with Same volume for chords", () => {
+        expect(EQUAL_CHORD_GAIN).toBe(1.0);
+        // The level of a 4-note chord in both regular curves
+        expect(EQUAL_CHORD_GAIN).toBe(chordClickGain(4));
+        expect(EQUAL_CHORD_GAIN).toBe(chordSampleGain(4));
+        for (let n = 1; n <= 18; n++) {
+            expect(equalChordGain(n)).toBe(EQUAL_CHORD_GAIN);
+        }
+        for (const bad of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+            expect(equalChordGain(bad)).toBe(0);
+        }
+    });
+
+    it("plays a sample repeated inside a chord once, at its loudest volume", () => {
+        const out = collapseChordSamples([
+            { key: "soft-hitnormal", volume: 0.5, id: 1 },
+            { key: "keysound-a.wav", volume: 0.8, id: 2 },
+            { key: "soft-hitnormal", volume: 0.9, id: 3 },
+            { key: "soft-hitnormal", volume: 0.7, id: 4 },
+            { key: "keysound-b.wav", volume: 0.8, id: 5 },
+        ]);
+        // Distinct samples stay, in first-seen order
+        expect(out.map((s) => s.key)).toEqual([
+            "soft-hitnormal",
+            "keysound-a.wav",
+            "keysound-b.wav",
+        ]);
+        expect(out[0]).toEqual({ key: "soft-hitnormal", volume: 0.9, id: 3 });
+        expect(collapseChordSamples([])).toEqual([]);
+    });
+
+    it("silences later live hits of the chord that already sounded", () => {
+        const last = { noteTime: 1000, at: 5 };
+        // Same chord, right after the first key
+        expect(
+            isRepeatedLiveChordHit(last, 1000, 5.02, CHORD_TOLERANCE_MS),
+        ).toBe(true);
+        expect(
+            isRepeatedLiveChordHit(last, 1000.4, 5.02, CHORD_TOLERANCE_MS),
+        ).toBe(true);
+        // A different chord (fast streams) still sounds
+        expect(
+            isRepeatedLiveChordHit(last, 1050, 5.02, CHORD_TOLERANCE_MS),
+        ).toBe(false);
+        // Too late to be the same press
+        expect(
+            isRepeatedLiveChordHit(
+                last,
+                1000,
+                5 + LIVE_CHORD_WINDOW_S,
+                CHORD_TOLERANCE_MS,
+            ),
+        ).toBe(false);
+        // Nothing sounded yet, or the clock went back (restart)
+        expect(isRepeatedLiveChordHit(null, 1000, 5, CHORD_TOLERANCE_MS)).toBe(
+            false,
+        );
+        expect(
+            isRepeatedLiveChordHit(last, 1000, 4.9, CHORD_TOLERANCE_MS),
+        ).toBe(false);
     });
 
     it("keeps the map-hitsounds fallback click as loud as the plain click", () => {

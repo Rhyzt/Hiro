@@ -1662,6 +1662,19 @@ function buildEditorCommands(
                 actions.setSetting("mapHitsoundsOn", !settings.mapHitsoundsOn),
         },
         {
+            id: "audio.equal-chord-volume",
+            title: "Toggle Same Volume for Chords",
+            category: "Audio",
+            keywords: ["hs", "hitsound", "chord", "jump", "volume", "loud"],
+            badge: settings.equalChordVolume ? "ON" : "OFF",
+            badgeTone: settings.equalChordVolume ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "equalChordVolume",
+                    !settings.equalChordVolume,
+                ),
+        },
+        {
             id: "audio.metronome",
             title: "Toggle Metronome (Beats)",
             category: "Audio",
