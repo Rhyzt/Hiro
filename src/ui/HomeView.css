@@ -118,9 +118,6 @@
     border: 1px solid rgba(82, 209, 140, 0.45);
     color: var(--text-primary);
     cursor: pointer;
-    transition:
-        border-color 0.12s ease,
-        box-shadow 0.12s ease;
 }
 
 .home-resume-card:hover,
@@ -137,15 +134,11 @@
     background-position: center;
     opacity: 0.55;
     pointer-events: none;
-    transition:
-        opacity 0.2s ease,
-        transform 0.3s ease;
 }
 
 .home-resume-card:hover .home-resume-bg,
 .home-resume-card:focus-visible .home-resume-bg {
     opacity: 0.68;
-    transform: scale(1.03);
 }
 
 .home-resume-scrim {
@@ -223,10 +216,6 @@
     border: 1px solid rgba(var(--accent-rgb), 0.7);
     color: #f4f6ff;
     cursor: pointer;
-    transition:
-        border-color 0.12s ease,
-        background 0.12s ease,
-        box-shadow 0.12s ease;
 }
 
 .home-hero:hover,
@@ -283,7 +272,10 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* Secondary menu rows */
+/* Secondary menu rows.
+   Hover states on Home and Library switch instantly: a CSS transition keeps
+   Chromium repainting and presenting the window every frame while the
+   pointer sweeps a list, which costs a lot of GPU/CPU on slower PCs. */
 .home-menu-btn {
     display: flex;
     align-items: center;
@@ -298,9 +290,6 @@
     border: 1px solid var(--border-subtle);
     color: var(--text-primary);
     cursor: pointer;
-    transition:
-        border-color 0.12s ease,
-        background 0.12s ease;
 }
 
 .home-menu-btn:hover,
@@ -313,7 +302,6 @@
 .home-menu-icon {
     flex-shrink: 0;
     color: var(--text-muted);
-    transition: color 0.12s ease;
 }
 
 .home-menu-btn:hover .home-menu-icon,
@@ -426,10 +414,6 @@
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
-    transition:
-        color 0.12s ease,
-        border-color 0.12s ease,
-        background 0.12s ease;
 }
 
 .home-chip-btn:hover,
@@ -466,10 +450,6 @@
     border: 1px solid transparent;
     color: var(--text-muted);
     cursor: pointer;
-    transition:
-        color 0.12s ease,
-        border-color 0.12s ease,
-        background 0.12s ease;
 }
 
 .home-exit-btn:hover,
@@ -557,7 +537,6 @@
     background-position: center;
     opacity: 0.3;
     pointer-events: none;
-    transition: opacity 0.16s ease;
 }
 
 .recent-group:hover .recent-group-bg,
