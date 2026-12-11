@@ -68,6 +68,15 @@ export function rosterLeave(
     };
 }
 
+// Someone changed its profile (unknown clients are ignored)
+export function rosterUpdate(roster: Roster, peer: CollabPeer): Roster {
+    const current = roster.online.get(peer.clientId);
+    if (current === undefined || current.uid !== peer.uid) return roster;
+    const online = new Map(roster.online);
+    online.set(peer.clientId, peer);
+    return { ...roster, online };
+}
+
 // Online people, the host first, then in join order
 export function rosterPeers(roster: Roster): CollabPeer[] {
     return [...roster.online.values()].sort((a, b) => {
@@ -91,6 +100,7 @@ export function peerLabel(roster: Roster, peer: CollabPeer): string {
     return twin ? `${peer.name} #${shortUid(peer.uid)}` : peer.name;
 }
 
+// Colors picked automatically from the uid
 const PEER_COLORS = [
     "#ff7a90",
     "#5cc8ff",
@@ -102,6 +112,15 @@ const PEER_COLORS = [
     "#ff8ad8",
 ] as const;
 
+// Quick choices of the color picker (the automatic ones plus a few more)
+export const PROFILE_COLOR_CHOICES: readonly string[] = [
+    ...PEER_COLORS,
+    "#ff5c5c",
+    "#3d8bff",
+    "#f5f5f5",
+    "#a0e8ff",
+];
+
 // A stable color per person (the same in every session)
 export function peerColor(uid: string): string {
     let hash = 2166136261;
@@ -110,4 +129,9 @@ export function peerColor(uid: string): string {
         hash = Math.imul(hash, 16777619);
     }
     return PEER_COLORS[(hash >>> 0) % PEER_COLORS.length];
+}
+
+// The color someone chose, or the one picked from their uid
+export function memberColor(peer: { uid: string; color?: string }): string {
+    return peer.color ?? peerColor(peer.uid);
 }

@@ -493,11 +493,13 @@ export function useChartSession(
         sanitizeProfile({
             name: settings.collabProfileName,
             avatar: settings.collabProfileAvatar,
+            color: settings.collabProfileColor,
         }),
     );
     collabProfileRef.current = sanitizeProfile({
         name: settings.collabProfileName || collabProfileRef.current.name,
         avatar: settings.collabProfileAvatar,
+        color: settings.collabProfileColor,
     });
     const typedCollabNameRef = useRef("");
 
@@ -516,6 +518,7 @@ export function useChartSession(
             collabProfileRef.current = sanitizeProfile({
                 name: typed,
                 avatar: settings.collabProfileAvatar,
+                color: settings.collabProfileColor,
             });
         }
         return collabProfileRef.current;
@@ -703,6 +706,16 @@ export function useChartSession(
         onReconnected: (welcome) => handleGuestReconnected(welcome),
         getProfile: () => collabProfileRef.current,
     });
+
+    // A profile changed in Options (or from the session chip) reaches the
+    // other mappers at once
+    useEffect(() => {
+        collab.setProfile(collabProfileRef.current);
+    }, [
+        settings.collabProfileName,
+        settings.collabProfileAvatar,
+        settings.collabProfileColor,
+    ]);
 
     // --- Collab map files state ---
     // Guest: the open guest session; the last one that ended (Save a copy)

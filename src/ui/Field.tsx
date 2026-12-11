@@ -13,13 +13,19 @@ import {
     fieldVisibleTimeRanges,
     forEachNoteInRanges,
     type FieldGhost,
+    type FieldRemoteCursor,
     type SelectionAnchor,
     type SelectionBox,
     type WaveformRenderState,
     type SpectrogramRenderState,
 } from "../render/field";
 import type { Player } from "../platform/player";
-import type { PresenceStore } from "../core/collab/presence";
+import { CursorSmoother } from "../core/collab/cursorSmoothing";
+import {
+    cursorXFromPointer,
+    type PresenceStore,
+    type RemoteCursor,
+} from "../core/collab/presence";
 import type { CollabCursor } from "../core/collab/protocol";
 import {
     DEFAULT_SKIN_RENDER_CONTEXT,
@@ -215,6 +221,8 @@ interface FieldProps {
     presence?: PresenceStore;
     // Collab: where this mapper's mouse is (null: it left the playfield)
     onPointerMove?: (cursor: CollabCursor | null) => void;
+    // Collab: show the other mappers' names or pictures by their cursors
+    remoteLabelMode?: "name" | "picture";
     onRemove: (lane: number, time: number, halfMs: number) => void;
     onScroll: (direction: 1 | -1) => void;
     onZoom: (direction: 1 | -1) => void;
@@ -290,6 +298,7 @@ export function Field({
     onDraggingChange,
     presence,
     onPointerMove,
+    remoteLabelMode = "name",
 }: FieldProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -445,6 +454,7 @@ export function Field({
         skin,
         hideNotes,
         fieldOpacity,
+        remoteLabelMode,
     });
     drawStateRef.current = {
         size,
@@ -475,6 +485,7 @@ export function Field({
         skin,
         hideNotes,
         fieldOpacity,
+        remoteLabelMode,
     };
 
     function computeLiveBoxSelection(
@@ -593,13 +604,23 @@ export function Field({
         }
 
         const remote = presenceRef.current?.snapshot();
+        const remoteCursors =
+            remote === undefined
+                ? undefined
+                : resolveRemoteCursors(
+                      remote.cursors,
+                      st.pxPerMs,
+                      st.layout.laneWidth,
+                      st.remoteLabelMode,
+                  );
         drawField(
             ctx,
             st.chart,
             {
                 ...st.layout,
-                remoteCursors: remote?.cursors,
+                remoteCursors,
                 remoteSelection: remote?.selection,
+                remoteLabelMode: st.remoteLabelMode,
                 fieldAnchor: st.fieldAnchor,
                 pxPerMs: st.pxPerMs,
                 currentTime: timeMs,
@@ -639,7 +660,47 @@ export function Field({
         renderCanvasAt(liveTimeRef.current);
     }
 
-    // Collab: redraw when another mapper's cursor or selection changes
+    // Collab: the other mappers' cursors glide between their updates
+    const smootherRef = useRef<CursorSmoother | null>(null);
+    smootherRef.current ??= new CursorSmoother();
+    // Pictures by data URL (loaded once; a redraw follows the load)
+    const avatarImagesRef = useRef(new Map<string, HTMLImageElement>());
+
+    function avatarImage(src: string): HTMLImageElement {
+        const cache = avatarImagesRef.current;
+        let image = cache.get(src);
+        if (image === undefined) {
+            if (cache.size >= 32) cache.clear();
+            image = new Image();
+            image.onload = () => redrawRef.current();
+            image.src = src;
+            cache.set(src, image);
+        }
+        return image;
+    }
+
+    function resolveRemoteCursors(
+        cursors: readonly RemoteCursor[],
+        pxPerMsNow: number,
+        laneWidth: number,
+        labelMode: "name" | "picture",
+    ): FieldRemoteCursor[] {
+        const smoother = smootherRef.current as CursorSmoother;
+        const smoothed = smoother.resolve(
+            cursors,
+            performance.now(),
+            pxPerMsNow,
+            laneWidth,
+        );
+        if (labelMode !== "picture") return smoothed;
+        return smoothed.map((c) =>
+            c.avatar !== undefined ? { ...c, image: avatarImage(c.avatar) } : c,
+        );
+    }
+
+    // Collab: redraw when another mapper's cursor or selection changes, and
+    // on every frame while a cursor glides (playback draws every frame
+    // anyway)
     const presenceRef = useRef(presence);
     presenceRef.current = presence;
     const redrawRef = useRef(requestCanvasRedraw);
@@ -647,21 +708,27 @@ export function Field({
     useEffect(() => {
         if (!presence) return;
         let frame = 0;
+        const tick = () => {
+            frame = 0;
+            redrawRef.current();
+            if (smootherRef.current?.isAnimating(performance.now())) {
+                frame = requestAnimationFrame(tick);
+            }
+        };
         const unsubscribe = presence.subscribe(() => {
             // Many updates in one frame: draw once
-            if (frame !== 0) return;
-            frame = requestAnimationFrame(() => {
-                frame = 0;
-                redrawRef.current();
-            });
+            if (frame === 0) frame = requestAnimationFrame(tick);
         });
         return () => {
             unsubscribe();
             if (frame !== 0) cancelAnimationFrame(frame);
+            smootherRef.current?.clear();
         };
     }, [presence]);
 
-    // Collab: tells the others where this mapper's mouse is
+    // Collab: tells the others where this mapper's mouse is (in lane
+    // widths, so each of them sees it at the same spot of their own lanes;
+    // far from the lanes it counts as off the playfield)
     function reportPointer(px: { x: number; y: number } | null) {
         if (!onPointerMove) return;
         if (px === null) {
@@ -674,10 +741,11 @@ export function Field({
             layout.laneWidth,
             fieldAnchor,
         );
-        const rawLane = Math.floor((px.x - x0) / layout.laneWidth);
-        const lane = rawLane >= 0 && rawLane < chart.keyCount ? rawLane : -1;
+        const x = cursorXFromPointer(px.x, x0, layout.laneWidth, chart.keyCount);
         const time = mapYToTime(px.y);
-        onPointerMove(Number.isFinite(time) ? { time, lane } : null);
+        onPointerMove(
+            x !== null && Number.isFinite(time) ? { time, x } : null,
+        );
     }
 
     // Immediate redraw whenever chart or visual settings change
@@ -716,6 +784,7 @@ export function Field({
         selectionAnchor,
         upscroll,
         svTrack,
+        remoteLabelMode,
         waveform,
         playing,
         player,

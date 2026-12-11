@@ -16,6 +16,7 @@ import {
     ID_BLOCK_SIZE,
     INITIAL_ID_BLOCKS,
     MAX_COLLAB_PEERS,
+    sanitizeProfile,
     type ClientId,
     type CollabConnection,
     type CollabPeer,
@@ -111,8 +112,11 @@ export class LoopbackSequencer {
         const info: CollabPeer = {
             clientId,
             uid: member?.uid ?? `loopback-${clientId}`,
-            name: member?.name ?? `Mapper ${clientId}`,
-            ...(member?.avatar !== undefined ? { avatar: member.avatar } : {}),
+            ...sanitizeProfile({
+                name: member?.name ?? `Mapper ${clientId}`,
+                avatar: member?.avatar,
+                color: member?.color,
+            }),
         };
         const peer: Peer = {
             info,
@@ -192,6 +196,18 @@ export class LoopbackSequencer {
         if (msg.type === "presence") {
             const { type: _type, ...update } = msg;
             this.broadcast({ type: "presence", clientId, ...update }, clientId);
+            return;
+        }
+        if (msg.type === "updateProfile") {
+            const peer = this.peers.get(clientId);
+            if (!peer) return;
+            const { type: _type, ...profile } = msg;
+            peer.info = {
+                clientId,
+                uid: peer.info.uid,
+                ...sanitizeProfile(profile),
+            };
+            this.broadcast({ type: "peerUpdated", ...peer.info });
             return;
         }
         const batch: SequencedBatch = {

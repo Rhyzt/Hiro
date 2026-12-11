@@ -15,10 +15,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use super::assets::{AssetEntry, AssetKind};
-use super::wire::Profile;
+use super::wire::{Profile, clean_profile};
 
 // Mirrors of src/core/collab/protocol.ts: keep both sides equal
-pub const PROTOCOL_VERSION: u32 = 3; // COLLAB_PROTOCOL_VERSION
+pub const PROTOCOL_VERSION: u32 = 4; // COLLAB_PROTOCOL_VERSION
 pub const MAX_PEERS: usize = 10; // MAX_COLLAB_PEERS
 pub const MAX_OPS_PER_BATCH: usize = 200_000; // MAX_OPS_PER_BATCH
 pub const ID_BLOCK_SIZE: u64 = 1 << 20; // ID_BLOCK_SIZE
@@ -26,7 +26,7 @@ pub const INITIAL_ID_BLOCKS: usize = 2; // INITIAL_ID_BLOCKS
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024; // MAX_MESSAGE_BYTES
 pub const MAX_PRESENCE_SELECTION: usize = 2000; // MAX_PRESENCE_SELECTION
 const MAX_CURSOR_TIME_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0; // MAX_TIME_MS
-const MAX_LANES: i64 = 18; // MAX_KEY_COUNT
+const MAX_CURSOR_X: f64 = 64.0; // MAX_CURSOR_X
 // Largest integer a JS number holds exactly (Number.isSafeInteger)
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
@@ -101,6 +101,8 @@ struct PeerOut<'a> {
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     avatar: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<&'a str>,
 }
 
 fn peer_out(client_id: ClientId, member: &Member) -> PeerOut<'_> {
@@ -109,6 +111,7 @@ fn peer_out(client_id: ClientId, member: &Member) -> PeerOut<'_> {
         uid: &member.uid,
         name: &member.profile.name,
         avatar: member.profile.avatar.as_deref(),
+        color: member.profile.color.as_deref(),
     }
 }
 
@@ -131,11 +134,12 @@ struct PeerLeftMessage {
     replaced: bool,
 }
 
-// Where a mapper's mouse is on the playfield: lane -1 is outside the lanes
+// Where a mapper's mouse is on the playfield: `x` in lane widths from the
+// left edge of the lanes (CollabCursor in protocol.ts)
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Cursor {
     pub time: f64,
-    pub lane: i64,
+    pub x: f64,
 }
 
 // Absent and null differ for the cursor (unchanged / left the playfield)
@@ -170,7 +174,10 @@ struct PresenceOut<'a> {
 fn is_valid_presence(p: &PresenceIn) -> bool {
     let cursor_ok = match p.cursor {
         Some(Some(c)) => {
-            c.time.is_finite() && c.time.abs() <= MAX_CURSOR_TIME_MS && (-1..MAX_LANES).contains(&c.lane)
+            c.time.is_finite()
+                && c.time.abs() <= MAX_CURSOR_TIME_MS
+                && c.x.is_finite()
+                && c.x.abs() <= MAX_CURSOR_X
         }
         _ => true,
     };
@@ -571,6 +578,21 @@ impl Sequencer {
                     selection: presence.selection.as_deref(),
                 })))
             }
+            // A new name, picture or color: later welcomes and peerJoined
+            // messages carry it too
+            "updateProfile" => {
+                let profile: Profile = serde_json::from_str(text)
+                    .map_err(|_| SequencerError::Malformed("bad profile"))?;
+                let member = self
+                    .members
+                    .get_mut(&from)
+                    .ok_or(SequencerError::UnknownClient)?;
+                member.profile = clean_profile(profile);
+                Ok(Outcome::Broadcast(encode(&PeerJoinedMessage {
+                    kind: "peerUpdated",
+                    peer: peer_out(from, member),
+                })))
+            }
             _ => Err(SequencerError::Malformed("unknown type")),
         }
     }
@@ -594,6 +616,7 @@ mod tests {
             profile: Profile {
                 name: format!("{uid} name"),
                 avatar: None,
+                color: None,
             },
         }
     }
@@ -639,14 +662,14 @@ mod tests {
     fn relays_valid_presence_to_the_others() {
         let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
         let Outcome::Presence(text) = seq
-            .handle(1, r#"{"type":"presence","cursor":{"time":1500.5,"lane":2}}"#)
+            .handle(1, r#"{"type":"presence","cursor":{"time":1500.5,"x":2.25}}"#)
             .unwrap()
         else {
             panic!("expected presence");
         };
         assert_eq!(
             text,
-            r#"{"type":"presence","clientId":1,"cursor":{"time":1500.5,"lane":2}}"#
+            r#"{"type":"presence","clientId":1,"cursor":{"time":1500.5,"x":2.25}}"#
         );
         let Outcome::Presence(left) = seq
             .handle(1, r#"{"type":"presence","cursor":null,"selection":[3,4]}"#)
@@ -664,13 +687,51 @@ mod tests {
         );
         for bad in [
             r#"{"type":"presence"}"#,
-            r#"{"type":"presence","cursor":{"time":1,"lane":18}}"#,
-            r#"{"type":"presence","cursor":{"time":1,"lane":-2}}"#,
+            r#"{"type":"presence","cursor":{"time":1,"x":64.5}}"#,
+            r#"{"type":"presence","cursor":{"time":1,"x":-65}}"#,
+            r#"{"type":"presence","cursor":{"time":1}}"#,
+            r#"{"type":"presence","cursor":{"time":1,"lane":2}}"#,
             r#"{"type":"presence","selection":[0]}"#,
             too_many.as_str(),
         ] {
             assert!(seq.handle(1, bad).is_err(), "accepted {bad}");
         }
+        assert_eq!(seq.last_seq(), 0);
+    }
+
+    #[test]
+    fn profile_updates_reach_everyone_and_later_welcomes() {
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
+        seq.join(&[], member("a")).unwrap();
+        let Outcome::Broadcast(text) = seq
+            .handle(
+                2,
+                r##"{"type":"updateProfile","name":" Ana ","color":"#AABBCC"}"##,
+            )
+            .unwrap()
+        else {
+            panic!("expected a broadcast");
+        };
+        assert_eq!(
+            text,
+            r##"{"type":"peerUpdated","clientId":2,"uid":"a","name":"Ana","color":"#aabbcc"}"##
+        );
+        // A bad color is dropped, not the whole profile
+        let Outcome::Broadcast(plain) = seq
+            .handle(2, r#"{"type":"updateProfile","name":"Ana","color":"red"}"#)
+            .unwrap()
+        else {
+            panic!("expected a broadcast");
+        };
+        assert!(!plain.contains("color"));
+        seq.handle(2, r##"{"type":"updateProfile","name":"Ana","color":"#00ff00"}"##)
+            .unwrap();
+        let (_, welcome) = seq.join(&[], member("b")).unwrap();
+        assert!(welcome.contains(r##""uid":"a","name":"Ana","color":"#00ff00""##));
+        assert!(
+            seq.handle(2, r#"{"type":"updateProfile","color":5}"#)
+                .is_err()
+        );
         assert_eq!(seq.last_seq(), 0);
     }
 

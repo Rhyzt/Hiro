@@ -71,6 +71,8 @@ describe("settings", () => {
             collabAutoAcceptUploads: true,
             collabProfileName: "Andre",
             collabProfileAvatar: "data:image/jpeg;base64,AAAA",
+            collabProfileColor: "#12ab9f",
+            collabCursorLabel: "picture",
             musicVolume: 0.45,
             clickVolume: 0.8,
             clicksOn: false,
@@ -277,6 +279,25 @@ describe("settings", () => {
             parseSettings(JSON.stringify({ audioDecoder: "libmad" }))
                 .audioDecoder,
         ).toBe("rust");
+    });
+
+    it("keeps only a valid collab color and cursor label", () => {
+        const ok = parseSettings(
+            JSON.stringify({
+                collabProfileColor: "#AABBCC",
+                collabCursorLabel: "picture",
+            }),
+        );
+        expect(ok.collabProfileColor).toBe("#aabbcc");
+        expect(ok.collabCursorLabel).toBe("picture");
+        const bad = parseSettings(
+            JSON.stringify({
+                collabProfileColor: "red",
+                collabCursorLabel: "avatar",
+            }),
+        );
+        expect(bad.collabProfileColor).toBe("");
+        expect(bad.collabCursorLabel).toBe("name");
     });
 });
 

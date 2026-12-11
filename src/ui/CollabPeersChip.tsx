@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { CollabMember } from "../app/useCollabSession";
-import { shortUid } from "../core/collab/roster";
+import { peerColor, shortUid } from "../core/collab/roster";
+import type { CollabCursorLabel } from "../core/settings";
+import { CollabColorPicker, CursorLabelToggle } from "./CollabColorPicker";
 
 const MAX_STACKED = 4;
 
@@ -37,12 +39,24 @@ export function CollabAvatar({ member, size = 22 }: CollabAvatarProps) {
     );
 }
 
+// What the session popover lets this mapper change or do
+export interface CollabChipControls {
+    // collabProfileColor ("" = automatic)
+    color: string;
+    labelMode: CollabCursorLabel;
+    onColorChange: (color: string) => void;
+    onLabelModeChange: (mode: CollabCursorLabel) => void;
+    // Jump to where another mapper's mouse is
+    onJumpTo: (member: CollabMember) => void;
+}
+
 interface CollabPeersChipProps {
     members: readonly CollabMember[];
+    controls?: CollabChipControls;
 }
 
 // Who is in the collab session: stacked avatars; a click lists everyone
-export function CollabPeersChip({ members }: CollabPeersChipProps) {
+export function CollabPeersChip({ members, controls }: CollabPeersChipProps) {
     const [open, setOpen] = useState(false);
     const rootRef = useRef<HTMLDivElement>(null);
 
@@ -63,6 +77,7 @@ export function CollabPeersChip({ members }: CollabPeersChipProps) {
     }, [open]);
 
     if (members.length === 0) return null;
+    const self = members.find((m) => m.isSelf);
     const stacked = members.slice(0, MAX_STACKED);
     const extra = members.length - stacked.length;
 
@@ -90,19 +105,61 @@ export function CollabPeersChip({ members }: CollabPeersChipProps) {
                     <div className="collab-chip-title">
                         In this session ({members.length})
                     </div>
-                    {members.map((m) => (
-                        <div key={m.clientId} className="collab-chip-row">
-                            <CollabAvatar member={m} size={26} />
-                            <span className="collab-chip-name">
-                                <span>{m.label}</span>
-                                <span className="collab-chip-uid">
-                                    #{shortUid(m.uid)}
+                    {members.map((m) => {
+                        const content = (
+                            <>
+                                <CollabAvatar member={m} size={26} />
+                                <span className="collab-chip-name">
+                                    <span>{m.label}</span>
+                                    <span className="collab-chip-uid">
+                                        #{shortUid(m.uid)}
+                                    </span>
                                 </span>
+                                {m.isHost && (
+                                    <span className="pill muted">Host</span>
+                                )}
+                                {m.isSelf && (
+                                    <span className="pill accent">You</span>
+                                )}
+                            </>
+                        );
+                        if (m.isSelf || !controls) {
+                            return (
+                                <div key={m.clientId} className="collab-chip-row">
+                                    {content}
+                                </div>
+                            );
+                        }
+                        return (
+                            <button
+                                key={m.clientId}
+                                className="collab-chip-row"
+                                title={`Jump to where ${m.label}'s mouse is`}
+                                onClick={() => {
+                                    setOpen(false);
+                                    controls.onJumpTo(m);
+                                }}
+                            >
+                                {content}
+                            </button>
+                        );
+                    })}
+                    {controls && self && (
+                        <div className="collab-chip-section">
+                            <span className="collab-chip-section-label">
+                                Your color
                             </span>
-                            {m.isHost && <span className="pill muted">Host</span>}
-                            {m.isSelf && <span className="pill accent">You</span>}
+                            <CollabColorPicker
+                                value={controls.color}
+                                autoColor={peerColor(self.uid)}
+                                onChange={controls.onColorChange}
+                            />
+                            <CursorLabelToggle
+                                value={controls.labelMode}
+                                onChange={controls.onLabelModeChange}
+                            />
                         </div>
-                    ))}
+                    )}
                 </div>
             )}
         </div>

@@ -82,18 +82,28 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-// What other mappers see of someone: a name and a small picture
+// What other mappers see of someone: a name, a small picture and a color
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     #[serde(default)]
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    // "#rrggbb" (lowercase); None: clients pick one from the uid
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+// "#rrggbb" in lowercase (cleanProfileColor in protocol.ts)
+fn clean_color(color: &str) -> Option<String> {
+    let hex = color.strip_prefix('#')?;
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| color.to_ascii_lowercase())
 }
 
 // Trims the name to one line of at most MAX_PROFILE_NAME_CHARS (a default
-// when empty) and drops an avatar that is not a small JPEG data URL. Same
-// rules as sanitizeProfile in protocol.ts.
+// when empty), drops an avatar that is not a small JPEG data URL and a
+// color that is not "#rrggbb". Same rules as sanitizeProfile in protocol.ts.
 pub fn clean_profile(profile: Profile) -> Profile {
     let name: String = profile
         .name
@@ -122,6 +132,7 @@ pub fn clean_profile(profile: Profile) -> Profile {
             name
         },
         avatar,
+        color: profile.color.as_deref().and_then(clean_color),
     }
 }
 
@@ -311,6 +322,7 @@ mod tests {
         let profile = Profile {
             name: "Andre".to_string(),
             avatar: None,
+            color: Some("#12ab9f".to_string()),
         };
         let hello = parse_hello(&hello_message(1, "abc", &profile)).unwrap();
         assert_eq!(hello.protocol, 1);
@@ -382,21 +394,29 @@ mod tests {
         let cleaned = clean_profile(Profile {
             name: format!("  An\u{7}dre \n {long}"),
             avatar: Some("data:image/jpeg;base64,AAAA".to_string()),
+            color: Some("#AABBCC".to_string()),
         });
         assert_eq!(cleaned.name.chars().count(), MAX_PROFILE_NAME_CHARS);
         assert!(cleaned.name.starts_with("An dre x"));
         assert!(cleaned.avatar.is_some());
+        assert_eq!(cleaned.color.as_deref(), Some("#aabbcc"));
         let fallback = clean_profile(Profile {
             name: "   ".to_string(),
             avatar: Some("javascript:alert(1)".to_string()),
+            color: Some("red".to_string()),
         });
         assert_eq!(fallback.name, "Mapper");
         assert!(fallback.avatar.is_none());
+        assert!(fallback.color.is_none());
+        for bad in ["#abc", "#abcdeg", "abcdef0", "#abcdef0"] {
+            assert!(clean_color(bad).is_none(), "accepted {bad}");
+        }
         let huge = format!("data:image/jpeg;base64,{}", "A".repeat(MAX_AVATAR_BYTES));
         assert!(
             clean_profile(Profile {
                 name: "a".to_string(),
-                avatar: Some(huge)
+                avatar: Some(huge),
+                color: None,
             })
             .avatar
             .is_none()

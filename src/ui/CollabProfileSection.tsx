@@ -13,6 +13,7 @@ import {
     type CollabIdentity,
 } from "../platform/collabTransport";
 import { createAvatarImage } from "../platform/media";
+import { CollabColorPicker, CursorLabelToggle } from "./CollabColorPicker";
 import { CollabAvatar } from "./CollabPeersChip";
 
 interface CollabProfileSectionProps {
@@ -79,6 +80,7 @@ export function CollabProfileSection({
 
     const previewName = cleanProfileName(nameDraft) || "Mapper";
     const uid = identity?.uid ?? "";
+    const autoColor = peerColor(uid);
 
     return (
         <section className="options-section">
@@ -88,7 +90,7 @@ export function CollabProfileSection({
                     member={{
                         name: previewName,
                         avatar: settings.collabProfileAvatar || undefined,
-                        color: peerColor(uid),
+                        color: settings.collabProfileColor || autoColor,
                     }}
                     size={48}
                 />
@@ -127,6 +129,18 @@ export function CollabProfileSection({
                     </div>
                 </div>
             </div>
+            <div className="field-row">
+                <span className="field-label">Color</span>
+                <CollabColorPicker
+                    value={settings.collabProfileColor}
+                    autoColor={autoColor}
+                    onChange={(color) => onChange("collabProfileColor", color)}
+                />
+            </div>
+            <CursorLabelToggle
+                value={settings.collabCursorLabel}
+                onChange={(mode) => onChange("collabCursorLabel", mode)}
+            />
             {error !== null && <div className="panel-hint">{error}</div>}
             <div
                 className="panel-hint"

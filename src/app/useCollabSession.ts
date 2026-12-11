@@ -30,11 +30,12 @@ import type {
 } from "../core/collab/protocol";
 import {
     createRoster,
-    peerColor,
+    memberColor,
     peerLabel,
     rosterJoin,
     rosterLeave,
     rosterPeers,
+    rosterUpdate,
     type Roster,
     type RosterEvent,
 } from "../core/collab/roster";
@@ -58,6 +59,8 @@ export const LOOPBACK_TEST_LATENCY_MS = 100;
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 const RECONNECT_TOAST_INTERVAL_MS = 2500;
 const REFUSED_TOAST_INTERVAL_MS = 2500;
+// Profile changes (a color being dragged) go out at most this often
+const PROFILE_SEND_INTERVAL_MS = 250;
 
 // Someone in the session as the editor shows them
 export interface CollabMember extends CollabPeer {
@@ -155,6 +158,9 @@ export interface CollabSession {
     presence: PresenceStore;
     // Where this mapper's mouse is on the playfield (null: outside it)
     setPointer: (cursor: CollabCursor | null) => void;
+    // This mapper changed its name, picture or color: the others see it
+    // at once (does nothing outside a session)
+    setProfile: (profile: CollabProfile) => void;
     // For event handlers and async code (does not wait for a render)
     isActive: () => boolean;
     isGuest: () => boolean;
@@ -207,7 +213,7 @@ function membersOf(roster: Roster): CollabMember[] {
     return rosterPeers(roster).map((peer) => ({
         ...peer,
         label: peerLabel(roster, peer),
-        color: peerColor(peer.uid),
+        color: memberColor(peer),
         isHost: peer.clientId === roster.hostClientId,
         isSelf: peer.clientId === roster.selfClientId,
     }));
@@ -237,6 +243,23 @@ interface LiveSession {
     invite?: string;
     sessionDir?: string;
     reconnecting?: boolean;
+}
+
+// Profile changes waiting to be sent (see setProfile)
+interface ProfileOutbox {
+    // The profile the session knows (compared as profileKey)
+    sentKey: string;
+    pending: CollabProfile | null;
+    lastSentAt: number;
+    timer: number | null;
+}
+
+function profileKey(profile: CollabProfile): string {
+    return JSON.stringify([
+        profile.name,
+        profile.avatar ?? "",
+        profile.color ?? "",
+    ]);
 }
 
 function wait(ms: number): Promise<void> {
@@ -279,6 +302,12 @@ export function useCollabSession(
     const rosterRef = useRef<Roster | null>(null);
     const membersRef = useRef<readonly CollabMember[]>(NO_MEMBERS);
     const outboxRef = useRef<PresenceOutbox | null>(null);
+    const profileOutRef = useRef<ProfileOutbox>({
+        sentKey: "",
+        pending: null,
+        lastSentAt: -Infinity,
+        timer: null,
+    });
     const presenceRef = useRef<PresenceStore | null>(null);
     presenceRef.current ??= new PresenceStore();
     const presence = presenceRef.current;
@@ -334,6 +363,7 @@ export function useCollabSession(
                     clientId: m.clientId,
                     color: m.color,
                     label: m.label,
+                    ...(m.avatar !== undefined ? { avatar: m.avatar } : {}),
                 })),
         );
     }
@@ -412,6 +442,16 @@ export function useCollabSession(
                 const left = rosterLeave(roster, msg.clientId, msg.replaced);
                 setRoster(left.roster);
                 rosterEvent(roster, left.event);
+                syncStatus(client);
+                return;
+            }
+            case "peerUpdated": {
+                const roster = rosterRef.current;
+                if (roster === null) return;
+                const { type: _type, ...peer } = msg;
+                const updated = rosterUpdate(roster, peer);
+                if (updated === roster) return;
+                setRoster(updated);
                 syncStatus(client);
                 return;
             }
@@ -535,6 +575,9 @@ export function useCollabSession(
         const client = createCollabClient(welcome);
         connectionRef.current = connection;
         clientRef.current = client;
+        // The session knows the profile this mapper joined with
+        const own = welcome.peers.find((p) => p.clientId === welcome.clientId);
+        resetProfileOutbox(own !== undefined ? profileKey(own) : "");
         setRoster(createRoster(welcome.peers, welcome.clientId, welcome.hostId));
         outboxRef.current?.stop();
         outboxRef.current = new PresenceOutbox(
@@ -678,6 +721,7 @@ export function useCollabSession(
         clientRef.current = null;
         outboxRef.current?.stop();
         outboxRef.current = null;
+        resetProfileOutbox("");
         setRoster(null);
         syncStatus(null);
         if (live === null || client === null) return null;
@@ -740,8 +784,57 @@ export function useCollabSession(
         outboxRef.current?.setCursor(cursor);
     }
 
+    function resetProfileOutbox(sentKey: string) {
+        const out = profileOutRef.current;
+        if (out.timer !== null) window.clearTimeout(out.timer);
+        profileOutRef.current = {
+            sentKey,
+            pending: null,
+            lastSentAt: -Infinity,
+            timer: null,
+        };
+    }
+
+    // Sends the latest profile, at most one per PROFILE_SEND_INTERVAL_MS.
+    // While a guest rejoins nothing is sent: the rejoin carries the latest
+    // profile anyway (getProfile).
+    function flushProfile() {
+        const out = profileOutRef.current;
+        if (out.timer !== null) return;
+        const connection = connectionRef.current;
+        const profile = out.pending;
+        if (connection === null || profile === null) return;
+        if (liveRef.current?.reconnecting === true) {
+            out.pending = null;
+            return;
+        }
+        const delay =
+            out.lastSentAt + PROFILE_SEND_INTERVAL_MS - performance.now();
+        if (delay > 0) {
+            out.timer = window.setTimeout(() => {
+                if (profileOutRef.current !== out) return;
+                out.timer = null;
+                flushProfile();
+            }, delay);
+            return;
+        }
+        out.pending = null;
+        const key = profileKey(profile);
+        if (key === out.sentKey) return;
+        out.sentKey = key;
+        out.lastSentAt = performance.now();
+        connection.send({ type: "updateProfile", ...profile });
+    }
+
+    function setProfile(profile: CollabProfile) {
+        if (connectionRef.current === null) return;
+        profileOutRef.current.pending = profile;
+        flushProfile();
+    }
+
     useEffect(
         () => () => {
+            resetProfileOutbox("");
             outboxRef.current?.stop();
             connectionRef.current?.close();
             connectionRef.current = null;
@@ -753,6 +846,7 @@ export function useCollabSession(
         ...status,
         presence,
         setPointer,
+        setProfile,
         active: status.role !== null,
         isActive: () => clientRef.current !== null,
         isGuest: () =>

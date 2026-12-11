@@ -1,9 +1,11 @@
 // Who may edit what inside sections during a collab session.
 //
-// A locked section protects its notes from everyone. A section the host
-// assigned to some mappers protects its notes from everyone else; the host
-// may always edit them. Only the host creates, changes or removes an
-// assigned section.
+// A locked section protects its notes from everyone. A section without
+// assignees works like in solo. A section the host restricted to some
+// mappers (a non-empty assignee list) protects its notes from everyone
+// else, the host included until it adds itself to the list. Only the host
+// creates, changes or removes a restricted section, so it can always add
+// itself back.
 //
 // The same rules run in two places: the editing tools see the sections
 // assigned to others as locked (so a drag is refused as a whole, like with
@@ -32,11 +34,7 @@ export function sectionBlocks(
     sender: SectionSender,
 ): boolean {
     if (section.locked) return true;
-    return (
-        isAssigned(section) &&
-        !sender.isHost &&
-        !isAssignedTo(section, sender.uid)
-    );
+    return isAssigned(section) && !isAssignedTo(section, sender.uid);
 }
 
 export function isRangeBlockedFor(

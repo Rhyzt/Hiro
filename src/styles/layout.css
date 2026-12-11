@@ -205,6 +205,83 @@
     margin-bottom: 8px;
 }
 
+.section-assign-row {
+    padding-left: 18px;
+}
+
+.section-assign-row:has(input:disabled) {
+    cursor: default;
+}
+
+.collab-color-swatches {
+    flex-wrap: wrap;
+}
+
+.collab-color-auto {
+    display: inline-grid;
+    place-items: center;
+    color: #111;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+}
+
+/* The native color input stays inside the swatch, invisible: a click on
+   the swatch opens the system picker */
+.collab-color-custom {
+    position: relative;
+    display: inline-block;
+    box-sizing: border-box;
+    cursor: pointer;
+    background: conic-gradient(
+        #ff5c5c,
+        #ffd84d,
+        #8ee06f,
+        #4fe0c4,
+        #3d8bff,
+        #c792ff,
+        #ff5c5c
+    );
+}
+
+.collab-color-custom input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+    padding: 0;
+    border: 0;
+}
+
+.collab-chip-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+    padding: 6px 4px 2px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.collab-chip-section-label {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+button.collab-chip-row {
+    width: 100%;
+    background: transparent;
+    border: 0;
+    text-align: left;
+    color: inherit;
+    cursor: pointer;
+}
+
+button.collab-chip-row:hover {
+    background: var(--bg-control);
+}
+
 .collab-chip-uid {
     font-size: 10px;
     color: var(--text-muted);

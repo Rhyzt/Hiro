@@ -153,8 +153,194 @@ export interface FieldView {
     breakConflicts?: ReadonlySet<number>;
     // Collab: where the other mappers' mice are, and the notes they have
     // selected (note id -> their color)
-    remoteCursors?: readonly RemoteCursor[];
+    remoteCursors?: readonly FieldRemoteCursor[];
     remoteSelection?: ReadonlyMap<number, string>;
+    // Collab: what shows next to each cursor (default: the name)
+    remoteLabelMode?: "name" | "picture";
+}
+
+// Another mapper's cursor, with their picture once it is loaded
+export interface FieldRemoteCursor extends RemoteCursor {
+    image?: HTMLImageElement;
+}
+
+// Text color that reads on `color` ("#rrggbb"; anything else gets white)
+function badgeTextColor(color: string): string {
+    const match = /^#([0-9a-f]{6})$/i.exec(color);
+    if (!match) return "#ffffff";
+    const n = parseInt(match[1], 16);
+    const lum =
+        (0.2126 * ((n >> 16) & 255) +
+            0.7152 * ((n >> 8) & 255) +
+            0.0722 * (n & 255)) /
+        255;
+    return lum > 0.6 ? "#111116" : "#ffffff";
+}
+
+const CURSOR_OUTLINE = "rgba(10, 10, 14, 0.9)";
+const BADGE_HEIGHT = 16;
+const AVATAR_RADIUS = 10;
+const BADGE_FONT = "600 10px system-ui, sans-serif";
+
+// A mouse pointer with its tip at (x, y)
+function drawMousePointer(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    color: string,
+): void {
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x, y + 16);
+    ctx.lineTo(x + 4.2, y + 12.2);
+    ctx.lineTo(x + 7, y + 18.4);
+    ctx.lineTo(x + 9.6, y + 17.2);
+    ctx.lineTo(x + 6.9, y + 11.2);
+    ctx.lineTo(x + 12, y + 11.2);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = CURSOR_OUTLINE;
+    ctx.stroke();
+}
+
+// A small triangle at the top or bottom edge pointing at a cursor out of
+// view
+function drawEdgeArrow(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    tipY: number,
+    up: boolean,
+    color: string,
+): void {
+    const base = up ? tipY + 8 : tipY - 8;
+    ctx.beginPath();
+    ctx.moveTo(x, tipY);
+    ctx.lineTo(x - 6, base);
+    ctx.lineTo(x + 6, base);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = CURSOR_OUTLINE;
+    ctx.stroke();
+}
+
+// Size of the name pill or picture shown next to a cursor (BADGE_FONT
+// must be set)
+function cursorBadgeSize(
+    ctx: CanvasRenderingContext2D,
+    cursor: FieldRemoteCursor,
+    mode: "name" | "picture",
+): { w: number; h: number } {
+    if (mode === "picture") {
+        return { w: AVATAR_RADIUS * 2, h: AVATAR_RADIUS * 2 };
+    }
+    return {
+        w: Math.ceil(ctx.measureText(cursor.label).width) + 10,
+        h: BADGE_HEIGHT,
+    };
+}
+
+// The name on a pill of the mapper's color, or their round picture with a
+// ring of their color (their initial when there is no picture)
+function drawCursorBadge(
+    ctx: CanvasRenderingContext2D,
+    cursor: FieldRemoteCursor,
+    mode: "name" | "picture",
+    left: number,
+    top: number,
+    w: number,
+): void {
+    if (mode === "picture") {
+        const r = AVATAR_RADIUS;
+        const cx = left + r;
+        const cy = top + r;
+        const image = cursor.image;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        if (image && image.complete && image.naturalWidth > 0) {
+            ctx.save();
+            ctx.clip();
+            ctx.drawImage(image, cx - r, cy - r, r * 2, r * 2);
+            ctx.restore();
+        } else {
+            ctx.fillStyle = cursor.color;
+            ctx.fill();
+            ctx.fillStyle = badgeTextColor(cursor.color);
+            ctx.font = "700 10px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText(
+                Array.from(cursor.label)[0]?.toUpperCase() ?? "?",
+                cx,
+                cy + 0.5,
+            );
+            ctx.font = BADGE_FONT;
+        }
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = cursor.color;
+        ctx.stroke();
+        return;
+    }
+    const h = BADGE_HEIGHT;
+    const r = h / 2;
+    ctx.beginPath();
+    ctx.moveTo(left + r, top);
+    ctx.lineTo(left + w - r, top);
+    ctx.arc(left + w - r, top + r, r, -Math.PI / 2, Math.PI / 2);
+    ctx.lineTo(left + r, top + h);
+    ctx.arc(left + r, top + r, r, Math.PI / 2, (Math.PI * 3) / 2);
+    ctx.closePath();
+    ctx.fillStyle = cursor.color;
+    ctx.fill();
+    ctx.fillStyle = badgeTextColor(cursor.color);
+    ctx.textAlign = "left";
+    ctx.fillText(cursor.label, left + 5, top + h / 2 + 0.5);
+}
+
+// Collab: the other mappers' cursors. A cursor in view is a mouse pointer
+// with the badge below-right of it; one above or below the view becomes an
+// arrow at that edge with the badge under / over it.
+function drawRemoteCursors(
+    ctx: CanvasRenderingContext2D,
+    cursors: readonly FieldRemoteCursor[],
+    mode: "name" | "picture",
+    x0: number,
+    laneWidth: number,
+    width: number,
+    height: number,
+    toY: (t: number) => number,
+): void {
+    ctx.save();
+    ctx.font = BADGE_FONT;
+    ctx.textBaseline = "middle";
+    for (const cursor of cursors) {
+        const y = toY(cursor.time);
+        if (!Number.isFinite(y)) continue;
+        const x = Math.max(1, Math.min(width - 1, x0 + cursor.x * laneWidth));
+        const size = cursorBadgeSize(ctx, cursor, mode);
+        if (y >= 0 && y <= height) {
+            drawMousePointer(ctx, x, y, cursor.color);
+            let left = x + 10;
+            if (left + size.w > width - 2) left = x - 4 - size.w;
+            const top = Math.min(y + 16, height - size.h - 2);
+            drawCursorBadge(ctx, cursor, mode, left, top, size.w);
+            continue;
+        }
+        const up = y < 0;
+        ctx.globalAlpha = 0.9;
+        drawEdgeArrow(ctx, x, up ? 3 : height - 3, up, cursor.color);
+        const left = Math.max(2, Math.min(width - size.w - 2, x - size.w / 2));
+        const top = up ? 14 : height - 14 - size.h;
+        drawCursorBadge(ctx, cursor, mode, left, top, size.w);
+        ctx.globalAlpha = 1;
+    }
+    ctx.restore();
 }
 
 function lowerBoundTime<T extends { time: number }>(
@@ -1277,47 +1463,18 @@ export function drawField(
         }
     }
 
-    // Collab: the other mappers' cursors (a line at their time, a dot on
-    // their lane, their name at the side)
+    // Collab: the other mappers' cursors
     if (view.remoteCursors && view.remoteCursors.length > 0) {
-        const rightEdge = x0 + fieldWidth;
-        ctx.save();
-        ctx.font = "600 10px system-ui, sans-serif";
-        ctx.textBaseline = "middle";
-        for (const cursor of view.remoteCursors) {
-            const y = toY(cursor.time);
-            if (!Number.isFinite(y) || y < -12 || y > height + 12) continue;
-            ctx.strokeStyle = cursor.color;
-            ctx.fillStyle = cursor.color;
-            ctx.globalAlpha = 0.85;
-            ctx.lineWidth = 1.5;
-            ctx.setLineDash([6, 4]);
-            ctx.beginPath();
-            ctx.moveTo(x0, y);
-            ctx.lineTo(rightEdge, y);
-            ctx.stroke();
-            ctx.setLineDash([]);
-            if (cursor.lane >= 0 && cursor.lane < chart.keyCount) {
-                ctx.beginPath();
-                ctx.arc(
-                    x0 + (cursor.lane + 0.5) * view.laneWidth,
-                    y,
-                    4,
-                    0,
-                    Math.PI * 2,
-                );
-                ctx.fill();
-            }
-            ctx.globalAlpha = 1;
-            if (width - rightEdge >= 60) {
-                ctx.textAlign = "left";
-                ctx.fillText(cursor.label, rightEdge + 6, y);
-            } else {
-                ctx.textAlign = "right";
-                ctx.fillText(cursor.label, x0 - 6, y);
-            }
-        }
-        ctx.restore();
+        drawRemoteCursors(
+            ctx,
+            view.remoteCursors,
+            view.remoteLabelMode ?? "name",
+            x0,
+            view.laneWidth,
+            width,
+            height,
+            toY,
+        );
     }
 
     // Keyboard placement hints below the judgment line

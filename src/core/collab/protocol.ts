@@ -17,7 +17,7 @@ import {
 import type { ChartOp } from "./chartOps";
 import type { IdBlock } from "./noteIds";
 
-export const COLLAB_PROTOCOL_VERSION = 3;
+export const COLLAB_PROTOCOL_VERSION = 4;
 // Invites start with this (wire.rs INVITE_PREFIX)
 export const COLLAB_INVITE_PREFIX = "HIRO2-";
 export const MAX_COLLAB_PEERS = 10;
@@ -28,7 +28,8 @@ export const AVATAR_SIDE_PX = 64;
 // Note ids sent with a selection (a larger selection sends none)
 export const MAX_PRESENCE_SELECTION = 2000;
 const MAX_UID_LENGTH = 128;
-const MAX_LANES = 18;
+// Cursor x, in lane widths from the left edge of the lanes
+export const MAX_CURSOR_X = 64;
 const MAX_CURSOR_TIME_MS = 24 * 60 * 60 * 1000;
 // Largest encoded message (the welcome snapshot of a dense chart is the
 // biggest one; a plugin run over every note comes next)
@@ -46,6 +47,8 @@ export interface CollabProfile {
     name: string;
     // A small JPEG data URL
     avatar?: string;
+    // "#rrggbb" (lowercase); absent: a color picked from their uid
+    color?: string;
 }
 
 // Someone in the session. `uid` is their Hiro identity (the network proves
@@ -56,10 +59,13 @@ export interface CollabPeer extends CollabProfile {
     uid: string;
 }
 
-// Where a mapper's mouse is on the playfield (lane -1: outside the lanes)
+// Where a mapper's mouse is on the playfield. `x` is measured in lane
+// widths from the left edge of the lanes (0: left edge, keyCount: right
+// edge), so every client shows it at the same spot of its own playfield
+// whatever its lane width.
 export interface CollabCursor {
     time: number;
-    lane: number;
+    x: number;
 }
 
 export interface SequencedBatch {
@@ -101,12 +107,16 @@ export interface PresenceUpdate {
 export type ClientMessage =
     | { type: "submit"; batchId: number; ops: ChartOp[] }
     | { type: "requestIdBlock" }
-    | ({ type: "presence" } & PresenceUpdate);
+    | ({ type: "presence" } & PresenceUpdate)
+    // This mapper changed its name, picture or color
+    | ({ type: "updateProfile" } & CollabProfile);
 
 export type ServerMessage =
     | { type: "batch"; batch: SequencedBatch }
     | { type: "idBlock"; block: IdBlock }
     | ({ type: "peerJoined" } & CollabPeer)
+    // Someone changed its profile (sent to everyone, the sender included)
+    | ({ type: "peerUpdated" } & CollabPeer)
     // `replaced`: the same mapper reconnected (a new peerJoined follows)
     | { type: "peerLeft"; clientId: ClientId; replaced?: boolean }
     | ({ type: "presence"; clientId: ClientId } & PresenceUpdate)
@@ -217,16 +227,26 @@ export function cleanProfileName(raw: string): string {
     return Array.from(flat).slice(0, MAX_PROFILE_NAME_CHARS).join("").trim();
 }
 
+// "#rrggbb" in lowercase, or null when `raw` is not such a color
+export function cleanProfileColor(raw: unknown): string | null {
+    return typeof raw === "string" && /^#[0-9a-fA-F]{6}$/.test(raw)
+        ? raw.toLowerCase()
+        : null;
+}
+
 // Same rules as clean_profile in wire.rs
 export function sanitizeProfile(raw: {
     name?: unknown;
     avatar?: unknown;
+    color?: unknown;
 }): CollabProfile {
     const name =
         typeof raw.name === "string" ? cleanProfileName(raw.name) : "";
+    const color = cleanProfileColor(raw.color);
     return {
         name: name || DEFAULT_PROFILE_NAME,
         ...(isValidAvatar(raw.avatar) ? { avatar: raw.avatar } : {}),
+        ...(color !== null ? { color } : {}),
     };
 }
 
@@ -250,13 +270,13 @@ function decodeCursor(v: unknown): CollabCursor | null | undefined {
         typeof v.time !== "number" ||
         !Number.isFinite(v.time) ||
         Math.abs(v.time) > MAX_CURSOR_TIME_MS ||
-        !Number.isInteger(v.lane) ||
-        (v.lane as number) < -1 ||
-        (v.lane as number) >= MAX_LANES
+        typeof v.x !== "number" ||
+        !Number.isFinite(v.x) ||
+        Math.abs(v.x) > MAX_CURSOR_X
     ) {
         return undefined;
     }
-    return { time: v.time, lane: v.lane as number };
+    return { time: v.time, x: v.x };
 }
 
 function decodeSelection(v: unknown): number[] | undefined {
@@ -308,6 +328,9 @@ export function decodeClientMessage(text: string): ClientMessage | null {
         const presence = decodePresence(msg);
         return presence === null ? null : { type: "presence", ...presence };
     }
+    if (msg.type === "updateProfile") {
+        return { type: "updateProfile", ...sanitizeProfile(msg) };
+    }
     return null;
 }
 
@@ -348,6 +371,10 @@ export function decodeServerMessage(text: string): ServerMessage | null {
         case "peerJoined": {
             const peer = decodePeer(msg);
             return peer === null ? null : { type: "peerJoined", ...peer };
+        }
+        case "peerUpdated": {
+            const peer = decodePeer(msg);
+            return peer === null ? null : { type: "peerUpdated", ...peer };
         }
         case "peerLeft":
             if (!isCount(msg.clientId)) return null;

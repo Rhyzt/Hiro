@@ -21,6 +21,7 @@ import type { DiskState } from "../core/saveMap";
 import {
     normalizeMapSectionKey,
     parseSectionStore,
+    sameAssignees,
     type ChartSection,
 } from "../core/sections";
 import {
@@ -353,7 +354,8 @@ export function sameSections(
             a[i].start !== b[i].start ||
             a[i].end !== b[i].end ||
             a[i].locked !== b[i].locked ||
-            a[i].color !== b[i].color
+            a[i].color !== b[i].color ||
+            !sameAssignees(a[i].assignees, b[i].assignees)
         ) {
             return false;
         }

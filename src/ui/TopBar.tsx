@@ -9,7 +9,7 @@ import { EDITOR_MENUS, resolveMenuItems } from "../core/menuBar";
 import type { ChartWorkTimer } from "../app/chartWorkTimer";
 import { WorkTimerPill } from "./WorkTimerPill";
 import { HiroMark } from "./HiroMark";
-import { CollabPeersChip } from "./CollabPeersChip";
+import { CollabPeersChip, type CollabChipControls } from "./CollabPeersChip";
 import type { CollabMember } from "../app/useCollabSession";
 
 interface TopBarProps {
@@ -33,6 +33,7 @@ interface TopBarProps {
     workTimer?: ChartWorkTimer;
     // Collab: everyone in the session (empty when not in one)
     collabMembers?: readonly CollabMember[];
+    collabControls?: CollabChipControls;
     onMenuOpenChange: (open: boolean) => void;
     onToggleReference: () => void;
     onTogglePlaytest: () => void;
@@ -62,6 +63,7 @@ export function TopBar({
     menuCommands,
     workTimer,
     collabMembers,
+    collabControls,
     onMenuOpenChange,
     onToggleReference,
     onTogglePlaytest,
@@ -213,7 +215,10 @@ export function TopBar({
             <div className="topbar-right">
                 {collabMembers && collabMembers.length > 0 && (
                     <>
-                        <CollabPeersChip members={collabMembers} />
+                        <CollabPeersChip
+                            members={collabMembers}
+                            controls={collabControls}
+                        />
                         <div className="topbar-sep" />
                     </>
                 )}

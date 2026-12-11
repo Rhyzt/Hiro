@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { CollabPeer } from "./protocol";
 import {
     createRoster,
+    memberColor,
     peerColor,
     peerLabel,
     rosterJoin,
     rosterLeave,
     rosterPeers,
+    rosterUpdate,
 } from "./roster";
 
 function peer(clientId: number, uid: string, name = uid): CollabPeer {
@@ -57,8 +59,25 @@ describe("roster", () => {
         expect(peerLabel(roster, peers[0])).toBe("host");
     });
 
-    it("gives each uid a stable color", () => {
+    it("gives each uid a stable color unless they chose one", () => {
         expect(peerColor("abc")).toBe(peerColor("abc"));
         expect(peerColor("abc")).toMatch(/^#[0-9a-f]{6}$/);
+        expect(memberColor({ uid: "abc" })).toBe(peerColor("abc"));
+        expect(memberColor({ uid: "abc", color: "#123456" })).toBe("#123456");
+    });
+
+    it("updates the profile of someone online", () => {
+        const roster = createRoster([peer(1, "host"), peer(2, "ana")], 1, 1);
+        const renamed = rosterUpdate(roster, {
+            ...peer(2, "ana", "Ana B"),
+            color: "#00ff00",
+        });
+        expect(renamed.online.get(2)).toMatchObject({
+            name: "Ana B",
+            color: "#00ff00",
+        });
+        // Unknown clients, or another person on that client id, are ignored
+        expect(rosterUpdate(roster, peer(9, "bo"))).toBe(roster);
+        expect(rosterUpdate(roster, peer(2, "bo"))).toBe(roster);
     });
 });

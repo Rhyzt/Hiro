@@ -6,25 +6,49 @@
 // sends this client's own cursor and selection at a limited rate.
 
 import {
+    MAX_CURSOR_X,
     MAX_PRESENCE_SELECTION,
     type ClientId,
     type CollabCursor,
     type PresenceUpdate,
 } from "./protocol";
 
-// At most one update per this many ms (about 20 per second)
-export const PRESENCE_INTERVAL_MS = 50;
+// At most one update per this many ms (about 30 per second)
+export const PRESENCE_INTERVAL_MS = 33;
+
+// A mouse this many lane widths beyond the lanes still shows to the others;
+// farther away it counts as off the playfield
+export const CURSOR_MARGIN_LANES = 2;
+
+// Cursor x of a mouse at `pointerX` px (see CollabCursor), or null when it
+// is too far from the lanes to show
+export function cursorXFromPointer(
+    pointerX: number,
+    fieldLeftPx: number,
+    laneWidth: number,
+    keyCount: number,
+): number | null {
+    if (!(laneWidth > 0)) return null;
+    const x = (pointerX - fieldLeftPx) / laneWidth;
+    const margin = Math.min(CURSOR_MARGIN_LANES, MAX_CURSOR_X - keyCount);
+    if (!Number.isFinite(x) || x < -margin || x > keyCount + margin) {
+        return null;
+    }
+    return x;
+}
 
 export interface PresencePeer {
     clientId: ClientId;
     color: string;
     label: string;
+    avatar?: string;
 }
 
 export interface RemoteCursor extends CollabCursor {
     clientId: ClientId;
     color: string;
     label: string;
+    avatar?: string;
 }
 
 export interface PresenceSnapshot {
@@ -77,6 +101,11 @@ export class PresenceStore {
         this.changed();
     }
 
+    // Where another mapper's mouse is now (null: off the playfield)
+    cursorOf(clientId: ClientId): CollabCursor | null {
+        return this.entries.get(clientId)?.cursor ?? null;
+    }
+
     snapshot(): PresenceSnapshot {
         if (this.cache !== null) return this.cache;
         const cursors: RemoteCursor[] = [];
@@ -90,6 +119,9 @@ export class PresenceStore {
                     clientId,
                     color: peer.color,
                     label: peer.label,
+                    ...(peer.avatar !== undefined
+                        ? { avatar: peer.avatar }
+                        : {}),
                 });
             }
             for (const id of entry.selection) selection.set(id, peer.color);
@@ -109,9 +141,17 @@ export class PresenceStore {
     }
 }
 
+// Cursors are sent with whole ms and x to a hundredth of a lane
+function roundCursor(cursor: CollabCursor): CollabCursor {
+    return {
+        time: Math.round(cursor.time),
+        x: Math.round(cursor.x * 100) / 100,
+    };
+}
+
 function sameCursor(a: CollabCursor | null, b: CollabCursor | null): boolean {
     if (a === null || b === null) return a === b;
-    return a.lane === b.lane && Math.round(a.time) === Math.round(b.time);
+    return a.time === b.time && a.x === b.x;
 }
 
 // The ids a selection is sent as: sorted, none when it is too large
@@ -141,10 +181,7 @@ export class PresenceOutbox {
     ) {}
 
     setCursor(cursor: CollabCursor | null): void {
-        const rounded =
-            cursor === null
-                ? null
-                : { time: Math.round(cursor.time), lane: cursor.lane };
+        const rounded = cursor === null ? null : roundCursor(cursor);
         const current =
             this.pending.cursor !== undefined
                 ? this.pending.cursor

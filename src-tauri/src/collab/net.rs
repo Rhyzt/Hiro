@@ -1286,6 +1286,7 @@ mod tests {
         Profile {
             name: name.to_string(),
             avatar: None,
+            color: None,
         }
     }
 
@@ -1354,7 +1355,7 @@ mod tests {
 
         // Presence goes to the others, not back to the sender
         guest
-            .send(r#"{"type":"presence","cursor":{"time":10,"lane":1}}"#.to_string())
+            .send(r#"{"type":"presence","cursor":{"time":10,"x":1.5}}"#.to_string())
             .unwrap();
         assert!(wait_for(&host_inbox, r#""type":"presence""#).await);
 

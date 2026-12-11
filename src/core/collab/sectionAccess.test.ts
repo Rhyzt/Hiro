@@ -40,13 +40,23 @@ function note(chart: Chart, id: number) {
 }
 
 describe("section rules", () => {
-    it("lets only the assignees and the host into an assigned section", () => {
+    it("lets only the assignees into a restricted section", () => {
         expect(sectionBlocks(verse(), ANA)).toBe(false);
         expect(sectionBlocks(verse(), BO)).toBe(true);
-        expect(sectionBlocks(verse(), HOST)).toBe(false);
+        // The host too must be on the list
+        expect(sectionBlocks(verse(), HOST)).toBe(true);
+        const withHost = verse({
+            assignees: [
+                { uid: "ana", name: "Ana" },
+                { uid: "host", name: "Host" },
+            ],
+        });
+        expect(sectionBlocks(withHost, HOST)).toBe(false);
         // A lock stops everyone, the host too
         expect(sectionBlocks(verse({ locked: true }), HOST)).toBe(true);
+        // Without assignees a section works like in solo
         expect(sectionBlocks(verse({ assignees: undefined }), BO)).toBe(false);
+        expect(sectionBlocks(verse({ assignees: [] }), HOST)).toBe(false);
         // Only the host changes assigned sections
         expect(canEditSection(verse(), verse({ name: "x" }), ANA)).toBe(false);
         expect(canEditSection(undefined, verse(), BO)).toBe(false);
@@ -103,9 +113,15 @@ describe("applyOps with a sender", () => {
         });
         expect(fromBo.chart).toBe(chart);
         expect(fromBo.refused).toBe(1);
+        // The host is not on the list either
+        const fromHost = applyOpsWithReport(chart, moveOne, {
+            fromHost: true,
+            uid: "host",
+        });
+        expect(fromHost.chart).toBe(chart);
+        expect(fromHost.refused).toBe(1);
         for (const ctx of [
             { fromHost: false, uid: "ana" },
-            { fromHost: true, uid: "host" },
             // Without a uid nothing is checked (solo tools, Undo helpers)
             { fromHost: false },
         ]) {

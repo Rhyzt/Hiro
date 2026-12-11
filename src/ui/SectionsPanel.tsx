@@ -43,10 +43,10 @@ function assigneeNames(section: ChartSection): string {
 // What a guest is told about who may edit a section
 function guestAssignmentHint(section: ChartSection, selfUid: string): string {
     if (!isAssigned(section)) {
-        return "Not assigned to anyone: every mapper can edit it.";
+        return "Not restricted: every mapper can edit it.";
     }
     if (!isAssignedTo(section, selfUid)) {
-        return `Assigned to ${assigneeNames(section)}: only they and the host can edit the notes inside.`;
+        return `Restricted to ${assigneeNames(section)}: only they can edit the notes inside.`;
     }
     const others = (section.assignees ?? []).filter((a) => a.uid !== selfUid);
     const shared =
@@ -60,15 +60,29 @@ interface AssignSectionProps {
     onUpdate: (id: string, patch: SectionPatch) => void;
 }
 
-// Host: pick the mappers who may edit the notes of a section
+// Host: restrict the notes of a section to some mappers. While the
+// restriction is off (nobody on the list) the section works like in solo.
 function AssignSection({ section, collab, onUpdate }: AssignSectionProps) {
     const assigned = section.assignees ?? [];
-    // Online guests, plus anyone assigned who is offline now
-    const options: SectionAssignee[] = collab.members
-        .filter((m) => !m.isHost)
-        .map((m) => ({ uid: m.uid, name: m.label }));
+    const restricted = assigned.length > 0;
+    const selfUid = collab.self.uid;
+    // Everyone online (the host first), plus anyone on the list who is
+    // offline now
+    const options: SectionAssignee[] = collab.members.map((m) => ({
+        uid: m.uid,
+        name: m.label,
+    }));
     for (const a of assigned) {
         if (!options.some((o) => o.uid === a.uid)) options.push(a);
+    }
+    const selfOption = options.find((o) => o.uid === selfUid) ?? {
+        uid: selfUid,
+        name: "Host",
+    };
+
+    function setRestricted(on: boolean) {
+        // Turning it on starts with the host alone on the list
+        onUpdate(section.id, { assignees: on ? [selfOption] : [] });
     }
 
     function toggle(option: SectionAssignee, on: boolean) {
@@ -80,36 +94,63 @@ function AssignSection({ section, collab, onUpdate }: AssignSectionProps) {
 
     return (
         <div className="section-assign">
-            <span className="field-label">Assign to</span>
-            {options.length === 0 ? (
-                <span className="panel-hint">
-                    No other mappers are in the session yet.
-                </span>
-            ) : (
-                options.map((option) => {
-                    const online = collab.members.some(
-                        (m) => m.uid === option.uid,
-                    );
-                    return (
-                        <label key={option.uid} className="check-row">
-                            <input
-                                type="checkbox"
-                                checked={assigned.some((a) => a.uid === option.uid)}
-                                onChange={(e) => toggle(option, e.target.checked)}
-                            />
-                            <span>
-                                {option.name}
-                                {!online && (
-                                    <span className="muted"> (offline)</span>
-                                )}
-                            </span>
-                        </label>
-                    );
-                })
+            <label className="check-row">
+                <input
+                    type="checkbox"
+                    checked={restricted}
+                    onChange={(e) => setRestricted(e.target.checked)}
+                />
+                <span>Restrict to selected mappers</span>
+            </label>
+            {restricted && (
+                <>
+                    {options.map((option) => {
+                        const online = collab.members.some(
+                            (m) => m.uid === option.uid,
+                        );
+                        const checked = assigned.some(
+                            (a) => a.uid === option.uid,
+                        );
+                        // The last one on the list stays: turn the
+                        // restriction off instead
+                        const last = checked && assigned.length === 1;
+                        return (
+                            <label
+                                key={option.uid}
+                                className="check-row section-assign-row"
+                                title={
+                                    last
+                                        ? "Turn the restriction off to let everyone edit"
+                                        : undefined
+                                }
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={last}
+                                    onChange={(e) =>
+                                        toggle(option, e.target.checked)
+                                    }
+                                />
+                                <span>
+                                    {option.name}
+                                    {option.uid === selfUid && (
+                                        <span className="muted"> (you)</span>
+                                    )}
+                                    {!online && (
+                                        <span className="muted"> (offline)</span>
+                                    )}
+                                </span>
+                            </label>
+                        );
+                    })}
+                    <span className="panel-hint">
+                        {isAssignedTo(section, selfUid)
+                            ? "Only the checked mappers can edit the notes inside."
+                            : "You are not on the list: add yourself to edit the notes inside."}
+                    </span>
+                </>
             )}
-            <span className="panel-hint">
-                Only the assigned mappers and you can edit the notes inside.
-            </span>
         </div>
     );
 }

@@ -52,7 +52,7 @@ export interface SectionPatch {
     assignees?: readonly SectionAssignee[];
 }
 
-function sameAssignees(
+export function sameAssignees(
     a: readonly SectionAssignee[] | undefined,
     b: readonly SectionAssignee[] | undefined,
 ): boolean {

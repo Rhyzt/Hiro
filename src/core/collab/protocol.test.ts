@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { demoChart } from "../../demo";
 import { createCollabClient } from "./clientState";
+import { LoopbackSequencer } from "./loopback";
+import { VirtualClock } from "./testHarness";
 import {
+    cleanProfileColor,
     cleanProfileName,
+    COLLAB_PROTOCOL_VERSION,
     decodeClientMessage,
     decodeServerMessage,
     decodeWelcomeMessage,
@@ -11,6 +15,7 @@ import {
     MAX_PRESENCE_SELECTION,
     MAX_PROFILE_NAME_CHARS,
     sanitizeProfile,
+    type ServerMessage,
 } from "./protocol";
 
 // Shaped exactly like the welcome sequencer.rs writes
@@ -18,7 +23,7 @@ function rustWelcome(overrides: Record<string, unknown> = {}): string {
     return JSON.stringify({
         type: "welcome",
         welcome: {
-            protocol: 3,
+            protocol: COLLAB_PROTOCOL_VERSION,
             clientId: 2,
             hostId: 1,
             snapshot: demoChart,
@@ -106,8 +111,16 @@ describe("decodeWelcomeMessage", () => {
     });
 
     it("rejects other protocol versions and malformed welcomes", () => {
-        expect(decodeWelcomeMessage(rustWelcome({ protocol: 2 }))).toBeNull();
-        expect(decodeWelcomeMessage(rustWelcome({ protocol: 4 }))).toBeNull();
+        expect(
+            decodeWelcomeMessage(
+                rustWelcome({ protocol: COLLAB_PROTOCOL_VERSION - 1 }),
+            ),
+        ).toBeNull();
+        expect(
+            decodeWelcomeMessage(
+                rustWelcome({ protocol: COLLAB_PROTOCOL_VERSION + 1 }),
+            ),
+        ).toBeNull();
         expect(decodeWelcomeMessage(rustWelcome({ assets: "x" }))).toBeNull();
         expect(decodeWelcomeMessage(rustWelcome({ peers: undefined }))).toBeNull();
         expect(
@@ -257,12 +270,12 @@ describe("decodeServerMessage", () => {
     it("reads the presence Rust relays", () => {
         expect(
             decodeServerMessage(
-                '{"type":"presence","clientId":1,"cursor":{"time":1500.5,"lane":2}}',
+                '{"type":"presence","clientId":1,"cursor":{"time":1500.5,"x":2.25}}',
             ),
         ).toEqual({
             type: "presence",
             clientId: 1,
-            cursor: { time: 1500.5, lane: 2 },
+            cursor: { time: 1500.5, x: 2.25 },
         });
         expect(
             decodeServerMessage(
@@ -280,15 +293,73 @@ describe("decodeServerMessage", () => {
         );
         for (const bad of [
             '{"type":"presence","clientId":1}',
-            '{"type":"presence","clientId":1,"cursor":{"time":1,"lane":18}}',
+            '{"type":"presence","clientId":1,"cursor":{"time":1,"x":64.5}}',
+            '{"type":"presence","clientId":1,"cursor":{"time":1,"lane":2}}',
             '{"type":"presence","clientId":1,"selection":[0]}',
             JSON.stringify({ type: "presence", clientId: 1, selection: tooMany }),
         ]) {
             expect(decodeServerMessage(bad), bad).toBeNull();
         }
         expect(
-            decodeClientMessage('{"type":"presence","cursor":{"time":5,"lane":-1}}'),
-        ).toEqual({ type: "presence", cursor: { time: 5, lane: -1 } });
+            decodeClientMessage('{"type":"presence","cursor":{"time":5,"x":-1.5}}'),
+        ).toEqual({ type: "presence", cursor: { time: 5, x: -1.5 } });
+    });
+
+    it("reads profile updates", () => {
+        expect(
+            decodeClientMessage(
+                '{"type":"updateProfile","name":" Ana ","color":"#AABBCC","avatar":"bad"}',
+            ),
+        ).toEqual({ type: "updateProfile", name: "Ana", color: "#aabbcc" });
+        // Shaped like the peerUpdated sequencer.rs writes
+        expect(
+            decodeServerMessage(
+                '{"type":"peerUpdated","clientId":2,"uid":"a","name":"Ana","color":"#00ff00"}',
+            ),
+        ).toEqual({
+            type: "peerUpdated",
+            clientId: 2,
+            uid: "a",
+            name: "Ana",
+            color: "#00ff00",
+        });
+        expect(
+            decodeServerMessage('{"type":"peerUpdated","clientId":2,"name":"Ana"}'),
+        ).toBeNull();
+    });
+});
+
+describe("profile updates through the loopback sequencer", () => {
+    it("reach everyone, the sender too, and later welcomes", () => {
+        const clock = new VirtualClock();
+        const sequencer = new LoopbackSequencer(demoChart, {
+            latencyMs: 10,
+            schedule: clock.schedule,
+        });
+        const hostInbox: ServerMessage[] = [];
+        const anaInbox: ServerMessage[] = [];
+        sequencer.connect((m) => hostInbox.push(m), { uid: "host", name: "Host" });
+        const ana = sequencer.connect((m) => anaInbox.push(m), {
+            uid: "ana",
+            name: "Ana",
+        });
+        clock.flush();
+        ana.send({ type: "updateProfile", name: "Ana B", color: "#00FF00" });
+        clock.flush();
+        const expected = {
+            type: "peerUpdated",
+            clientId: 2,
+            uid: "ana",
+            name: "Ana B",
+            color: "#00ff00",
+        };
+        expect(hostInbox).toContainEqual(expected);
+        expect(anaInbox).toContainEqual(expected);
+        const bo = sequencer.connect(() => {}, { uid: "bo", name: "Bo" });
+        expect(bo.welcome.peers.find((p) => p.uid === "ana")).toMatchObject({
+            name: "Ana B",
+            color: "#00ff00",
+        });
     });
 });
 
@@ -312,5 +383,19 @@ describe("profiles", () => {
         expect(
             sanitizeProfile({ name: "A", avatar: "data:image/jpeg;base64,AB+/=" }),
         ).toEqual({ name: "A", avatar: "data:image/jpeg;base64,AB+/=" });
+    });
+
+    it("keep only #rrggbb colors, in lowercase", () => {
+        expect(cleanProfileColor("#AbCdEf")).toBe("#abcdef");
+        for (const bad of ["#abc", "#abcdeg", "abcdef0", "#abcdef0", 5, null]) {
+            expect(cleanProfileColor(bad)).toBeNull();
+        }
+        expect(sanitizeProfile({ name: "A", color: "#FF0000" })).toEqual({
+            name: "A",
+            color: "#ff0000",
+        });
+        expect(sanitizeProfile({ name: "A", color: "red" })).toEqual({
+            name: "A",
+        });
     });
 });

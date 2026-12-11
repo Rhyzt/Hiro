@@ -10,6 +10,7 @@ import {
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { useAudioVisuals } from "./app/useAudioVisuals";
 import { COLLAB_COMMANDS_ENABLED } from "./app/collabBuild";
+import type { CollabMember } from "./app/useCollabSession";
 import { useLibrary } from "./app/useLibrary";
 import { useSkins } from "./app/useSkins";
 import { usePlugins } from "./app/usePlugins";
@@ -644,6 +645,16 @@ export default function App() {
                 : { members: collabMembers, self: collabSelf },
         [collabMembers, collabSelf],
     );
+
+    // Collab: jump to where another mapper's mouse is (session popover)
+    function jumpToCollabMember(member: CollabMember) {
+        const cursor = collabPresence.cursorOf(member.clientId);
+        if (cursor === null) {
+            showStageToast(`${member.label} is not on the playfield`, "warn");
+            return;
+        }
+        seek(Math.max(0, cursor.time));
+    }
 
     const activeMapOffsetKey = session
         ? normalizeMapAudioOffsetKey(session.mapPath)
@@ -2520,6 +2531,15 @@ export default function App() {
                 menuCommands={menuCommands}
                 workTimer={workTimer}
                 collabMembers={collabMembers}
+                collabControls={{
+                    color: settings.collabProfileColor,
+                    labelMode: settings.collabCursorLabel,
+                    onColorChange: (color) =>
+                        setSetting("collabProfileColor", color),
+                    onLabelModeChange: (mode) =>
+                        setSetting("collabCursorLabel", mode),
+                    onJumpTo: jumpToCollabMember,
+                }}
                 onMenuOpenChange={setMenuBarOpen}
                 onTogglePlaytest={() => {
                     if (sideMode === "playtest") exitPlaytest(clock.getNow());
@@ -2762,6 +2782,9 @@ export default function App() {
                                                 collabSelf !== null
                                                     ? reportCollabPointer
                                                     : undefined
+                                            }
+                                            remoteLabelMode={
+                                                settings.collabCursorLabel
                                             }
                                             hideNotes={notesHidden}
                                             fieldOpacity={settings.fieldOpacity}

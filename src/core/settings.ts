@@ -28,7 +28,11 @@ import {
     type SpectrogramScale,
 } from "./spectrogram";
 import type { LibrarySortBy } from "./library";
-import { cleanProfileName, isValidAvatar } from "./collab/protocol";
+import {
+    cleanProfileColor,
+    cleanProfileName,
+    isValidAvatar,
+} from "./collab/protocol";
 import {
     DENSITY_COLOR_MODES,
     type DensityColorMode,
@@ -224,7 +228,13 @@ export interface Settings {
     // yet; the avatar is a small JPEG data URL or "")
     collabProfileName: string;
     collabProfileAvatar: string;
+    // "#rrggbb", or "" for a color picked from your collab ID
+    collabProfileColor: string;
+    // What the other mappers' cursors show next to them
+    collabCursorLabel: CollabCursorLabel;
 }
+
+export type CollabCursorLabel = "name" | "picture";
 
 export type PluginParamValue = string | number | boolean;
 export type PluginParamStore = Record<string, Record<string, PluginParamValue>>;
@@ -309,6 +319,8 @@ export const DEFAULT_SETTINGS: Settings = {
     collabAutoAcceptUploads: false,
     collabProfileName: "",
     collabProfileAvatar: "",
+    collabProfileColor: "",
+    collabCursorLabel: "name",
 };
 
 // Keeps only JSON-safe primitive values (booleans, finite numbers, strings)
@@ -822,6 +834,14 @@ export function parseSettings(raw: string | null): Settings {
             collabProfileAvatar: isValidAvatar(obj.collabProfileAvatar)
                 ? obj.collabProfileAvatar
                 : DEFAULT_SETTINGS.collabProfileAvatar,
+            collabProfileColor:
+                cleanProfileColor(obj.collabProfileColor) ??
+                DEFAULT_SETTINGS.collabProfileColor,
+            collabCursorLabel:
+                obj.collabCursorLabel === "name" ||
+                obj.collabCursorLabel === "picture"
+                    ? obj.collabCursorLabel
+                    : DEFAULT_SETTINGS.collabCursorLabel,
             editorSkinId: readString(
                 obj,
                 "editorSkinId",

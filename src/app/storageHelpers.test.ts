@@ -48,6 +48,15 @@ describe("storage helpers", () => {
             false,
         );
         expect(sameSections(a, [{ ...a[0], end: 2000 }])).toBe(false);
+        // Assigning a section is a change too
+        const assigned = [
+            { ...a[0], assignees: [{ uid: "ana", name: "Ana" }] },
+        ];
+        expect(sameSections(a, assigned)).toBe(false);
+        expect(sameSections(assigned, assigned.map((s) => ({ ...s })))).toBe(
+            true,
+        );
+        expect(sameSections(a, [{ ...a[0], assignees: [] }])).toBe(true);
     });
 
     it("drops selected ids of notes that no longer exist", () => {
