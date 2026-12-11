@@ -2,7 +2,13 @@ import { parseCheckPrefsStore, type MapCheckPrefs } from "./checks";
 import { relativePathInside } from "./openMap";
 import { parseSectionStore, type ChartSection } from "./sections";
 import { parseMapAudioOffsetStore } from "./settings";
-import { parseWorkTimeStore, type WorkTimeStore } from "./workTimer";
+import {
+    emptyUsageTotals,
+    parseUsageTotals,
+    parseWorkTimeStore,
+    type UsageTotals,
+    type WorkTimeStore,
+} from "./workTimer";
 
 // Per-map data Hiro keeps outside the chart files (map-data.json in the app
 // data folder). Every slice is keyed by the map path, normalized with forward
@@ -16,10 +22,18 @@ export interface MapData {
     checkPrefs: Record<string, MapCheckPrefs>;
     audioOffsets: Record<string, number>;
     workTime: WorkTimeStore;
+    // App-wide time totals (not per map: never pruned)
+    usage: UsageTotals;
 }
 
 export function emptyMapData(): MapData {
-    return { sections: {}, checkPrefs: {}, audioOffsets: {}, workTime: {} };
+    return {
+        sections: {},
+        checkPrefs: {},
+        audioOffsets: {},
+        workTime: {},
+        usage: emptyUsageTotals(),
+    };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -43,6 +57,8 @@ export function parseMapDataFile(raw: string): MapData | null {
         checkPrefs: parseCheckPrefsStore(slice(parsed.checkPrefs)),
         audioOffsets: parseMapAudioOffsetStore(slice(parsed.audioOffsets)),
         workTime: parseWorkTimeStore(slice(parsed.workTime)),
+        // Files written before the totals existed start them at zero
+        usage: parseUsageTotals(parsed.usage),
     };
 }
 
@@ -53,6 +69,7 @@ export function serializeMapDataFile(data: MapData): string {
         checkPrefs: data.checkPrefs,
         audioOffsets: data.audioOffsets,
         workTime: data.workTime,
+        usage: data.usage,
     });
 }
 
@@ -139,6 +156,7 @@ export function removeMapDataPaths(
         checkPrefs: withoutPaths(data.checkPrefs, gone),
         audioOffsets: withoutPaths(data.audioOffsets, gone),
         workTime: withoutPaths(data.workTime, gone),
+        usage: data.usage,
     };
 }
 

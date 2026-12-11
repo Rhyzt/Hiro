@@ -1,7 +1,10 @@
 import {
     chordClickGain,
+    chordLineVolume,
     chordSampleGain,
+    chordVolumeMultiplier,
     collapseChordSamples,
+    type ChordVolumeMap,
     equalChordGain,
     fallbackClickGain,
     generalSampleSet,
@@ -34,9 +37,16 @@ interface ChordSample {
 export class ClickScheduler {
     private ctx: AudioContext;
     private player: Player;
+    // Every sound enters here: the part of the volume above 100% is applied
+    // before the compressor, so boosted chords are compressed, not clipped
+    private input: GainNode;
     private bus: DynamicsCompressorNode; // soft limiter for multi-note chords & keysounds
-    private master: GainNode; // overall volume of hitsounds/clicks
+    private master: GainNode; // overall volume of hitsounds/clicks (up to 1)
     private bank: HitsoundBank;
+    // Default hitsounds follow the timing line / note sample volume
+    private lineVolume = false;
+    // Per-keymode chord-size multipliers (editor playback only)
+    private chordVolumes: ChordVolumeMap = {};
     private noiseBuffer: AudioBuffer | null = null;
     // User-chosen default hitsound; null uses the synthesized click
     private defaultSample: AudioBuffer | null = null;
@@ -58,11 +68,13 @@ export class ClickScheduler {
         this.bus.attack.value = 0.002;
         this.bus.release.value = 0.06;
 
+        this.input = this.ctx.createGain();
+        this.input.connect(this.bus);
         this.master = this.ctx.createGain();
         this.bus.connect(this.master);
-        this.master.connect(this.ctx.destination);
+        this.master.connect(player.output);
 
-        this.bank = new HitsoundBank(this.ctx);
+        this.bank = new HitsoundBank(this.ctx, player.output);
     }
 
     // Previews start the shared context if needed; a failure only means the
@@ -71,9 +83,32 @@ export class ClickScheduler {
         this.ctx.resume().catch(() => {});
     }
 
-    // Volume of hitsounds / clicks, from 0 to 1
+    // Volume of hitsounds / clicks, from 0 to MAX_CLICK_VOLUME: up to 1 it
+    // scales the output, the rest boosts the input of the compressor
     setVolume(volume: number): void {
-        this.master.gain.value = volume;
+        const v = Number.isFinite(volume) ? Math.max(0, volume) : 0;
+        this.master.gain.value = Math.min(1, v);
+        this.input.gain.value = Math.max(1, v);
+    }
+
+    setLineVolume(on: boolean): void {
+        this.lineVolume = on;
+    }
+
+    setChordVolumes(map: ChordVolumeMap): void {
+        this.chordVolumes = map;
+    }
+
+    // Gain of the default click for a chord during editor playback
+    private chordExtraGain(chart: Chart, notes: readonly Note[]): number {
+        const chord = this.equalChords
+            ? 1
+            : chordVolumeMultiplier(
+                  this.chordVolumes,
+                  chart.keyCount,
+                  notes.length,
+              );
+        return this.lineVolume ? chord * chordLineVolume(chart, notes) : chord;
     }
 
     setDefaultSample(buffer: AudioBuffer | null): void {
@@ -122,7 +157,7 @@ export class ClickScheduler {
     }
 
     async previewSampleFile(sampleKey: string): Promise<boolean> {
-        const vol = Math.max(0.25, this.master.gain.value);
+        const vol = Math.max(0.25, Math.min(1, this.master.gain.value));
         return this.bank.previewSample(sampleKey, vol);
     }
 
@@ -178,8 +213,11 @@ export class ClickScheduler {
             }
             this.lastLiveChord = { noteTime: note.time, at: now };
         }
+        // Live hits: the line volume applies, the chord-size volumes do not
+        const lineGain =
+            this.lineVolume && note ? chordLineVolume(chart, [note]) : 1;
         if (!note || !useMapHitsounds) {
-            this.click(now, 1);
+            this.click(now, 1, lineGain);
             return;
         }
         const playedSynthAdds = new Set<string>();
@@ -192,7 +230,7 @@ export class ClickScheduler {
             null,
         );
         if (!res.baseHandled && fallbackClickGain(1, res.volume) > 0) {
-            this.click(now, 1);
+            this.click(now, 1, lineGain);
         }
     }
 
@@ -242,11 +280,15 @@ export class ClickScheduler {
             const playAt = Math.max(when, now);
 
             if (!useMapHitsounds) {
-                this.click(playAt, playable.length);
+                this.click(
+                    playAt,
+                    playable.length,
+                    this.chordExtraGain(chart, playable),
+                );
                 continue;
             }
 
-            let fallbackCount = 0;
+            const fallbackNotes: Note[] = [];
             let fallbackVolSum = 0;
             const playedSynthAdds = new Set<string>();
             const chordSamples: ChordSample[] | null = this.equalChords
@@ -263,7 +305,7 @@ export class ClickScheduler {
                     chordSamples,
                 );
                 if (!res.baseHandled) {
-                    fallbackCount++;
+                    fallbackNotes.push(note);
                     fallbackVolSum += res.volume;
                 }
             }
@@ -274,10 +316,15 @@ export class ClickScheduler {
                 }
             }
 
+            const fallbackCount = fallbackNotes.length;
             if (fallbackCount > 0) {
                 const avgVol = fallbackVolSum / fallbackCount;
                 if (fallbackClickGain(fallbackCount, avgVol) > 0) {
-                    this.click(playAt, fallbackCount);
+                    this.click(
+                        playAt,
+                        fallbackCount,
+                        this.chordExtraGain(chart, fallbackNotes),
+                    );
                 }
             }
         }
@@ -400,7 +447,7 @@ export class ClickScheduler {
             gain.gain.linearRampToValueAtTime(volume * 0.24, when + 0.005);
             gain.gain.exponentialRampToValueAtTime(0.001, when + 0.095);
             osc.connect(gain);
-            gain.connect(this.bus);
+            gain.connect(this.input);
             osc.onended = () => {
                 this.pending.delete(osc);
                 osc.disconnect();
@@ -430,7 +477,7 @@ export class ClickScheduler {
 
             src.connect(filter);
             filter.connect(gain);
-            gain.connect(this.bus);
+            gain.connect(this.input);
             src.onended = () => {
                 this.pending.delete(src);
                 src.disconnect();
@@ -456,7 +503,7 @@ export class ClickScheduler {
         nGain.gain.exponentialRampToValueAtTime(0.001, when + 0.27);
         src.connect(hp);
         hp.connect(nGain);
-        nGain.connect(this.bus);
+        nGain.connect(this.input);
         src.onended = () => {
             this.pending.delete(src);
             src.disconnect();
@@ -475,7 +522,7 @@ export class ClickScheduler {
         bGain.gain.setValueAtTime(volume * 0.28, when);
         bGain.gain.exponentialRampToValueAtTime(0.001, when + 0.09);
         body.connect(bGain);
-        bGain.connect(this.bus);
+        bGain.connect(this.input);
         body.onended = () => {
             this.pending.delete(body);
             body.disconnect();
@@ -497,7 +544,7 @@ export class ClickScheduler {
         const gain = this.ctx.createGain();
         gain.gain.setValueAtTime(volume, when);
         src.connect(gain);
-        gain.connect(this.bus);
+        gain.connect(this.input);
         src.onended = () => {
             this.pending.delete(src);
             src.disconnect();
@@ -509,21 +556,24 @@ export class ClickScheduler {
 
     // Default click for one chord moment, played once and scaled by chord
     // size (custom samples and the synthesized click use their own curves),
-    // or at one fixed gain with "Same volume for chords".
-    private click(when: number, chordSize: number): void {
+    // or at one fixed gain with "Same volume for chords". `extraGain`: the
+    // user's chord-size volume and / or the timing line volume.
+    private click(when: number, chordSize: number, extraGain = 1): void {
+        const extra = Number.isFinite(extraGain) ? Math.max(0, extraGain) : 1;
         if (this.defaultSample) {
             this.playBuffer(
                 this.defaultSample,
                 when,
-                this.equalChords
+                (this.equalChords
                     ? equalChordGain(chordSize)
-                    : chordSampleGain(chordSize),
+                    : chordSampleGain(chordSize)) * extra,
             );
             return;
         }
-        const gainScale = this.equalChords
-            ? equalChordGain(chordSize)
-            : chordClickGain(chordSize);
+        const gainScale =
+            (this.equalChords
+                ? equalChordGain(chordSize)
+                : chordClickGain(chordSize)) * extra;
         if (gainScale <= 0.001) return;
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();
@@ -532,7 +582,7 @@ export class ClickScheduler {
         gain.gain.setValueAtTime(gainScale, when);
         gain.gain.exponentialRampToValueAtTime(0.001, when + 0.04);
         osc.connect(gain);
-        gain.connect(this.bus);
+        gain.connect(this.input);
         osc.onended = () => {
             this.pending.delete(osc);
             osc.disconnect();

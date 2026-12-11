@@ -6,6 +6,20 @@ import { biquadTypeFor } from "./waveformBuilder";
 import { totalChunkFrames, writePcmPlane } from "../core/pcmChunk";
 import { yieldToMain } from "./yieldToMain";
 import { VisualClock } from "../core/visualClock";
+import { SOFT_CLIP_HEADROOM, softClipCurve } from "../core/softClip";
+
+// Input node of the output soft clipper: gain 1 / headroom -> WaveShaper
+// (curve in that scaled domain) -> destination
+function createSoftClipOutput(ctx: AudioContext): AudioNode {
+    const pre = ctx.createGain();
+    pre.gain.value = 1 / SOFT_CLIP_HEADROOM;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = softClipCurve() as Float32Array<ArrayBuffer>;
+    shaper.oversample = "none";
+    pre.connect(shaper);
+    shaper.connect(ctx.destination);
+    return pre;
+}
 
 // Main-thread budget per slice while building a buffer from decoded chunks
 const BUILD_SLICE_BUDGET_MS = 8;
@@ -25,6 +39,10 @@ export const ENGINE_SAMPLE_RATE = 48000;
 
 export class Player {
     readonly ctx = new AudioContext({ sampleRate: ENGINE_SAMPLE_RATE });
+    // Final stage shared by music, hitsounds, metronome and sample previews:
+    // a zero-latency soft clipper (see core/softClip.ts) in front of the
+    // speakers, so boosted hitsounds over loud music do not hard clip
+    readonly output: AudioNode = createSoftClipOutput(this.ctx);
     private volume = this.ctx.createGain();
     private filter = this.ctx.createBiquadFilter();
     private filterActive = false;
@@ -59,7 +77,7 @@ export class Player {
     onStalled: () => void = () => {};
 
     constructor() {
-        this.volume.connect(this.ctx.destination);
+        this.volume.connect(this.output);
         this.workletReady = this.initWorklet();
         // Music, hitsounds, metronome and sample previews share this context
         registerAudioSink(this.ctx);
@@ -259,7 +277,7 @@ export class Player {
             if (!this.filterActive) return;
             this.volume.disconnect();
             this.filter.disconnect();
-            this.volume.connect(this.ctx.destination);
+            this.volume.connect(this.output);
             this.filterActive = false;
             return;
         }
@@ -272,7 +290,7 @@ export class Player {
         if (!this.filterActive) {
             this.volume.disconnect();
             this.volume.connect(this.filter);
-            this.filter.connect(this.ctx.destination);
+            this.filter.connect(this.output);
             this.filterActive = true;
         }
     }

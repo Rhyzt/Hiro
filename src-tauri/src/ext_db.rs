@@ -376,6 +376,7 @@ pub fn scan_from_quaver_db(
             beatmapset_id: None,
             title,
             title_unicode: String::new(),
+            subtitle: String::new(),
             artist,
             artist_unicode: String::new(),
             mapper,
@@ -622,7 +623,8 @@ pub fn scan_from_etterna_db(
             {stepstype}, {diff}, {meter}, {desc}, {chartname}, \
             {st_min_bpm}, {st_max_bpm}, {s_min_bpm}, {s_max_bpm}, \
             {st_bpms}, {s_bpms}, {disp_bpm}, \
-            {st_length}, {s_length} \
+            {st_length}, {s_length}, \
+            {subtitle}, {subtitle_tr} \
          FROM {steps} st \
          JOIN {songs} s ON {st_fk} = {s_pk} \
          ORDER BY {s_pk} ASC, {ord} ASC",
@@ -665,6 +667,13 @@ pub fn scan_from_etterna_db(
         // length (NULL when this cache.db version lacks the columns)
         st_length = opt_col_expr(&st_cols, "st", &["lastsecond", "lastsecondhint"]),
         s_length = opt_col_expr(&s_cols, "s", &["lastsecondhint", "musiclength"]),
+        // Kept last so the column indices above do not move
+        subtitle = opt_col_expr(&s_cols, "s", &["subtitle", "sub_title"]),
+        subtitle_tr = opt_col_expr(
+            &s_cols,
+            "s",
+            &["subtitletranslit", "subtitle_translit"]
+        ),
         steps = quote_ident(&steps_tbl),
         songs = quote_ident(&songs_tbl),
         st_fk = col_step_song_id,
@@ -775,6 +784,14 @@ pub fn scan_from_etterna_db(
             String::new()
         };
 
+        let raw_subtitle = val_to_string(row.get_ref(25).unwrap_or(ValueRef::Null));
+        let subtitle_tr = val_to_string(row.get_ref(26).unwrap_or(ValueRef::Null));
+        let subtitle = if !subtitle_tr.is_empty() {
+            subtitle_tr
+        } else {
+            raw_subtitle
+        };
+
         let raw_artist = val_to_string(row.get_ref(5).unwrap_or(ValueRef::Null));
         let artist_tr = val_to_string(row.get_ref(6).unwrap_or(ValueRef::Null));
         let artist = if !artist_tr.is_empty() {
@@ -865,6 +882,7 @@ pub fn scan_from_etterna_db(
             beatmapset_id: None,
             title,
             title_unicode,
+            subtitle,
             artist,
             artist_unicode,
             mapper,

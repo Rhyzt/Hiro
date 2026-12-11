@@ -61,8 +61,9 @@ export function StableInspector(props: InspectorProps) {
             patterns={patterns}
             windows={windows}
             docked={docked}
-            // App memoizes it (see collabPanel in App.tsx)
+            // App memoizes both (see collabPanel / historyPanel in App.tsx)
             collab={props.collab}
+            history={props.history}
         />
     );
 }

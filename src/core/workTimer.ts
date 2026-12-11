@@ -87,6 +87,39 @@ export function resetWorkTimeKey(
     return next;
 }
 
+// App-wide totals: time with Hiro focused and in use (any screen), and
+// editing time counted like the per-difficulty timer (never reset)
+export interface UsageTotals {
+    appMs: number;
+    editingMs: number;
+}
+
+export function emptyUsageTotals(): UsageTotals {
+    return { appMs: 0, editingMs: 0 };
+}
+
+export function parseUsageTotals(raw: unknown): UsageTotals {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        return emptyUsageTotals();
+    }
+    const rec = raw as Record<string, unknown>;
+    const read = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+    return { appMs: read(rec.appMs), editingMs: read(rec.editingMs) };
+}
+
+export function addUsage(
+    totals: Readonly<UsageTotals>,
+    appMs: number,
+    editingMs: number,
+): UsageTotals {
+    if (appMs <= 0 && editingMs <= 0) return totals as UsageTotals;
+    return {
+        appMs: Math.round(totals.appMs + Math.max(0, appMs)),
+        editingMs: Math.round(totals.editingMs + Math.max(0, editingMs)),
+    };
+}
+
 // "0m", "42m", "1h 05m", "120h 00m"
 export function formatWorkDuration(ms: number): string {
     const totalMin = Math.floor(Math.max(0, ms) / 60000);

@@ -54,7 +54,11 @@ export class HitsoundBank {
     private decoded = new Map<string, BankSample>();
     private inflight = new Set<string>();
 
-    constructor(private readonly ctx: AudioContext) {}
+    // `output`: where sample previews play (the player's output stage)
+    constructor(
+        private readonly ctx: AudioContext,
+        private readonly output: AudioNode = ctx.destination,
+    ) {}
 
     clear(): void {
         this.generation++;
@@ -188,7 +192,7 @@ export class HitsoundBank {
         src.buffer = sample;
         gain.gain.value = Math.min(1, Math.max(0, volume));
         src.connect(gain);
-        gain.connect(this.ctx.destination);
+        gain.connect(this.output);
         src.start();
         return true;
     }

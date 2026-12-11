@@ -309,6 +309,7 @@ export const SHORTCUT_ACTIONS = [
     "togglePreservePitch",
     "playtestFromCursor",
     "playtestFromStart",
+    "playtestPause",
     "toggleReference",
     "toggleReferenceSync",
     "nudgeNotesUp",
@@ -379,6 +380,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         defaultCombo: { code: "F5", shift: true },
     },
     {
+        action: "playtestPause",
+        label: "Pause / resume playtest (only while playtesting)",
+        category: "playback",
+        defaultCombo: { code: "KeyP", shift: true },
+    },
+    {
         action: "toggleReference",
         label: "Toggle reference map",
         category: "playback",
@@ -442,13 +449,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     },
     {
         action: "rateDown",
-        label: "Decrease rate by 0.25x",
+        label: "Decrease rate by one step (Options → Audio)",
         category: "playback",
         defaultCombo: { code: "Minus", ctrl: true },
     },
     {
         action: "rateUp",
-        label: "Increase rate by 0.25x",
+        label: "Increase rate by one step (Options → Audio)",
         category: "playback",
         defaultCombo: { code: "Equal", ctrl: true },
     },

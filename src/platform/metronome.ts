@@ -16,7 +16,7 @@ export class MetronomeScheduler {
     constructor(private readonly player: Player) {
         this.volume = player.ctx.createGain();
         this.volume.gain.value = 0.5;
-        this.volume.connect(player.ctx.destination);
+        this.volume.connect(player.output);
     }
 
     setVolume(volume: number): void {

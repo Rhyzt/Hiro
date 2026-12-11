@@ -132,7 +132,12 @@ export function useEditorActions(
         if (isEditingLocked()) return;
         const ids = selectedIdsRef.current;
         if (ids.size === 0) return;
-        edit((c) => mirrorNotes(c, ids, c.sections));
+        edit(
+            (c) => mirrorNotes(c, ids, c.sections),
+            undefined,
+            undefined,
+            `Mirror ${ids.size} ${ids.size === 1 ? "note" : "notes"}`,
+        );
     }
 
     function nudgeSelectedBySnap(direction: 1 | -1) {

@@ -51,6 +51,8 @@ export interface LibraryMapEntry {
     folderName: string;
     title: string;
     titleUnicode: string;
+    // StepMania / Etterna #SUBTITLE (absent when empty)
+    subtitle?: string;
     artist: string;
     artistUnicode: string;
     mapper: string;
@@ -76,6 +78,7 @@ export interface BeatmapSetGroup {
     beatmapsetId?: number;
     title: string;
     titleUnicode: string;
+    subtitle?: string;
     artist: string;
     artistUnicode: string;
     mapper: string;
@@ -340,6 +343,7 @@ export function groupBeatmapSets(
             beatmapsetId,
             title: first.title,
             titleUnicode: first.titleUnicode,
+            ...(first.subtitle ? { subtitle: first.subtitle } : {}),
             artist: first.artist,
             artistUnicode: first.artistUnicode,
             mapper: first.mapper,
@@ -355,6 +359,7 @@ export function groupBeatmapSets(
             baseSearchText: [
                 first.title,
                 first.titleUnicode,
+                first.subtitle ?? "",
                 first.artist,
                 first.artistUnicode,
                 first.mapper,
@@ -720,10 +725,7 @@ export function chartToLibraryEntry(
         mapPath,
         folderName,
         ...(lengthMs > 0 ? { lengthMs } : {}),
-        title: chart.metadata.title || folderName,
-        titleUnicode: "",
-        artist: chart.metadata.artist,
-        artistUnicode: "",
+        ...libraryNames(chart.metadata, folderName),
         mapper: chart.metadata.mapper,
         diffName: chart.metadata.diffName,
         keyCount: chart.keyCount,
@@ -731,6 +733,32 @@ export function chartToLibraryEntry(
         maxBpm,
         backgroundFile: chart.backgroundFile,
         modifiedMs,
+    };
+}
+
+// Title / artist fields of a library entry, chosen like the Rust scanners:
+// .osu keeps its romanised + Unicode pair; .sm / .ssc show the
+// transliterated tag when there is one and keep #TITLE / #ARTIST as Unicode
+function libraryNames(
+    m: Chart["metadata"],
+    folderName: string,
+): Pick<
+    LibraryMapEntry,
+    "title" | "titleUnicode" | "subtitle" | "artist" | "artistUnicode"
+> {
+    const pick = (translit: string | undefined, raw: string) => {
+        const shown = translit || raw;
+        return { shown, unicode: shown !== raw ? raw : "" };
+    };
+    const title = pick(m.titleTranslit, m.title);
+    const artist = pick(m.artistTranslit, m.artist);
+    const subtitle = m.subtitleTranslit || m.subtitle || "";
+    return {
+        title: title.shown || folderName,
+        titleUnicode: m.titleUnicode ?? title.unicode,
+        ...(subtitle ? { subtitle } : {}),
+        artist: artist.shown,
+        artistUnicode: m.artistUnicode ?? artist.unicode,
     };
 }
 

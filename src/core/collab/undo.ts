@@ -20,6 +20,8 @@ export interface UndoEntry {
     skipped: ReadonlySet<string>;
     // Selection to restore with this entry
     selection: ReadonlySet<number>;
+    // Name of the edit (History panel)
+    label?: string;
 }
 
 export interface OpUndoStack {
@@ -33,6 +35,7 @@ export interface RecordOptions {
     mergeKey?: string;
     nowMs?: number;
     mergeWindowMs?: number;
+    label?: string;
 }
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
@@ -44,12 +47,14 @@ export function createOpUndo(): OpUndoStack {
 function entryFor(
     ops: readonly ChartOp[],
     selection: ReadonlySet<number>,
+    label?: string,
 ): UndoEntry {
     return {
         ops,
         keys: new Set(ops.map(opEntityKey)),
         skipped: EMPTY_KEYS,
         selection,
+        ...(label !== undefined ? { label } : {}),
     };
 }
 
@@ -93,6 +98,7 @@ export function recordEdit(
             keys: new Set([...top.keys, ...inverse.map(opEntityKey)]),
             skipped: top.skipped,
             selection: top.selection,
+            ...(top.label !== undefined ? { label: top.label } : {}),
         };
         return {
             undo: [...stack.undo.slice(0, -1), merged],
@@ -101,7 +107,10 @@ export function recordEdit(
         };
     }
     return {
-        undo: capped([...stack.undo, entryFor(inverse, selection)]),
+        undo: capped([
+            ...stack.undo,
+            entryFor(inverse, selection, options?.label),
+        ]),
         redo: [],
         ...mergeState,
     };
@@ -191,9 +200,10 @@ export function pushEntry(
     side: UndoSide,
     ops: readonly ChartOp[],
     selection: ReadonlySet<number>,
+    label?: string,
 ): OpUndoStack {
     if (ops.length === 0) return stack;
-    const entry = entryFor(ops, selection);
+    const entry = entryFor(ops, selection, label);
     return side === "undo"
         ? { undo: capped([...stack.undo, entry]), redo: stack.redo }
         : { undo: stack.undo, redo: capped([...stack.redo, entry]) };

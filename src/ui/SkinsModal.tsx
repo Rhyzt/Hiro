@@ -22,8 +22,11 @@ import {
     importOsuSkin,
     importSkinAsset,
     loadSkinAtlas,
+    skinFolderDir,
+    skinsRootDir,
     type LoadedSkinAtlas,
 } from "../platform/skinStore";
+import { openInFileManager, tauriFs } from "../platform/tauriFs";
 import { drawSkinPreview } from "../render/skinDraw";
 import { Modal } from "./Modal";
 import {
@@ -493,6 +496,22 @@ export function SkinsModal({
         }
     }
 
+    // skinId: one skin's folder; null: the skins folder itself
+    async function handleOpenFolder(skinId: string | null) {
+        try {
+            const root = await skinsRootDir();
+            await tauriFs.makeDir(root);
+            await openInFileManager(
+                skinId === null ? root : await skinFolderDir(skinId),
+            );
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro",
+                kind: "error",
+            });
+        }
+    }
+
     async function handleDelete() {
         if (!selectedSkin || selectedSkin.kind === "builtin") return;
         const confirmed = await ask(
@@ -628,6 +647,13 @@ export function SkinsModal({
                         onClick={() => void handleCreateNative()}
                     >
                         + New custom
+                    </button>
+                    <button
+                        className="btn-compact"
+                        title="Open Hiro's skins folder in the file manager"
+                        onClick={() => void handleOpenFolder(null)}
+                    >
+                        Open skins folder
                     </button>
                 </div>
             </div>
@@ -1187,13 +1213,28 @@ export function SkinsModal({
                                     )}
 
                                     <div className="section-header-row">
-                                        <button
-                                            className="btn-compact danger-text"
-                                            disabled={saving}
-                                            onClick={() => void handleDelete()}
-                                        >
-                                            Delete skin
-                                        </button>
+                                        <div className="inline-row">
+                                            <button
+                                                className="btn-compact danger-text"
+                                                disabled={saving}
+                                                onClick={() =>
+                                                    void handleDelete()
+                                                }
+                                            >
+                                                Delete skin
+                                            </button>
+                                            <button
+                                                className="btn-compact"
+                                                title="Open this skin's folder in the file manager"
+                                                onClick={() =>
+                                                    void handleOpenFolder(
+                                                        draft.id,
+                                                    )
+                                                }
+                                            >
+                                                Open folder
+                                            </button>
+                                        </div>
                                         <button
                                             className="btn-compact btn-primary"
                                             disabled={saving || !draftDirty}

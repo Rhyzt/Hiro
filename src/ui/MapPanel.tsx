@@ -174,6 +174,10 @@ export function MapPanel({
     );
     // Breaks are native to osu! only; other formats show Sections alone
     const supportsBreaks = chartFormat === "osu";
+    // Format-specific metadata: Unicode title/artist in .osu, subtitle and
+    // transliterated tags in .sm / .ssc
+    const isOsu = chartFormat === "osu";
+    const isSm = chartFormat === "sm" || chartFormat === "ssc";
     const subTab: MapSubTab =
         view === "structure"
             ? supportsBreaks
@@ -211,17 +215,79 @@ export function MapPanel({
                         <h3 className="section-title">Metadata</h3>
 
                         <TextField
-                            label="Title"
+                            label={isOsu ? "Title (romanised)" : "Title"}
                             value={metadata.title}
-                            placeholder="Song title"
+                            placeholder={
+                                isOsu ? "Title in Latin letters" : "Song title"
+                            }
                             onCommit={(title) => onUpdateMetadata({ title })}
                         />
+                        {isOsu && (
+                            <TextField
+                                label="Title (Unicode)"
+                                value={metadata.titleUnicode ?? ""}
+                                placeholder="Title in its original script"
+                                onCommit={(titleUnicode) =>
+                                    onUpdateMetadata({ titleUnicode })
+                                }
+                            />
+                        )}
+                        {isSm && (
+                            <>
+                                <TextField
+                                    label="Subtitle"
+                                    value={metadata.subtitle ?? ""}
+                                    placeholder="e.g. (Extended Mix)"
+                                    onCommit={(subtitle) =>
+                                        onUpdateMetadata({ subtitle })
+                                    }
+                                />
+                                <TextField
+                                    label="Title (translit)"
+                                    value={metadata.titleTranslit ?? ""}
+                                    placeholder="Title in Latin letters"
+                                    onCommit={(titleTranslit) =>
+                                        onUpdateMetadata({ titleTranslit })
+                                    }
+                                />
+                                <TextField
+                                    label="Subtitle (translit)"
+                                    value={metadata.subtitleTranslit ?? ""}
+                                    placeholder="Subtitle in Latin letters"
+                                    onCommit={(subtitleTranslit) =>
+                                        onUpdateMetadata({ subtitleTranslit })
+                                    }
+                                />
+                            </>
+                        )}
                         <TextField
-                            label="Artist"
+                            label={isOsu ? "Artist (romanised)" : "Artist"}
                             value={metadata.artist}
-                            placeholder="Song artist"
+                            placeholder={
+                                isOsu ? "Artist in Latin letters" : "Song artist"
+                            }
                             onCommit={(artist) => onUpdateMetadata({ artist })}
                         />
+                        {isOsu && (
+                            <TextField
+                                label="Artist (Unicode)"
+                                value={metadata.artistUnicode ?? ""}
+                                placeholder="Artist in its original script"
+                                onCommit={(artistUnicode) =>
+                                    onUpdateMetadata({ artistUnicode })
+                                }
+                            />
+                        )}
+                        {isSm && (
+                            <TextField
+                                label="Artist (translit)"
+                                value={metadata.artistTranslit ?? ""}
+                                placeholder="Artist in Latin letters"
+                                onCommit={(artistTranslit) =>
+                                    onUpdateMetadata({ artistTranslit })
+                                }
+                            />
+                        )}
                         <TextField
                             label="Mapper"
                             value={metadata.mapper}

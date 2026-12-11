@@ -188,6 +188,7 @@ interface FieldProps {
     fieldOpacity?: number;
     spectrogram?: SpectrogramRenderState;
     sections?: readonly ChartSection[];
+    sectionLabelFontSize?: number;
     svTrack?: SvScrollTrack;
     skin?: SkinRenderContext;
     waveform?: WaveformRenderState;
@@ -278,6 +279,7 @@ export function Field({
     waveform,
     upscroll = false,
     sections,
+    sectionLabelFontSize,
     transparentBackdrop = false,
     skin,
     hideNotes,
@@ -458,6 +460,7 @@ export function Field({
         waveform,
         upscroll,
         sections,
+        sectionLabelFontSize,
         transparentBackdrop,
         skin,
         hideNotes,
@@ -489,6 +492,7 @@ export function Field({
         waveform,
         upscroll,
         sections,
+        sectionLabelFontSize,
         transparentBackdrop,
         skin,
         hideNotes,
@@ -653,6 +657,7 @@ export function Field({
                 spectrogram: st.spectrogram,
                 upscroll: st.upscroll,
                 sections: st.sections,
+                sectionLabelFontSize: st.sectionLabelFontSize,
                 transparentBackdrop: st.transparentBackdrop,
                 skin: st.skin,
                 hideNotes: st.hideNotes,
@@ -812,6 +817,7 @@ export function Field({
         skin,
         transparentBackdrop,
         sections,
+        sectionLabelFontSize,
         background,
         backgroundDim,
         extraGhosts,

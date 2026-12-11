@@ -24,6 +24,7 @@ import {
     VolumeIcon,
 } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
+import { UsageTotalsLine, type UsageTotalsSource } from "./UsageTotals";
 import { useCardThumbnail } from "./useCardThumbnail";
 import { usePopupPlacement } from "./usePopupPlacement";
 import { useAmbientBackgrounds, useHomeMusic } from "./useHomeAmbient";
@@ -75,6 +76,8 @@ function HeroPattern() {
 }
 
 interface HomeViewProps {
+    // Time in Hiro and editing totals (footer)
+    usageSource?: UsageTotalsSource;
     libraries: readonly LibrarySource[];
     libraryMaps: readonly LibraryMapEntry[];
     recentMaps: readonly RecentMapEntry[];
@@ -228,6 +231,7 @@ function RecentGroupRow({
 }
 
 export function HomeView({
+    usageSource,
     libraries,
     libraryMaps,
     recentMaps,
@@ -703,6 +707,7 @@ export function HomeView({
                         </div>
                     )}
 
+                    {usageSource && <UsageTotalsLine source={usageSource} />}
                     <footer className="home-footer">
                         <span>Hiro{appVersion ? ` v${appVersion}` : ""}</span>
                         <button

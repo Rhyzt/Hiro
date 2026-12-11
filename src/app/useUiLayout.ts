@@ -41,6 +41,8 @@ import {
     setFieldAnchor,
     setFpsPosition,
     setMinimapLayout,
+    setPlaytestHudElement,
+    updateShowcaseLayout,
     setZoneSplit,
     setZoneWidth,
     stripSideOf,
@@ -61,6 +63,9 @@ import {
     type UiLayout,
 } from "../core/uiLayout";
 import type { MinimapLayout } from "../core/minimap";
+import type { HudElementLayout } from "../core/hudLayout";
+import type { PlaytestHudElementId } from "../core/playtestHud";
+import type { ShowcaseLayout } from "../core/showcase";
 import { nextFloatingZ } from "../ui/FloatingWindow";
 import type { StripDropMarker } from "../ui/DockStrip";
 
@@ -123,7 +128,15 @@ export interface UseUiLayoutResult {
     toggleMinimapHidden: (pane: MinimapPane) => void;
     // Editor FPS counter position (null = default spot)
     setFpsPositionInLayout: (position: FpsPosition | null) => void;
+    // Playtest HUD element (null = back to its default)
+    setPlaytestHudElementInLayout: (
+        id: PlaytestHudElementId,
+        patch: Partial<HudElementLayout> | null,
+    ) => void;
+    // Showcase mode layout (elements, background, map info, stickers)
+    updateShowcase: (change: (prev: ShowcaseLayout) => ShowcaseLayout) => void;
     savePresetAs: (name: string) => void;
+    importPreset: (name: string, layout: UiLayout) => boolean;
     applyPresetById: (id: string) => void;
     updateActivePreset: () => void;
     renamePresetById: (id: string, name: string) => void;
@@ -311,6 +324,14 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         update((prev) => setFpsPosition(prev, position));
     }
 
+    // null: back to the element's default spot, size and visibility
+    function setPlaytestHudElementInLayout(
+        id: PlaytestHudElementId,
+        patch: Partial<HudElementLayout> | null,
+    ) {
+        update((prev) => setPlaytestHudElement(prev, id, patch));
+    }
+
     // --- Dock strips ---
 
     function moveStrip(from: StripSlot, to: StripSlot) {
@@ -362,6 +383,19 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
             layoutPresets: saved.presets,
             activeLayoutPresetId: saved.id,
         }));
+    }
+
+    function updateShowcase(change: (prev: ShowcaseLayout) => ShowcaseLayout) {
+        update((prev) => updateShowcaseLayout(prev, change));
+    }
+
+    // Adds a shared preset (renamed if the name is taken); false when the
+    // preset limit is reached
+    function importPreset(name: string, layout: UiLayout): boolean {
+        const saved = savePreset(presets, name, layout);
+        if (!saved) return false;
+        setSettings((prev) => ({ ...prev, layoutPresets: saved.presets }));
+        return true;
     }
 
     function applyPresetById(id: string) {
@@ -440,7 +474,10 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         setMinimapLayoutFor,
         toggleMinimapHidden,
         setFpsPositionInLayout,
+        setPlaytestHudElementInLayout,
+        updateShowcase,
         savePresetAs,
+        importPreset,
         applyPresetById,
         updateActivePreset,
         renamePresetById,

@@ -53,6 +53,9 @@ pub struct ScannedLibraryMap {
     pub beatmapset_id: Option<i32>,
     pub title: String,
     pub title_unicode: String,
+    // StepMania / Etterna #SUBTITLE (transliterated when available)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subtitle: String,
     pub artist: String,
     pub artist_unicode: String,
     pub mapper: String,
@@ -77,6 +80,7 @@ impl From<ScannedOsuMap> for ScannedLibraryMap {
             beatmapset_id: m.beatmapset_id,
             title: m.title,
             title_unicode: m.title_unicode,
+            subtitle: String::new(),
             artist: m.artist,
             artist_unicode: m.artist_unicode,
             mapper: m.mapper,
@@ -763,6 +767,7 @@ fn parse_qua_header(path: &Path, folder_name: &str) -> Option<ScannedLibraryMap>
         beatmapset_id: None,
         title,
         title_unicode: String::new(),
+        subtitle: String::new(),
         artist,
         artist_unicode: String::new(),
         mapper,
@@ -1636,6 +1641,8 @@ fn parse_sm_or_ssc_file(
 
     let mut raw_title = String::new();
     let mut title_translit = String::new();
+    let mut raw_subtitle = String::new();
+    let mut subtitle_translit = String::new();
     let mut raw_artist = String::new();
     let mut artist_translit = String::new();
     let mut credit = String::new();
@@ -1747,6 +1754,8 @@ fn parse_sm_or_ssc_file(
         match key.as_str() {
             "TITLE" => raw_title = trimmed.to_string(),
             "TITLETRANSLIT" => title_translit = trimmed.to_string(),
+            "SUBTITLE" => raw_subtitle = trimmed.to_string(),
+            "SUBTITLETRANSLIT" => subtitle_translit = trimmed.to_string(),
             "ARTIST" => raw_artist = trimmed.to_string(),
             "ARTISTTRANSLIT" => artist_translit = trimmed.to_string(),
             "CREDIT" => credit = trimmed.to_string(),
@@ -1779,6 +1788,12 @@ fn parse_sm_or_ssc_file(
         raw_title
     } else {
         String::new()
+    };
+    // Same choice as the title: the transliterated one when there is one
+    let subtitle = if !subtitle_translit.is_empty() {
+        subtitle_translit
+    } else {
+        raw_subtitle
     };
 
     let artist = if !artist_translit.is_empty() {
@@ -1853,6 +1868,7 @@ fn parse_sm_or_ssc_file(
                 beatmapset_id: None,
                 title: title.clone(),
                 title_unicode: title_unicode.clone(),
+                subtitle: subtitle.clone(),
                 artist: artist.clone(),
                 artist_unicode: artist_unicode.clone(),
                 mapper,

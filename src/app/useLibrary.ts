@@ -15,6 +15,7 @@ import {
     canDeleteDifficultyAlone,
     createLibrarySource,
     ensureHiroLibrary,
+    mapEntryKey,
     nextRandomSeed,
     recordRecentMap,
     removeRecentMaps,
@@ -48,6 +49,14 @@ import {
     type ChartDeletePlan,
 } from "../core/deleteChart";
 import type { Chart } from "../core/model";
+import {
+    removePins,
+    setPinKey,
+    shiftPinsAfterChartRemoval,
+    togglePinnedDiff,
+    togglePinnedSet,
+    type PinnedMaps,
+} from "../core/pinnedMaps";
 import { readTextStrict } from "../core/textEncoding";
 import { dirName, relativePathInside } from "../core/openMap";
 import type { Settings } from "../core/settings";
@@ -82,9 +91,11 @@ import type { OptionsModal } from "../ui/OptionsModal";
 import {
     loadDefaultTargetLibrary,
     loadSavedLibraries,
+    loadSavedPinnedMaps,
     loadSavedRecents,
     saveDefaultTargetLibrary,
     saveLibrariesToStorage,
+    savePinnedMapsToStorage,
     saveRecentsToStorage,
     type AppView,
     type Session,
@@ -128,7 +139,10 @@ type LibraryViewOwnedKey =
     | "onDeleteDifficulty"
     | "onDeleteDifficulties"
     | "onAddLibrary"
-    | "onRescan";
+    | "onRescan"
+    | "pinnedMaps"
+    | "onTogglePinSet"
+    | "onTogglePinDiff";
 
 type HomeViewOwnedKey =
     | "libraries"
@@ -251,6 +265,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     const [libraryMaps, setLibraryMaps] = useState<LibraryMapEntry[]>([]);
     const [recentMaps, setRecentMaps] =
         useState<RecentMapEntry[]>(loadSavedRecents);
+    // Library sidebar → Pinned
+    const [pinnedMaps, setPinnedMaps] =
+        useState<PinnedMaps>(loadSavedPinnedMaps);
     const [scanning, setScanning] = useState(false);
     const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
     const [scanError, setScanError] = useState<string | null>(null);
@@ -313,6 +330,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
 
     // Persist recent maps whenever they change
     useEffect(() => saveRecentsToStorage(recentMaps), [recentMaps]);
+    useEffect(() => savePinnedMapsToStorage(pinnedMaps), [pinnedMaps]);
 
     useEffect(
         () => saveDefaultTargetLibrary(defaultTargetLibraryId),
@@ -780,6 +798,13 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         libraryMapsRef.current = nextMaps;
         setLibraryMaps(nextMaps);
         setRecentMaps((prev) => removeRecentMapsByPaths(prev, removedPaths));
+        setPinnedMaps((prev) =>
+            removePins(
+                prev,
+                [set.id],
+                set.difficulties.map((d) => mapEntryKey(d)),
+            ),
+        );
         pruneMapAudioOffsets(removedPaths);
         // A re-import can reuse the same folder and file names
         invalidateThumbnails(removedPaths);
@@ -863,6 +888,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         libraryMapsRef.current = nextMaps;
         setLibraryMaps(nextMaps);
         setRecentMaps((prev) => removeRecentMapsByPaths(prev, [diff.mapPath]));
+        setPinnedMaps((prev) => removePins(prev, [], [mapEntryKey(diff)]));
         invalidateThumbnail(diff.mapPath);
 
         try {
@@ -1020,6 +1046,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         // The later charts of the file moved down by one index
         setRecentMaps((prev) =>
             removeChartFromEntries(prev, mapPath, chartIndex),
+        );
+        setPinnedMaps((prev) =>
+            shiftPinsAfterChartRemoval(prev, mapPath, chartIndex),
         );
         optionsRef.current.onChartRemoved(mapPath, chartIndex);
         scheduleSaveLibraryCache(libraryMapsRef.current);
@@ -1232,6 +1261,21 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         onDeleteDifficulties: (items) => void handleDeleteDifficulties(items),
         onAddLibrary: () => void addLibraryFolder(),
         onRescan: () => void rescanLibraries(libraries),
+        pinnedMaps,
+        // Every difficulty of the set, not just the ones the view shows
+        onTogglePinSet: (set) => {
+            const all = libraryMapsRef.current.filter(
+                (m) => setPinKey(m) === set.id,
+            );
+            setPinnedMaps((prev) => togglePinnedSet(prev, set.id, all));
+        },
+        onTogglePinDiff: (diff) => {
+            const setId = setPinKey(diff);
+            const all = libraryMapsRef.current.filter(
+                (m) => setPinKey(m) === setId,
+            );
+            setPinnedMaps((prev) => togglePinnedDiff(prev, diff, all));
+        },
     };
 
     const homeViewLibraryProps: UseLibraryResult["homeViewLibraryProps"] = {

@@ -41,6 +41,7 @@ import {
     takeEntry,
     type OpUndoStack,
 } from "./undo";
+import { describeOps } from "../historyLabels";
 
 export interface PendingBatch {
     batchId: number;
@@ -304,6 +305,8 @@ export interface LocalChangeOptions {
     // added to the .sm on disk): older steps stop reverting what it wrote,
     // like after another mapper's edit
     skipUndo?: boolean;
+    // Name of the Undo step (described from the edit's ops when absent)
+    label?: string;
 }
 
 export interface LocalChangeResult {
@@ -400,6 +403,7 @@ export function applyLocalChange(
                   ? { mergeKey: options.mergeKey }
                   : {}),
               ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+              label: options.label ?? describeOps(ops),
           });
     if (options.breakMerge) undo = breakUndoMerge(undo);
 
@@ -445,6 +449,7 @@ export function applyLocalUndo(
         side === "undo" ? "redo" : "undo",
         inverse,
         selection,
+        taken.entry.label,
     );
     return {
         client: { ...client, state: edited.state, undo },

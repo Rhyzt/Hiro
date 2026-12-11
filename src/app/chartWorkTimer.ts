@@ -1,14 +1,21 @@
 import { remapChartIndexKey, shiftChartIndexKeys } from "../core/mapData";
 import {
+    addUsage,
     addWorkTime,
     countableWorkMs,
     renameWorkTimeKey,
     resetWorkTimeKey,
     WORK_IDLE_LIMIT_MS,
+    type UsageTotals,
     type WorkTimeStore,
 } from "../core/workTimer";
 import { addMapDataFlushHook } from "../platform/mapDataStore";
-import { loadSavedWorkTimeStore, saveWorkTimeStoreToStorage } from "./storage";
+import {
+    loadSavedUsageTotals,
+    loadSavedWorkTimeStore,
+    saveUsageTotalsToStorage,
+    saveWorkTimeStoreToStorage,
+} from "./storage";
 
 const TICK_MS = 1000;
 const PERSIST_EVERY_MS = 15000;
@@ -41,6 +48,11 @@ export class ChartWorkTimer {
     private timer: number | null = null;
     private removeFlushHook: (() => void) | null = null;
     private listeners = new Set<() => void>();
+    // App-wide totals ("in Hiro" on any screen, and editing), with their own
+    // listeners so the per-difficulty pill does not re-render every second
+    private usage: UsageTotals = loadSavedUsageTotals();
+    private usageDirty = false;
+    private usageListeners = new Set<() => void>();
 
     private readonly onActivity = () => {
         this.lastActivityMs = Date.now();
@@ -144,6 +156,16 @@ export class ChartWorkTimer {
         return () => this.listeners.delete(listener);
     }
 
+    // Same object until the totals change
+    usageSnapshot(): UsageTotals {
+        return this.usage;
+    }
+
+    subscribeUsage(listener: () => void): () => void {
+        this.usageListeners.add(listener);
+        return () => this.usageListeners.delete(listener);
+    }
+
     private tick(): void {
         const now = Date.now();
         const prev = this.lastTickMs;
@@ -173,6 +195,23 @@ export class ChartWorkTimer {
             this.sessionMs += gained;
             this.dirty = true;
         }
+        // Time in Hiro: any screen, same focus and idle rules
+        const appGained = countableWorkMs(
+            {
+                active: focused,
+                playing: this.playing,
+                lastActivityMs: this.lastActivityMs,
+            },
+            prev,
+            now,
+        );
+        const editingGained = this.key ? gained : 0;
+        const nextUsage = addUsage(this.usage, appGained, editingGained);
+        if (nextUsage !== this.usage) {
+            this.usage = nextUsage;
+            this.usageDirty = true;
+            for (const listener of this.usageListeners) listener();
+        }
         if (now - this.lastPersistMs >= PERSIST_EVERY_MS) this.flush();
         if (gained > 0 || counting !== this.counting || idle !== this.idle) {
             this.counting = counting;
@@ -183,6 +222,10 @@ export class ChartWorkTimer {
 
     private flush(): void {
         this.lastPersistMs = Date.now();
+        if (this.usageDirty) {
+            this.usageDirty = false;
+            saveUsageTotalsToStorage(this.usage);
+        }
         if (!this.dirty) return;
         this.dirty = false;
         saveWorkTimeStoreToStorage(this.store);

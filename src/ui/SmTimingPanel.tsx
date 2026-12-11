@@ -470,452 +470,453 @@ export function SmTimingPanel({
                 </button>
             </div>
 
-            {subTab === "timing" ? (
-                <>
-                    <section className="panel-section">
-                        <div className="section-header-row">
-                            <h3 className="section-title">Song Offset</h3>
-                            <span className="field-value">
-                                {formatBeat(currentBeat)}
-                            </span>
-                        </div>
-                        <div className="inline-row">
-                            <span>#OFFSET</span>
-                            <div className="unit-input">
-                                <OffsetStepper
-                                    value={smTiming.offsetSec}
-                                    min={-3600}
-                                    max={3600}
-                                    coarseStep={0.005}
-                                    fineStep={0.001}
-                                    msPerUnit={1000}
-                                    width={82}
-                                    onChange={(v) =>
-                                        onApply(
-                                            (c) => smEdit.updateSmOffset(c, v),
-                                            "sm:offset",
-                                        )
-                                    }
-                                />
-                                <span className="unit">s</span>
-                            </div>
-                        </div>
-                    </section>
-
-                    <section className="panel-section">
-                        <div className="section-header-row">
-                            <h3 className="section-title">
-                                #BPMS ({smTiming.bpms.length})
-                            </h3>
-                            <button
-                                className="btn-compact"
-                                onClick={() =>
-                                    onApply((c) =>
-                                        smEdit.addSmBpmAtTime(
-                                            c,
-                                            currentTime,
-                                            undefined,
-                                            bpmOpts,
-                                        ),
+            {/* The three tabs stay mounted (hidden when inactive) so their
+                options survive switching tabs */}
+            <div className="sub-tab-panel" hidden={subTab !== "timing"}>
+                <section className="panel-section">
+                    <div className="section-header-row">
+                        <h3 className="section-title">Song Offset</h3>
+                        <span className="field-value">
+                            {formatBeat(currentBeat)}
+                        </span>
+                    </div>
+                    <div className="inline-row">
+                        <span>#OFFSET</span>
+                        <div className="unit-input">
+                            <OffsetStepper
+                                value={smTiming.offsetSec}
+                                min={-3600}
+                                max={3600}
+                                coarseStep={0.005}
+                                fineStep={0.001}
+                                msPerUnit={1000}
+                                width={82}
+                                onChange={(v) =>
+                                    onApply(
+                                        (c) => smEdit.updateSmOffset(c, v),
+                                        "sm:offset",
                                     )
                                 }
-                            >
-                                + At cursor
-                            </button>
-                        </div>
-
-                        <label
-                            className="check-row"
-                            title="Keep notes and later BPM changes fixed at their current timestamps (ms) instead of shifting them by beat"
-                        >
-                            <input
-                                type="checkbox"
-                                checked={lockBpmTime}
-                                onChange={(e) =>
-                                    setLockBpmTime(e.target.checked)
-                                }
                             />
-                            <span>Lock notes &amp; later BPMs (ms)</span>
-                        </label>
-
-                        <div className="timing-list">
-                            {smTiming.bpms.map((b, i) => {
-                                const ms = clock.beatToMs(b.beat);
-                                return (
-                                    <button
-                                        key={`${b.beat}-${i}`}
-                                        className={`timing-item${i === safeBpmIdx ? " selected" : ""}`}
-                                        title="Click: jump · Ctrl+Click: jump and pause"
-                                        onClick={(e) => {
-                                            setSelectedBpmIdx(i);
-                                            seekFromRow(ms, e);
-                                        }}
-                                    >
-                                        <span className="timing-time">
-                                            {formatBeat(b.beat)}
-                                        </span>
-                                        <span className="timing-bpm">
-                                            {b.value} BPM
-                                        </span>
-                                        <span className="timing-meter">
-                                            {formatShortTime(ms)}
-                                        </span>
-                                    </button>
-                                );
-                            })}
+                            <span className="unit">s</span>
                         </div>
+                    </div>
+                </section>
 
-                        {selectedBpm && (
-                            <>
-                                <div className="section-header-row">
-                                    <span className="field-label">
-                                        Selected BPM
+                <section className="panel-section">
+                    <div className="section-header-row">
+                        <h3 className="section-title">
+                            #BPMS ({smTiming.bpms.length})
+                        </h3>
+                        <button
+                            className="btn-compact"
+                            onClick={() =>
+                                onApply((c) =>
+                                    smEdit.addSmBpmAtTime(
+                                        c,
+                                        currentTime,
+                                        undefined,
+                                        bpmOpts,
+                                    ),
+                                )
+                            }
+                        >
+                            + At cursor
+                        </button>
+                    </div>
+
+                    <label
+                        className="check-row"
+                        title="Keep notes and later BPM changes fixed at their current timestamps (ms) instead of shifting them by beat"
+                    >
+                        <input
+                            type="checkbox"
+                            checked={lockBpmTime}
+                            onChange={(e) =>
+                                setLockBpmTime(e.target.checked)
+                            }
+                        />
+                        <span>Lock notes &amp; later BPMs (ms)</span>
+                    </label>
+
+                    <div className="timing-list">
+                        {smTiming.bpms.map((b, i) => {
+                            const ms = clock.beatToMs(b.beat);
+                            return (
+                                <button
+                                    key={`${b.beat}-${i}`}
+                                    className={`timing-item${i === safeBpmIdx ? " selected" : ""}`}
+                                    title="Click: jump · Ctrl+Click: jump and pause"
+                                    onClick={(e) => {
+                                        setSelectedBpmIdx(i);
+                                        seekFromRow(ms, e);
+                                    }}
+                                >
+                                    <span className="timing-time">
+                                        {formatBeat(b.beat)}
                                     </span>
+                                    <span className="timing-bpm">
+                                        {b.value} BPM
+                                    </span>
+                                    <span className="timing-meter">
+                                        {formatShortTime(ms)}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    {selectedBpm && (
+                        <>
+                            <div className="section-header-row">
+                                <span className="field-label">
+                                    Selected BPM
+                                </span>
+                                <button
+                                    className="btn-compact danger-text"
+                                    disabled={smTiming.bpms.length <= 1}
+                                    onClick={() =>
+                                        onApply((c) =>
+                                            smEdit.removeSmBeatValue(
+                                                c,
+                                                "bpms",
+                                                safeBpmIdx,
+                                                bpmOpts,
+                                            ),
+                                        )
+                                    }
+                                >
+                                    Delete
+                                </button>
+                            </div>
+
+                            <div className="inline-row">
+                                <span>Beat</span>
+                                <div className="unit-input">
+                                    <NumberField
+                                        value={selectedBpm.beat}
+                                        min={0}
+                                        max={100000}
+                                        step={0.25}
+                                        width={74}
+                                        onChange={(v) =>
+                                            onApply(
+                                                (c) =>
+                                                    smEdit.updateSmBeatValue(
+                                                        c,
+                                                        "bpms",
+                                                        safeBpmIdx,
+                                                        { beat: v },
+                                                        bpmOpts,
+                                                    ),
+                                                "sm:bpms:beat",
+                                            )
+                                        }
+                                    />
                                     <button
-                                        className="btn-compact danger-text"
-                                        disabled={smTiming.bpms.length <= 1}
+                                        className="btn-compact"
                                         onClick={() =>
                                             onApply((c) =>
-                                                smEdit.removeSmBeatValue(
+                                                smEdit.moveSmBpmToTime(
                                                     c,
-                                                    "bpms",
                                                     safeBpmIdx,
+                                                    currentTime,
                                                     bpmOpts,
                                                 ),
                                             )
                                         }
                                     >
-                                        Delete
+                                        Here
                                     </button>
                                 </div>
+                            </div>
 
-                                <div className="inline-row">
-                                    <span>Beat</span>
-                                    <div className="unit-input">
-                                        <NumberField
-                                            value={selectedBpm.beat}
-                                            min={0}
-                                            max={100000}
-                                            step={0.25}
-                                            width={74}
-                                            onChange={(v) =>
-                                                onApply(
-                                                    (c) =>
-                                                        smEdit.updateSmBeatValue(
-                                                            c,
-                                                            "bpms",
-                                                            safeBpmIdx,
-                                                            { beat: v },
-                                                            bpmOpts,
-                                                        ),
-                                                    "sm:bpms:beat",
-                                                )
-                                            }
-                                        />
-                                        <button
-                                            className="btn-compact"
-                                            onClick={() =>
-                                                onApply((c) =>
-                                                    smEdit.moveSmBpmToTime(
-                                                        c,
-                                                        safeBpmIdx,
-                                                        currentTime,
-                                                        bpmOpts,
-                                                    ),
-                                                )
-                                            }
-                                        >
-                                            Here
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div className="inline-row">
-                                    <span>BPM</span>
-                                    <div className="unit-input">
-                                        <NumberField
-                                            value={selectedBpm.value}
-                                            min={1}
-                                            max={100000}
-                                            step={0.5}
-                                            width={74}
-                                            onChange={(v) =>
-                                                onApply(
-                                                    (c) =>
-                                                        smEdit.updateSmBeatValue(
-                                                            c,
-                                                            "bpms",
-                                                            safeBpmIdx,
-                                                            { value: v },
-                                                            bpmOpts,
-                                                        ),
-                                                    `sm:bpms:val:${safeBpmIdx}`,
-                                                )
-                                            }
-                                        />
-                                        <button
-                                            className="btn-compact"
-                                            onClick={() =>
-                                                onApply((c) =>
-                                                    smEdit.updateSmBeatValue(
-                                                        c,
-                                                        "bpms",
-                                                        safeBpmIdx,
-                                                        {
-                                                            value:
-                                                                selectedBpm.value /
-                                                                2,
-                                                        },
-                                                        bpmOpts,
-                                                    ),
-                                                )
-                                            }
-                                        >
-                                            ÷2
-                                        </button>
-
-                                        <button
-                                            className="btn-compact"
-                                            onClick={() =>
-                                                onApply((c) =>
-                                                    smEdit.updateSmBeatValue(
-                                                        c,
-                                                        "bpms",
-                                                        safeBpmIdx,
-                                                        {
-                                                            value:
-                                                                selectedBpm.value *
-                                                                2,
-                                                        },
-                                                        bpmOpts,
-                                                    ),
-                                                )
-                                            }
-                                        >
-                                            ×2
-                                        </button>
-                                    </div>
-                                </div>
-                            </>
-                        )}
-                    </section>
-
-                    <section className="panel-section">
-                        <div className="section-header-row">
-                            <h3 className="section-title">
-                                #TIMESIGNATURES (
-                                {smTiming.timeSignatures.length})
-                            </h3>
-                            <button
-                                className="btn-compact"
-                                onClick={() =>
-                                    onApply((c) =>
-                                        smEdit.addSmTimeSignature(
-                                            c,
-                                            smEdit.cursorBeatForChart(
-                                                c,
-                                                currentTime,
-                                            ),
-                                        ),
-                                    )
-                                }
-                            >
-                                + At cursor
-                            </button>
-                        </div>
-
-                        {smTiming.timeSignatures.map((sig, i) => (
-                            <div
-                                key={`${sig.beat}-${i}`}
-                                className="inline-row"
-                            >
-                                <span className="timing-time">
-                                    {formatBeat(sig.beat)}
-                                </span>
+                            <div className="inline-row">
+                                <span>BPM</span>
                                 <div className="unit-input">
                                     <NumberField
-                                        value={sig.numerator}
+                                        value={selectedBpm.value}
                                         min={1}
-                                        max={16}
-                                        step={1}
-                                        width={44}
+                                        max={100000}
+                                        step={0.5}
+                                        width={74}
                                         onChange={(v) =>
-                                            onApply((c) =>
-                                                smEdit.updateSmTimeSignature(
-                                                    c,
-                                                    i,
-                                                    { numerator: v },
-                                                ),
-                                            )
-                                        }
-                                    />
-                                    <span className="unit">/</span>
-                                    <NumberField
-                                        value={sig.denominator}
-                                        min={1}
-                                        max={32}
-                                        step={1}
-                                        width={44}
-                                        onChange={(v) =>
-                                            onApply((c) =>
-                                                smEdit.updateSmTimeSignature(
-                                                    c,
-                                                    i,
-                                                    { denominator: v },
-                                                ),
+                                            onApply(
+                                                (c) =>
+                                                    smEdit.updateSmBeatValue(
+                                                        c,
+                                                        "bpms",
+                                                        safeBpmIdx,
+                                                        { value: v },
+                                                        bpmOpts,
+                                                    ),
+                                                `sm:bpms:val:${safeBpmIdx}`,
                                             )
                                         }
                                     />
                                     <button
-                                        className="btn-step danger-text"
-                                        title="Delete signature"
+                                        className="btn-compact"
                                         onClick={() =>
                                             onApply((c) =>
-                                                smEdit.removeSmTimeSignature(
+                                                smEdit.updateSmBeatValue(
                                                     c,
-                                                    i,
+                                                    "bpms",
+                                                    safeBpmIdx,
+                                                    {
+                                                        value:
+                                                            selectedBpm.value /
+                                                            2,
+                                                    },
+                                                    bpmOpts,
                                                 ),
                                             )
                                         }
                                     >
-                                        ✕
+                                        ÷2
+                                    </button>
+
+                                    <button
+                                        className="btn-compact"
+                                        onClick={() =>
+                                            onApply((c) =>
+                                                smEdit.updateSmBeatValue(
+                                                    c,
+                                                    "bpms",
+                                                    safeBpmIdx,
+                                                    {
+                                                        value:
+                                                            selectedBpm.value *
+                                                            2,
+                                                    },
+                                                    bpmOpts,
+                                                ),
+                                            )
+                                        }
+                                    >
+                                        ×2
                                     </button>
                                 </div>
                             </div>
-                        ))}
-                    </section>
+                        </>
+                    )}
+                </section>
 
-                    <BpmDetectorSection
-                        hasAudio={hasAudio}
-                        audioKey={audioKey}
-                        hasSelectionRange={hasBpmSelectionRange}
-                        formatMode="sm"
-                        canApplyToSelected={Boolean(selectedBpm)}
-                        onAnalyze={onDetectBpm}
-                        onSeek={onSeek}
-                        onApplyBpmOnly={(bpm) =>
-                            onApply((c) =>
-                                smEdit.updateSmBeatValue(
-                                    c,
-                                    "bpms",
-                                    safeBpmIdx,
-                                    { value: bpm },
-                                    bpmOpts,
-                                ),
-                            )
-                        }
-                        onApplyBpmAndOffset={(bpm, offsetMs) =>
-                            onApply((c) => {
-                                const withOffset = smEdit.updateSmOffset(
-                                    c,
-                                    -Math.round(offsetMs) / 1000,
-                                );
-                                return smEdit.updateSmBeatValue(
-                                    withOffset,
-                                    "bpms",
-                                    0,
-                                    { value: bpm },
-                                    bpmOpts,
-                                );
-                            })
-                        }
-                        onAddBpmAtOffset={(bpm, offsetMs) =>
-                            onApply((c) => {
-                                const beat = smEdit.cursorBeatForChart(
-                                    c,
-                                    offsetMs,
-                                );
-                                const existingIdx = c.smTiming?.bpms.findIndex(
-                                    (b) => Math.abs(b.beat - beat) < 1e-4,
-                                );
-                                if (
-                                    existingIdx !== undefined &&
-                                    existingIdx >= 0
-                                ) {
-                                    return smEdit.updateSmBeatValue(
+                <section className="panel-section">
+                    <div className="section-header-row">
+                        <h3 className="section-title">
+                            #TIMESIGNATURES (
+                            {smTiming.timeSignatures.length})
+                        </h3>
+                        <button
+                            className="btn-compact"
+                            onClick={() =>
+                                onApply((c) =>
+                                    smEdit.addSmTimeSignature(
                                         c,
-                                        "bpms",
-                                        existingIdx,
-                                        { value: bpm },
-                                        bpmOpts,
+                                        smEdit.cursorBeatForChart(
+                                            c,
+                                            currentTime,
+                                        ),
+                                    ),
+                                )
+                            }
+                        >
+                            + At cursor
+                        </button>
+                    </div>
+
+                    {smTiming.timeSignatures.map((sig, i) => (
+                        <div
+                            key={`${sig.beat}-${i}`}
+                            className="inline-row"
+                        >
+                            <span className="timing-time">
+                                {formatBeat(sig.beat)}
+                            </span>
+                            <div className="unit-input">
+                                <NumberField
+                                    value={sig.numerator}
+                                    min={1}
+                                    max={16}
+                                    step={1}
+                                    width={44}
+                                    onChange={(v) =>
+                                        onApply((c) =>
+                                            smEdit.updateSmTimeSignature(
+                                                c,
+                                                i,
+                                                { numerator: v },
+                                            ),
+                                        )
+                                    }
+                                />
+                                <span className="unit">/</span>
+                                <NumberField
+                                    value={sig.denominator}
+                                    min={1}
+                                    max={32}
+                                    step={1}
+                                    width={44}
+                                    onChange={(v) =>
+                                        onApply((c) =>
+                                            smEdit.updateSmTimeSignature(
+                                                c,
+                                                i,
+                                                { denominator: v },
+                                            ),
+                                        )
+                                    }
+                                />
+                                <button
+                                    className="btn-step danger-text"
+                                    title="Delete signature"
+                                    onClick={() =>
+                                        onApply((c) =>
+                                            smEdit.removeSmTimeSignature(
+                                                c,
+                                                i,
+                                            ),
+                                        )
+                                    }
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        </div>
+                    ))}
+                </section>
+
+                <BpmDetectorSection
+                    hasAudio={hasAudio}
+                    audioKey={audioKey}
+                    hasSelectionRange={hasBpmSelectionRange}
+                    formatMode="sm"
+                    canApplyToSelected={Boolean(selectedBpm)}
+                    onAnalyze={onDetectBpm}
+                    onSeek={onSeek}
+                    onApplyBpmOnly={(bpm) =>
+                        onApply((c) =>
+                            smEdit.updateSmBeatValue(
+                                c,
+                                "bpms",
+                                safeBpmIdx,
+                                { value: bpm },
+                                bpmOpts,
+                            ),
+                        )
+                    }
+                    onApplyBpmAndOffset={(bpm, offsetMs) =>
+                        onApply((c) => {
+                            const withOffset = smEdit.updateSmOffset(
+                                c,
+                                -Math.round(offsetMs) / 1000,
+                            );
+                            return smEdit.updateSmBeatValue(
+                                withOffset,
+                                "bpms",
+                                0,
+                                { value: bpm },
+                                bpmOpts,
+                            );
+                        })
+                    }
+                    onAddBpmAtOffset={(bpm, offsetMs) =>
+                        onApply((c) => {
+                            const beat = smEdit.cursorBeatForChart(
+                                c,
+                                offsetMs,
+                            );
+                            const existingIdx = c.smTiming?.bpms.findIndex(
+                                (b) => Math.abs(b.beat - beat) < 1e-4,
+                            );
+                            if (
+                                existingIdx !== undefined &&
+                                existingIdx >= 0
+                            ) {
+                                return smEdit.updateSmBeatValue(
+                                    c,
+                                    "bpms",
+                                    existingIdx,
+                                    { value: bpm },
+                                    bpmOpts,
+                                );
+                            }
+                            return smEdit.addSmBpmAtTime(
+                                c,
+                                offsetMs,
+                                bpm,
+                                bpmOpts,
+                            );
+                        })
+                    }
+                />
+
+                <section className="panel-section">
+                    <h3 className="section-title">Tap BPM</h3>
+                    <button className="tap-btn" onClick={handleTap}>
+                        {tappedBpm !== null
+                            ? `${Math.round(tappedBpm * 10) / 10} BPM (${taps.length} taps)`
+                            : "Tap along with the beat"}
+                    </button>
+                    <div className="nudge-row">
+                        <button
+                            className="btn-compact"
+                            disabled={tappedBpm === null || !selectedBpm}
+                            onClick={() => {
+                                if (tappedBpm !== null) {
+                                    onApply((c) =>
+                                        smEdit.updateSmBeatValue(
+                                            c,
+                                            "bpms",
+                                            safeBpmIdx,
+                                            {
+                                                value: Math.round(
+                                                    tappedBpm,
+                                                ),
+                                            },
+                                            bpmOpts,
+                                        ),
                                     );
                                 }
-                                return smEdit.addSmBpmAtTime(
-                                    c,
-                                    offsetMs,
-                                    bpm,
-                                    bpmOpts,
-                                );
-                            })
-                        }
-                    />
-
-                    <section className="panel-section">
-                        <h3 className="section-title">Tap BPM</h3>
-                        <button className="tap-btn" onClick={handleTap}>
-                            {tappedBpm !== null
-                                ? `${Math.round(tappedBpm * 10) / 10} BPM (${taps.length} taps)`
-                                : "Tap along with the beat"}
+                            }}
+                        >
+                            Apply rounded
                         </button>
-                        <div className="nudge-row">
-                            <button
-                                className="btn-compact"
-                                disabled={tappedBpm === null || !selectedBpm}
-                                onClick={() => {
-                                    if (tappedBpm !== null) {
-                                        onApply((c) =>
-                                            smEdit.updateSmBeatValue(
-                                                c,
-                                                "bpms",
-                                                safeBpmIdx,
-                                                {
-                                                    value: Math.round(
-                                                        tappedBpm,
-                                                    ),
-                                                },
-                                                bpmOpts,
-                                            ),
-                                        );
-                                    }
-                                }}
-                            >
-                                Apply rounded
-                            </button>
-                            <button
-                                className="btn-compact"
-                                disabled={tappedBpm === null || !selectedBpm}
-                                onClick={() => {
-                                    if (tappedBpm !== null) {
-                                        onApply((c) =>
-                                            smEdit.updateSmBeatValue(
-                                                c,
-                                                "bpms",
-                                                safeBpmIdx,
-                                                {
-                                                    value:
-                                                        Math.round(
-                                                            tappedBpm * 10,
-                                                        ) / 10,
-                                                },
-                                                bpmOpts,
-                                            ),
-                                        );
-                                    }
-                                }}
-                            >
-                                Apply exact
-                            </button>
-                            <button
-                                className="btn-compact"
-                                disabled={taps.length === 0}
-                                onClick={() => setTaps([])}
-                            >
-                                Reset
-                            </button>
-                        </div>
-                    </section>
-                </>
-            ) : subTab === "gimmicks" ? (
+                        <button
+                            className="btn-compact"
+                            disabled={tappedBpm === null || !selectedBpm}
+                            onClick={() => {
+                                if (tappedBpm !== null) {
+                                    onApply((c) =>
+                                        smEdit.updateSmBeatValue(
+                                            c,
+                                            "bpms",
+                                            safeBpmIdx,
+                                            {
+                                                value:
+                                                    Math.round(
+                                                        tappedBpm * 10,
+                                                    ) / 10,
+                                            },
+                                            bpmOpts,
+                                        ),
+                                    );
+                                }
+                            }}
+                        >
+                            Apply exact
+                        </button>
+                        <button
+                            className="btn-compact"
+                            disabled={taps.length === 0}
+                            onClick={() => setTaps([])}
+                        >
+                            Reset
+                        </button>
+                    </div>
+                </section>
+            </div>
+            <div className="sub-tab-panel" hidden={subTab !== "gimmicks"}>
                 <section className="panel-section">
                     <div className="gimmick-pills">
                         {ALL_GIMMICKS.map((g) => {
@@ -1417,7 +1418,8 @@ export function SmTimingPanel({
                         </>
                     )}
                 </section>
-            ) : (
+            </div>
+            <div className="sub-tab-panel" hidden={subTab !== "resnap"}>
                 <ResnapSection
                     chart={chart}
                     currentDivisor={currentDivisor}
@@ -1429,9 +1431,10 @@ export function SmTimingPanel({
                             : undefined
                     }
                     selectedRedLineBpm={selectedBpm?.value}
+                    active={subTab === "resnap"}
                     onApply={onApplyTimingTool}
                 />
-            )}
+            </div>
         </>
     );
 }

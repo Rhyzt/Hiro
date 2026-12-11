@@ -72,6 +72,81 @@ export function equalChordGain(chordSize: number): number {
     return EQUAL_CHORD_GAIN;
 }
 
+// User volume of the default hitsound per chord size, per keymode: a
+// multiplier of the built-in chord curve for single, jump, hand, quad, 5+
+export type ChordVolumeMap = Record<number, number[]>;
+export const CHORD_VOLUME_SLOTS = 5;
+export const MAX_CHORD_VOLUME = 3;
+export const CHORD_VOLUME_LABELS: readonly string[] = [
+    "Single",
+    "Jump (2)",
+    "Hand (3)",
+    "Quad (4)",
+    "5+",
+];
+
+export function clampChordVolume(v: number): number {
+    if (!Number.isFinite(v)) return 1;
+    return Math.round(Math.min(MAX_CHORD_VOLUME, Math.max(0, v)) * 100) / 100;
+}
+
+// Keeps keymodes 1-18 with exactly CHORD_VOLUME_SLOTS values; keymodes left
+// at all 1.0 are dropped (they are the default)
+export function sanitizeChordVolumes(raw: unknown): ChordVolumeMap {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        return {};
+    }
+    const out: ChordVolumeMap = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        const keys = Number(k);
+        if (!Number.isInteger(keys) || keys < 1 || keys > 18) continue;
+        if (!Array.isArray(v)) continue;
+        const values = Array.from({ length: CHORD_VOLUME_SLOTS }, (_, i) =>
+            typeof v[i] === "number" ? clampChordVolume(v[i]) : 1,
+        );
+        if (values.some((x) => x !== 1)) out[keys] = values;
+    }
+    return out;
+}
+
+export function chordVolumeMultiplier(
+    map: Readonly<ChordVolumeMap>,
+    keyCount: number,
+    chordSize: number,
+): number {
+    if (!Number.isFinite(chordSize) || chordSize <= 0) return 1;
+    const slot = Math.min(CHORD_VOLUME_SLOTS, Math.round(chordSize)) - 1;
+    return map[keyCount]?.[slot] ?? 1;
+}
+
+// Sets one slot; a keymode back at all 1.0 is removed from the map
+export function setChordVolume(
+    map: Readonly<ChordVolumeMap>,
+    keyCount: number,
+    slot: number,
+    value: number,
+): ChordVolumeMap {
+    const values = Array.from(
+        { length: CHORD_VOLUME_SLOTS },
+        (_, i) => map[keyCount]?.[i] ?? 1,
+    );
+    if (slot < 0 || slot >= CHORD_VOLUME_SLOTS) return { ...map };
+    values[slot] = clampChordVolume(value);
+    const next: ChordVolumeMap = { ...map };
+    if (values.every((x) => x === 1)) delete next[keyCount];
+    else next[keyCount] = values;
+    return next;
+}
+
+// Average resolved volume (0..1) of the notes of one chord: the line volume
+// they sit on, or their own sample volume
+export function chordLineVolume(chart: Chart, notes: readonly Note[]): number {
+    if (notes.length === 0) return 1;
+    let sum = 0;
+    for (const n of notes) sum += resolveNoteHitsound(chart, n, "normal").volume;
+    return sum / notes.length;
+}
+
 // "Same volume for chords": a sample used by several notes of one chord
 // plays once, at the loudest of their volumes, instead of once per note.
 // Different samples (e.g. keysounds) all stay. Keeps first-seen order.

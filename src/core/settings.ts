@@ -76,6 +76,7 @@ import {
     INHERIT_SKIN_ID,
 } from "./skin";
 import { sanitizeCustomSnaps } from "./snaps";
+import { sanitizeChordVolumes, type ChordVolumeMap } from "./hitsounds";
 import { clampRefOpacity, DEFAULT_REF_OPACITY } from "./reference";
 import { sanitizeDisabledPluginIds } from "./plugins/registry";
 
@@ -94,6 +95,16 @@ export const MIN_FAST_SCROLL_BEATS = 1;
 export const MAX_FAST_SCROLL_BEATS = 16;
 const DEFAULT_FAST_SCROLL_BEATS = 1;
 const DEFAULT_FIELD_OPACITY = 0.84;
+export const MIN_SECTION_LABEL_FONT_SIZE = 8;
+export const MAX_SECTION_LABEL_FONT_SIZE = 20;
+export const DEFAULT_SECTION_LABEL_FONT_SIZE = 10;
+// Hitsounds can go above 100% (boosted before the output soft clipper)
+export const MAX_CLICK_VOLUME = 3;
+export const MIN_UI_SCALE = 0.75;
+export const MAX_UI_SCALE = 1.5;
+export const MIN_RATE_STEP = 0.01;
+export const MAX_RATE_STEP = 1;
+export const DEFAULT_RATE_STEP = 0.25;
 
 const VALID_LIBRARY_SORTS: ReadonlySet<string> = new Set<LibrarySortBy>([
     "title",
@@ -130,8 +141,15 @@ export const DEFAULT_LIBRARY_AUDIO_OFFSETS: Record<string, number> =
 
 export interface Settings {
     musicVolume: number; // 0 to 1
-    clickVolume: number; // 0 to 1
+    clickVolume: number; // 0 to MAX_CLICK_VOLUME
     clicksOn: boolean;
+    // Default hitsounds follow the volume of the timing line (or the note's
+    // own sample volume) they sit on; off: they ignore it (0% still mutes
+    // with map hitsounds on)
+    defaultHitsoundLineVolume: boolean;
+    // Default hitsound volume per chord size (single, jump, hand, quad, 5+)
+    // and keymode, as multipliers of the built-in chord curve
+    chordVolumes: ChordVolumeMap;
     clickOffsetMs: number; // positive = clicks sound earlier
     pxPerMs: number; // scroll speed (zoom)
     backgroundDim: number; // 0 to 1
@@ -149,6 +167,14 @@ export interface Settings {
     // (1/5, 1/11...) without asking first
     smSnapBpmSkipPrompt: boolean;
     upscroll: boolean;
+    // Playtest scroll direction, independent of the mapping field's
+    playtestUpscroll: boolean;
+    // Font size (px) of the section labels on the playfield
+    sectionLabelFontSize: number;
+    // Rate change of the Increase/Decrease rate shortcuts (x)
+    rateStep: number;
+    // Interface scale (webview zoom): 1 = 100%
+    uiScale: number;
     editorSkinId: string;
     playtestSkinId: string;
     referenceSkinId: string;
@@ -285,6 +311,8 @@ export const DEFAULT_SETTINGS: Settings = {
     musicVolume: 1,
     clickVolume: 0.6,
     clicksOn: true,
+    defaultHitsoundLineVolume: false,
+    chordVolumes: {},
     clickOffsetMs: 0,
     pxPerMs: DEFAULT_ZOOM,
     backgroundDim: 0.7,
@@ -298,6 +326,10 @@ export const DEFAULT_SETTINGS: Settings = {
     waveformGain: 1,
     waveformThreshold: 0,
     upscroll: false,
+    playtestUpscroll: false,
+    sectionLabelFontSize: DEFAULT_SECTION_LABEL_FONT_SIZE,
+    rateStep: DEFAULT_RATE_STEP,
+    uiScale: 1,
     playtestPxPerMs: DEFAULT_PLAYTEST_SPEED,
     playtestSvOn: true,
     referenceSvOn: false,
@@ -407,19 +439,22 @@ function clamp(n: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, n));
 }
 
-export function clampVolume(volume: number): number {
+export function clampVolume(volume: number, max: number = 1): number {
     if (!Number.isFinite(volume)) return 0;
-    return Math.round(clamp(volume, 0, 1) * 100) / 100;
+    return Math.round(clamp(volume, 0, max) * 100) / 100;
 }
 
+// `channelMax`: the hitsounds channel goes up to MAX_CLICK_VOLUME, the
+// others up to 1
 export function effectiveChannelVolume(
     masterVolume: number,
     masterMuted: boolean,
     channelVolume: number,
     channelEnabled: boolean,
+    channelMax: number = 1,
 ): number {
     if (masterMuted || !channelEnabled) return 0;
-    return clamp(masterVolume, 0, 1) * clamp(channelVolume, 0, 1);
+    return clamp(masterVolume, 0, 1) * clamp(channelVolume, 0, channelMax);
 }
 
 export function clampRate(rate: number): number {
@@ -427,17 +462,40 @@ export function clampRate(rate: number): number {
     return Math.round(clamped * 100) / 100;
 }
 
-export const RATE_SHORTCUT_STEP = 0.25;
+export const RATE_SHORTCUT_STEP = DEFAULT_RATE_STEP;
 
-// Moves `rate` to the next multiple of RATE_SHORTCUT_STEP in `direction`
-export function stepRateOnGrid(rate: number, direction: 1 | -1): number {
+export function clampRateStep(step: number): number {
+    if (!Number.isFinite(step)) return DEFAULT_RATE_STEP;
+    return Math.round(clamp(step, MIN_RATE_STEP, MAX_RATE_STEP) * 100) / 100;
+}
+
+// Interface scale in 5% steps
+export function clampUiScale(scale: number): number {
+    if (!Number.isFinite(scale)) return 1;
+    return Math.round(clamp(scale, MIN_UI_SCALE, MAX_UI_SCALE) * 20) / 20;
+}
+
+export function clampSectionLabelFontSize(size: number): number {
+    if (!Number.isFinite(size)) return DEFAULT_SECTION_LABEL_FONT_SIZE;
+    return Math.round(
+        clamp(size, MIN_SECTION_LABEL_FONT_SIZE, MAX_SECTION_LABEL_FONT_SIZE),
+    );
+}
+
+// Moves `rate` to the next multiple of `step` in `direction`
+export function stepRateOnGrid(
+    rate: number,
+    direction: 1 | -1,
+    step: number = RATE_SHORTCUT_STEP,
+): number {
     const eps = 1e-6;
-    const scaled = rate / RATE_SHORTCUT_STEP;
+    const safeStep = clampRateStep(step);
+    const scaled = rate / safeStep;
     const index =
         direction === 1
             ? Math.floor(scaled + eps) + 1
             : Math.ceil(scaled - eps) - 1;
-    return clampRate(index * RATE_SHORTCUT_STEP);
+    return clampRate(index * safeStep);
 }
 
 export function clampClickOffset(offsetMs: number): number {
@@ -965,6 +1023,25 @@ export function parseSettings(raw: string | null): Settings {
                 DEFAULT_SETTINGS.referenceSvOn,
             ),
             upscroll: readBoolean(obj, "upscroll", DEFAULT_SETTINGS.upscroll),
+            // Older settings had one direction for both: playtest keeps it
+            playtestUpscroll: readBoolean(
+                obj,
+                "playtestUpscroll",
+                readBoolean(obj, "upscroll", DEFAULT_SETTINGS.playtestUpscroll),
+            ),
+            sectionLabelFontSize: clampSectionLabelFontSize(
+                readNumber(
+                    obj,
+                    "sectionLabelFontSize",
+                    DEFAULT_SETTINGS.sectionLabelFontSize,
+                ),
+            ),
+            rateStep: clampRateStep(
+                readNumber(obj, "rateStep", DEFAULT_SETTINGS.rateStep),
+            ),
+            uiScale: clampUiScale(
+                readNumber(obj, "uiScale", DEFAULT_SETTINGS.uiScale),
+            ),
             customSnaps: sanitizeCustomSnaps(obj.customSnaps),
             smSnapBpmSkipPrompt: readBoolean(
                 obj,
@@ -994,8 +1071,14 @@ export function parseSettings(raw: string | null): Settings {
             clickVolume: clamp(
                 readNumber(obj, "clickVolume", DEFAULT_SETTINGS.clickVolume),
                 0,
-                1,
+                MAX_CLICK_VOLUME,
             ),
+            defaultHitsoundLineVolume: readBoolean(
+                obj,
+                "defaultHitsoundLineVolume",
+                DEFAULT_SETTINGS.defaultHitsoundLineVolume,
+            ),
+            chordVolumes: sanitizeChordVolumes(obj.chordVolumes),
             fieldOpacity: clampFieldOpacity(
                 readNumber(obj, "fieldOpacity", DEFAULT_SETTINGS.fieldOpacity),
             ),

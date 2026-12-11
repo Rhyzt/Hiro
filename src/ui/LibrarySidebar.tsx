@@ -4,6 +4,7 @@ import {
     type KeymodeFilter,
     type LibrarySource,
 } from "../core/library";
+import { PINNED_LIBRARY_ID } from "../core/pinnedMaps";
 
 const KEYMODE_OPTIONS: readonly { value: KeymodeFilter; label: string }[] = [
     { value: "all", label: "All Keys" },
@@ -38,6 +39,8 @@ interface LibrarySidebarProps {
     keymode: KeymodeFilter;
     // Charts indexed per library id (whole library, ignoring filters)
     chartCounts: ReadonlyMap<string, number>;
+    // Pinned difficulties (Pinned entry, filter id PINNED_LIBRARY_ID)
+    pinnedCount: number;
     onSelectLibrary: (libraryId: string | "all") => void;
     onSelectKeymode: (keymode: KeymodeFilter) => void;
 }
@@ -47,9 +50,11 @@ export function LibrarySidebar({
     libraryId,
     keymode,
     chartCounts,
+    pinnedCount,
     onSelectLibrary,
     onSelectKeymode,
 }: LibrarySidebarProps) {
+    const pinnedActive = libraryId === PINNED_LIBRARY_ID;
     const [expanded, setExpanded] = useState(false);
     const hoveredRef = useRef(false);
     const closeTimerRef = useRef<number | null>(null);
@@ -84,18 +89,20 @@ export function LibrarySidebar({
         libraryId === "all"
             ? null
             : (libraries.find((l) => l.id === libraryId) ?? null);
-    const libraryChip =
-        libraryId === "all"
-            ? "All"
-            : activeLibrary
-              ? libraryInitials(activeLibrary.name)
-              : "?";
-    const libraryTitle =
-        libraryId === "all"
-            ? "All libraries"
-            : activeLibrary
-              ? `${activeLibrary.name} (${libraryKindLabel(activeLibrary.kind)})`
-              : "Unknown library";
+    const libraryChip = pinnedActive
+        ? "📌"
+        : libraryId === "all"
+          ? "All"
+          : activeLibrary
+            ? libraryInitials(activeLibrary.name)
+            : "?";
+    const libraryTitle = pinnedActive
+        ? "Pinned maps"
+        : libraryId === "all"
+          ? "All libraries"
+          : activeLibrary
+            ? `${activeLibrary.name} (${libraryKindLabel(activeLibrary.kind)})`
+            : "Unknown library";
     const keymodeOption = KEYMODE_OPTIONS.find((o) => o.value === keymode);
     const keymodeChip =
         keymode === "all" ? "All" : (keymodeOption?.label ?? String(keymode));
@@ -153,6 +160,31 @@ export function LibrarySidebar({
             </button>
 
             <div className="lib-sidebar-panel">
+                <div className="lib-sidebar-section">
+                    <button
+                        className={`lib-sidebar-item${pinnedActive ? " active" : ""}`}
+                        aria-pressed={pinnedActive}
+                        tabIndex={expanded ? 0 : -1}
+                        title="Sets and difficulties you pinned (right-click one → Pin)"
+                        onClick={(e) => {
+                            blurOnMouseClick(e);
+                            onSelectLibrary(PINNED_LIBRARY_ID);
+                        }}
+                    >
+                        <span className="lib-sidebar-item-main">
+                            <span className="lib-sidebar-item-name">
+                                📌 Pinned
+                            </span>
+                        </span>
+                        <span
+                            className="lib-sidebar-item-count"
+                            title="Pinned charts"
+                        >
+                            {pinnedCount.toLocaleString()}
+                        </span>
+                    </button>
+                </div>
+
                 <div className="lib-sidebar-section">
                     <span className="lib-sidebar-heading">Libraries</span>
                     <button

@@ -2,12 +2,23 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Chart, Note } from "../core/model";
 
 import {
+    formatShortcut,
     keyLabel,
     laneForKey,
     matchesShortcut,
     type ShortcutAction,
     type ShortcutCombo,
 } from "../core/keybinds";
+import type { HudElementLayout } from "../core/hudLayout";
+import {
+    PLAYTEST_HUD_ELEMENTS,
+    PLAYTEST_HUD_LABELS,
+    playtestHudBoxes,
+    type PlaytestHudElementId,
+    type PlaytestHudLayout,
+} from "../core/playtestHud";
+import { computeFieldLayout, fieldLeft } from "../core/view";
+import { HudHandles, type HudHandleBox } from "./HudHandles";
 import type { SkinRenderContext } from "../render/skinDraw";
 import {
     advancePlaytest,
@@ -385,6 +396,12 @@ interface PlaytestPaneProps {
     // Layout customize mode: shows the playfield position handle
     customizing?: boolean;
     onFieldAnchorChange?: (anchor: number) => void;
+    // HUD layout (combo, judgment, accuracy, timing bar, AUTO badge)
+    hud: PlaytestHudLayout;
+    onHudChange?: (
+        id: PlaytestHudElementId,
+        patch: Partial<HudElementLayout> | null,
+    ) => void;
     keybinds: readonly string[];
     shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
     skin?: SkinRenderContext;
@@ -421,6 +438,8 @@ export function PlaytestPane({
     fieldAnchor,
     customizing = false,
     onFieldAnchorChange,
+    hud,
+    onHudChange,
     autoOn,
     fieldOpacity,
     onToggleAuto,
@@ -463,6 +482,7 @@ export function PlaytestPane({
         skin,
         preferredLaneWidth,
         fieldAnchor,
+        hud,
         autoOn,
         fieldOpacity,
         onToggleAuto,
@@ -488,6 +508,7 @@ export function PlaytestPane({
         skin,
         preferredLaneWidth,
         fieldAnchor,
+        hud,
         autoOn,
         fieldOpacity,
         onToggleAuto,
@@ -502,6 +523,49 @@ export function PlaytestPane({
     const sizeRef = useRef(size);
     sizeRef.current = size;
 
+    const pauseKey = formatShortcut(shortcuts.playtestPause);
+
+    // Same boxes the renderer uses, for the customize handles
+    const hudHandleBoxes = useMemo(() => {
+        const layout = computeFieldLayout(
+            size.width,
+            size.height,
+            chart.keyCount,
+            upscroll,
+            preferredLaneWidth,
+        );
+        const fieldWidth = chart.keyCount * layout.laneWidth;
+        const x0 = fieldLeft(
+            size.width,
+            chart.keyCount,
+            layout.laneWidth,
+            fieldAnchor,
+        );
+        const boxes = playtestHudBoxes(
+            {
+                width: size.width,
+                height: size.height,
+                fieldCenterX: x0 + fieldWidth / 2,
+                fieldWidth,
+                upscroll,
+            },
+            hud,
+        );
+        const out = {} as Record<PlaytestHudElementId, HudHandleBox>;
+        for (const id of PLAYTEST_HUD_ELEMENTS) {
+            out[id] = { ...boxes[id], label: PLAYTEST_HUD_LABELS[id] };
+        }
+        return out;
+    }, [
+        size.width,
+        size.height,
+        chart.keyCount,
+        upscroll,
+        preferredLaneWidth,
+        fieldAnchor,
+        hud,
+    ]);
+
     const heldLanesRef = useRef<Set<number>>(new Set());
     const autoPulseRef = useRef(new Map<number, number>());
     const stateRef = useRef(
@@ -512,6 +576,14 @@ export function PlaytestPane({
         anchorPerf: performance.now(),
         anchorSong: startTimeMs,
     });
+    // Paused mid-run: time stands still, nothing is judged, and resuming
+    // keeps the combo and the score (pausedRef is read by the frame loop)
+    const [paused, setPaused] = useState(false);
+    const pausedRef = useRef(false);
+    const pauseControlsRef = useRef<{
+        pause: () => void;
+        resume: () => void;
+    }>({ pause: () => {}, resume: () => {} });
 
     // Measure available right-side pane size
     useEffect(() => {
@@ -561,6 +633,8 @@ export function PlaytestPane({
             anchorPerf: performance.now(),
             anchorSong: safeStart,
         };
+        pausedRef.current = false;
+        setPaused(false);
         if (hasAudio) {
             if (startPaused) {
                 player.pause();
@@ -594,13 +668,46 @@ export function PlaytestPane({
         let lastEditorSync = 0;
         const editorSyncIntervalMs = hasAudio ? 250 : 67;
 
+        function pause() {
+            if (pausedRef.current) return;
+            const songMs = hasAudio
+                ? player.timeMs()
+                : sampleClock(performance.now());
+            currentSongMsRef.current = songMs;
+            pausedRef.current = true;
+            setPaused(true);
+            // Keys held while pausing are let go (pressed again on resume)
+            heldLanesRef.current.clear();
+            autoPulseRef.current.clear();
+            if (hasAudio) player.pause();
+        }
+
+        function resume() {
+            if (!pausedRef.current) return;
+            pausedRef.current = false;
+            setPaused(false);
+            const songMs = currentSongMsRef.current;
+            demoClockRef.current = {
+                anchorPerf: performance.now(),
+                anchorSong: songMs,
+            };
+            if (hasAudio) player.play(songMs);
+        }
+
+        pauseControlsRef.current = { pause, resume };
+
         function frame(nowPerf: number) {
             const live = liveRef.current;
-            const songMs = sampleClock(nowPerf);
+            const isPaused = pausedRef.current;
+            const songMs = isPaused
+                ? currentSongMsRef.current
+                : sampleClock(nowPerf);
             currentSongMsRef.current = songMs;
 
             let renderHeldLanes: ReadonlySet<number>;
-            if (live.autoOn) {
+            if (isPaused) {
+                renderHeldLanes = heldLanesRef.current;
+            } else if (live.autoOn) {
                 const autoRes = stepPlaytestAuto(
                     stateRef.current,
                     songMs,
@@ -651,6 +758,7 @@ export function PlaytestPane({
                         fieldAnchor: live.fieldAnchor,
                         fieldOpacity: live.fieldOpacity,
                         autoOn: live.autoOn,
+                        hud: live.hud,
                     },
                     width,
                     height,
@@ -683,6 +791,15 @@ export function PlaytestPane({
                 e.preventDefault();
                 e.stopPropagation();
                 live.onExit(Math.max(0, currentSongMsRef.current));
+                return;
+            }
+
+            if (matchesShortcut(e, live.shortcuts.playtestPause)) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.repeat) return;
+                if (pausedRef.current) resume();
+                else pause();
                 return;
             }
 
@@ -737,7 +854,7 @@ export function PlaytestPane({
                 if (lane !== -1) {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (e.repeat || live.autoOn) return;
+                    if (e.repeat || live.autoOn || pausedRef.current) return;
                     const hitMs = sampleEventClock(e);
                     currentSongMsRef.current = hitMs;
                     advancePlaytest(
@@ -776,7 +893,7 @@ export function PlaytestPane({
             if (lane === -1) return;
             e.preventDefault();
             e.stopPropagation();
-            if (liveRef.current.autoOn) return;
+            if (liveRef.current.autoOn || pausedRef.current) return;
             if (!heldLanesRef.current.has(lane)) return;
             heldLanesRef.current.delete(lane);
             const relMs = sampleEventClock(e);
@@ -850,6 +967,59 @@ export function PlaytestPane({
                     anchor={fieldAnchor}
                     onChange={onFieldAnchorChange}
                 />
+            )}
+            {customizing && onHudChange && (
+                <HudHandles
+                    boxes={hudHandleBoxes}
+                    order={PLAYTEST_HUD_ELEMENTS}
+                    paneWidth={size.width}
+                    paneHeight={size.height}
+                    onChange={onHudChange}
+                />
+            )}
+            {paused && (
+                <div className="playtest-pause-overlay">
+                    <div
+                        className="playtest-pause-card"
+                        role="dialog"
+                        aria-label="Playtest paused"
+                    >
+                        <span className="playtest-pause-title">Paused</span>
+                        <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={(e) => {
+                                e.currentTarget.blur();
+                                pauseControlsRef.current.resume();
+                            }}
+                        >
+                            Continue
+                        </button>
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.currentTarget.blur();
+                                onRestart(startTimeMs);
+                            }}
+                        >
+                            Retry
+                        </button>
+                        <button
+                            type="button"
+                            className="danger-text"
+                            onClick={() =>
+                                onExit(Math.max(0, currentSongMsRef.current))
+                            }
+                        >
+                            Exit
+                        </button>
+                        {pauseKey && (
+                            <span className="playtest-pause-hint">
+                                {pauseKey} to continue · Esc to exit
+                            </span>
+                        )}
+                    </div>
+                </div>
             )}
         </section>
     );

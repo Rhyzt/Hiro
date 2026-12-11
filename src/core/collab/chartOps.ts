@@ -183,7 +183,23 @@ const META_KEY_SET: Record<MetaKey, true> = {
     diffName: true,
     source: true,
     tags: true,
+    // Format-specific fields (absent when the file has no such tag)
+    titleUnicode: true,
+    artistUnicode: true,
+    subtitle: true,
+    titleTranslit: true,
+    subtitleTranslit: true,
+    artistTranslit: true,
 };
+
+const OPTIONAL_META_KEYS: ReadonlySet<MetaKey> = new Set<MetaKey>([
+    "titleUnicode",
+    "artistUnicode",
+    "subtitle",
+    "titleTranslit",
+    "subtitleTranslit",
+    "artistTranslit",
+]);
 
 function keysWithRoute(route: string): (keyof Chart)[] {
     return (Object.keys(CHART_KEY_ROUTES) as (keyof Chart)[]).filter(
@@ -441,6 +457,7 @@ function isValidMetaValue(key: MetaKey, v: unknown): boolean {
             v.every((t) => isText(t))
         );
     }
+    if (v === undefined) return OPTIONAL_META_KEYS.has(key);
     return isText(v);
 }
 
@@ -737,7 +754,11 @@ export function applyOpsWithReport(
                 const meta = metadata ?? chart.metadata;
                 if (sameData(meta[op.key], op.value)) break;
                 metadata ??= { ...chart.metadata };
-                (metadata as unknown as Loose)[op.key] = op.value;
+                if (op.value === undefined) {
+                    delete (metadata as unknown as Loose)[op.key];
+                } else {
+                    (metadata as unknown as Loose)[op.key] = op.value;
+                }
                 write().metadata = metadata;
                 break;
             }

@@ -7,6 +7,42 @@ export interface Metadata {
     diffName: string;
     source: string;
     tags: string[];
+    // .osu only: TitleUnicode / ArtistUnicode (title and artist are the
+    // romanised ones). Absent: the file has no such line.
+    titleUnicode?: string;
+    artistUnicode?: string;
+    // .sm / .ssc only: #SUBTITLE and the transliterated (romanised) tags;
+    // title and artist are #TITLE and #ARTIST as written
+    subtitle?: string;
+    titleTranslit?: string;
+    subtitleTranslit?: string;
+    artistTranslit?: string;
+}
+
+// Optional metadata fields, each owned by one family of formats
+export const OSU_ONLY_META_KEYS = ["titleUnicode", "artistUnicode"] as const;
+export const SM_ONLY_META_KEYS = [
+    "subtitle",
+    "titleTranslit",
+    "subtitleTranslit",
+    "artistTranslit",
+] as const;
+
+export type OptionalMetaKey =
+    | (typeof OSU_ONLY_META_KEYS)[number]
+    | (typeof SM_ONLY_META_KEYS)[number];
+
+// The given optional fields that `meta` has (absent ones stay absent)
+export function pickMetaKeys(
+    meta: Metadata,
+    keys: readonly OptionalMetaKey[],
+): Partial<Pick<Metadata, OptionalMetaKey>> {
+    const out: Partial<Pick<Metadata, OptionalMetaKey>> = {};
+    for (const key of keys) {
+        const value = meta[key];
+        if (value !== undefined) out[key] = value;
+    }
+    return out;
 }
 
 // Sound data of a timing point or SV line (it also holds the kiai flag).
@@ -131,8 +167,10 @@ export type OriginalData =
           difficultySlot: string;
           meter: number;
           radar: string;
-          initialTitle: string;
-          hasSubtitle: boolean;
+          // Legacy (title merged with #SUBTITLE): only on charts saved
+          // before metadata.subtitle existed (crash recovery, history)
+          initialTitle?: string;
+          hasSubtitle?: boolean;
           hasStopsOrDelays: boolean;
           initialTimingPoints: TimingPoint[];
           previewTimeMs?: number;
@@ -146,6 +184,7 @@ export type OriginalData =
           difficultySlot: string;
           meter: number;
           radar?: string;
+          // Legacy, see the "sm" variant
           initialTitle?: string;
           hasSubtitle?: boolean;
           hasSplitTiming?: boolean;

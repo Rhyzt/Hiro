@@ -26,6 +26,7 @@ function sample(): MapData {
         },
         audioOffsets: { "c:/songs/b/song.ssc": 12 },
         workTime: { "c:/songs/a/map.osu": 60000, "d:/other/x.qua": 1000 },
+        usage: { appMs: 7200000, editingMs: 3600000 },
     };
 }
 

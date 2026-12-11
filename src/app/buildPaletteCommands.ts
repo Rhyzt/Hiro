@@ -112,6 +112,8 @@ export interface PaletteCommandActions {
     stepSnap: (direction: 1 | -1) => void;
     stepPlaybackRate: (direction: 1 | -1) => void;
     resetFpsPosition: () => void;
+    // Full-screen recording mode of the open map
+    enterShowcase: () => void;
     // Collab commands; absent hides them (the loopback test is dev only)
     toggleCollabLoopbackTest?: () => void;
     hostCollabSession?: () => void;
@@ -1541,6 +1543,19 @@ function buildEditorCommands(
             run: () => actions.setSetting("upscroll", !settings.upscroll),
         },
         {
+            id: "view.playtest-upscroll",
+            title: "Toggle Playtest Upscroll / Downscroll",
+            category: "View",
+            keywords: ["scroll", "direction", "playtest", "test"],
+            badge: settings.playtestUpscroll ? "Upscroll" : "Downscroll",
+            badgeTone: settings.playtestUpscroll ? "accent" : "default",
+            run: () =>
+                actions.setSetting(
+                    "playtestUpscroll",
+                    !settings.playtestUpscroll,
+                ),
+        },
+        {
             id: "view.timing-lines",
             title: "Toggle Timing Lines (Red / Green / Gimmicks)",
             category: "View",
@@ -1733,6 +1748,14 @@ function buildEditorCommands(
             disabled: !fpsPositionCustom,
             disabledReason: "Already at its default spot",
             run: actions.resetFpsPosition,
+        },
+        {
+            id: "view.showcase",
+            title: "Showcase Mode (record the map)",
+            subtitle: "Full screen: background, auto-played playfield and map info · Esc to leave",
+            category: "View",
+            keywords: ["showcase", "record", "video", "preview", "fullscreen", "stickers"],
+            run: actions.enterShowcase,
         },
         {
             id: "view.fast-scroll",

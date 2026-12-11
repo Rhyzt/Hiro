@@ -80,11 +80,17 @@ describe("settings", () => {
             musicVolume: 0.45,
             clickVolume: 0.8,
             clicksOn: false,
+            defaultHitsoundLineVolume: true,
+            chordVolumes: { 7: [1, 1.5, 1, 1, 1] },
             customSnaps: [1.5, 5],
             smSnapBpmSkipPrompt: true,
             clickOffsetMs: -12,
             stableAudioOffsetMs: 24,
             upscroll: true,
+            playtestUpscroll: false,
+            sectionLabelFontSize: 14,
+            rateStep: 0.1,
+            uiScale: 1.25,
             pxPerMs: 0.9,
             backgroundDim: 0.5,
             fieldOpacity: 0.5,
@@ -345,6 +351,45 @@ describe("stepRateOnGrid", () => {
         expect(stepRateOnGrid(MIN_RATE, 1)).toBe(0.25);
         expect(stepRateOnGrid(MAX_RATE, 1)).toBe(MAX_RATE);
         expect(stepRateOnGrid(2.9, 1)).toBe(MAX_RATE);
+    });
+
+    it("uses a custom step", () => {
+        expect(stepRateOnGrid(1, 1, 0.1)).toBe(1.1);
+        expect(stepRateOnGrid(1.05, -1, 0.1)).toBe(1);
+        expect(stepRateOnGrid(1, -1, 0.05)).toBe(0.95);
+    });
+});
+
+describe("phase 1 settings", () => {
+    it("defaults the new fields", () => {
+        const parsed = parseSettings("{}");
+        expect(parsed.rateStep).toBe(0.25);
+        expect(parsed.sectionLabelFontSize).toBe(10);
+        expect(parsed.playtestUpscroll).toBe(false);
+    });
+
+    it("clamps the rate step and the section label size", () => {
+        const parsed = parseSettings(
+            JSON.stringify({ rateStep: 5, sectionLabelFontSize: 2 }),
+        );
+        expect(parsed.rateStep).toBe(1);
+        expect(parsed.sectionLabelFontSize).toBe(8);
+        const low = parseSettings(
+            JSON.stringify({ rateStep: 0, sectionLabelFontSize: 99 }),
+        );
+        expect(low.rateStep).toBe(0.01);
+        expect(low.sectionLabelFontSize).toBe(20);
+    });
+
+    it("takes the old shared upscroll for playtest until it is set", () => {
+        expect(
+            parseSettings(JSON.stringify({ upscroll: true })).playtestUpscroll,
+        ).toBe(true);
+        const split = parseSettings(
+            JSON.stringify({ upscroll: true, playtestUpscroll: false }),
+        );
+        expect(split.upscroll).toBe(true);
+        expect(split.playtestUpscroll).toBe(false);
     });
 });
 

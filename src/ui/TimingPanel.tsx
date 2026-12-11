@@ -282,346 +282,347 @@ export function TimingPanel({
                 </button>
             </div>
 
-            {subTab === "red" ? (
-                <>
+            {/* The three tabs stay mounted (hidden when inactive) so their
+                options survive switching tabs */}
+            <div className="sub-tab-panel" hidden={subTab !== "red"}>
+                <section className="panel-section">
+                    <div className="section-header-row">
+                        <h3 className="section-title">
+                            Red Lines ({timingPoints.length})
+                        </h3>
+                        <button
+                            className="btn-compact"
+                            title="Add a timing point at the current playback time"
+                            onClick={handleAdd}
+                        >
+                            + At cursor
+                        </button>
+                    </div>
+
+                    <div className="timing-list">
+                        {timingPoints.map((tp, i) => {
+                            const isSelected = i === safeIndex;
+                            const isActive = i === playingIndex;
+                            return (
+                                <button
+                                    key={`${tp.time}-${i}`}
+                                    className={`timing-item${
+                                        isSelected ? " selected" : ""
+                                    }${isActive ? " active" : ""}`}
+                                    title="Click: jump Â· Ctrl+Click: jump and pause"
+                                    onClick={(e) => {
+                                        setSelectedIndex(i);
+                                        if (tp.time < 0) return;
+                                        if (e.ctrlKey || e.metaKey) {
+                                            onSeekAndPause?.(tp.time);
+                                        } else {
+                                            onSeek(tp.time);
+                                        }
+                                    }}
+                                >
+                                    <span className="timing-time">
+                                        {formatShortTime(tp.time)}
+                                    </span>
+
+                                    <span className="timing-bpm">
+                                        {isKiaiEffect(tp.sound?.effects)
+                                            ? "â˜… "
+                                            : ""}
+                                        {formatBpm(tp.bpm)} BPM
+                                    </span>
+
+                                    <span className="timing-meter">
+                                        {tp.meter}/4
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </section>
+
+                {selected && (
                     <section className="panel-section">
                         <div className="section-header-row">
                             <h3 className="section-title">
-                                Red Lines ({timingPoints.length})
+                                Selected Timing Point
                             </h3>
                             <button
-                                className="btn-compact"
-                                title="Add a timing point at the current playback time"
-                                onClick={handleAdd}
+                                className="btn-compact danger-text"
+                                disabled={timingPoints.length <= 1}
+                                title="Delete selected timing point"
+                                onClick={() => onRemove(safeIndex)}
                             >
-                                + At cursor
+                                Delete
                             </button>
                         </div>
 
-                        <div className="timing-list">
-                            {timingPoints.map((tp, i) => {
-                                const isSelected = i === safeIndex;
-                                const isActive = i === playingIndex;
-                                return (
-                                    <button
-                                        key={`${tp.time}-${i}`}
-                                        className={`timing-item${
-                                            isSelected ? " selected" : ""
-                                        }${isActive ? " active" : ""}`}
-                                        title="Click: jump · Ctrl+Click: jump and pause"
-                                        onClick={(e) => {
-                                            setSelectedIndex(i);
-                                            if (tp.time < 0) return;
-                                            if (e.ctrlKey || e.metaKey) {
-                                                onSeekAndPause?.(tp.time);
-                                            } else {
-                                                onSeek(tp.time);
-                                            }
-                                        }}
-                                    >
-                                        <span className="timing-time">
-                                            {formatShortTime(tp.time)}
-                                        </span>
-
-                                        <span className="timing-bpm">
-                                            {isKiaiEffect(tp.sound?.effects)
-                                                ? "★ "
-                                                : ""}
-                                            {formatBpm(tp.bpm)} BPM
-                                        </span>
-
-                                        <span className="timing-meter">
-                                            {tp.meter}/4
-                                        </span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    </section>
-
-                    {selected && (
-                        <section className="panel-section">
-                            <div className="section-header-row">
-                                <h3 className="section-title">
-                                    Selected Timing Point
-                                </h3>
+                        <div className="inline-row">
+                            <span>Offset</span>
+                            <div className="unit-input">
+                                <OffsetStepper
+                                    value={selected.time}
+                                    fieldValue={Math.round(selected.time)}
+                                    min={-36000000}
+                                    max={360000000}
+                                    coarseStep={5}
+                                    fineStep={1}
+                                    onChange={(v) =>
+                                        handleUpdate({ time: v })
+                                    }
+                                />
+                                <span className="unit">ms</span>
                                 <button
-                                    className="btn-compact danger-text"
-                                    disabled={timingPoints.length <= 1}
-                                    title="Delete selected timing point"
-                                    onClick={() => onRemove(safeIndex)}
+                                    className="btn-compact"
+                                    title="Move offset to current playback time"
+                                    onClick={() =>
+                                        handleUpdate({
+                                            time: Math.round(
+                                                playbackClock.getSnapshot(),
+                                            ),
+                                        })
+                                    }
                                 >
-                                    Delete
+                                    Here
                                 </button>
                             </div>
+                        </div>
 
-                            <div className="inline-row">
-                                <span>Offset</span>
-                                <div className="unit-input">
-                                    <OffsetStepper
-                                        value={selected.time}
-                                        fieldValue={Math.round(selected.time)}
-                                        min={-36000000}
-                                        max={360000000}
-                                        coarseStep={5}
-                                        fineStep={1}
-                                        onChange={(v) =>
-                                            handleUpdate({ time: v })
-                                        }
-                                    />
-                                    <span className="unit">ms</span>
-                                    <button
-                                        className="btn-compact"
-                                        title="Move offset to current playback time"
-                                        onClick={() =>
-                                            handleUpdate({
-                                                time: Math.round(
-                                                    playbackClock.getSnapshot(),
-                                                ),
-                                            })
-                                        }
-                                    >
-                                        Here
-                                    </button>
-                                </div>
-                            </div>
-
-                            <div className="inline-row">
-                                <span>BPM</span>
-                                <div className="unit-input">
-                                    <BpmField
-                                        value={selected.bpm}
-                                        onChange={(bpm) =>
-                                            handleUpdate({ bpm })
-                                        }
-                                    />
-                                    <button
-                                        className="btn-compact"
-                                        title="Halve BPM"
-                                        onClick={() =>
-                                            handleUpdate({
-                                                bpm: clampBpm(selected.bpm / 2),
-                                            })
-                                        }
-                                    >
-                                        ÷2
-                                    </button>
-                                    <button
-                                        className="btn-compact"
-                                        title="Double BPM"
-                                        onClick={() =>
-                                            handleUpdate({
-                                                bpm: clampBpm(selected.bpm * 2),
-                                            })
-                                        }
-                                    >
-                                        ×2
-                                    </button>
-                                </div>
-                            </div>
-
-                            <div className="inline-row">
-                                <span>Meter</span>
-                                <div className="unit-input">
-                                    <NumberField
-                                        value={selected.meter}
-                                        min={MIN_METER}
-                                        max={MAX_METER}
-                                        step={1}
-                                        width={58}
-                                        onChange={(v) =>
-                                            handleUpdate({
-                                                meter: clampMeter(v),
-                                            })
-                                        }
-                                    />
-                                    <span className="unit">/ 4</span>
-                                </div>
-                            </div>
-
-                            <fieldset
-                                className="plain-fieldset"
-                                disabled={!lineSoundsEditable}
-                                title={
-                                    lineSoundsEditable
-                                        ? undefined
-                                        : LINE_SOUNDS_OSU_ONLY
-                                }
-                            >
-                                <div
-                                    className="section-header-row"
-                                    style={{ marginTop: 8 }}
+                        <div className="inline-row">
+                            <span>BPM</span>
+                            <div className="unit-input">
+                                <BpmField
+                                    value={selected.bpm}
+                                    onChange={(bpm) =>
+                                        handleUpdate({ bpm })
+                                    }
+                                />
+                                <button
+                                    className="btn-compact"
+                                    title="Halve BPM"
+                                    onClick={() =>
+                                        handleUpdate({
+                                            bpm: clampBpm(selected.bpm / 2),
+                                        })
+                                    }
                                 >
-                                    <h4 className="section-title">Line Hitsound</h4>
-                                    <label
-                                        className="check-row"
-                                        style={{ margin: 0 }}
-                                        title="Toggle osu! Kiai Time on this red line"
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={isKiaiEffect(
-                                                selected.sound?.effects,
-                                            )}
-                                            onChange={(e) =>
-                                                handleUpdate({
-                                                    sound: {
-                                                        kiai: e.target.checked,
-                                                    },
-                                                })
-                                            }
-                                        />
-                                        <span>Kiai</span>
-                                    </label>
-                                </div>
+                                    Ã·2
+                                </button>
+                                <button
+                                    className="btn-compact"
+                                    title="Double BPM"
+                                    onClick={() =>
+                                        handleUpdate({
+                                            bpm: clampBpm(selected.bpm * 2),
+                                        })
+                                    }
+                                >
+                                    Ã—2
+                                </button>
+                            </div>
+                        </div>
 
-                                <div className="inline-row">
-                                    <span>Sample set</span>
-                                    <select
-                                        value={
-                                            selected.sound?.sampleSet ??
-                                            DEFAULT_LINE_SOUND.sampleSet
-                                        }
+                        <div className="inline-row">
+                            <span>Meter</span>
+                            <div className="unit-input">
+                                <NumberField
+                                    value={selected.meter}
+                                    min={MIN_METER}
+                                    max={MAX_METER}
+                                    step={1}
+                                    width={58}
+                                    onChange={(v) =>
+                                        handleUpdate({
+                                            meter: clampMeter(v),
+                                        })
+                                    }
+                                />
+                                <span className="unit">/ 4</span>
+                            </div>
+                        </div>
+
+                        <fieldset
+                            className="plain-fieldset"
+                            disabled={!lineSoundsEditable}
+                            title={
+                                lineSoundsEditable
+                                    ? undefined
+                                    : LINE_SOUNDS_OSU_ONLY
+                            }
+                        >
+                            <div
+                                className="section-header-row"
+                                style={{ marginTop: 8 }}
+                            >
+                                <h4 className="section-title">Line Hitsound</h4>
+                                <label
+                                    className="check-row"
+                                    style={{ margin: 0 }}
+                                    title="Toggle osu! Kiai Time on this red line"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={isKiaiEffect(
+                                            selected.sound?.effects,
+                                        )}
                                         onChange={(e) =>
                                             handleUpdate({
                                                 sound: {
-                                                    sampleSet: Number(
-                                                        e.target.value,
-                                                    ),
+                                                    kiai: e.target.checked,
                                                 },
                                             })
                                         }
-                                    >
-                                        <option value={1}>Normal</option>
-                                        <option value={2}>Soft</option>
-                                        <option value={3}>Drum</option>
-                                    </select>
-                                </div>
+                                    />
+                                    <span>Kiai</span>
+                                </label>
+                            </div>
 
-                                <div className="inline-row">
-                                    <span>Custom index</span>
+                            <div className="inline-row">
+                                <span>Sample set</span>
+                                <select
+                                    value={
+                                        selected.sound?.sampleSet ??
+                                        DEFAULT_LINE_SOUND.sampleSet
+                                    }
+                                    onChange={(e) =>
+                                        handleUpdate({
+                                            sound: {
+                                                sampleSet: Number(
+                                                    e.target.value,
+                                                ),
+                                            },
+                                        })
+                                    }
+                                >
+                                    <option value={1}>Normal</option>
+                                    <option value={2}>Soft</option>
+                                    <option value={3}>Drum</option>
+                                </select>
+                            </div>
+
+                            <div className="inline-row">
+                                <span>Custom index</span>
+                                <NumberField
+                                    value={
+                                        selected.sound?.sampleIndex ??
+                                        DEFAULT_LINE_SOUND.sampleIndex
+                                    }
+                                    min={0}
+                                    max={9999}
+                                    step={1}
+                                    width={68}
+                                    onChange={(v) =>
+                                        handleUpdate({
+                                            sound: { sampleIndex: v },
+                                        })
+                                    }
+                                />
+                            </div>
+
+                            <div className="inline-row">
+                                <span>Volume</span>
+                                <div className="unit-input">
                                     <NumberField
                                         value={
-                                            selected.sound?.sampleIndex ??
-                                            DEFAULT_LINE_SOUND.sampleIndex
+                                            selected.sound?.volume ??
+                                            DEFAULT_LINE_SOUND.volume
                                         }
                                         min={0}
-                                        max={9999}
-                                        step={1}
+                                        max={100}
+                                        step={5}
                                         width={68}
                                         onChange={(v) =>
                                             handleUpdate({
-                                                sound: { sampleIndex: v },
+                                                sound: { volume: v },
                                             })
                                         }
                                     />
+                                    <span className="unit">%</span>
                                 </div>
-
-                                <div className="inline-row">
-                                    <span>Volume</span>
-                                    <div className="unit-input">
-                                        <NumberField
-                                            value={
-                                                selected.sound?.volume ??
-                                                DEFAULT_LINE_SOUND.volume
-                                            }
-                                            min={0}
-                                            max={100}
-                                            step={5}
-                                            width={68}
-                                            onChange={(v) =>
-                                                handleUpdate({
-                                                    sound: { volume: v },
-                                                })
-                                            }
-                                        />
-                                        <span className="unit">%</span>
-                                    </div>
+                            </div>
+                            {!lineSoundsEditable && (
+                                <div className="panel-hint">
+                                    {LINE_SOUNDS_OSU_ONLY}
                                 </div>
-                                {!lineSoundsEditable && (
-                                    <div className="panel-hint">
-                                        {LINE_SOUNDS_OSU_ONLY}
-                                    </div>
-                                )}
-                            </fieldset>
-                        </section>
-                    )}
-
-                    <BpmDetectorSection
-                        hasAudio={hasAudio}
-                        audioKey={audioKey}
-                        hasSelectionRange={hasBpmSelectionRange}
-                        formatMode="redline"
-                        canApplyToSelected={Boolean(selected)}
-                        onAnalyze={onDetectBpm}
-                        onSeek={onSeek}
-                        onApplyBpmOnly={(bpm) => handleUpdate({ bpm })}
-                        onApplyBpmAndOffset={(bpm, offsetMs) =>
-                            handleUpdate({
-                                bpm,
-                                time: Math.round(offsetMs),
-                            })
-                        }
-                        onAddBpmAtOffset={(bpm, offsetMs) => {
-                            const t = Math.round(offsetMs);
-                            const existingIdx = timingPoints.findIndex(
-                                (tp) => Math.abs(tp.time - t) < 0.5,
-                            );
-                            pendingFocusTimeRef.current = t;
-                            if (existingIdx !== -1) {
-                                onUpdate(existingIdx, { bpm });
-                            } else {
-                                onAdd(t, bpm);
-                            }
-                        }}
-                    />
-
-                    <section className="panel-section">
-                        <h3 className="section-title">Tap BPM</h3>
-                        <button className="tap-btn" onClick={handleTap}>
-                            {tappedBpm !== null
-                                ? `${Math.round(tappedBpm * 10) / 10} BPM (${taps.length} taps)`
-                                : "Tap along with the beat"}
-                        </button>
-                        <div className="nudge-row">
-                            <button
-                                className="btn-compact"
-                                disabled={tappedBpm === null || !selected}
-                                onClick={() => {
-                                    if (tappedBpm !== null) {
-                                        handleUpdate({
-                                            bpm: Math.round(tappedBpm),
-                                        });
-                                    }
-                                }}
-                            >
-                                Apply rounded
-                            </button>
-                            <button
-                                className="btn-compact"
-                                disabled={tappedBpm === null || !selected}
-                                onClick={() => {
-                                    if (tappedBpm !== null) {
-                                        handleUpdate({
-                                            bpm:
-                                                Math.round(tappedBpm * 10) / 10,
-                                        });
-                                    }
-                                }}
-                            >
-                                Apply exact
-                            </button>
-                            <button
-                                className="btn-compact"
-                                disabled={taps.length === 0}
-                                onClick={() => setTaps([])}
-                            >
-                                Reset
-                            </button>
-                        </div>
+                            )}
+                        </fieldset>
                     </section>
-                </>
-            ) : subTab === "green" ? (
+                )}
+
+                <BpmDetectorSection
+                    hasAudio={hasAudio}
+                    audioKey={audioKey}
+                    hasSelectionRange={hasBpmSelectionRange}
+                    formatMode="redline"
+                    canApplyToSelected={Boolean(selected)}
+                    onAnalyze={onDetectBpm}
+                    onSeek={onSeek}
+                    onApplyBpmOnly={(bpm) => handleUpdate({ bpm })}
+                    onApplyBpmAndOffset={(bpm, offsetMs) =>
+                        handleUpdate({
+                            bpm,
+                            time: Math.round(offsetMs),
+                        })
+                    }
+                    onAddBpmAtOffset={(bpm, offsetMs) => {
+                        const t = Math.round(offsetMs);
+                        const existingIdx = timingPoints.findIndex(
+                            (tp) => Math.abs(tp.time - t) < 0.5,
+                        );
+                        pendingFocusTimeRef.current = t;
+                        if (existingIdx !== -1) {
+                            onUpdate(existingIdx, { bpm });
+                        } else {
+                            onAdd(t, bpm);
+                        }
+                    }}
+                />
+
+                <section className="panel-section">
+                    <h3 className="section-title">Tap BPM</h3>
+                    <button className="tap-btn" onClick={handleTap}>
+                        {tappedBpm !== null
+                            ? `${Math.round(tappedBpm * 10) / 10} BPM (${taps.length} taps)`
+                            : "Tap along with the beat"}
+                    </button>
+                    <div className="nudge-row">
+                        <button
+                            className="btn-compact"
+                            disabled={tappedBpm === null || !selected}
+                            onClick={() => {
+                                if (tappedBpm !== null) {
+                                    handleUpdate({
+                                        bpm: Math.round(tappedBpm),
+                                    });
+                                }
+                            }}
+                        >
+                            Apply rounded
+                        </button>
+                        <button
+                            className="btn-compact"
+                            disabled={tappedBpm === null || !selected}
+                            onClick={() => {
+                                if (tappedBpm !== null) {
+                                    handleUpdate({
+                                        bpm:
+                                            Math.round(tappedBpm * 10) / 10,
+                                    });
+                                }
+                            }}
+                        >
+                            Apply exact
+                        </button>
+                        <button
+                            className="btn-compact"
+                            disabled={taps.length === 0}
+                            onClick={() => setTaps([])}
+                        >
+                            Reset
+                        </button>
+                    </div>
+                </section>
+            </div>
+            <div className="sub-tab-panel" hidden={subTab !== "green"}>
                 <SvPanel
                     svPoints={svPoints}
                     svPreview={svPreview}
@@ -633,7 +634,8 @@ export function TimingPanel({
                     onUpdate={onUpdateSv}
                     onRemove={onRemoveSv}
                 />
-            ) : (
+            </div>
+            <div className="sub-tab-panel" hidden={subTab !== "resnap"}>
                 <ResnapSection
                     chart={chart}
                     currentDivisor={currentDivisor}
@@ -641,9 +643,10 @@ export function TimingPanel({
                     audioKey={audioKey}
                     selectedRedLineTime={selected?.time}
                     selectedRedLineBpm={selected?.bpm}
+                    active={subTab === "resnap"}
                     onApply={onApplyTimingTool}
                 />
-            )}
+            </div>
         </>
     );
 }

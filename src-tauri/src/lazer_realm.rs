@@ -1912,6 +1912,7 @@ pub fn scan_from_lazer_realm(
                                     beatmapset_id: item.online_id,
                                     title: item.title.clone(),
                                     title_unicode: item.title_unicode.clone(),
+                                    subtitle: String::new(),
                                     artist: item.artist.clone(),
                                     artist_unicode: item.artist_unicode.clone(),
                                     mapper: item.mapper.clone(),

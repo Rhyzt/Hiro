@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { appDataDir, join } from "@tauri-apps/api/path";
 import {
     collectSkinAssetPaths,
     fitSpriteDrawSize,
@@ -114,6 +115,16 @@ function bakeDrawSource(
         scaleX: fit.width / natW,
         scaleY: fit.height / natH,
     };
+}
+
+// Hiro's skins folder (same path as hiro_skins_dir in skins.rs)
+export async function skinsRootDir(): Promise<string> {
+    return join(await appDataDir(), "skins");
+}
+
+// Folder of one custom or imported skin (skins/<skinId>)
+export async function skinFolderDir(skinId: string): Promise<string> {
+    return join(await skinsRootDir(), skinId);
 }
 
 export async function listUserSkins(): Promise<HiroSkin[]> {

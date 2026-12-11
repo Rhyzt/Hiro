@@ -19,13 +19,14 @@ import {
 const VIEWPORT = { width: 1600, height: 900 };
 
 describe("dock blocks", () => {
-    it("splits the 9 blocks into editing (left) and map (right) strips", () => {
-        expect(DOCK_BLOCKS).toHaveLength(9);
+    it("splits the 10 blocks into editing (left) and map (right) strips", () => {
+        expect(DOCK_BLOCKS).toHaveLength(10);
         expect(dockBlocksForSide("left").map((b) => b.id)).toEqual([
             "compose",
             "hitsounds",
             "timing",
             "structure",
+            "history",
         ]);
         expect(dockBlocksForSide("right").map((b) => b.id)).toEqual([
             "setup",

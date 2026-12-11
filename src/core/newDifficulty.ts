@@ -7,6 +7,9 @@ import {
 import { clampDiffStat } from "./mapMeta";
 import {
     chartFormat,
+    OSU_ONLY_META_KEYS,
+    pickMetaKeys,
+    SM_ONLY_META_KEYS,
     type Chart,
     type ChartFormat,
     type Note,
@@ -208,8 +211,6 @@ export function buildSiblingDifficultyChart(
                       difficultySlot,
                       meter: smMeter,
                       radar: "0,0,0,0,0",
-                      initialTitle: source.metadata.title,
-                      hasSubtitle: false,
                       hasStopsOrDelays:
                           smTiming.stops.length > 0 ||
                           smTiming.delays.length > 0 ||
@@ -226,8 +227,6 @@ export function buildSiblingDifficultyChart(
                       difficultySlot,
                       meter: smMeter,
                       radar: "0,0,0,0,0",
-                      initialTitle: source.metadata.title,
-                      hasSubtitle: false,
                       hasSplitTiming: Boolean(smTiming.splitTiming),
                   };
 
@@ -240,6 +239,7 @@ export function buildSiblingDifficultyChart(
                 diffName,
                 source: source.metadata.source,
                 tags: [...source.metadata.tags],
+                ...pickMetaKeys(source.metadata, SM_ONLY_META_KEYS),
             },
             difficulty: { hp: 8, od: 8 },
             ...mediaFields,
@@ -323,6 +323,7 @@ export function buildSiblingDifficultyChart(
             diffName,
             source: source.metadata.source,
             tags: [...source.metadata.tags],
+            ...pickMetaKeys(source.metadata, OSU_ONLY_META_KEYS),
         },
         difficulty: { hp, od },
         ...mediaFields,

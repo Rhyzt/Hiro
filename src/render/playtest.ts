@@ -5,6 +5,14 @@ import {
     type PlaytestState,
 } from "../core/playtest";
 import { svTimeToY, type SvScrollTrack } from "../core/svEdit";
+import {
+    defaultPlaytestHud,
+    errorBarWidth,
+    playtestHudBoxes,
+    type HudBox,
+    type PlaytestHudGeometry,
+    type PlaytestHudLayout,
+} from "../core/playtestHud";
 import { computeFieldLayout, fieldLeft, timeToY } from "../core/view";
 import {
     ACCENT_HI_RGB,
@@ -40,6 +48,25 @@ export interface PlaytestRenderView {
     skin?: SkinRenderContext;
     fieldOpacity?: number;
     autoOn?: boolean;
+    // Position, size and visibility of the HUD elements (default HUD when
+    // absent)
+    hud?: PlaytestHudLayout;
+}
+
+const HUD_FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+
+// Runs `draw` with the origin at the element's center and its scale applied
+function withHudBox(
+    ctx: CanvasRenderingContext2D,
+    box: HudBox,
+    draw: () => void,
+): void {
+    if (!box.visible) return;
+    ctx.save();
+    ctx.translate(box.x, box.y);
+    if (box.scale !== 1) ctx.scale(box.scale, box.scale);
+    draw();
+    ctx.restore();
 }
 
 export function drawPlaytestField(
@@ -214,109 +241,141 @@ export function drawPlaytestField(
         }
     }
 
-    if (view.autoOn) {
-        ctx.fillStyle = `rgba(${ACCENT_RGB}, 0.24)`;
-        ctx.fillRect(8, 8, 52, 22);
-        ctx.strokeStyle = `rgba(${ACCENT_HI_RGB}, 0.75)`;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(8.5, 8.5, 51, 21);
-        ctx.font =
-            "700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = ACCENT_TEXT;
-        ctx.fillText("AUTO", 34, 19);
-    }
+    drawPlaytestHud(
+        ctx,
+        state,
+        view.hud ?? DEFAULT_HUD,
+        {
+            width,
+            height,
+            fieldCenterX: x0 + fieldWidth / 2,
+            fieldWidth,
+            upscroll: view.upscroll,
+        },
+        view.currentTime,
+        view.autoOn ?? false,
+    );
+}
 
-    // Accuracy & counters pill (top-right)
-    const acc = computePlaytestAccuracy(state.counts);
-    const countersText = `M:${state.counts.MAX} 300:${state.counts["300"]} 200:${state.counts["200"]} 100:${state.counts["100"]} 50:${state.counts["50"]} X:${state.counts.MISS}`;
-    ctx.font =
-        "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+const DEFAULT_HUD = defaultPlaytestHud();
+
+export function playtestCountersText(state: PlaytestState): string {
+    const c = state.counts;
+    return `M:${c.MAX} 300:${c["300"]} 200:${c["200"]} 100:${c["100"]} 50:${c["50"]} X:${c.MISS}`;
+}
+
+// Combo, judgment, accuracy, timing bar and AUTO badge, each at its own spot
+// (see core/playtestHud.ts)
+export function drawPlaytestHud(
+    ctx: CanvasRenderingContext2D,
+    state: PlaytestState,
+    hud: PlaytestHudLayout,
+    geom: PlaytestHudGeometry,
+    currentTime: number,
+    autoOn: boolean,
+): void {
+    const countersText = playtestCountersText(state);
+    ctx.font = `600 10px ${HUD_FONT}`;
     const pillW = Math.max(110, ctx.measureText(countersText).width + 16);
-    ctx.fillStyle = `rgba(${BG_APP_RGB}, 0.72)`;
-    ctx.fillRect(width - pillW - 8, 8, pillW, 42);
+    const boxes = playtestHudBoxes({ ...geom, accuracyWidth: pillW }, hud);
 
-    ctx.font =
-        "700 17px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-    ctx.textAlign = "right";
-    ctx.textBaseline = "top";
-    ctx.fillStyle = "#e8eaf2";
-    ctx.fillText(`${acc.toFixed(2)}%`, width - 16, 12);
+    if (autoOn) {
+        withHudBox(ctx, boxes.auto, () => {
+            ctx.fillStyle = `rgba(${ACCENT_RGB}, 0.24)`;
+            ctx.fillRect(-26, -11, 52, 22);
+            ctx.strokeStyle = `rgba(${ACCENT_HI_RGB}, 0.75)`;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(-25.5, -10.5, 51, 21);
+            ctx.font = `700 11px ${HUD_FONT}`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = ACCENT_TEXT;
+            ctx.fillText("AUTO", 0, 0);
+        });
+    }
 
-    ctx.font =
-        "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-    ctx.fillStyle = "#9aa0b8";
-    ctx.fillText(countersText, width - 16, 34);
+    // Accuracy & counters pill
+    withHudBox(ctx, boxes.accuracy, () => {
+        const acc = computePlaytestAccuracy(state.counts);
+        const left = -pillW / 2;
+        const top = -21;
+        ctx.fillStyle = `rgba(${BG_APP_RGB}, 0.72)`;
+        ctx.fillRect(left, top, pillW, 42);
 
-    const centerX = x0 + fieldWidth / 2;
-    const hudCenterY = view.upscroll ? height * 0.58 : height * 0.36;
+        ctx.font = `700 17px ${HUD_FONT}`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = "#e8eaf2";
+        ctx.fillText(`${acc.toFixed(2)}%`, pillW / 2 - 8, top + 4);
 
-    // Combo + live judgment popup
+        ctx.font = `600 10px ${HUD_FONT}`;
+        ctx.fillStyle = "#9aa0b8";
+        ctx.fillText(countersText, pillW / 2 - 8, top + 26);
+    });
+
+    // Combo
     if (state.combo > 0) {
-        ctx.font =
-            "800 34px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
-        ctx.fillText(String(state.combo), centerX, hudCenterY);
+        withHudBox(ctx, boxes.combo, () => {
+            ctx.font = `800 34px ${HUD_FONT}`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+            ctx.fillText(String(state.combo), 0, 0);
+        });
     }
 
-    const ageMs = view.currentTime - state.lastJudgmentAtMs;
+    // Live judgment popup
+    const ageMs = currentTime - state.lastJudgmentAtMs;
     if (state.lastJudgment && ageMs >= 0 && ageMs < 550) {
-        const alpha = Math.max(0, 1 - ageMs / 550);
-        const popScale = ageMs < 70 ? 1 + (1 - ageMs / 70) * 0.14 : 1;
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.translate(centerX, hudCenterY + 34);
-        ctx.scale(popScale, popScale);
-        ctx.font =
-            "800 20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const isMineHit =
-            state.lastJudgment === "MISS" && state.lastJudgmentIsMine;
-        ctx.fillStyle = isMineHit
-            ? "#ff3b5c"
-            : JUDGMENT_COLORS[state.lastJudgment];
-        ctx.fillText(isMineHit ? "MINE!" : state.lastJudgment, 0, 0);
-        ctx.restore();
+        const judgment = state.lastJudgment;
+        withHudBox(ctx, boxes.judgment, () => {
+            const alpha = Math.max(0, 1 - ageMs / 550);
+            const popScale = ageMs < 70 ? 1 + (1 - ageMs / 70) * 0.14 : 1;
+            ctx.globalAlpha = alpha;
+            ctx.scale(popScale, popScale);
+            ctx.font = `800 20px ${HUD_FONT}`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            const isMineHit = judgment === "MISS" && state.lastJudgmentIsMine;
+            ctx.fillStyle = isMineHit ? "#ff3b5c" : JUDGMENT_COLORS[judgment];
+            ctx.fillText(isMineHit ? "MINE!" : judgment, 0, 0);
+        });
     }
 
-    // Hit Error (Early / Late) bar stacked right below combo + judgment
-    const barW = Math.min(200, Math.max(110, fieldWidth * 0.85));
-    const barY = Math.min(height - 24, Math.max(24, hudCenterY + 62));
-    const halfBar = barW / 2;
-    const maxWindow = Math.max(1, state.windows.w50);
+    // Hit Error (Early / Late) bar
+    withHudBox(ctx, boxes.errorBar, () => {
+        const barW = errorBarWidth(geom.fieldWidth);
+        const halfBar = barW / 2;
+        const maxWindow = Math.max(1, state.windows.w50);
 
-    ctx.fillStyle = `rgba(${BG_APP_RGB}, 0.72)`;
-    ctx.fillRect(centerX - halfBar - 2, barY - 6, barW + 4, 12);
+        ctx.fillStyle = `rgba(${BG_APP_RGB}, 0.72)`;
+        ctx.fillRect(-halfBar - 2, -6, barW + 4, 12);
 
-    const bands: [number, string][] = [
-        [state.windows.w50, "rgba(195, 143, 255, 0.35)"],
-        [state.windows.w100, "rgba(110, 168, 255, 0.45)"],
-        [state.windows.w200, "rgba(123, 232, 140, 0.55)"],
-        [state.windows.w300, "rgba(255, 209, 102, 0.7)"],
-        [state.windows.max, "rgba(126, 232, 255, 0.9)"],
-    ];
-    for (const [win, color] of bands) {
-        const bw = Math.min(1, win / maxWindow) * halfBar;
-        ctx.fillStyle = color;
-        ctx.fillRect(centerX - bw, barY - 1.5, bw * 2, 3);
-    }
+        const bands: [number, string][] = [
+            [state.windows.w50, "rgba(195, 143, 255, 0.35)"],
+            [state.windows.w100, "rgba(110, 168, 255, 0.45)"],
+            [state.windows.w200, "rgba(123, 232, 140, 0.55)"],
+            [state.windows.w300, "rgba(255, 209, 102, 0.7)"],
+            [state.windows.max, "rgba(126, 232, 255, 0.9)"],
+        ];
+        for (const [win, color] of bands) {
+            const bw = Math.min(1, win / maxWindow) * halfBar;
+            ctx.fillStyle = color;
+            ctx.fillRect(-bw, -1.5, bw * 2, 3);
+        }
 
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(centerX - 0.5, barY - 6, 1, 12);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(-0.5, -6, 1, 12);
 
-    for (let i = 0; i < state.hitErrors.length; i++) {
-        const sample = state.hitErrors[i];
-        const ratio = Math.max(-1, Math.min(1, sample.deltaMs / maxWindow));
-        const tx = centerX + ratio * halfBar;
-        const recency = (i + 1) / state.hitErrors.length;
-        ctx.save();
-        ctx.globalAlpha = 0.25 + recency * 0.75;
-        ctx.fillStyle = JUDGMENT_COLORS[sample.judgment];
-        ctx.fillRect(tx - 1, barY - 5, 2, 10);
-        ctx.restore();
-    }
+        for (let i = 0; i < state.hitErrors.length; i++) {
+            const sample = state.hitErrors[i];
+            const ratio = Math.max(-1, Math.min(1, sample.deltaMs / maxWindow));
+            const tx = ratio * halfBar;
+            const recency = (i + 1) / state.hitErrors.length;
+            ctx.globalAlpha = 0.25 + recency * 0.75;
+            ctx.fillStyle = JUDGMENT_COLORS[sample.judgment];
+            ctx.fillRect(tx - 1, -5, 2, 10);
+        }
+        ctx.globalAlpha = 1;
+    });
 }

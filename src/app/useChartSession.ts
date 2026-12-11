@@ -46,11 +46,18 @@ import {
     commitChart,
     commitSelection,
     createEditorHistory,
+    historySteps,
+    jumpHistory,
     redo,
+    stepLabel,
     undo,
     type EditorSnapshot,
     type History,
 } from "../core/history";
+import {
+    describeChartChange,
+    type HistoryPanelView,
+} from "../core/historyLabels";
 import {
     chartToLibraryEntry,
     folderBaseName,
@@ -255,6 +262,9 @@ interface ChartCommitOptions {
     breakMerge?: boolean;
     // Chart a precomputed edit was built from (used by collab sessions)
     base?: Chart;
+    // Name of the step in the History panel (described from the change
+    // when absent)
+    label?: string;
 }
 
 // Opt-in (dev builds only): a second full Chromium decode after every Rust
@@ -404,14 +414,21 @@ export interface UseChartSessionResult {
     // The editor is shown but its song is still decoding (playback disabled)
     audioLoading: boolean;
 
+    // `label`: name of the step in the History panel (described from the
+    // change when absent)
     edit: (
         change: (c: Chart) => Chart,
         mergeKey?: string,
         nextSelectedIds?: ReadonlySet<number>,
+        label?: string,
     ) => void;
     changeSelection: (nextIds: ReadonlySet<number>) => void;
     undoHistory: () => void;
     redoHistory: () => void;
+    // History panel: the steps (read while the panel is shown) and a jump
+    // to one of them
+    historyView: () => HistoryPanelView;
+    jumpToHistory: (index: number) => void;
     canUndo: boolean;
     canRedo: boolean;
     // Collaborative mapping (dev builds for now): the loopback test mode
@@ -455,6 +472,7 @@ export interface UseChartSessionResult {
     commitPluginChart: (
         nextChart: Chart,
         nextSelectedIds?: readonly number[],
+        label?: string,
     ) => void;
     updateCurrentSections: (
         updater: (prev: readonly ChartSection[]) => ChartSection[],
@@ -2010,12 +2028,14 @@ export function useChartSession(
                     : {}),
                 ...(opts.breakMerge ? { breakMerge: true } : {}),
                 ...(opts.base !== undefined ? { base: opts.base } : {}),
+                ...(opts.label !== undefined ? { label: opts.label } : {}),
             });
             return;
         }
         setHistory((h) => {
-            const nextChart = change(h.present.chart);
-            if (opts.skipUnchanged && nextChart === h.present.chart) return h;
+            const prevChart = h.present.chart;
+            const nextChart = change(prevChart);
+            if (opts.skipUnchanged && nextChart === prevChart) return h;
             const resolvedIds = opts.pruneSelection
                 ? pruneSelectedIds(
                       nextChart,
@@ -2025,6 +2045,10 @@ export function useChartSession(
             const next = commitChart(h, nextChart, {
                 ...(opts.mergeKey !== undefined ? { mergeKey: opts.mergeKey } : {}),
                 ...(resolvedIds !== undefined ? { selectedIds: resolvedIds } : {}),
+                // Described only when the History panel shows it
+                label:
+                    opts.label ??
+                    (() => describeChartChange(prevChart, nextChart)),
             });
             return opts.breakMerge ? breakMerge(next) : next;
         });
@@ -2034,6 +2058,7 @@ export function useChartSession(
         change: (c: Chart) => Chart,
         mergeKey?: string,
         nextSelectedIds?: ReadonlySet<number>,
+        label?: string,
     ) {
         if (blockReadOnlyEdit()) return;
         commitEdit((c) => wholeMsForOsu(change(c)), {
@@ -2041,6 +2066,7 @@ export function useChartSession(
             ...(nextSelectedIds !== undefined
                 ? { selectedIds: nextSelectedIds }
                 : {}),
+            ...(label !== undefined ? { label } : {}),
             pruneSelection: true,
             skipUnchanged: true,
         });
@@ -3457,6 +3483,57 @@ export function useChartSession(
         setHistory((h) => redo(h));
     }
 
+    // Steps for the History panel: oldest first, `current` = the present
+    function historyView(): HistoryPanelView {
+        const stack = collab.isActive() ? collab.undoStack() : null;
+        if (stack !== null) {
+            // Session start, the Undo entries oldest first, then the Redo
+            // entries next-to-redo first
+            const entries = [
+                null,
+                ...stack.undo,
+                ...[...stack.redo].reverse(),
+            ];
+            return {
+                count: entries.length,
+                current: stack.undo.length,
+                entry: (i) => {
+                    const e = entries[i];
+                    if (!e) return { label: "Session start" };
+                    return {
+                        label: e.label ?? "Edit",
+                        skipped: e.skipped.size > 0,
+                    };
+                },
+            };
+        }
+        const steps = historySteps(history);
+        return {
+            count: steps.length,
+            current: history.past.length,
+            entry: (i) => ({
+                label:
+                    stepLabel(steps[i]) ?? (i === 0 ? "Opened map" : "Edit"),
+            }),
+        };
+    }
+
+    // Undoes / redoes until step `index` of historyView() is the present
+    function jumpToHistory(index: number) {
+        if (collab.isActive()) {
+            const stack = collab.undoStack();
+            if (stack === null || blockReadOnlyEdit()) return;
+            const cur = stack.undo.length;
+            const steps = Math.abs(index - cur);
+            for (let i = 0; i < steps; i++) {
+                if (index < cur) collab.undo();
+                else collab.redo();
+            }
+            return;
+        }
+        setHistory((h) => jumpHistory(h, index));
+    }
+
     function commitChartWithSelection(
         rawChart: Chart,
         nextSelectedIds: ReadonlySet<number>,
@@ -3474,6 +3551,7 @@ export function useChartSession(
     function commitPluginChart(
         rawChart: Chart,
         nextSelectedIds?: readonly number[],
+        label?: string,
     ) {
         if (blockReadOnlyEdit()) return;
         const nextChart = wholeMsForOsu(rawChart);
@@ -3481,6 +3559,7 @@ export function useChartSession(
             ...(nextSelectedIds
                 ? { selectedIds: new Set(nextSelectedIds) }
                 : {}),
+            ...(label !== undefined ? { label } : {}),
             pruneSelection: true,
             skipUnchanged: false,
             breakMerge: true,
@@ -3625,6 +3704,8 @@ export function useChartSession(
         changeSelection,
         undoHistory,
         redoHistory,
+        historyView,
+        jumpToHistory,
         canUndo: collab.active ? collab.canUndo : history.past.length > 0,
         canRedo: collab.active ? collab.canRedo : history.future.length > 0,
         collabRole: collab.role,

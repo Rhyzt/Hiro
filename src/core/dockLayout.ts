@@ -8,6 +8,7 @@ export type DockBlockId =
     | "hitsounds"
     | "timing"
     | "structure"
+    | "history"
     | "setup"
     | "checks"
     | "view"
@@ -55,6 +56,14 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         label: "Struct",
         icon: "▤",
         title: "Structure — sections & breaks",
+    },
+    {
+        id: "history",
+        name: "History",
+        side: "left",
+        label: "History",
+        icon: "↺",
+        title: "History — every Undo / Redo step; click one to go back to it",
     },
     {
         id: "setup",

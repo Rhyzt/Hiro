@@ -62,7 +62,11 @@ export interface UsePluginsOptions {
     divisor: number;
     maxTime: number;
     getPluginWaveformData: () => Promise<PluginWaveformData | undefined>;
-    commitPluginChart: (chart: Chart, selectedIds?: readonly number[]) => void;
+    commitPluginChart: (
+        chart: Chart,
+        selectedIds?: readonly number[],
+        label?: string,
+    ) => void;
     onAddLibraryEntry: (entry: LibraryMapEntry) => void;
     seek: (ms: number) => void;
     showStageToast: (text: string, kind?: "ok" | "warn") => void;
@@ -307,7 +311,11 @@ export function usePlugins(options: UsePluginsOptions) {
                     },
                 };
             }
-            latest.commitPluginChart(result.chart, result.selectedIds);
+            latest.commitPluginChart(
+                result.chart,
+                result.selectedIds,
+                `Plugin: ${entry.meta.name}`,
+            );
             if (result.seekTo !== undefined) {
                 latest.seek(
                     Math.min(Math.max(result.seekTo, 0), latest.maxTime),

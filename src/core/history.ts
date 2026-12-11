@@ -44,6 +44,42 @@ export interface CommitOptions {
     mergeKey?: string;
     nowMs?: number;
     mergeWindowMs?: number;
+    // Name of the step in the History panel; a function is only called when
+    // the name is shown (e.g. a diff of a dense chart)
+    label?: StepLabel;
+}
+
+export type StepLabel = string | (() => string);
+
+// Name of the edit that produced each step (keyed by the step object, so it
+// follows the step through Undo / Redo and goes away with it)
+const stepLabels = new WeakMap<object, StepLabel>();
+
+function setStepLabel(step: unknown, label: StepLabel | undefined): void {
+    if (label === undefined || typeof step !== "object" || step === null) return;
+    stepLabels.set(step, label);
+}
+
+// The step `to` replaces `from` (merged edit, selection change): same name
+function carryStepLabel(from: unknown, to: unknown): void {
+    if (typeof from !== "object" || from === null) return;
+    const label = stepLabels.get(from);
+    if (label !== undefined) setStepLabel(to, label);
+}
+
+// Name of the edit that produced `step` (undefined: the opened map)
+export function stepLabel(step: unknown): string | undefined {
+    if (typeof step !== "object" || step === null) return undefined;
+    const label = stepLabels.get(step);
+    if (typeof label !== "function") return label;
+    let text: string;
+    try {
+        text = label();
+    } catch {
+        text = "Edit";
+    }
+    stepLabels.set(step, text);
+    return text;
 }
 
 interface CostedCommitOptions<T> extends CommitOptions {
@@ -78,6 +114,8 @@ export function commit<T>(
         nowMs - h.lastCommitAt <= mergeWindowMs;
 
     if (canMerge) {
+        // A merged step keeps the name of its first edit
+        carryStepLabel(h.present, next);
         return {
             past: h.past,
             present: next,
@@ -94,6 +132,7 @@ export function commit<T>(
     ) {
         stepCost.set(h.present, options.costOf(h.present, next));
     }
+    setStepLabel(next, options?.label);
 
     return {
         past: pushPast(h.past, h.present),
@@ -129,6 +168,32 @@ export function redo<T>(h: History<T>): History<T> {
         past: [...h.past, h.present],
         present: next,
         future: rest,
+    };
+}
+
+// Every step in order: past, present (at index past.length), future
+export function historySteps<T>(h: History<T>): T[] {
+    return [...h.past, h.present, ...h.future];
+}
+
+// Undoes or redoes until step `index` of historySteps() is the present
+export function jumpHistory<T>(h: History<T>, index: number): History<T> {
+    const total = h.past.length + 1 + h.future.length;
+    if (!Number.isInteger(index) || index < 0 || index >= total) return h;
+    const cur = h.past.length;
+    if (index === cur) return h;
+    if (index < cur) {
+        return {
+            past: h.past.slice(0, index),
+            present: h.past[index],
+            future: [...h.past.slice(index + 1), h.present, ...h.future],
+        };
+    }
+    const f = index - cur - 1;
+    return {
+        past: [...h.past, h.present, ...h.future.slice(0, f)],
+        present: h.future[f],
+        future: h.future.slice(f + 1),
     };
 }
 
@@ -247,12 +312,14 @@ export function commitSelection<C>(
 ): History<EditorSnapshot<C>> {
     if (sameIdSet(h.present.selectedIds, nextSelectedIds)) return h;
 
+    const present = {
+        chart: h.present.chart,
+        selectedIds: cloneIdSet(nextSelectedIds),
+    };
+    carryStepLabel(h.present, present);
     return {
         past: h.past,
-        present: {
-            chart: h.present.chart,
-            selectedIds: cloneIdSet(nextSelectedIds),
-        },
+        present,
         future: h.future,
     };
 }

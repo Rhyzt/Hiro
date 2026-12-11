@@ -37,7 +37,19 @@ import {
     clampFastScrollBeats,
     MAX_FAST_SCROLL_BEATS,
     MIN_FAST_SCROLL_BEATS,
+    clampRateStep,
+    clampSectionLabelFontSize,
+    DEFAULT_RATE_STEP,
+    MAX_RATE_STEP,
+    MAX_SECTION_LABEL_FONT_SIZE,
+    MIN_RATE_STEP,
+    MIN_SECTION_LABEL_FONT_SIZE,
+    MAX_CLICK_VOLUME,
+    clampUiScale,
+    MAX_UI_SCALE,
+    MIN_UI_SCALE,
 } from "../core/settings";
+import { ChordVolumesSection } from "./ChordVolumesSection";
 import { INHERIT_SKIN_ID, type HiroSkin } from "../core/skin";
 import {
     libraryKindLabel,
@@ -142,6 +154,12 @@ export function OptionsModal({
         }
         return counts;
     }, [libraryMaps]);
+    const [uiScaleDraft, setUiScaleDraft] = useState<number | null>(null);
+    function commitUiScale() {
+        if (uiScaleDraft === null) return;
+        onChange("uiScale", uiScaleDraft);
+        setUiScaleDraft(null);
+    }
     const [customSnapInput, setCustomSnapInput] = useState("");
     const [customSnapColor, setCustomSnapColor] = useState("#70c49a");
     const [customSnapError, setCustomSnapError] = useState<string | null>(null);
@@ -938,9 +956,10 @@ export function OptionsModal({
                                     <input
                                         type="range"
                                         min={0}
-                                        max={1}
+                                        max={MAX_CLICK_VOLUME}
                                         step={0.01}
                                         value={settings.clickVolume}
+                                        title="Above 100% the hitsounds are boosted (a soft limiter keeps them from clipping)"
                                         onChange={(e) =>
                                             onChange(
                                                 "clickVolume",
@@ -998,6 +1017,46 @@ export function OptionsModal({
                                         <span className="unit">ms</span>
                                     </div>
                                 </div>
+
+                                <div
+                                    className="inline-row"
+                                    title="How much the Increase / Decrease rate shortcuts change the playback rate"
+                                >
+                                    <span>Rate shortcut step</span>
+                                    <div className="unit-input">
+                                        <NumberField
+                                            value={settings.rateStep}
+                                            min={MIN_RATE_STEP}
+                                            max={MAX_RATE_STEP}
+                                            step={0.05}
+                                            width={68}
+                                            onChange={(v) =>
+                                                onChange(
+                                                    "rateStep",
+                                                    clampRateStep(v),
+                                                )
+                                            }
+                                        />
+                                        <span className="unit">x</span>
+                                        <button
+                                            type="button"
+                                            className="btn-compact"
+                                            disabled={
+                                                settings.rateStep ===
+                                                DEFAULT_RATE_STEP
+                                            }
+                                            title={`Reset to ${DEFAULT_RATE_STEP}x`}
+                                            onClick={() =>
+                                                onChange(
+                                                    "rateStep",
+                                                    DEFAULT_RATE_STEP,
+                                                )
+                                            }
+                                        >
+                                            Reset
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
 
                             <div className="options-checks-row">
@@ -1039,6 +1098,24 @@ export function OptionsModal({
                                         }
                                     />
                                     <span>Same volume for chords</span>
+                                </label>
+                                <label
+                                    className="check-row"
+                                    title="Default hitsounds (built-in click or your own file) follow the volume of the timing line they sit on, or the note's own sample volume. Applies with map hitsounds on or off."
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={
+                                            settings.defaultHitsoundLineVolume
+                                        }
+                                        onChange={(e) =>
+                                            onChange(
+                                                "defaultHitsoundLineVolume",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Timing line volume on default hitsounds</span>
                                 </label>
                                 <label className="check-row">
                                     <input
@@ -1132,6 +1209,13 @@ export function OptionsModal({
                                 )}
                             </div>
                         </section>
+
+                        <ChordVolumesSection
+                            value={settings.chordVolumes}
+                            initialKeyCount={activeKeyCount}
+                            equalChords={settings.equalChordVolume}
+                            onChange={(next) => onChange("chordVolumes", next)}
+                        />
 
                         <AudioOutputSection
                             deviceId={settings.audioOutputDeviceId}
@@ -1268,6 +1352,30 @@ export function OptionsModal({
                                 />
                             </div>
 
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Section label size</span>
+                                    <span className="field-value">
+                                        {settings.sectionLabelFontSize}px
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={MIN_SECTION_LABEL_FONT_SIZE}
+                                    max={MAX_SECTION_LABEL_FONT_SIZE}
+                                    step={1}
+                                    value={settings.sectionLabelFontSize}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "sectionLabelFontSize",
+                                            clampSectionLabelFontSize(
+                                                Number(e.target.value),
+                                            ),
+                                        )
+                                    }
+                                />
+                            </div>
+
                             <div className="options-checks-row">
                                 <label className="check-row">
                                     <input
@@ -1280,7 +1388,24 @@ export function OptionsModal({
                                             )
                                         }
                                     />
-                                    <span>Upscroll</span>
+                                    <span>Upscroll (mapping field)</span>
+                                </label>
+
+                                <label
+                                    className="check-row"
+                                    title="Scroll direction of the playtest, independent of the mapping field"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.playtestUpscroll}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "playtestUpscroll",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Playtest upscroll</span>
                                 </label>
 
                                 <label
@@ -1605,6 +1730,52 @@ export function OptionsModal({
 
                 {tab === "appearance" && (
                     <>
+                        <section className="options-section">
+                            <h4 className="section-title">Interface Size</h4>
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Scale</span>
+                                    <div className="inline-row">
+                                        <button
+                                            type="button"
+                                            className="btn-compact"
+                                            disabled={settings.uiScale === 1}
+                                            onClick={() =>
+                                                onChange("uiScale", 1)
+                                            }
+                                        >
+                                            Reset
+                                        </button>
+                                        <span className="field-value">
+                                            {Math.round(
+                                                (uiScaleDraft ??
+                                                    settings.uiScale) * 100,
+                                            )}
+                                            %
+                                        </span>
+                                    </div>
+                                </div>
+                                {/* Applied on release: zooming while dragging
+                                    would move the slider under the pointer */}
+                                <input
+                                    type="range"
+                                    min={MIN_UI_SCALE}
+                                    max={MAX_UI_SCALE}
+                                    step={0.05}
+                                    value={uiScaleDraft ?? settings.uiScale}
+                                    title="Zooms the whole interface (menus, panels and playfield)"
+                                    onChange={(e) =>
+                                        setUiScaleDraft(
+                                            clampUiScale(Number(e.target.value)),
+                                        )
+                                    }
+                                    onPointerUp={commitUiScale}
+                                    onKeyUp={commitUiScale}
+                                    onBlur={commitUiScale}
+                                />
+                            </div>
+                        </section>
+
                         <section className="options-section">
                             <h4 className="section-title">
                                 Performance &amp; FPS

@@ -71,6 +71,7 @@ describe("default layout & migration", () => {
             "hitsounds",
             "timing",
             "structure",
+            "history",
         ]);
         expect(stripIds(layout, "right")).toEqual([
             "setup",
@@ -79,7 +80,7 @@ describe("default layout & migration", () => {
             "collab",
             "plugins",
         ]);
-        expect(layout.blocks).toHaveLength(8);
+        expect(layout.blocks).toHaveLength(9);
         expect(layout.blocks.every((b) => !b.open)).toBe(true);
         expect(layout.zones.left.stacks.top.activeId).toBeNull();
         expect(layout.zones.left.stacks.bottom.activeId).toBeNull();
@@ -169,6 +170,7 @@ describe("sanitizeUiLayout", () => {
             "compose",
             "hitsounds",
             "structure",
+            "history",
         ]);
         expect(stripIds(layout, "right")).toEqual([
             "view",
@@ -180,7 +182,7 @@ describe("sanitizeUiLayout", () => {
         const quick = layout.strips.left[1];
         expect(quick).toMatchObject({ label: "audio.metron" });
 
-        expect(layout.blocks).toHaveLength(8);
+        expect(layout.blocks).toHaveLength(9);
         expect(layout.blocks.find((b) => b.id === "timing")).toEqual({
             id: "timing",
             placement: "left",
@@ -360,6 +362,7 @@ describe("dock strips", () => {
             "timing",
             "compose",
             "structure",
+            "history",
         ]);
         const up = moveStripItem(
             layout,

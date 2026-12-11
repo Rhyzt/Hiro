@@ -20,6 +20,13 @@ import {
     type LibrarySource,
     type PackGroup,
 } from "../core/library";
+import {
+    isDiffPinned,
+    isSetPinned,
+    PINNED_LIBRARY_ID,
+    pinnedEntries,
+    type PinnedMaps,
+} from "../core/pinnedMaps";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { AudioPreviewPlayer } from "../platform/audioPreview";
 import {
@@ -308,7 +315,12 @@ function SetRow({
                 )}
 
                 <div className="set-info">
-                    <span className="set-title">{set.title}</span>
+                    <span className="set-title">
+                        {set.title}
+                        {set.subtitle && (
+                            <span className="set-subtitle"> {set.subtitle}</span>
+                        )}
+                    </span>
                     <span className="set-sub">
                         {set.artist} · {set.mapper || "Unknown"}
                         {!indented && set.packName ? ` · ${set.packName}` : ""}
@@ -391,6 +403,10 @@ interface LibraryViewProps {
     onAddLibrary: () => void;
     onRescan: () => void;
     onOpenMap: (entry: LibraryMapEntry) => void;
+    // Sidebar → Pinned: whole sets or single difficulties
+    pinnedMaps: PinnedMaps;
+    onTogglePinSet: (set: BeatmapSetGroup) => void;
+    onTogglePinDiff: (diff: LibraryMapEntry) => void;
 }
 
 // Copy of `set` keeping only the difficulties whose keys are in `keys`
@@ -440,6 +456,9 @@ export function LibraryView({
     onAddLibrary,
     onRescan,
     onOpenMap,
+    pinnedMaps,
+    onTogglePinSet,
+    onTogglePinDiff,
 }: LibraryViewProps) {
     const [filter, setFilter] = useState<LibraryFilter>({
         ...DEFAULT_LIBRARY_FILTER,
@@ -550,7 +569,18 @@ export function LibraryView({
         [libraries],
     );
 
-    const allSets = useMemo(() => groupBeatmapSets(maps), [maps]);
+    // Sidebar → Pinned lists only the pinned sets / difficulties (a set with
+    // pinned difficulties shows just those), from every library
+    const pinnedView = filter.libraryId === PINNED_LIBRARY_ID;
+    const shownMaps = useMemo(
+        () => (pinnedView ? pinnedEntries(maps, pinnedMaps) : maps),
+        [pinnedView, maps, pinnedMaps],
+    );
+    const pinnedCount = useMemo(
+        () => pinnedEntries(maps, pinnedMaps).length,
+        [maps, pinnedMaps],
+    );
+    const allSets = useMemo(() => groupBeatmapSets(shownMaps), [shownMaps]);
     const sortedSets = useMemo(
         () => sortBeatmapSets(allSets, filter.sortBy, effectiveRandomSeed),
         [allSets, filter.sortBy, effectiveRandomSeed],
@@ -559,10 +589,10 @@ export function LibraryView({
         () =>
             filterBeatmapSets(sortedSets, {
                 query: deferredQuery,
-                libraryId: filter.libraryId,
+                libraryId: pinnedView ? "all" : filter.libraryId,
                 keymode: filter.keymode,
             }),
-        [sortedSets, deferredQuery, filter.libraryId, filter.keymode],
+        [sortedSets, deferredQuery, filter.libraryId, filter.keymode, pinnedView],
     );
 
     const hasPackSets = useMemo(
@@ -1226,6 +1256,25 @@ export function LibraryView({
     );
 
     // Right-click on one of several selected charts: actions on all of them
+    // Pin / unpin one difficulty (a pinned set's difficulty unpins only it)
+    function renderPinDiffButton(diff: LibraryMapEntry) {
+        const pinned = isDiffPinned(pinnedMaps, diff);
+        return (
+            <>
+                <button
+                    title="Pinned maps are listed under Pinned in the library sidebar"
+                    onClick={() => {
+                        setContextMenu(null);
+                        onTogglePinDiff(diff);
+                    }}
+                >
+                    {pinned ? "Unpin Difficulty" : "Pin Difficulty"}
+                </button>
+                <div className="explorer-context-sep" />
+            </>
+        );
+    }
+
     function renderMultiChartMenu(menuSet: BeatmapSetGroup) {
         const keysInSet = new Set(
             batchSelectedDiffs
@@ -1525,6 +1574,7 @@ export function LibraryView({
                         libraryId={filter.libraryId}
                         keymode={filter.keymode}
                         chartCounts={chartCountsByLibrary}
+                        pinnedCount={pinnedCount}
                         onSelectLibrary={selectLibraryFilter}
                         onSelectKeymode={selectKeymodeFilter}
                     />
@@ -1546,7 +1596,9 @@ export function LibraryView({
                                     ? "Scanning your library for VSRG charts…"
                                     : maps.length === 0
                                       ? "No compatible VSRG charts were found in your configured libraries. Try clicking Rescan or verify the folder path."
-                                      : "No beatmapsets match your current search or filter."}
+                                      : pinnedView && pinnedCount === 0
+                                        ? "Nothing pinned yet. Right-click a beatmapset or a difficulty and choose Pin."
+                                        : "No beatmapsets match your current search or filter."}
                             </div>
                         </div>
                     ) : (
@@ -2170,17 +2222,20 @@ export function LibraryView({
                     ) : contextMenu.kind === "diff" &&
                       contextMenu.set.libraryKind === "osu-lazer" ? (
                         // osu!lazer sets are read-only: mirror the set menu
-                        <button
-                            disabled={openingPath !== null}
-                            onClick={() => {
-                                const s = contextMenu.set;
-                                setContextMenu(null);
-                                stopPreview();
-                                onCloneLazerSet(s);
-                            }}
-                        >
-                            Copy Set to Workspace…
-                        </button>
+                        <>
+                            {renderPinDiffButton(contextMenu.diff)}
+                            <button
+                                disabled={openingPath !== null}
+                                onClick={() => {
+                                    const s = contextMenu.set;
+                                    setContextMenu(null);
+                                    stopPreview();
+                                    onCloneLazerSet(s);
+                                }}
+                            >
+                                Copy Set to Workspace…
+                            </button>
+                        </>
                     ) : contextMenu.kind === "diff" &&
                       batchSelectedDiffs.length > 1 &&
                       batchSelectedDiffKeys.has(
@@ -2189,6 +2244,7 @@ export function LibraryView({
                         renderMultiChartMenu(contextMenu.set)
                     ) : contextMenu.kind === "diff" ? (
                         <>
+                            {renderPinDiffButton(contextMenu.diff)}
                             <button
                                 onClick={() => {
                                     const path = contextMenu.diff.mapPath;
@@ -2321,6 +2377,18 @@ export function LibraryView({
                                 previewState.status === "playing"
                                     ? "Stop Audio Preview"
                                     : "Play Audio Preview"}
+                            </button>
+                            <button
+                                title="Pinned maps are listed under Pinned in the library sidebar"
+                                onClick={() => {
+                                    const s = contextMenu.set;
+                                    setContextMenu(null);
+                                    onTogglePinSet(s);
+                                }}
+                            >
+                                {isSetPinned(pinnedMaps, contextMenu.set.id)
+                                    ? "Unpin Set"
+                                    : "Pin Set (all difficulties)"}
                             </button>
                             <div className="explorer-context-sep" />
                             {contextMenu.set.libraryKind === "osu-lazer" ? (

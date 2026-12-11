@@ -2,10 +2,13 @@ import { detectChartFormat, parseChartText } from "./formats/chartFormat";
 import { parseSmCharts, writeSm, writeSsc } from "./formats/sm";
 import {
     chartFormat,
+    OSU_ONLY_META_KEYS,
+    SM_ONLY_META_KEYS,
     type Chart,
     type ChartFormat,
     type Difficulty,
     type Metadata,
+    type OptionalMetaKey,
 } from "./model";
 import { dirName, joinPath } from "./openMap";
 import { ensureOriginal, saveMap, type FileOps } from "./saveMap";
@@ -21,15 +24,27 @@ export type SharedMetadataField =
     | "artist"
     | "mapper"
     | "source"
-    | "tags";
+    | "tags"
+    | OptionalMetaKey;
 export type TagsEditMode = "replace" | "add" | "remove";
 
 export const ALL_SHARED_METADATA_FIELDS: readonly SharedMetadataField[] = [
     "title",
+    "titleUnicode",
+    "subtitle",
+    "titleTranslit",
+    "subtitleTranslit",
     "artist",
+    "artistUnicode",
+    "artistTranslit",
     "mapper",
     "source",
     "tags",
+];
+
+const OPTIONAL_META_KEYS: readonly OptionalMetaKey[] = [
+    ...OSU_ONLY_META_KEYS,
+    ...SM_ONLY_META_KEYS,
 ];
 
 export interface SiblingMapInfo {
@@ -157,6 +172,12 @@ export function formatSupportsField(
     if (field === "source" || field === "tags") {
         return format === "osu" || format === "qua";
     }
+    if ((OSU_ONLY_META_KEYS as readonly string[]).includes(field)) {
+        return format === "osu";
+    }
+    if ((SM_ONLY_META_KEYS as readonly string[]).includes(field)) {
+        return format === "sm" || format === "ssc";
+    }
     return true;
 }
 
@@ -165,6 +186,7 @@ export function formatSupportsField(
 export function updateMetadata(chart: Chart, patch: MetadataPatch): Chart {
     const cur = chart.metadata;
     const next: Metadata = {
+        ...cur,
         title: patch.title !== undefined ? patch.title.trim() : cur.title,
         artist: patch.artist !== undefined ? patch.artist.trim() : cur.artist,
         mapper: patch.mapper !== undefined ? patch.mapper.trim() : cur.mapper,
@@ -173,6 +195,12 @@ export function updateMetadata(chart: Chart, patch: MetadataPatch): Chart {
         source: patch.source !== undefined ? patch.source.trim() : cur.source,
         tags: patch.tags !== undefined ? [...patch.tags] : cur.tags,
     };
+    // Optional fields only change when the patch has them (they are never
+    // removed: an empty value is written as an empty tag / line)
+    for (const key of OPTIONAL_META_KEYS) {
+        const value = patch[key];
+        if (value !== undefined) next[key] = value.trim();
+    }
 
     if (
         next.title === cur.title &&
@@ -180,7 +208,8 @@ export function updateMetadata(chart: Chart, patch: MetadataPatch): Chart {
         next.mapper === cur.mapper &&
         next.diffName === cur.diffName &&
         next.source === cur.source &&
-        sameTags(next.tags, cur.tags)
+        sameTags(next.tags, cur.tags) &&
+        OPTIONAL_META_KEYS.every((key) => next[key] === cur[key])
     ) {
         return chart;
     }

@@ -13,11 +13,25 @@ import { Modal } from "./Modal";
 
 const SHARED_FIELD_LABELS: Record<SharedMetadataField, string> = {
     title: "Title",
+    titleUnicode: "Title (Unicode)",
+    subtitle: "Subtitle",
+    titleTranslit: "Title (transliterated)",
+    subtitleTranslit: "Subtitle (transliterated)",
     artist: "Artist",
+    artistUnicode: "Artist (Unicode)",
+    artistTranslit: "Artist (transliterated)",
     mapper: "Mapper (Creator)",
     source: "Source",
     tags: "Tags",
 };
+
+const BASE_FIELDS: ReadonlySet<SharedMetadataField> = new Set([
+    "title",
+    "artist",
+    "mapper",
+    "source",
+    "tags",
+]);
 
 interface ApplyMetadataModalProps {
     chartFormat: ChartFormat;
@@ -149,6 +163,8 @@ export function ApplyMetadataModal({
                             chartFormat,
                             field,
                         );
+                        // Fields of another format family are not listed
+                        if (!supported && !BASE_FIELDS.has(field)) return null;
                         return (
                             <label
                                 key={field}

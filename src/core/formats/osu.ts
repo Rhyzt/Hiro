@@ -223,6 +223,12 @@ export function parseOsu(text: string): Chart {
             diffName: meta.get("Version") ?? "",
             source: meta.get("Source") ?? "",
             tags: (meta.get("Tags") ?? "").split(" ").filter((t) => t !== ""),
+            ...(meta.has("TitleUnicode")
+                ? { titleUnicode: meta.get("TitleUnicode") ?? "" }
+                : {}),
+            ...(meta.has("ArtistUnicode")
+                ? { artistUnicode: meta.get("ArtistUnicode") ?? "" }
+                : {}),
         },
         difficulty: {
             hp: numberOr(difficulty.get("HPDrainRate"), 5),
@@ -560,6 +566,17 @@ export function writeOsu(chart: Chart): string {
             ? chart.original.previewTimeMs
             : undefined;
 
+    // TitleUnicode / ArtistUnicode: written when the chart has them; a map
+    // that did not come from an .osu file gets the plain value (as osu! does)
+    const unicodeLine = (
+        key: string,
+        value: string | undefined,
+        plain: string,
+    ): [string, string][] => {
+        if (value !== undefined) return [[key, value]];
+        return isOsuOriginal ? [] : [[key, plain]];
+    };
+
     const sections = new Map<string, string[]>();
 
     sections.set(
@@ -593,7 +610,9 @@ export function writeOsu(chart: Chart): string {
             original["Metadata"],
             [
                 ["Title", m.title],
+                ...unicodeLine("TitleUnicode", m.titleUnicode, m.title),
                 ["Artist", m.artist],
+                ...unicodeLine("ArtistUnicode", m.artistUnicode, m.artist),
                 ["Creator", m.mapper],
                 ["Version", m.diffName],
                 ["Source", m.source ?? ""],

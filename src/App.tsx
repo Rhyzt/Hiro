@@ -13,6 +13,7 @@ import { COLLAB_LOOPBACK_ENABLED } from "./app/collabBuild";
 import type { CollabMember } from "./app/useCollabSession";
 import type { CollabUi } from "./app/collabUi";
 import { CollabPanel, type CollabPanelTab } from "./ui/CollabPanel";
+import { HistoryPanel } from "./ui/HistoryPanel";
 import { JoinSessionModal } from "./ui/JoinSessionModal";
 import { CollabNameModal } from "./ui/CollabNameModal";
 import { CollabEndedModal } from "./ui/CollabEndedModal";
@@ -214,7 +215,12 @@ import { setPreferredAudioOutput } from "./platform/audioOutput";
 import { ChartWorkTimer } from "./app/chartWorkTimer";
 import { traceOpenWork } from "./platform/openTrace";
 import { Player } from "./platform/player";
-import { requestAppExit } from "./platform/appWindow";
+import {
+    requestAppExit,
+    setAppFullscreen,
+    setInterfaceScale,
+} from "./platform/appWindow";
+import { ShowcaseView } from "./ui/ShowcaseView";
 import { onMapDataError } from "./platform/mapDataStore";
 import { RateCreatorModal } from "./ui/RateCreatorModal";
 import { MissingAudioModal } from "./ui/MissingAudioModal";
@@ -566,6 +572,7 @@ export default function App() {
 
     const {
         session,
+        history: editorHistory,
         chart,
         selectedIds,
         dirty,
@@ -576,6 +583,8 @@ export default function App() {
         changeSelection,
         undoHistory,
         redoHistory,
+        historyView,
+        jumpToHistory,
         canUndo,
         canRedo,
         collabRole,
@@ -901,6 +910,10 @@ export default function App() {
     useEffect(() => {
         void setPreferredAudioOutput(settings.audioOutputDeviceId);
     }, [settings.audioOutputDeviceId]);
+
+    useEffect(() => {
+        void setInterfaceScale(settings.uiScale);
+    }, [settings.uiScale]);
 
     useEffect(() => {
         workTimer.start();
@@ -1380,6 +1393,37 @@ export default function App() {
         seek: (ms) => seek(ms),
         clearHeldLanes: () => clearHeldLanes(),
     });
+
+    // Showcase mode (recording): full screen, editor hidden. The window's
+    // full-screen state before entering is restored on exit.
+    const [showcaseOpen, setShowcaseOpen] = useState(false);
+    const fullscreenBeforeShowcaseRef = useRef<boolean | null>(null);
+
+    function enterShowcase() {
+        if (session === null || showcaseOpen) return;
+        if (sideMode === "playtest") exitPlaytest(clock.getNow());
+        uiLayoutState.exitCustomize();
+        setShowcaseOpen(true);
+        void setAppFullscreen(true).then((was) => {
+            fullscreenBeforeShowcaseRef.current = was;
+        });
+    }
+
+    function exitShowcase() {
+        setShowcaseOpen(false);
+        if (fullscreenBeforeShowcaseRef.current === false) {
+            void setAppFullscreen(false);
+        }
+        fullscreenBeforeShowcaseRef.current = null;
+    }
+
+    // Closing the map or leaving the editor ends the showcase
+    useEffect(() => {
+        if (showcaseOpen && (session === null || view !== "editor")) {
+            exitShowcase();
+        }
+    }, [showcaseOpen, session, view]);
+
     // Persist user settings whenever any preference changes
     // (debounced; flushed when the window closes or the page is hidden)
     useEffect(() => scheduleSaveSettings(settings), [settings]);
@@ -1987,10 +2031,15 @@ export default function App() {
                 stepPlaybackRate: (direction) =>
                     setSetting(
                         "playbackRate",
-                        stepRateOnGrid(settings.playbackRate, direction),
+                        stepRateOnGrid(
+                            settings.playbackRate,
+                            direction,
+                            settings.rateStep,
+                        ),
                     ),
                 resetFpsPosition: () =>
                     uiLayoutState.setFpsPositionInLayout(null),
+                enterShowcase: () => enterShowcase(),
                 // Collab commands (the loopback test mode is dev only)
                 ...(COLLAB_LOOPBACK_ENABLED ? { toggleCollabLoopbackTest } : {}),
                 hostCollabSession: () =>
@@ -2226,6 +2275,29 @@ export default function App() {
     const collabPanel = useMemo(
         () => <CollabPanel {...collabPanelProps} />,
         [collabPanelProps],
+    );
+
+    // Rebuilt on every edit, undo or redo (the history changes alone, the
+    // chart changes in a collab session), so the Inspector stays memoized
+    const historyViewRef = useRef(historyView);
+    historyViewRef.current = historyView;
+    const jumpToHistoryRef = useRef(jumpToHistory);
+    jumpToHistoryRef.current = jumpToHistory;
+    const undoKeyLabel = formatShortcut(shortcuts.undo);
+    const redoKeyLabel = formatShortcut(shortcuts.redo);
+    const historyPanel = useMemo(
+        () => (
+            <HistoryPanel
+                getView={() => historyViewRef.current()}
+                collab={collabSelf !== null}
+                undoShortcut={undoKeyLabel}
+                redoShortcut={redoKeyLabel}
+                onJump={(index) => jumpToHistoryRef.current(index)}
+            />
+        ),
+        // editorHistory / chart: what the view is read from
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [editorHistory, chart, collabSelf, undoKeyLabel, redoKeyLabel],
     );
 
     const dockBadges = useMemo<Partial<Record<DockBlockId, DockBadgeTone>>>(
@@ -2476,6 +2548,7 @@ export default function App() {
             onUpdate={() => uiLayoutState.updateActivePreset()}
             onRename={uiLayoutState.renamePresetById}
             onDelete={uiLayoutState.deletePresetById}
+            onImport={uiLayoutState.importPreset}
             onClose={() => uiLayoutState.setPresetsModalOpen(false)}
         />
     );
@@ -2656,6 +2729,7 @@ export default function App() {
                 <HomeView
                     {...homeViewLibraryProps}
                     {...homeViewFlowProps}
+                    usageSource={workTimer}
                     openingPath={openingPath}
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
@@ -2730,6 +2804,42 @@ export default function App() {
                 {commandPaletteModal}
                 {rateCreatorModal}
             </>
+        );
+    }
+
+    // Showcase mode replaces the whole editor screen (dock windows included)
+    if (showcaseOpen && session !== null) {
+        return withClock(
+            <>
+                <ShowcaseView
+                    chart={chart}
+                    player={player}
+                    playing={playing}
+                    maxTime={maxTime}
+                    background={background}
+                    skin={playtestSkinCtx}
+                    pxPerMs={settings.playtestPxPerMs}
+                    upscroll={settings.playtestUpscroll}
+                    svOn={settings.playtestSvOn}
+                    laneWidth={playtestLaneWidth}
+                    fieldOpacity={settings.fieldOpacity}
+                    playbackRate={settings.playbackRate}
+                    layout={uiLayoutState.uiLayout.showcase}
+                    onLayoutChange={uiLayoutState.updateShowcase}
+                    hitsoundsOn={settings.clicksOn}
+                    onToggleHitsounds={() => {
+                        setSetting("clicksOn", !settings.clicksOn);
+                        clicker.reset(player.timeMs());
+                    }}
+                    onTogglePlay={togglePlay}
+                    onExit={exitShowcase}
+                />
+                {volumeOverlay}
+                {unsavedModal}
+                {collabModals}
+                {optionsModal}
+                {commandPaletteModal}
+            </>,
         );
     }
 
@@ -3010,6 +3120,9 @@ export default function App() {
                                                 notesHidden ? undefined : keyboardGhosts
                                             }
                                             sections={fieldSections}
+                                            sectionLabelFontSize={
+                                                settings.sectionLabelFontSize
+                                            }
                                             presence={
                                                 collabSelf !== null
                                                     ? collabPresence
@@ -3299,7 +3412,7 @@ export default function App() {
                                     customWindows={
                                         settings.playtestCustomWindows
                                     }
-                                    upscroll={settings.upscroll}
+                                    upscroll={settings.playtestUpscroll}
                                     playbackRate={settings.playbackRate}
                                     hitsoundsOn={settings.playtestHitsoundsOn}
                                     keybinds={keybinds}
@@ -3315,6 +3428,10 @@ export default function App() {
                                             "playtest",
                                             anchor,
                                         )
+                                    }
+                                    hud={uiLayoutState.uiLayout.playtestHud}
+                                    onHudChange={
+                                        uiLayoutState.setPlaytestHudElementInLayout
                                     }
                                     autoOn={playtestAuto}
                                     fieldOpacity={settings.fieldOpacity}
@@ -3474,6 +3591,7 @@ export default function App() {
                 {inspectorOpen && (
                     <StableInspector
                         collab={collabPanel}
+                        history={historyPanel}
                         docked={{
                             active: zoneActive,
                             hosts: zoneHosts,
@@ -3577,6 +3695,7 @@ export default function App() {
                                     : []),
                             ],
                             onChangeSetting: setSetting,
+                            onEnterShowcase: () => enterShowcase(),
                             onToggleHidePlayfield: () =>
                                 setPlayfieldHidden((h) => {
                                     const next = !h;
@@ -3661,7 +3780,7 @@ export default function App() {
                                 edit((c) => removeSvPoint(c, index)),
                             onDetectBpm: handleDetectBpm,
                             onApplyTimingTool: (updater, toast) => {
-                                edit(updater);
+                                edit(updater, undefined, undefined, toast);
                                 if (toast) showStageToast(toast, "ok");
                             },
                             onApplySmTiming: edit,
@@ -3924,6 +4043,7 @@ export default function App() {
                 maxTime={maxTime}
                 divisor={divisor}
                 playbackRate={settings.playbackRate}
+                rateStep={settings.rateStep}
                 densityColorMode={settings.densityColorMode}
                 customSnaps={settings.customSnaps}
                 sections={sections}

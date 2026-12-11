@@ -17,7 +17,8 @@ import {
 import type { ChartOp } from "./chartOps";
 import type { IdBlock } from "./noteIds";
 
-export const COLLAB_PROTOCOL_VERSION = 6;
+// v7: Unicode / subtitle / transliterated metadata fields
+export const COLLAB_PROTOCOL_VERSION = 7;
 // Invites start with this (wire.rs INVITE_PREFIX)
 export const COLLAB_INVITE_PREFIX = "HIRO2-";
 export const MAX_COLLAB_PEERS = 10;

@@ -637,7 +637,9 @@ export function useEditorShortcuts(
             (ctrlOnly && e.code === "NumpadAdd" && !isBoundToAny(e, sc))
         ) {
             e.preventDefault();
-            setPlaybackRate(stepRateOnGrid(settings.playbackRate, 1));
+            setPlaybackRate(
+                stepRateOnGrid(settings.playbackRate, 1, settings.rateStep),
+            );
             return;
         }
         if (
@@ -645,7 +647,9 @@ export function useEditorShortcuts(
             (ctrlOnly && e.code === "NumpadSubtract" && !isBoundToAny(e, sc))
         ) {
             e.preventDefault();
-            setPlaybackRate(stepRateOnGrid(settings.playbackRate, -1));
+            setPlaybackRate(
+                stepRateOnGrid(settings.playbackRate, -1, settings.rateStep),
+            );
             return;
         }
         if (match("rateReset")) {

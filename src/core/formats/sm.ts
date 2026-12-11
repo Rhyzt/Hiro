@@ -60,6 +60,9 @@ interface SmTagSpan {
 interface SongHeader {
     title: string;
     subtitle: string;
+    titleTranslit: string;
+    subtitleTranslit: string;
+    artistTranslit: string;
     artist: string;
     credit: string;
     music: string;
@@ -458,6 +461,9 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
     const header: SongHeader = {
         title: "",
         subtitle: "",
+        titleTranslit: "",
+        subtitleTranslit: "",
+        artistTranslit: "",
         artist: "",
         credit: "",
         music: "",
@@ -481,6 +487,15 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
                 break;
             case "SUBTITLE":
                 header.subtitle = tag.value.trim();
+                break;
+            case "TITLETRANSLIT":
+                header.titleTranslit = tag.value.trim();
+                break;
+            case "SUBTITLETRANSLIT":
+                header.subtitleTranslit = tag.value.trim();
+                break;
+            case "ARTISTTRANSLIT":
+                header.artistTranslit = tag.value.trim();
                 break;
             case "ARTIST":
                 header.artist = tag.value.trim();
@@ -748,11 +763,8 @@ export function parseSmCharts(
         );
     }
 
-    const fullTitle =
-        header.subtitle &&
-        !header.title.toLowerCase().includes(header.subtitle.toLowerCase())
-            ? `${header.title} ${header.subtitle}`.trim()
-            : header.title || "Untitled";
+    // #SUBTITLE is kept apart from #TITLE (metadata.subtitle)
+    const title = header.title || "Untitled";
 
     const previewMs =
         header.sampleStartSec >= 0
@@ -807,8 +819,6 @@ export function parseSmCharts(
                       difficultySlot: entry.difficultySlot,
                       meter: entry.meter,
                       radar: entry.radar,
-                      initialTitle: fullTitle,
-                      hasSubtitle: header.subtitle !== "",
                       hasStopsOrDelays,
                       initialTimingPoints: clock.timingPoints.map((tp) => ({
                           ...tp,
@@ -824,8 +834,6 @@ export function parseSmCharts(
                       difficultySlot: entry.difficultySlot,
                       meter: entry.meter,
                       radar: entry.radar,
-                      initialTitle: fullTitle,
-                      hasSubtitle: header.subtitle !== "",
                       hasSplitTiming: entry.hasSplitTiming,
                       ...(previewMs >= 0 ? { previewTimeMs: previewMs } : {}),
                   };
@@ -833,12 +841,16 @@ export function parseSmCharts(
         const chart: Chart = {
             keyCount,
             metadata: {
-                title: fullTitle,
+                title,
                 artist: header.artist || "Unknown",
                 mapper: entry.credit || header.credit || "Unknown",
                 diffName,
                 source: "",
                 tags: [],
+                subtitle: header.subtitle,
+                titleTranslit: header.titleTranslit,
+                subtitleTranslit: header.subtitleTranslit,
+                artistTranslit: header.artistTranslit,
             },
             difficulty: { hp: 8, od: 8 },
             audioFile: header.music,
@@ -1541,6 +1553,54 @@ function createScopePatcher(
     return { hasTag, getTagValue, setTag, removeTag, flush };
 }
 
+// #TITLE, #SUBTITLE and the *TRANSLIT tags. A tag whose value did not change
+// keeps its original text; empty optional tags are not added.
+function patchSmTitleTags(
+    patcher: ScopeTagPatcher,
+    chart: Chart,
+    legacy: { initialTitle?: string; hasSubtitle?: boolean } | undefined,
+): void {
+    const m = chart.metadata;
+    const same = (value: string) => (existing: string) =>
+        existing.trim() === value;
+
+    if (m.subtitle === undefined && legacy?.hasSubtitle) {
+        // Chart from before metadata.subtitle: its title is "Title Subtitle".
+        // Keep the split while the title is unchanged, otherwise the merged
+        // title replaces #TITLE and #SUBTITLE is cleared.
+        if (m.title !== legacy.initialTitle) {
+            patcher.setTag("TITLE", escapeSmValue(m.title));
+            if (patcher.hasTag("SUBTITLE")) patcher.setTag("SUBTITLE", "");
+        }
+    } else {
+        patcher.setTag("TITLE", escapeSmValue(m.title), false, same(m.title));
+    }
+
+    const optional: [string, string | undefined][] = [
+        ["SUBTITLE", m.subtitle],
+        ["TITLETRANSLIT", m.titleTranslit],
+        ["SUBTITLETRANSLIT", m.subtitleTranslit],
+        ["ARTISTTRANSLIT", m.artistTranslit],
+    ];
+    for (const [tag, value] of optional) {
+        if (value === undefined) continue;
+        patcher.setTag(tag, escapeSmValue(value), true, same(value));
+    }
+}
+
+// Header lines of the optional title tags for files written from scratch
+function smOptionalTitleLines(m: Chart["metadata"]): string[] {
+    const out: string[] = [];
+    const add = (tag: string, value: string | undefined) => {
+        if (value) out.push(`#${tag}:${escapeSmValue(value)};`);
+    };
+    add("SUBTITLE", m.subtitle);
+    add("TITLETRANSLIT", m.titleTranslit);
+    add("SUBTITLETRANSLIT", m.subtitleTranslit);
+    add("ARTISTTRANSLIT", m.artistTranslit);
+    return out;
+}
+
 // Timing values parsed back from disk equal the in-memory ones exactly when
 // untouched; the epsilon only absorbs float noise
 const SM_TIMING_EPS = 1e-9;
@@ -1737,6 +1797,7 @@ export function writeSm(
     if (!baseText) {
         const lines = [
             `#TITLE:${escapeSmValue(chart.metadata.title)};`,
+            ...smOptionalTitleLines(chart.metadata),
             `#ARTIST:${escapeSmValue(chart.metadata.artist)};`,
             `#CREDIT:${escapeSmValue(chart.metadata.mapper)};`,
             `#MUSIC:${escapeSmValue(chart.audioFile)};`,
@@ -1821,17 +1882,7 @@ export function writeSm(
         edits,
     );
 
-    // Preserve #TITLE + #SUBTITLE split untouched when title was not modified
-    const keepSplitTitle =
-        smOrig !== undefined &&
-        smOrig.hasSubtitle &&
-        chart.metadata.title === smOrig.initialTitle;
-    if (!keepSplitTitle) {
-        headerPatcher.setTag("TITLE", escapeSmValue(chart.metadata.title));
-        if (headerPatcher.hasTag("SUBTITLE")) {
-            headerPatcher.setTag("SUBTITLE", "");
-        }
-    }
+    patchSmTitleTags(headerPatcher, chart, smOrig);
 
     headerPatcher.setTag("ARTIST", escapeSmValue(chart.metadata.artist));
     headerPatcher.setTag("CREDIT", escapeSmValue(chart.metadata.mapper), true);
@@ -1941,6 +1992,7 @@ export function writeSsc(
         const lines = [
             "#VERSION:0.83;",
             `#TITLE:${escapeSmValue(chart.metadata.title)};`,
+            ...smOptionalTitleLines(chart.metadata),
             `#ARTIST:${escapeSmValue(chart.metadata.artist)};`,
             `#CREDIT:${escapeSmValue(chart.metadata.mapper)};`,
             `#MUSIC:${escapeSmValue(chart.audioFile)};`,
@@ -2061,17 +2113,7 @@ export function writeSsc(
         edits,
     );
 
-    // Preserve #TITLE + #SUBTITLE split untouched when title was not modified
-    const keepSplitTitle =
-        sscOrig !== undefined &&
-        sscOrig.hasSubtitle &&
-        chart.metadata.title === sscOrig.initialTitle;
-    if (!keepSplitTitle) {
-        headerPatcher.setTag("TITLE", escapeSmValue(chart.metadata.title));
-        if (headerPatcher.hasTag("SUBTITLE")) {
-            headerPatcher.setTag("SUBTITLE", "");
-        }
-    }
+    patchSmTitleTags(headerPatcher, chart, sscOrig);
 
     headerPatcher.setTag("ARTIST", escapeSmValue(chart.metadata.artist));
     headerPatcher.setTag("MUSIC", escapeSmValue(chart.audioFile));
@@ -2203,8 +2245,12 @@ export function convertSmChartToSsc(chart: Chart): Chart {
             smOrig?.difficultySlot || chart.metadata.diffName || "Challenge",
         meter: smOrig?.meter ?? 1,
         radar: smOrig?.radar || "0,0,0,0,0",
-        initialTitle: smOrig?.initialTitle ?? chart.metadata.title,
-        hasSubtitle: smOrig?.hasSubtitle ?? false,
+        ...(smOrig?.hasSubtitle
+            ? {
+                  initialTitle: smOrig.initialTitle,
+                  hasSubtitle: true,
+              }
+            : {}),
         hasSplitTiming: false,
         ...(smOrig?.previewTimeMs !== undefined
             ? { previewTimeMs: smOrig.previewTimeMs }
@@ -2277,6 +2323,7 @@ export function exportSmCharts(charts: readonly Chart[]): string {
 
     const lines: string[] = [
         `#TITLE:${escapeSmValue(first.metadata.title)};`,
+        ...smOptionalTitleLines(first.metadata),
         `#ARTIST:${escapeSmValue(first.metadata.artist)};`,
         `#CREDIT:${escapeSmValue(first.metadata.mapper)};`,
         `#MUSIC:${escapeSmValue(first.audioFile)};`,
@@ -2340,6 +2387,7 @@ export function exportSscCharts(charts: readonly Chart[]): string {
     const lines: string[] = [
         "#VERSION:0.83;",
         `#TITLE:${escapeSmValue(first.metadata.title)};`,
+        ...smOptionalTitleLines(first.metadata),
         `#ARTIST:${escapeSmValue(first.metadata.artist)};`,
         `#CREDIT:${escapeSmValue(first.metadata.mapper)};`,
         `#MUSIC:${escapeSmValue(first.audioFile)};`,

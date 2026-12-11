@@ -5,6 +5,7 @@ mod ext_db;
 mod lazer_realm;
 mod osu_db;
 mod skins;
+mod showcase;
 mod workspace;
 mod plugins;
 mod audio_decode;
@@ -129,6 +130,9 @@ pub fn run() {
             skins::save_native_skin,
             skins::delete_native_skin,
             skins::read_skin_asset,
+            showcase::import_showcase_sticker,
+            showcase::list_showcase_stickers,
+            showcase::delete_showcase_sticker,
             audio_rate::create_rate_audio_mp3,
             audio_rate::create_rate_audios_mp3,
             path_guard::authorize_library_roots,

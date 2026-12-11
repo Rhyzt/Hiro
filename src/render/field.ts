@@ -50,6 +50,7 @@ import {
     type SvSegmentCursor,
     type SvTimeRange,
 } from "../core/svEdit";
+import { drawFieldLabels, type FieldLabel } from "./fieldLabels";
 
 const GIMMICK_STYLES: Record<
     SmGimmickMarkerKind,
@@ -148,6 +149,8 @@ export interface FieldView {
     svTrack?: SvScrollTrack;
     waveform?: WaveformRenderState;
     sections?: readonly ChartSection[];
+    // Font size (px) of the section labels (default 10)
+    sectionLabelFontSize?: number;
     // Indices of chart.breaks that overlap notes (computed once per edit by
     // the caller); breaks are checked here when it is not given
     breakConflicts?: ReadonlySet<number>;
@@ -199,28 +202,110 @@ const BADGE_HEIGHT = 16;
 const AVATAR_RADIUS = 10;
 const BADGE_FONT = "600 10px system-ui, sans-serif";
 
-// A mouse pointer with its tip at (x, y)
+// "#rrggbb" mixed towards `target` by t (0..1); null for other formats
+function mixHex(color: string, target: number, t: number): string | null {
+    const match = /^#([0-9a-f]{6})$/i.exec(color);
+    if (!match) return null;
+    const n = parseInt(match[1], 16);
+    const ch = (shift: number) => {
+        const v = (n >> shift) & 255;
+        return Math.round(v + (target - v) * t);
+    };
+    return `rgb(${ch(16)}, ${ch(8)}, ${ch(0)})`;
+}
+
+// Collab cursor ("Lily" design: petal arrow with a black ball), drawn with
+// its tip at (0, 0) in the design's units (SVG viewBox 32 px)
+const COLLAB_CURSOR_SCALE = 0.75;
+const LILY_HEAD: readonly [number, number][] = [
+    [0, 0],
+    [0, 21],
+    [6, 16],
+    [15, 16.2],
+];
+const LILY_BALL = { x: 8, y: 18.8 };
+
+function traceLilyHead(ctx: CanvasRenderingContext2D): void {
+    ctx.beginPath();
+    LILY_HEAD.forEach(([px, py], i) =>
+        i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py),
+    );
+    ctx.closePath();
+}
+
+function traceLilyBall(ctx: CanvasRenderingContext2D, r: number): void {
+    ctx.beginPath();
+    ctx.arc(LILY_BALL.x, LILY_BALL.y, r, 0, Math.PI * 2);
+}
+
+// The collab cursor with its tip at (x, y), the arrow in the mapper's color
 function drawMousePointer(
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
     color: string,
 ): void {
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x, y + 16);
-    ctx.lineTo(x + 4.2, y + 12.2);
-    ctx.lineTo(x + 7, y + 18.4);
-    ctx.lineTo(x + 9.6, y + 17.2);
-    ctx.lineTo(x + 6.9, y + 11.2);
-    ctx.lineTo(x + 12, y + 11.2);
-    ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.fill();
+    const dark = mixHex(color, 0, 0.3) ?? "#B80F3A";
+    const light = mixHex(color, 0, 0) ?? "#EE2F57";
+    const ring = mixHex(color, 255, 0.35) ?? "#FF7A7A";
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(COLLAB_CURSOR_SCALE, COLLAB_CURSOR_SCALE);
     ctx.lineJoin = "round";
-    ctx.lineWidth = 1.4;
-    ctx.strokeStyle = CURSOR_OUTLINE;
+    ctx.lineCap = "round";
+
+    // Light halo so it reads on dark and light backgrounds
+    ctx.fillStyle = "#FFF3F3";
+    ctx.strokeStyle = "#FFF3F3";
+    ctx.lineWidth = 5.6;
+    traceLilyHead(ctx);
+    ctx.fill();
     ctx.stroke();
+    ctx.lineWidth = 2.4;
+    traceLilyBall(ctx, 3.4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Dark outline
+    ctx.fillStyle = "#14101C";
+    ctx.strokeStyle = "#14101C";
+    ctx.lineWidth = 3;
+    traceLilyHead(ctx);
+    ctx.fill();
+    ctx.stroke();
+    ctx.lineWidth = 1.4;
+    traceLilyBall(ctx, 3.4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Two-tone petal arrow head
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 21);
+    ctx.lineTo(6, 16);
+    ctx.closePath();
+    ctx.fillStyle = dark;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(6, 16);
+    ctx.lineTo(15, 16.2);
+    ctx.closePath();
+    ctx.fillStyle = light;
+    ctx.fill();
+
+    // Black ball with a ring and a small highlight
+    traceLilyBall(ctx, 3);
+    ctx.fillStyle = "#0A0709";
+    ctx.fill();
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = ring;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(LILY_BALL.x - 1.1, LILY_BALL.y - 1.1, 0.7, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+    ctx.fill();
+    ctx.restore();
 }
 
 // A small triangle at the top or bottom edge pointing at a cursor out of
@@ -417,9 +502,9 @@ function drawRemoteCursors(
         const size = cursorBadgeSize(ctx, cursor, mode);
         if (y >= 0 && y <= height) {
             drawMousePointer(ctx, x, y, cursor.color);
-            let left = x + 10;
+            let left = x + 14;
             if (left + size.w > width - 2) left = x - 4 - size.w;
-            const top = Math.min(y + 16, height - size.h - 2);
+            const top = Math.min(y + 19, height - size.h - 2);
             drawCursorBadge(ctx, cursor, mode, left, top, size.w);
             continue;
         }
@@ -901,10 +986,12 @@ export function drawField(
     const spanVisible = (start: number, end: number) =>
         visibleRanges.some((r) => end >= r.start && start <= r.end);
 
+    // Every label beside the field is collected here and placed in one pass
+    // at the end, so labels of different kinds never overlap
+    const fieldLabels: FieldLabel[] = [];
+
     // Break period bands (tinted blue when clean, red when overlapping notes)
     if (chart.breaks.length > 0) {
-        ctx.font =
-            "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
         const rightEdge = x0 + fieldWidth;
 
         for (let bi = 0; bi < chart.breaks.length; bi++) {
@@ -943,26 +1030,22 @@ export function drawField(
             const label = conflict
                 ? `BREAK ! (${durSec}s)`
                 : `BREAK (${durSec}s)`;
-            ctx.fillStyle = conflict ? "#ff8585" : "#8ad4ff";
-            ctx.textBaseline = "bottom";
             const labelY = Math.min(
                 botY - 3,
                 Math.max(topY + 12, upscroll ? yStart + 13 : yStart - 3),
             );
-            if (width - rightEdge >= 88) {
-                ctx.textAlign = "left";
-                ctx.fillText(label, rightEdge + 6, labelY);
-            } else {
-                ctx.textAlign = "right";
-                ctx.fillText(label, rightEdge - 4, labelY);
-            }
+            fieldLabels.push({
+                text: label,
+                y: labelY,
+                color: conflict ? "#ff8585" : "#8ad4ff",
+                sizePx: 10,
+            });
         }
     }
 
     // Named & lockable section bands
     if (view.sections && view.sections.length > 0) {
-        ctx.font =
-            "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+        const sectionFontPx = view.sectionLabelFontSize ?? 10;
         const rightEdge = x0 + fieldWidth;
 
         for (const sec of view.sections) {
@@ -1015,10 +1098,9 @@ export function drawField(
                 ctx.stroke();
             }
 
+            ctx.restore();
+
             // Section label
-            ctx.globalAlpha = sec.locked ? 0.95 : 0.7;
-            ctx.fillStyle = sec.color;
-            ctx.textBaseline = "bottom";
             const assigned =
                 sec.assignees && sec.assignees.length > 0
                     ? ` · @${sec.assignees.map((a) => a.name).join(", @")}`
@@ -1027,16 +1109,18 @@ export function drawField(
                 (sec.locked ? `[LOCKED] ${sec.name}` : sec.name) + assigned;
             const labelY = Math.min(
                 botY - 3,
-                Math.max(topY + 12, upscroll ? yStart + 13 : yStart - 3),
+                Math.max(
+                    topY + sectionFontPx + 2,
+                    upscroll ? yStart + sectionFontPx + 3 : yStart - 3,
+                ),
             );
-            if (width - rightEdge >= 96) {
-                ctx.textAlign = "left";
-                ctx.fillText(label, rightEdge + 6, labelY);
-            } else {
-                ctx.textAlign = "right";
-                ctx.fillText(label, rightEdge - 4, labelY);
-            }
-            ctx.restore();
+            fieldLabels.push({
+                text: label,
+                y: labelY,
+                color: sec.color,
+                sizePx: sectionFontPx,
+                alpha: sec.locked ? 0.95 : 0.7,
+            });
         }
     }
 
@@ -1154,9 +1238,6 @@ export function drawField(
 
     if (view.showTimingLines ?? true) {
         // Red-line BPM section markers
-        ctx.font =
-            "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-        ctx.textBaseline = "bottom";
         for (const tp of chart.timingPoints) {
             if (!timeVisible(tp.time)) continue;
             const y = toY(tp.time);
@@ -1168,16 +1249,12 @@ export function drawField(
             ctx.lineTo(x0 + fieldWidth, y);
             ctx.stroke();
 
-            const label = `${formatBpm(tp.bpm)} BPM`;
-            ctx.fillStyle = "#ff8585";
-            const rightEdge = x0 + fieldWidth;
-            if (width - rightEdge >= 66) {
-                ctx.textAlign = "left";
-                ctx.fillText(label, rightEdge + 6, y - 2);
-            } else {
-                ctx.textAlign = "right";
-                ctx.fillText(label, rightEdge - 4, y - 2);
-            }
+            fieldLabels.push({
+                text: `${formatBpm(tp.bpm)} BPM`,
+                y: y - 2,
+                color: "#ff8585",
+                sizePx: 10,
+            });
         }
         ctx.lineWidth = 1;
 
@@ -1211,7 +1288,6 @@ export function drawField(
                 const negDash: number[] = [];
                 const zeroSolid: number[] = [];
                 const zeroDash: number[] = [];
-                const labels: { text: string; y: number; color: string }[] = [];
                 const multiRed = chart.timingPoints.length > 1;
                 const singleRedTime = chart.timingPoints[0]?.time ?? -Infinity;
 
@@ -1240,13 +1316,16 @@ export function drawField(
                             (sharesRed ? posDash : posSolid).push(y);
                         }
 
-                        const labelY = sharesRed ? y + 11 : y - 2;
+                        // Dense SVs keep one label per row; a red line on
+                        // the same row is laid out next to it
+                        const labelY = y - 2;
                         const labelSlot = Math.floor(labelY / 11);
                         if (!drawnLabelSlots.has(labelSlot)) {
                             drawnLabelSlots.add(labelSlot);
-                            labels.push({
+                            fieldLabels.push({
                                 text: `${formatSv(sv.multiplier)}x`,
                                 y: labelY,
+                                sizePx: 10,
                                 color:
                                     sv.multiplier < 0
                                         ? "#ffc078"
@@ -1283,21 +1362,6 @@ export function drawField(
                 strokeSvBatch(zeroSolid, "#9a9ab0", false);
                 strokeSvBatch(zeroDash, "#9a9ab0", true);
                 ctx.setLineDash([]);
-
-                if (labels.length > 0) {
-                    const labelOutside = width - rightEdge >= 54;
-                    const labelX = labelOutside ? rightEdge + 6 : rightEdge - 4;
-                    ctx.textAlign = labelOutside ? "left" : "right";
-                    let lastFill = "";
-                    for (let i = 0; i < labels.length; i++) {
-                        const lb = labels[i];
-                        if (lb.color !== lastFill) {
-                            ctx.fillStyle = lb.color;
-                            lastFill = lb.color;
-                        }
-                        ctx.fillText(lb.text, labelX, lb.y);
-                    }
-                }
             }
         }
         ctx.lineWidth = 2;
@@ -1306,9 +1370,6 @@ export function drawField(
         if (chart.smTiming) {
             const markers = getCachedSmGimmickMarkers(chart.smTiming);
             if (markers.length > 0) {
-                ctx.font =
-                    "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-                ctx.textBaseline = "bottom";
                 const rightEdge = x0 + fieldWidth;
                 const drawnSlots = new Set<number>();
 
@@ -1353,19 +1414,19 @@ export function drawField(
                     const slot = Math.floor(yStart / 11);
                     if (!drawnSlots.has(slot)) {
                         drawnSlots.add(slot);
-                        ctx.fillStyle = style.text;
-                        if (width - rightEdge >= 72) {
-                            ctx.textAlign = "left";
-                            ctx.fillText(mk.label, rightEdge + 6, yStart - 2);
-                        } else {
-                            ctx.textAlign = "right";
-                            ctx.fillText(mk.label, rightEdge - 4, yStart - 2);
-                        }
+                        fieldLabels.push({
+                            text: mk.label,
+                            y: yStart - 2,
+                            color: style.text,
+                            sizePx: 10,
+                        });
                     }
                 }
             }
         }
     }
+
+    drawFieldLabels(ctx, fieldLabels, x0 + fieldWidth, width);
 
     // Judgment line
     ctx.strokeStyle = "#ffffff";

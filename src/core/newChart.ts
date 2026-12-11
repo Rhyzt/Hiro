@@ -210,8 +210,6 @@ export function createNewChart(input: NewChartInput): Chart {
                       difficultySlot,
                       meter: smMeter,
                       radar: "0,0,0,0,0",
-                      initialTitle: title,
-                      hasSubtitle: false,
                       hasStopsOrDelays: false,
                       initialTimingPoints: [{ time: 0, bpm, meter }],
                   }
@@ -223,8 +221,6 @@ export function createNewChart(input: NewChartInput): Chart {
                       difficultySlot,
                       meter: smMeter,
                       radar: "0,0,0,0,0",
-                      initialTitle: title,
-                      hasSubtitle: false,
                       hasSplitTiming: false,
                   };
 

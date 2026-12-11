@@ -8,6 +8,7 @@ interface ScannedOsuMap {
     folderName: string;
     title: string;
     titleUnicode: string;
+    subtitle?: string;
     artist: string;
     artistUnicode: string;
     mapper: string;
@@ -23,9 +24,9 @@ interface ScannedOsuMap {
     chartIndex?: number;
 }
 
-// Bumped when entries gain fields (v4: lengthMs); an older cache is ignored
-// and the libraries are rescanned once
-const LIBRARY_CACHE_VERSION = 4;
+// Bumped when entries gain fields (v4: lengthMs, v5: subtitle); an older
+// cache is ignored and the libraries are rescanned once
+const LIBRARY_CACHE_VERSION = 5;
 
 interface RawScanProgress {
     foldersScanned: number;
@@ -94,6 +95,7 @@ export async function scanLibrary(
         folderName: item.folderName,
         title: item.title,
         titleUnicode: item.titleUnicode,
+        ...(item.subtitle ? { subtitle: item.subtitle } : {}),
         artist: item.artist,
         artistUnicode: item.artistUnicode,
         mapper: item.mapper,

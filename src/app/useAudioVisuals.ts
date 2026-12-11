@@ -13,6 +13,7 @@ import type { PluginWaveformData } from "../core/plugins/types";
 import {
     clampVolume,
     effectiveChannelVolume,
+    MAX_CLICK_VOLUME,
     type Settings,
 } from "../core/settings";
 import type { SpectrogramData } from "../core/spectrogram";
@@ -85,6 +86,11 @@ function volumeKeyForChannel(
     }
 }
 
+// Hitsounds go up to MAX_CLICK_VOLUME, every other channel up to 1
+function channelMax(channel: VolumeChannel): number {
+    return channel === "clicks" ? MAX_CLICK_VOLUME : 1;
+}
+
 export function useAudioVisuals({
     player,
     clicker,
@@ -148,7 +154,7 @@ export function useAudioVisuals({
     const setChannelVolume = useCallback(
         (channel: VolumeChannel, value: number) => {
             const key = volumeKeyForChannel(channel);
-            const next = clampVolume(value);
+            const next = clampVolume(value, channelMax(channel));
             setSettings((prev) =>
                 prev[key] === next ? prev : { ...prev, [key]: next },
             );
@@ -162,7 +168,10 @@ export function useAudioVisuals({
             const key = volumeKeyForChannel(channel);
             const step = fine ? 0.01 : 0.05;
             setSettings((prev) => {
-                const next = clampVolume(prev[key] + direction * step);
+                const next = clampVolume(
+                    prev[key] + direction * step,
+                    channelMax(channel),
+                );
                 return next === prev[key] ? prev : { ...prev, [key]: next };
             });
             showVolumeHud(channel);
@@ -255,6 +264,7 @@ export function useAudioVisuals({
         settings.masterMuted,
         settings.clickVolume,
         true,
+        MAX_CLICK_VOLUME,
     );
     const effectiveMetronomeVolume = effectiveChannelVolume(
         settings.masterVolume,
@@ -274,6 +284,14 @@ export function useAudioVisuals({
     useEffect(() => {
         clicker.setEqualChordVolume(settings.equalChordVolume);
     }, [clicker, settings.equalChordVolume]);
+
+    useEffect(() => {
+        clicker.setLineVolume(settings.defaultHitsoundLineVolume);
+    }, [clicker, settings.defaultHitsoundLineVolume]);
+
+    useEffect(() => {
+        clicker.setChordVolumes(settings.chordVolumes);
+    }, [clicker, settings.chordVolumes]);
 
     useEffect(() => {
         metronome.setVolume(effectiveMetronomeVolume);

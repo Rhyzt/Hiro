@@ -30,7 +30,18 @@ import {
     serializeSettings,
     type Settings,
 } from "../core/settings";
-import { parseWorkTimeStore, type WorkTimeStore } from "../core/workTimer";
+import {
+    emptyPinnedMaps,
+    parsePinnedMaps,
+    serializePinnedMaps,
+    type PinnedMaps,
+} from "../core/pinnedMaps";
+import {
+    emptyUsageTotals,
+    parseWorkTimeStore,
+    type UsageTotals,
+    type WorkTimeStore,
+} from "../core/workTimer";
 import {
     getMapData,
     loadMapData,
@@ -79,6 +90,7 @@ export function isCollabGuestSession(session: Session | null): boolean {
 const LEGACY_LIBRARY_KEY = "libraryRoot";
 const LIBRARIES_KEY = "hiro.libraries";
 const RECENT_MAPS_KEY = "hiro.recentMaps";
+const PINNED_MAPS_KEY = "hiro.pinnedMaps";
 const SETTINGS_KEY = "hiro.settings";
 const CHECK_PREFS_KEY = "hiro.checkPrefs";
 const SECTIONS_KEY = "hiro.sections";
@@ -205,6 +217,18 @@ export function saveRecentsToStorage(recents: readonly RecentMapEntry[]): void {
     safeWrite(RECENT_MAPS_KEY, JSON.stringify(recents));
 }
 
+export function loadSavedPinnedMaps(): PinnedMaps {
+    try {
+        return parsePinnedMaps(localStorage.getItem(PINNED_MAPS_KEY));
+    } catch {
+        return emptyPinnedMaps();
+    }
+}
+
+export function savePinnedMapsToStorage(pins: PinnedMaps): void {
+    safeWrite(PINNED_MAPS_KEY, serializePinnedMaps(pins));
+}
+
 export function loadDefaultTargetLibrary(): string | null {
     try {
         const val = localStorage.getItem(DEFAULT_TARGET_LIB_KEY);
@@ -252,6 +276,7 @@ function readLegacyMapData(): MapData {
             readLegacyItem(MAP_AUDIO_OFFSETS_KEY),
         ),
         workTime: parseWorkTimeStore(readLegacyItem(CHART_WORK_TIME_KEY)),
+        usage: emptyUsageTotals(),
     };
 }
 
@@ -310,6 +335,14 @@ export function loadSavedWorkTimeStore(): WorkTimeStore {
 
 export function saveWorkTimeStoreToStorage(store: WorkTimeStore): void {
     setMapDataSlice("workTime", store);
+}
+
+export function loadSavedUsageTotals(): UsageTotals {
+    return getMapData().usage;
+}
+
+export function saveUsageTotalsToStorage(totals: UsageTotals): void {
+    setMapDataSlice("usage", totals);
 }
 
 export function loadSavedRecentCommands(): string[] {

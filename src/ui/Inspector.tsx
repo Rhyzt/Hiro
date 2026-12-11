@@ -90,6 +90,8 @@ export interface InspectorViewProps {
         value: Settings[K],
     ) => void;
     onToggleHidePlayfield: () => void;
+    // Full-screen recording mode (background, auto playfield, map info)
+    onEnterShowcase: () => void;
     onPickBackground: () => void;
     onRemoveBackground: () => void;
     onApplyBackgroundToSiblings: () => void;
@@ -231,6 +233,8 @@ export interface InspectorProps {
     docked: InspectorDockedProps;
     // The Collab block's content (CollabPanel, built by App)
     collab: ReactNode;
+    // The History block's content (HistoryPanel, built by App)
+    history: ReactNode;
 }
 
 // Hosts the floating windows opened from the editor dock strips
@@ -244,6 +248,7 @@ export function Inspector({
     windows,
     docked,
     collab,
+    history,
 }: InspectorProps) {
     const { chart } = editor;
     const backgroundFile = chart.backgroundFile;
@@ -793,6 +798,16 @@ export function Inspector({
                             ? ` (${view.hidePlayfieldShortcut})`
                             : ""}
                     </button>
+                    <button
+                        className="full-btn"
+                        title="Full screen with the background, the auto-played playfield and the map info, to record the map (Esc to leave)"
+                        onClick={(e) => {
+                            e.currentTarget.blur();
+                            view.onEnterShowcase();
+                        }}
+                    >
+                        Showcase mode (record)
+                    </button>
                 </section>
 
                 <MemoWaveformSection
@@ -818,6 +833,8 @@ export function Inspector({
                 return renderTiming();
             case "structure":
                 return renderMap("structure");
+            case "history":
+                return history;
             case "setup":
                 return (
                     <>

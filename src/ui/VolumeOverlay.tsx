@@ -1,5 +1,6 @@
 import { useRef, type CSSProperties, type PointerEvent } from "react";
 import { ACCENT } from "./theme";
+import { MAX_CLICK_VOLUME } from "../core/settings";
 
 export type VolumeChannel = "master" | "music" | "clicks" | "metronome";
 
@@ -59,6 +60,8 @@ interface VolumeDialProps {
     channel: VolumeChannel;
     label: string;
     value: number;
+    // Value at the end of the ring (1 = 100%)
+    max?: number;
     muted: boolean;
     silencedByMaster: boolean;
     active: boolean;
@@ -75,6 +78,7 @@ function VolumeDial({
     channel,
     label,
     value,
+    max = 1,
     muted,
     silencedByMaster,
     active,
@@ -94,10 +98,12 @@ function VolumeDial({
         dragged: boolean;
     } | null>(null);
 
-    const clamped = Math.min(1, Math.max(0, value));
+    const safeMax = max > 0 ? max : 1;
+    const clamped = Math.min(safeMax, Math.max(0, value));
+    const ratio = clamped / safeMax;
     const pct = Math.round(clamped * 100);
-    const fillLen = DIAL_ARC_LEN * clamped;
-    const tipAngleRad = ((135 + 270 * clamped) * Math.PI) / 180;
+    const fillLen = DIAL_ARC_LEN * ratio;
+    const tipAngleRad = ((135 + 270 * ratio) * Math.PI) / 180;
     const tipX = 50 + DIAL_RADIUS * Math.cos(tipAngleRad);
     const tipY = 50 + DIAL_RADIUS * Math.sin(tipAngleRad);
     const visuallyDimmed = muted || silencedByMaster;
@@ -131,7 +137,7 @@ function VolumeDial({
         const rect = dialRef.current?.getBoundingClientRect();
         if (!rect) return;
         const next = dialValueFromPoint(rect, e.clientX, e.clientY);
-        if (next !== null) onSetValue(next);
+        if (next !== null) onSetValue(Math.round(next * safeMax * 100) / 100);
     }
 
     function finishPointer(
@@ -162,7 +168,7 @@ function VolumeDial({
             role="slider"
             aria-label={`${label} volume`}
             aria-valuemin={0}
-            aria-valuemax={100}
+            aria-valuemax={Math.round(safeMax * 100)}
             aria-valuenow={muted ? 0 : pct}
             title={`${label}: ${pct}%${muted ? " (Muted)" : ""} — Click to mute, drag around the ring, or scroll`}
             onMouseEnter={() => onHover(channel)}
@@ -198,7 +204,7 @@ function VolumeDial({
                     strokeLinecap="round"
                     transform="rotate(135 50 50)"
                 />
-                {clamped > 0 && (
+                {ratio > 0 && (
                     <circle
                         className="volume-dial-fill"
                         cx={50}
@@ -283,6 +289,7 @@ export function VolumeOverlay({
                         channel="clicks"
                         label="Hitsound"
                         value={clickVolume}
+                        max={MAX_CLICK_VOLUME}
                         muted={!clicksOn}
                         silencedByMaster={masterMuted}
                         active={activeChannel === "clicks"}

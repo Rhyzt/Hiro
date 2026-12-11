@@ -54,7 +54,7 @@ import {
     type RosterEvent,
 } from "../core/collab/roster";
 import { withForeignSectionsLocked } from "../core/collab/sectionAccess";
-import { breakUndoMerge } from "../core/collab/undo";
+import { breakUndoMerge, type OpUndoStack } from "../core/collab/undo";
 import type { Chart } from "../core/model";
 import {
     answerCollabJoin,
@@ -153,6 +153,8 @@ export interface CollabCommitOptions {
     base?: Chart;
     // Not an Undo step (the map file changed, see LocalChangeOptions)
     skipUndo?: boolean;
+    // Name of the Undo step (History panel)
+    label?: string;
 }
 
 export interface CollabLeft {
@@ -277,6 +279,8 @@ export interface CollabSession {
     undo: () => void;
     redo: () => void;
     breakMerge: () => void;
+    // Local Undo / Redo steps (History panel); null outside a session
+    undoStack: () => OpUndoStack | null;
 }
 
 interface CollabStatus {
@@ -1030,6 +1034,7 @@ export function useCollabSession(
                     : {}),
                 ...(opts.breakMerge ? { breakMerge: true } : {}),
                 ...(opts.skipUndo ? { skipUndo: true } : {}),
+                ...(opts.label !== undefined ? { label: opts.label } : {}),
             }),
         );
     }
@@ -1253,5 +1258,6 @@ export function useCollabSession(
         undo: () => runUndo("undo"),
         redo: () => runUndo("redo"),
         breakMerge,
+        undoStack: () => clientRef.current?.undo ?? null,
     };
 }

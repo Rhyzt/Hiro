@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import type { Chart } from "../core/model";
 import {
@@ -8,6 +8,7 @@ import {
     shiftChartOffset,
     type ResnapPresetId,
     type ResnapScope,
+    type TimingTransformResult,
 } from "../core/resnap";
 import { timingPointAt } from "../core/timing";
 import { clampBpm, formatBpm, sanitizeBpm } from "../core/timingEdit";
@@ -22,6 +23,9 @@ interface ResnapSectionProps {
     audioKey: number;
     selectedRedLineTime?: number;
     selectedRedLineBpm?: number;
+    // False while its tab is hidden: the options stay, the preview is not
+    // recomputed on every edit
+    active?: boolean;
     onApply: (updater: (c: Chart) => Chart, toast?: string) => void;
 }
 
@@ -83,8 +87,10 @@ export function ResnapSection({
     audioKey,
     selectedRedLineTime,
     selectedRedLineBpm,
+    active = true,
     onApply,
 }: ResnapSectionProps) {
+    const lastPreviewRef = useRef<TimingTransformResult | null>(null);
     const playbackClock = usePlaybackClock();
     // The timing point object keeps its identity, so this only re-renders
     // when playback crosses into another timing point
@@ -148,7 +154,8 @@ export function ResnapSection({
         return Number.isFinite(n) && n > 0 ? n : null;
     }, [quantizeDiv, currentDivisor]);
 
-    const preview = useMemo(() => {
+    const preview = useMemo((): TimingTransformResult => {
+        if (!active && lastPreviewRef.current) return lastPreviewRef.current;
         if (mode === "resnap") {
             return resnapChartNotes(chart, {
                 scope: effectiveScope,
@@ -179,6 +186,7 @@ export function ResnapSection({
             updateTiming: shiftUpdateTiming,
         });
     }, [
+        active,
         mode,
         chart,
         effectiveScope,
@@ -195,6 +203,7 @@ export function ResnapSection({
         shiftDeltaMs,
         shiftUpdateTiming,
     ]);
+    lastPreviewRef.current = preview;
 
     function handleApply() {
         if (!preview.changed) return;

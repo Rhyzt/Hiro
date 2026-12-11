@@ -428,6 +428,26 @@
     color: #ff9aaa;
 }
 
+/* Time in Hiro / editing totals, right above the footer */
+.home-usage {
+    margin-top: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.home-usage-sep {
+    opacity: 0.6;
+}
+
+.home-usage + .home-footer {
+    margin-top: 6px;
+}
+
 .home-footer {
     margin-top: auto;
     display: flex;

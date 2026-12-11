@@ -20,6 +20,18 @@ import {
     type MinimapLayout,
 } from "./minimap";
 import { DEFAULT_FIELD_ANCHOR } from "./view";
+import { setHudElement, type HudElementLayout } from "./hudLayout";
+import {
+    defaultPlaytestHud,
+    sanitizePlaytestHud,
+    type PlaytestHudElementId,
+    type PlaytestHudLayout,
+} from "./playtestHud";
+import {
+    defaultShowcaseLayout,
+    sanitizeShowcaseLayout,
+    type ShowcaseLayout,
+} from "./showcase";
 
 export type DockPlacement = "floating" | DockSide;
 export type DockableBlockId = Exclude<DockBlockId, "plugins">;
@@ -72,6 +84,10 @@ export interface UiLayout {
     fpsPosition: FpsPosition | null;
     // Minimap position, width and visibility per pane
     minimap: Record<MinimapPane, MinimapLayout>;
+    // Playtest HUD: position, size and visibility of each element
+    playtestHud: PlaytestHudLayout;
+    // Showcase mode (recording): elements, background, map info, stickers
+    showcase: ShowcaseLayout;
 }
 
 export interface FpsPosition {
@@ -189,7 +205,34 @@ export function defaultUiLayout(): UiLayout {
             editorSplit: defaultMinimapLayout(),
             reference: defaultMinimapLayout(),
         },
+        playtestHud: defaultPlaytestHud(),
+        showcase: defaultShowcaseLayout(),
     };
+}
+
+// Applies a showcase change (same layout when nothing changed)
+export function updateShowcaseLayout(
+    layout: UiLayout,
+    change: (prev: ShowcaseLayout) => ShowcaseLayout,
+): UiLayout {
+    const next = change(layout.showcase);
+    return next === layout.showcase ? layout : { ...layout, showcase: next };
+}
+
+export function setPlaytestHudElement(
+    layout: UiLayout,
+    id: PlaytestHudElementId,
+    patch: Partial<HudElementLayout> | null,
+): UiLayout {
+    const next = setHudElement(
+        layout.playtestHud,
+        id,
+        patch,
+        defaultPlaytestHud()[id],
+    );
+    return next === layout.playtestHud
+        ? layout
+        : { ...layout, playtestHud: next };
 }
 
 // Validates a stored minimap layout (missing or invalid fields fall back to
@@ -619,6 +662,9 @@ export function sanitizeUiLayout(
         fieldAnchor,
         fpsPosition: sanitizeFpsPosition(raw.fpsPosition),
         minimap,
+        // Layouts saved before the HUD was editable keep the default HUD
+        playtestHud: sanitizePlaytestHud(raw.playtestHud),
+        showcase: sanitizeShowcaseLayout(raw.showcase),
     });
 }
 
@@ -1200,6 +1246,65 @@ export function deletePreset(
     id: string,
 ): LayoutPreset[] {
     return presets.filter((p) => p.id !== id);
+}
+
+// --- Sharing presets (.hirolayout.json file or clipboard text) ---
+
+export const SHARED_LAYOUT_FORMAT = "hiro-layout";
+export const SHARED_LAYOUT_VERSION = 1;
+export const SHARED_LAYOUT_EXTENSION = "hirolayout.json";
+
+export function exportLayoutPreset(preset: LayoutPreset): string {
+    return JSON.stringify(
+        {
+            format: SHARED_LAYOUT_FORMAT,
+            version: SHARED_LAYOUT_VERSION,
+            name: preset.name,
+            layout: preset.layout,
+        },
+        null,
+        4,
+    );
+}
+
+// Validates a shared preset (unknown or damaged data is dropped exactly as
+// when settings load); null when the text is not a Hiro layout
+export function parseSharedLayout(
+    text: string,
+): { name: string; layout: UiLayout } | null {
+    let raw: unknown;
+    try {
+        raw = JSON.parse(text.trim());
+    } catch {
+        return null;
+    }
+    if (
+        !isRecord(raw) ||
+        raw.format !== SHARED_LAYOUT_FORMAT ||
+        typeof raw.version !== "number" ||
+        raw.version > SHARED_LAYOUT_VERSION ||
+        !isRecord(raw.layout)
+    ) {
+        return null;
+    }
+    const name =
+        typeof raw.name === "string"
+            ? normalizePresetName(raw.name)
+            : "";
+    return {
+        name: name || "Imported layout",
+        layout: sanitizeUiLayout(raw.layout),
+    };
+}
+
+// Safe file name for an exported preset
+export function sharedLayoutFileName(name: string): string {
+    const base =
+        name
+            .replace(/[\\/:*?"<>|]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim() || "layout";
+    return `${base}.${SHARED_LAYOUT_EXTENSION}`;
 }
 
 export function findPreset(

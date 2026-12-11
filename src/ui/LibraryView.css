@@ -477,6 +477,12 @@
     text-overflow: ellipsis;
 }
 
+/* StepMania / Etterna #SUBTITLE next to the title */
+.set-subtitle {
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
 .set-right {
     display: flex;
     flex-direction: column;

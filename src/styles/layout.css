@@ -363,15 +363,28 @@ button.collab-chip-row:hover {
     white-space: pre-wrap;
 }
 
+/* Timestamp / selection link: a rounded red pill with bold white text */
 .collab-chat-stamp {
-    display: inline;
-    padding: 0;
-    background: none;
-    border: 0;
-    color: var(--accent);
+    display: inline-block;
+    padding: 0 7px;
+    margin: 0 1px;
+    line-height: 1.5;
+    vertical-align: baseline;
+    background: rgba(224, 62, 82, 0.32);
+    border: 1px solid rgba(255, 110, 125, 0.55);
+    border-radius: 999px;
+    color: #ffffff;
     font: inherit;
-    text-decoration: underline;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    text-decoration: none;
+    white-space: nowrap;
     cursor: pointer;
+}
+
+.collab-chat-stamp:hover {
+    background: rgba(224, 62, 82, 0.5);
+    border-color: rgba(255, 130, 145, 0.8);
 }
 
 .collab-chip-badge {
@@ -680,6 +693,304 @@ button.collab-chip-row:hover {
     min-width: 0;
 }
 
+/* Customize mode: editable overlay elements (playtest HUD, showcase) */
+.hud-handles {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 6;
+}
+
+.hud-handle {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px dashed rgba(var(--accent-hi-rgb), 0.85);
+    background: rgba(var(--accent-rgb), 0.08);
+    border-radius: 4px;
+    cursor: move;
+    pointer-events: auto;
+    touch-action: none;
+}
+
+.hud-handle:hover {
+    background: rgba(var(--accent-rgb), 0.16);
+}
+
+.hud-handle.hidden-el {
+    border-style: dotted;
+    border-color: rgba(255, 255, 255, 0.35);
+    background: rgba(0, 0, 0, 0.25);
+}
+
+.hud-handle-label {
+    position: absolute;
+    left: 0;
+    bottom: 100%;
+    margin-bottom: 2px;
+    padding: 1px 5px;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+    color: var(--accent-text);
+    background: rgba(0, 0, 0, 0.7);
+    border-radius: 3px;
+    pointer-events: none;
+}
+
+.hud-handle-eye {
+    position: absolute;
+    top: -9px;
+    right: -9px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    font-size: 10px;
+    line-height: 16px;
+    border-radius: 50%;
+    cursor: pointer;
+}
+
+.hud-handle-resize {
+    position: absolute;
+    right: -5px;
+    bottom: -5px;
+    width: 10px;
+    height: 10px;
+    background: var(--accent-hi);
+    border-radius: 2px;
+    cursor: nwse-resize;
+}
+
+/* Showcase mode (full-screen recording view) */
+.showcase {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    overflow: hidden;
+    background: #000;
+    user-select: none;
+}
+
+.showcase.hide-cursor {
+    cursor: none;
+}
+
+.showcase-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+}
+
+.showcase-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.showcase-sticker {
+    position: absolute;
+    height: auto;
+    pointer-events: none;
+}
+
+.showcase-snap {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 22px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.42);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+    pointer-events: none;
+}
+
+.showcase-info {
+    position: absolute;
+    max-width: 46vw;
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    text-align: right;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.42);
+    border-radius: 8px;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+    white-space: nowrap;
+}
+
+.showcase-title {
+    font-size: 20px;
+    font-weight: 700;
+}
+
+.showcase-artist {
+    font-size: 14px;
+    opacity: 0.85;
+}
+
+.showcase-diff {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent-text);
+}
+
+.showcase-mapper {
+    font-size: 12px;
+    opacity: 0.7;
+}
+
+.showcase-title,
+.showcase-artist,
+.showcase-diff,
+.showcase-mapper {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.showcase-toolbar {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    z-index: 8;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    background: rgba(18, 14, 16, 0.9);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    transform: translate(-50%, -140%);
+    opacity: 0;
+    transition:
+        transform 0.18s ease,
+        opacity 0.18s ease;
+}
+
+.showcase-toolbar.visible {
+    transform: translate(-50%, 0);
+    opacity: 1;
+}
+
+.showcase-range {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.showcase-range input {
+    width: 90px;
+}
+
+.showcase-panel {
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    margin-top: 6px;
+    min-width: 220px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: rgba(18, 14, 16, 0.95);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    transform: translateX(-50%);
+}
+
+.showcase-panel.stickers {
+    width: 420px;
+}
+
+.showcase-sticker-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+}
+
+.showcase-sticker-cell {
+    position: relative;
+}
+
+.showcase-sticker-cell > button:first-child {
+    width: 100%;
+    height: 72px;
+    padding: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.showcase-sticker-cell img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+}
+
+.showcase-sticker-delete {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    font-size: 11px;
+    line-height: 16px;
+    border-radius: 50%;
+}
+
+/* Playtest pause */
+.playtest-pause-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 7;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.55);
+}
+
+.playtest-pause-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    min-width: 180px;
+    padding: 16px 18px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.playtest-pause-title {
+    font-size: 16px;
+    font-weight: 700;
+    text-align: center;
+    letter-spacing: 0.04em;
+}
+
+.playtest-pause-hint {
+    font-size: 10px;
+    color: var(--text-muted);
+    text-align: center;
+}
+
 .side-pane-meta {
     font-size: 11px;
     color: var(--text-muted);
@@ -830,6 +1141,17 @@ button.collab-chip-row:hover {
     font-variant-numeric: tabular-nums;
     color: var(--text-primary);
     flex-shrink: 0;
+}
+
+/* Measure:beat at the judgment line, next to the time */
+.beat-readout {
+    min-width: 52px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 /* Editable readout: looks like plain text until hovered or focused */

@@ -260,17 +260,20 @@
     color: #ff9c9c;
 }
 
+/* Shared columns (label · bar · value) so every row keeps its bar between
+   the name and the value, whatever the label length */
 .analysis-bars {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    display: grid;
+    grid-template-columns: fit-content(50%) minmax(40px, 1fr) auto;
+    column-gap: 6px;
+    row-gap: 4px;
 }
 
 .analysis-bar-row {
+    grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: 32px 1fr 68px;
+    grid-template-columns: subgrid;
     align-items: center;
-    gap: 6px;
     padding: 3px 4px;
     background: transparent;
     border-color: transparent;
@@ -291,9 +294,13 @@
 }
 
 .analysis-bar-label {
+    min-width: 0;
     font-size: 11px;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .analysis-bar-track {

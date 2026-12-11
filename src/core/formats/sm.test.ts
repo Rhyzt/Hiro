@@ -72,7 +72,8 @@ describe("StepMania (.sm / .ssc) parser", () => {
         expect(c4k.chart.keyCount).toBe(4);
         expect(c4k.chart.audioFile).toBe("song.ogg");
         expect(c4k.chart.backgroundFile).toBe("bg.png");
-        expect(c4k.chart.metadata.title).toBe("Speedcore Test (Short Ver.)");
+        expect(c4k.chart.metadata.title).toBe("Speedcore Test");
+        expect(c4k.chart.metadata.subtitle).toBe("(Short Ver.)");
         expect(c4k.chart.metadata.diffName).toBe("Challenge 14 - Main 4K");
 
         expect(c4k.chart.notes).toEqual([

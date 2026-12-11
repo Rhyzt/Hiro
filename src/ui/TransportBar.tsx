@@ -18,6 +18,7 @@ import {
     type DensityColorMode,
 } from "../core/timelineOverview";
 import { TimelineOverview } from "./TimelineOverview";
+import { chartBeatPositionAt, formatBeatPosition } from "../core/beatPosition";
 import { SnapPicker } from "./SnapPicker";
 
 interface TransportBarProps {
@@ -28,6 +29,8 @@ interface TransportBarProps {
     maxTime: number;
     divisor: number;
     playbackRate: number;
+    // Step of the rate shortcuts (shown in the tooltips)
+    rateStep: number;
     densityColorMode: DensityColorMode;
     chart: Chart;
     customSnaps: readonly number[];
@@ -121,6 +124,7 @@ export function TransportBar({
     maxTime,
     divisor,
     playbackRate,
+    rateStep,
     densityColorMode,
     chart,
     customSnaps,
@@ -150,7 +154,7 @@ export function TransportBar({
     function rateTip(verb: string, action: ShortcutAction): string {
         const key = formatShortcut(shortcuts[action]);
         const base = `${verb} rate by 0.05x`;
-        return key ? `${base} (${key}: 0.25x steps)` : base;
+        return key ? `${base} (${key}: ${rateStep}x steps)` : base;
     }
 
     return (
@@ -168,6 +172,13 @@ export function TransportBar({
             </button>
 
             <TimeReadout time={time} onGoTo={onGoToTimestamp} />
+            <span
+                className="beat-readout"
+                title="Measure:beat at the judgment line"
+                aria-label="Current measure and beat"
+            >
+                {formatBeatPosition(chartBeatPositionAt(chart, time))}
+            </span>
 
             <TimelineOverview
                 chart={chart}
