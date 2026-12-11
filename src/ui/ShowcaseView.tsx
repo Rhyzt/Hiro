@@ -10,7 +10,9 @@ import {
 import { defaultPlaytestHud, type PlaytestHudLayout } from "../core/playtestHud";
 import {
     addShowcaseSticker,
+    canSkipIntro,
     computeSnapRuns,
+    introSkipTarget,
     removeShowcaseSticker,
     setShowcaseElement,
     SHOWCASE_ELEMENT_LABELS,
@@ -18,6 +20,7 @@ import {
     SHOWCASE_INFO_FIELDS,
     SHOWCASE_INFO_LABELS,
     showcaseBoxes,
+    SNAP_MIN_ROWS_OPTIONS,
     snapRunAt,
     STICKER_BASE_WIDTH,
     updateShowcaseSticker,
@@ -53,6 +56,8 @@ const HIDDEN_HUD: PlaytestHudLayout = (() => {
 
 // Toolbar hides itself after this long without mouse movement
 const TOOLBAR_HIDE_MS = 2200;
+// How long the "Press H" hint stays after hiding the toolbar
+const HIDDEN_HINT_MS = 1500;
 
 function calculatorIdFor(chart: Chart): string {
     switch (chartFormat(chart)) {
@@ -85,6 +90,8 @@ interface ShowcaseViewProps {
     hitsoundsOn: boolean;
     onToggleHitsounds: () => void;
     onTogglePlay: () => void;
+    // Moves the song (and hitsounds) to `ms`; used by the intro skip
+    onSeek: (ms: number) => void;
     onExit: () => void;
 }
 
@@ -108,6 +115,7 @@ export function ShowcaseView({
     hitsoundsOn,
     onToggleHitsounds,
     onTogglePlay,
+    onSeek,
     onExit,
 }: ShowcaseViewProps) {
     useModalLayer({ onEscape: onExit });
@@ -127,13 +135,22 @@ export function ShowcaseView({
         {},
     );
     const [srText, setSrText] = useState<string | null>(null);
+    // Hidden by hand (H): the mouse no longer brings the toolbar back
+    const [barHidden, setBarHidden] = useState(false);
+    const [hiddenHint, setHiddenHint] = useState(false);
+    const [canSkip, setCanSkip] = useState(false);
     const hideTimerRef = useRef<number | null>(null);
+    const hintTimerRef = useRef<number | null>(null);
 
     const svTrack = useMemo(
         () => (svOn ? buildChartSvTrack(chart, maxTime) : undefined),
         [svOn, chart, maxTime],
     );
-    const snapRuns = useMemo(() => computeSnapRuns(chart), [chart]);
+    const snapRuns = useMemo(
+        () => computeSnapRuns(chart, layout.snapMinRows),
+        [chart, layout.snapMinRows],
+    );
+    const skipTarget = useMemo(() => introSkipTarget(chart), [chart]);
 
     const fieldScale = layout.elements.playfield.scale;
     const baseField = computeFieldLayout(
@@ -165,6 +182,9 @@ export function ShowcaseView({
         fieldAnchor,
         snapRuns,
         snapVisible: layout.elements.snap.visible,
+        skipTarget,
+        autoSkipIntro: layout.autoSkipIntro,
+        onSeek,
     });
     liveRef.current = {
         chart,
@@ -177,6 +197,9 @@ export function ShowcaseView({
         fieldAnchor,
         snapRuns,
         snapVisible: layout.elements.snap.visible,
+        skipTarget,
+        autoSkipIntro: layout.autoSkipIntro,
+        onSeek,
     };
 
     useEffect(() => {
@@ -239,11 +262,33 @@ export function ShowcaseView({
         );
         let stateChart = liveRef.current.chart;
         let lastMs = player.visualTimeMs();
+        let lastCanSkip: boolean | null = null;
+        // One auto-skip per play-through: re-armed on pause or a jump back
+        let autoSkipped = false;
         const pulses = new Map<number, number>();
 
         function frame() {
             const live = liveRef.current;
-            const songMs = player.visualTimeMs();
+            let songMs = player.visualTimeMs();
+            if (!player.playing || songMs < lastMs - 30) autoSkipped = false;
+            // Intro skip: on its own while playing (auto-skip), and the
+            // button / S key only while it still saves time
+            if (
+                live.autoSkipIntro &&
+                !autoSkipped &&
+                player.playing &&
+                live.skipTarget !== null &&
+                canSkipIntro(live.skipTarget, songMs)
+            ) {
+                autoSkipped = true;
+                live.onSeek(live.skipTarget);
+                songMs = player.visualTimeMs();
+            }
+            const skippable = canSkipIntro(live.skipTarget, songMs);
+            if (skippable !== lastCanSkip) {
+                lastCanSkip = skippable;
+                setCanSkip(skippable);
+            }
             // Rebuilt after a jump back (seek / replay) or a chart change
             if (live.chart !== stateChart || songMs < lastMs - 30) {
                 state = createPlaytestState(
@@ -317,10 +362,21 @@ export function ShowcaseView({
             if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) {
                 return;
             }
-            if (e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            if (e.ctrlKey || e.altKey || e.metaKey) return;
+            if (e.code === "Space") {
                 e.preventDefault();
                 e.stopPropagation();
                 if (!e.repeat) onTogglePlayRef.current();
+            } else if (e.code === "KeyH" && !e.shiftKey) {
+                // H: hide / show the toolbar
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat) toggleBarHiddenRef.current();
+            } else if (e.code === "KeyS" && !e.shiftKey) {
+                // S: skip the note-less intro
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat) skipIntroRef.current();
             }
         }
         window.addEventListener("keydown", onKeyDown, true);
@@ -329,7 +385,45 @@ export function ShowcaseView({
     const onTogglePlayRef = useRef(onTogglePlay);
     onTogglePlayRef.current = onTogglePlay;
 
+    // Skips the note-less intro (only while it still saves time)
+    function skipIntro() {
+        if (!canSkipIntro(skipTarget, player.visualTimeMs())) return;
+        if (skipTarget !== null) onSeek(skipTarget);
+    }
+    const skipIntroRef = useRef(skipIntro);
+    skipIntroRef.current = skipIntro;
+
+    // Hiding by hand closes the panels and Customize, and shows a short hint
+    function toggleBarHidden() {
+        const next = !barHidden;
+        setBarHidden(next);
+        if (hintTimerRef.current !== null) {
+            window.clearTimeout(hintTimerRef.current);
+            hintTimerRef.current = null;
+        }
+        if (next) {
+            setPanel(null);
+            setCustomizing(false);
+            setToolbarVisible(false);
+            setHiddenHint(true);
+            hintTimerRef.current = window.setTimeout(() => {
+                hintTimerRef.current = null;
+                setHiddenHint(false);
+            }, HIDDEN_HINT_MS);
+        } else {
+            setHiddenHint(false);
+            revealToolbarNow();
+        }
+    }
+    const toggleBarHiddenRef = useRef(toggleBarHidden);
+    toggleBarHiddenRef.current = toggleBarHidden;
+
     function revealToolbar() {
+        if (barHidden) return;
+        revealToolbarNow();
+    }
+
+    function revealToolbarNow() {
         setToolbarVisible(true);
         if (hideTimerRef.current !== null) {
             window.clearTimeout(hideTimerRef.current);
@@ -345,6 +439,9 @@ export function ShowcaseView({
         return () => {
             if (hideTimerRef.current !== null) {
                 window.clearTimeout(hideTimerRef.current);
+            }
+            if (hintTimerRef.current !== null) {
+                window.clearTimeout(hintTimerRef.current);
             }
         };
     }, []);
@@ -520,6 +617,13 @@ export function ShowcaseView({
                 )}
             </div>
 
+            <div
+                className={`showcase-hint${hiddenHint ? " visible" : ""}`}
+                aria-hidden={!hiddenHint}
+            >
+                Press H to show the toolbar
+            </div>
+
             {customizing && (
                 <>
                     <HudHandles
@@ -574,6 +678,7 @@ export function ShowcaseView({
                 className={`showcase-toolbar${toolbarVisible || customizing || panel ? " visible" : ""}`}
                 onMouseMove={(e) => e.stopPropagation()}
                 onMouseEnter={() => {
+                    if (barHidden) return;
                     if (hideTimerRef.current !== null) {
                         window.clearTimeout(hideTimerRef.current);
                         hideTimerRef.current = null;
@@ -594,6 +699,19 @@ export function ShowcaseView({
                 >
                     {playing ? "❚❚ Pause" : "▶ Play"}
                 </button>
+                {canSkip && (
+                    <button
+                        type="button"
+                        className="btn-compact"
+                        title="Skip the intro without notes (S)"
+                        onClick={(e) => {
+                            e.currentTarget.blur();
+                            skipIntro();
+                        }}
+                    >
+                        ⏭ Skip intro
+                    </button>
+                )}
                 <button
                     type="button"
                     className={`btn-compact${customizing ? " active-seg" : ""}`}
@@ -655,6 +773,17 @@ export function ShowcaseView({
                 </label>
                 <button
                     type="button"
+                    className="btn-compact"
+                    title="Hide this bar; the mouse won't bring it back (H shows it)"
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        toggleBarHidden();
+                    }}
+                >
+                    Hide
+                </button>
+                <button
+                    type="button"
                     className="btn-compact danger-text"
                     title="Leave Showcase mode (Esc)"
                     onClick={onExit}
@@ -693,7 +822,48 @@ export function ShowcaseView({
                                     );
                                 }}
                             />
-                            <span>Snap (streams of 4+ notes)</span>
+                            <span>
+                                Snap (streams of {layout.snapMinRows}+ notes)
+                            </span>
+                        </label>
+                        <label
+                            className="showcase-range"
+                            title="Fewest notes in a row the snap needs to show (chords count as one note)"
+                        >
+                            <span>Min. notes</span>
+                            <select
+                                value={layout.snapMinRows}
+                                onChange={(e) => {
+                                    const n = Number(e.target.value);
+                                    onLayoutChange((prev) => ({
+                                        ...prev,
+                                        snapMinRows: n,
+                                    }));
+                                }}
+                            >
+                                {SNAP_MIN_ROWS_OPTIONS.map((n) => (
+                                    <option key={n} value={n}>
+                                        {n}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <label
+                            className="check-row"
+                            title="Jump past the intro without notes when playback starts there"
+                        >
+                            <input
+                                type="checkbox"
+                                checked={layout.autoSkipIntro}
+                                onChange={(e) => {
+                                    const on = e.target.checked;
+                                    onLayoutChange((prev) => ({
+                                        ...prev,
+                                        autoSkipIntro: on,
+                                    }));
+                                }}
+                            />
+                            <span>Auto-skip intro</span>
                         </label>
                     </div>
                 )}

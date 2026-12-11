@@ -63,6 +63,11 @@ export interface ShowcaseLayout {
     backgroundOpacity: number;
     info: Record<ShowcaseInfoField, boolean>;
     stickers: ShowcaseSticker[];
+    // Fewest consecutive note rows (chords count once) the snap indicator
+    // needs to show a snap (one of SNAP_MIN_ROWS_OPTIONS)
+    snapMinRows: number;
+    // Jump past the note-less intro on its own when playback starts there
+    autoSkipIntro: boolean;
 }
 
 export const STICKER_BASE_WIDTH = 160;
@@ -87,7 +92,15 @@ export function defaultShowcaseLayout(): ShowcaseLayout {
         backgroundOpacity: DEFAULT_SHOWCASE_BG_OPACITY,
         info,
         stickers: [],
+        snapMinRows: SNAP_RUN_MIN_ROWS,
+        autoSkipIntro: false,
     };
+}
+
+function sanitizeSnapMinRows(raw: unknown): number {
+    return typeof raw === "number" && SNAP_MIN_ROWS_OPTIONS.includes(raw)
+        ? raw
+        : SNAP_RUN_MIN_ROWS;
 }
 
 function sanitizeSticker(raw: unknown): ShowcaseSticker | null {
@@ -138,6 +151,11 @@ export function sanitizeShowcaseLayout(raw: unknown): ShowcaseLayout {
                 : fallback.backgroundOpacity,
         info,
         stickers,
+        snapMinRows: sanitizeSnapMinRows(raw.snapMinRows),
+        autoSkipIntro:
+            typeof raw.autoSkipIntro === "boolean"
+                ? raw.autoSkipIntro
+                : fallback.autoSkipIntro,
     };
 }
 
@@ -267,8 +285,8 @@ export function showcaseBoxes(
 
 // --- Snap indicator ---
 
-// A stretch of the chart where at least SNAP_RUN_MIN_ROWS consecutive note
-// rows (chords count once) are the same snap apart
+// A stretch of the chart where at least `minRows` consecutive note rows
+// (chords count once) are the same snap apart
 export interface SnapRun {
     start: number;
     end: number;
@@ -276,9 +294,17 @@ export interface SnapRun {
 }
 
 export const SNAP_RUN_MIN_ROWS = 4;
-const SNAP_CANDIDATES = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
-// Timing error (ms) still read as "on the grid"
+export const SNAP_MIN_ROWS_OPTIONS: readonly number[] = [2, 3, 4, 5, 6, 8];
+// Ascending: the smallest divisor that fits a gap wins. Tuplets (1/5, 1/7...)
+// are listed so their gaps are not read as a fine grid (1/48, 1/64)
+const SNAP_CANDIDATES = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 20, 24, 32, 48, 64,
+];
+// Timing error (ms) still read as "on the grid": covers .osu whole-ms note
+// times, but never more than this share of the grid step, so fine grids do
+// not swallow every gap
 const SNAP_TOLERANCE_MS = 2;
+const SNAP_TOLERANCE_REL = 0.2;
 // Rows closer than this are one chord
 const ROW_EPS_MS = 1.5;
 
@@ -314,8 +340,10 @@ export function gapSnapDivisor(gapBeats: number, beatLenMs: number): number {
     if (!(gapBeats > 0) || !(beatLenMs > 0)) return 0;
     for (const d of SNAP_CANDIDATES) {
         const steps = gapBeats * d;
-        const errMs = (Math.abs(steps - Math.round(steps)) * beatLenMs) / d;
-        if (Math.round(steps) >= 1 && errMs <= SNAP_TOLERANCE_MS) return d;
+        const stepMs = beatLenMs / d;
+        const errMs = Math.abs(steps - Math.round(steps)) * stepMs;
+        const tolMs = Math.min(SNAP_TOLERANCE_MS, stepMs * SNAP_TOLERANCE_REL);
+        if (Math.round(steps) >= 1 && errMs <= tolMs) return d;
     }
     return 0;
 }
@@ -336,9 +364,12 @@ function playableHeads(notes: readonly Note[]): number[] {
     return rows;
 }
 
-export function computeSnapRuns(chart: Chart): SnapRun[] {
+export function computeSnapRuns(
+    chart: Chart,
+    minRows: number = SNAP_RUN_MIN_ROWS,
+): SnapRun[] {
     const rows = playableHeads(chart.notes);
-    if (rows.length < SNAP_RUN_MIN_ROWS) return [];
+    if (rows.length < minRows) return [];
     const beatAt = beatReader(chart);
     const beats = rows.map(beatAt);
     const divisors: number[] = [];
@@ -354,7 +385,7 @@ export function computeSnapRuns(chart: Chart): SnapRun[] {
         let j = i;
         while (j + 1 < divisors.length && divisors[j + 1] === d) j++;
         // Gaps i..j join rows i..j+1
-        if (d > 0 && j - i + 2 >= SNAP_RUN_MIN_ROWS) {
+        if (d > 0 && j - i + 2 >= minRows) {
             runs.push({ start: rows[i], end: rows[j + 1], divisor: d });
         }
         i = j + 1;
@@ -383,4 +414,29 @@ export function snapRunAt(
     if (found < 0) return null;
     const run = runs[found];
     return ms <= run.end + holdMs ? run : null;
+}
+
+// --- Intro skip ---
+
+// The skip lands this long before the first note, so it scrolls in
+export const INTRO_SKIP_LEAD_MS = 2000;
+// No skip when it would save less than this
+export const INTRO_SKIP_MIN_GAIN_MS = 1000;
+
+// Where skipping the note-less intro lands, or null when the intro is too
+// short to be worth it
+export function introSkipTarget(chart: Chart): number | null {
+    let first = Infinity;
+    for (const n of chart.notes) {
+        if (n.type === "mine" || n.fake) continue;
+        if (n.time < first) first = n.time;
+    }
+    if (!Number.isFinite(first)) return null;
+    const target = first - INTRO_SKIP_LEAD_MS;
+    return target >= INTRO_SKIP_MIN_GAIN_MS ? target : null;
+}
+
+// Whether `ms` is still far enough before the skip target to skip
+export function canSkipIntro(target: number | null, ms: number): boolean {
+    return target !== null && ms < target - INTRO_SKIP_MIN_GAIN_MS;
 }

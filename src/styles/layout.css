@@ -883,6 +883,28 @@ button.collab-chip-row:hover {
     opacity: 1;
 }
 
+/* Brief hint after hiding the toolbar by hand */
+.showcase-hint {
+    position: absolute;
+    top: 14px;
+    left: 50%;
+    z-index: 8;
+    padding: 5px 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+    background: rgba(18, 14, 16, 0.85);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    transform: translateX(-50%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s ease;
+}
+
+.showcase-hint.visible {
+    opacity: 1;
+}
+
 .showcase-range {
     display: inline-flex;
     align-items: center;

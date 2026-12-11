@@ -2832,6 +2832,7 @@ export default function App() {
                         clicker.reset(player.timeMs());
                     }}
                     onTogglePlay={togglePlay}
+                    onSeek={seek}
                     onExit={exitShowcase}
                 />
                 {volumeOverlay}

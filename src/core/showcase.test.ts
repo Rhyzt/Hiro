@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { Chart, Note } from "./model";
 import {
     addShowcaseSticker,
+    canSkipIntro,
     computeSnapRuns,
     defaultShowcaseLayout,
     gapSnapDivisor,
+    INTRO_SKIP_LEAD_MS,
+    introSkipTarget,
     removeShowcaseSticker,
     sanitizeShowcaseLayout,
     setShowcaseElement,
@@ -65,6 +68,38 @@ describe("snap indicator", () => {
         expect(computeSnapRuns(chartWith([0, 125, 250]))).toEqual([]);
     });
 
+    it("reads tuplets instead of a fine grid (whole-ms .osu gaps)", () => {
+        // 150 BPM: 400 ms per beat; 1/7 = 57.14 ms, stored as 57 / 58
+        expect(gapSnapDivisor(57 / 400, 400)).toBe(7);
+        expect(gapSnapDivisor(58 / 400, 400)).toBe(7);
+        // 1/5 = 80 ms, 1/10 = 40 ms
+        expect(gapSnapDivisor(80 / 400, 400)).toBe(5);
+        expect(gapSnapDivisor(40 / 400, 400)).toBe(10);
+        // Standard snaps keep their reading
+        expect(gapSnapDivisor(25 / 400, 400)).toBe(16);
+        expect(gapSnapDivisor(67 / 400, 400)).toBe(6);
+    });
+
+    it("leaves an off-grid gap without a snap", () => {
+        // 53 ms at 150 BPM (2/15 beat) is no listed snap
+        expect(gapSnapDivisor(53 / 400, 400)).toBe(0);
+    });
+
+    it("takes a custom minimum of rows", () => {
+        // Gaps: 1/4, 1/4, then 3/2 beat (1/2), then 2/3 beat (1/3)
+        const last = 1000 + 1000 / 3;
+        const chart = chartWith([0, 125, 250, 1000, last]);
+        expect(computeSnapRuns(chart)).toEqual([]);
+        expect(computeSnapRuns(chart, 3)).toEqual([
+            { start: 0, end: 250, divisor: 4 },
+        ]);
+        expect(computeSnapRuns(chart, 2)).toEqual([
+            { start: 0, end: 250, divisor: 4 },
+            { start: 250, end: 1000, divisor: 2 },
+            { start: 1000, end: last, divisor: 3 },
+        ]);
+    });
+
     it("shows the run playing now, a moment past its end", () => {
         const runs = [
             { start: 0, end: 500, divisor: 4 },
@@ -75,6 +110,24 @@ describe("snap indicator", () => {
         expect(snapRunAt(runs, 1000)).toBeNull();
         expect(snapRunAt(runs, 2500)?.divisor).toBe(8);
         expect(snapRunAt(runs, -10)).toBeNull();
+    });
+});
+
+describe("intro skip", () => {
+    it("lands a lead before the first playable note", () => {
+        const chart = chartWith([10000, 10125]);
+        chart.notes.push({ id: 99, time: 3000, lane: 0, type: "mine" });
+        const target = introSkipTarget(chart);
+        expect(target).toBe(10000 - INTRO_SKIP_LEAD_MS);
+        expect(canSkipIntro(target, 0)).toBe(true);
+        expect(canSkipIntro(target, 7500)).toBe(false);
+        expect(canSkipIntro(target, 9000)).toBe(false);
+    });
+
+    it("has no skip for a short intro or an empty chart", () => {
+        expect(introSkipTarget(chartWith([2500, 2625]))).toBeNull();
+        expect(introSkipTarget(chartWith([]))).toBeNull();
+        expect(canSkipIntro(null, 0)).toBe(false);
     });
 });
 
@@ -126,6 +179,16 @@ describe("showcase layout", () => {
         expect(layout.info.sr).toBe(false);
         expect(layout.info.title).toBe(true);
         expect(layout.stickers.map((s) => s.id)).toEqual(["b"]);
+        expect(layout.snapMinRows).toBe(4);
+        expect(layout.autoSkipIntro).toBe(false);
+        const custom = sanitizeShowcaseLayout({
+            snapMinRows: 2,
+            autoSkipIntro: true,
+        });
+        expect(custom.snapMinRows).toBe(2);
+        expect(custom.autoSkipIntro).toBe(true);
+        expect(sanitizeShowcaseLayout({ snapMinRows: 7 }).snapMinRows).toBe(4);
+        expect(sanitizeShowcaseLayout({ snapMinRows: "3" }).snapMinRows).toBe(4);
         const legacy = JSON.parse(JSON.stringify(defaultUiLayout()));
         delete legacy.showcase;
         expect(sanitizeUiLayout(legacy).showcase).toEqual(
