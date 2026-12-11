@@ -14,6 +14,7 @@ import {
     drawMinimapLnTail,
 } from "../render/skinDraw";
 import type { Player } from "../platform/player";
+import { PING_DURATION_MS, type PingStore } from "../core/collab/pings";
 import {
     clampMinimapScale,
     clampMinimapStart,
@@ -68,6 +69,8 @@ interface MinimapProps {
     // Position, width and visibility from the layout (default: attached left)
     layout?: MinimapLayout;
     skin?: SkinRenderContext;
+    // Collab: pings show as marks while they last
+    pings?: PingStore;
 }
 
 export function Minimap({
@@ -89,7 +92,12 @@ export function Minimap({
     skin,
     timeOffsetMs = 0,
     onSeek,
+    pings,
 }: MinimapProps) {
+    const pingsRef = useRef(pings);
+    pingsRef.current = pings;
+    const currentTimeRef = useRef(currentTime);
+    currentTimeRef.current = currentTime;
     const anchorRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -666,7 +674,44 @@ export function Minimap({
             ctx.fillStyle = "#ffffff";
             ctx.fillRect(padLeft - 2, Math.round(yNow) - 1, innerW + 4, 2);
         }
+
+        // Collab pings: a line across in the sender's color and a notch on
+        // the outer edge
+        const activePings = pingsRef.current?.active(performance.now()) ?? [];
+        for (const ping of activePings) {
+            if (ping.time < activeViewStart || ping.time > viewEnd) continue;
+            const y = Math.round(toY(ping.time));
+            ctx.fillStyle = ping.color;
+            ctx.fillRect(padLeft - 2, y - 1, innerW + 4, 2);
+            const edge = sd === "right" ? width - 1 : 1;
+            const dir = sd === "right" ? -1 : 1;
+            ctx.beginPath();
+            ctx.moveTo(edge, y - 5);
+            ctx.lineTo(edge + dir * 6, y);
+            ctx.lineTo(edge, y + 5);
+            ctx.closePath();
+            ctx.fill();
+        }
     }
+
+    // A ping arrived (or one ran out): draw the marks now when paused
+    useEffect(() => {
+        if (!pings) return;
+        let timer: number | null = null;
+        const redraw = () => {
+            if (playing && player) return;
+            drawDynamicLayer(currentTimeRef.current, liveViewStartRef.current);
+        };
+        const unsubscribe = pings.subscribe(() => {
+            redraw();
+            if (timer !== null) window.clearTimeout(timer);
+            timer = window.setTimeout(redraw, PING_DURATION_MS + 50);
+        });
+        return () => {
+            unsubscribe();
+            if (timer !== null) window.clearTimeout(timer);
+        };
+    }, [pings, playing, player]);
 
     // Content changed (chart, slice size, skin, selection...): the buffered
     // static layer is stale

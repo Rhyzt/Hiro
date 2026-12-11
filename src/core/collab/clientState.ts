@@ -471,6 +471,19 @@ export function receiveBatch(
     };
 }
 
+// The sequencer refused one of this client's batches (it is a viewer now):
+// the batch leaves the pending ones and the view is rebuilt without it
+export function rejectBatch(client: CollabClient, batchId: number): CollabClient {
+    const state = client.state;
+    if (!state.pending.some((p) => p.batchId === batchId)) return client;
+    const pending = state.pending.filter((p) => p.batchId !== batchId);
+    const updated: ClientState = { ...state, pending };
+    return {
+        ...client,
+        state: { ...updated, view: replay(updated, state.confirmed) },
+    };
+}
+
 export function receiveIdBlock(
     client: CollabClient,
     block: IdBlock,

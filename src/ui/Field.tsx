@@ -13,6 +13,7 @@ import {
     fieldVisibleTimeRanges,
     forEachNoteInRanges,
     type FieldGhost,
+    type FieldPing,
     type FieldRemoteCursor,
     type SelectionAnchor,
     type SelectionBox,
@@ -21,6 +22,10 @@ import {
 } from "../render/field";
 import type { Player } from "../platform/player";
 import { CursorSmoother } from "../core/collab/cursorSmoothing";
+import { pingProgress, type PingStore } from "../core/collab/pings";
+
+// One pulse of a ping's ring or band
+const PING_PULSE_MS = 1000;
 import {
     cursorXFromPointer,
     type PresenceStore,
@@ -223,6 +228,8 @@ interface FieldProps {
     onPointerMove?: (cursor: CollabCursor | null) => void;
     // Collab: show the other mappers' names or pictures by their cursors
     remoteLabelMode?: "name" | "picture";
+    // Collab: pings on the map (read every frame while one shows)
+    pings?: PingStore;
     onRemove: (lane: number, time: number, halfMs: number) => void;
     onScroll: (direction: 1 | -1) => void;
     onZoom: (direction: 1 | -1) => void;
@@ -299,6 +306,7 @@ export function Field({
     presence,
     onPointerMove,
     remoteLabelMode = "name",
+    pings,
 }: FieldProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -621,6 +629,7 @@ export function Field({
                 remoteCursors,
                 remoteSelection: remote?.selection,
                 remoteLabelMode: st.remoteLabelMode,
+                pings: resolvePings(st.remoteLabelMode),
                 fieldAnchor: st.fieldAnchor,
                 pxPerMs: st.pxPerMs,
                 currentTime: timeMs,
@@ -698,33 +707,63 @@ export function Field({
         );
     }
 
-    // Collab: redraw when another mapper's cursor or selection changes, and
-    // on every frame while a cursor glides (playback draws every frame
-    // anyway)
+    // Collab: the pings showing at this frame
+    const pingsRef = useRef(pings);
+    pingsRef.current = pings;
+    function resolvePings(labelMode: "name" | "picture"): FieldPing[] | undefined {
+        const store = pingsRef.current;
+        if (!store) return undefined;
+        const now = performance.now();
+        const active = store.active(now);
+        if (active.length === 0) return undefined;
+        return active.map((p) => ({
+            clientId: p.clientId,
+            time: p.time,
+            ...(p.x !== undefined ? { x: p.x } : {}),
+            color: p.color,
+            label: p.label,
+            ...(labelMode === "picture" && p.avatar !== undefined
+                ? { image: avatarImage(p.avatar) }
+                : {}),
+            progress: pingProgress(p, now),
+            phase: ((now - p.shownAt) % PING_PULSE_MS) / PING_PULSE_MS,
+        }));
+    }
+
+    // Collab: redraw when another mapper's cursor or selection changes or a
+    // ping arrives, and on every frame while a cursor glides or a ping
+    // shows (playback draws every frame anyway)
     const presenceRef = useRef(presence);
     presenceRef.current = presence;
     const redrawRef = useRef(requestCanvasRedraw);
     redrawRef.current = requestCanvasRedraw;
     useEffect(() => {
-        if (!presence) return;
+        if (!presence && !pings) return;
         let frame = 0;
         const tick = () => {
             frame = 0;
             redrawRef.current();
-            if (smootherRef.current?.isAnimating(performance.now())) {
+            const now = performance.now();
+            if (
+                smootherRef.current?.isAnimating(now) ||
+                (pingsRef.current?.active(now).length ?? 0) > 0
+            ) {
                 frame = requestAnimationFrame(tick);
             }
         };
-        const unsubscribe = presence.subscribe(() => {
-            // Many updates in one frame: draw once
+        // Many updates in one frame: draw once
+        const wake = () => {
             if (frame === 0) frame = requestAnimationFrame(tick);
-        });
+        };
+        const stopPresence = presence?.subscribe(wake);
+        const stopPings = pings?.subscribe(wake);
         return () => {
-            unsubscribe();
+            stopPresence?.();
+            stopPings?.();
             if (frame !== 0) cancelAnimationFrame(frame);
             smootherRef.current?.clear();
         };
-    }, [presence]);
+    }, [presence, pings]);
 
     // Collab: tells the others where this mapper's mouse is (in lane
     // widths, so each of them sees it at the same spot of their own lanes;

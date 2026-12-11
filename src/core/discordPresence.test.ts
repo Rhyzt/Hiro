@@ -30,6 +30,38 @@ function input(
     };
 }
 
+describe("buildDiscordPresence in a collab session", () => {
+    const collab = {
+        partyId: "p1",
+        size: 6,
+        maxSize: 10,
+        others: ["Ana", "Bo", "Cy", "Di", "Ed"],
+    };
+
+    it("shows the party and only says Collab by default", () => {
+        const payload = buildDiscordPresence(input({ collab }));
+        expect(payload?.state).toBe("[Insane] · 7K · osu!mania · Collab");
+        expect(payload?.partyId).toBe("p1");
+        expect(payload?.partySize).toEqual([6, 10]);
+        // Private mode keeps names out too
+        expect(
+            buildDiscordPresence(input({ collab, showMapDetails: false }))?.state,
+        ).toBe("7K · osu!mania · Collab");
+    });
+
+    it("names the other mappers when allowed", () => {
+        expect(
+            buildDiscordPresence(input({ collab, showCollabUsers: true }))?.state,
+        ).toBe("[Insane] · 7K · osu!mania · Collab with Ana, Bo, Cy +2");
+    });
+
+    it("keeps the party outside the editor", () => {
+        const home = buildDiscordPresence(input({ collab, view: "home" }));
+        expect(home?.state).toBeUndefined();
+        expect(home?.partySize).toEqual([6, 10]);
+    });
+});
+
 describe("buildDiscordPresence", () => {
     it("returns null when disabled", () => {
         expect(buildDiscordPresence(input({ enabled: false }))).toBeNull();

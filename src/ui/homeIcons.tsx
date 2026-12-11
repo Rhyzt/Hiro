@@ -49,6 +49,18 @@ export function NewChartIcon(props: IconProps) {
     );
 }
 
+// Two mappers: join someone's collab session
+export function JoinSessionIcon(props: IconProps) {
+    return (
+        <Icon {...props}>
+            <circle cx="9" cy="8" r="3.2" />
+            <path d="M3.5 19.5a5.5 5.5 0 0 1 11 0" />
+            <circle cx="17" cy="9" r="2.6" />
+            <path d="M15.6 14.2a4.5 4.5 0 0 1 5.4 4.3" />
+        </Icon>
+    );
+}
+
 export function OptionsIcon(props: IconProps) {
     return (
         <Icon {...props}>

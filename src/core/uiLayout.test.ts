@@ -76,9 +76,10 @@ describe("default layout & migration", () => {
             "setup",
             "checks",
             "view",
+            "collab",
             "plugins",
         ]);
-        expect(layout.blocks).toHaveLength(7);
+        expect(layout.blocks).toHaveLength(8);
         expect(layout.blocks.every((b) => !b.open)).toBe(true);
         expect(layout.zones.left.stacks.top.activeId).toBeNull();
         expect(layout.zones.left.stacks.bottom.activeId).toBeNull();
@@ -173,12 +174,13 @@ describe("sanitizeUiLayout", () => {
             "view",
             "setup",
             "checks",
+            "collab",
             "plugins",
         ]);
         const quick = layout.strips.left[1];
         expect(quick).toMatchObject({ label: "audio.metron" });
 
-        expect(layout.blocks).toHaveLength(7);
+        expect(layout.blocks).toHaveLength(8);
         expect(layout.blocks.find((b) => b.id === "timing")).toEqual({
             id: "timing",
             placement: "left",

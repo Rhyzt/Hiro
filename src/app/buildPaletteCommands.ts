@@ -112,7 +112,7 @@ export interface PaletteCommandActions {
     stepSnap: (direction: 1 | -1) => void;
     stepPlaybackRate: (direction: 1 | -1) => void;
     resetFpsPosition: () => void;
-    // Collab commands (dev builds); absent hides them
+    // Collab commands; absent hides them (the loopback test is dev only)
     toggleCollabLoopbackTest?: () => void;
     hostCollabSession?: () => void;
     joinCollabSession?: () => void;
@@ -120,6 +120,8 @@ export interface PaletteCommandActions {
     downloadCollabMapFiles?: () => void;
     downloadCollabVideo?: () => void;
     saveCollabCopy?: () => void;
+    openCollabPanel?: () => void;
+    pingCollabCurrentTime?: () => void;
 }
 
 export type PaletteMinimapPane = "editor" | "reference";
@@ -593,7 +595,7 @@ function buildLibraryCommands(
     return cmds;
 }
 
-const COLLAB_KEYWORDS = ["collab", "multiplayer", "together", "session", "dev"];
+const COLLAB_KEYWORDS = ["collab", "multiplayer", "together", "session"];
 
 // Collaborative mapping commands (only when their actions are provided)
 function collabCommands(
@@ -629,7 +631,7 @@ function collabCommands(
     }
     if (actions.hostCollabSession) {
         cmds.push({
-            id: "dev.collab-host",
+            id: "collab.host",
             title: "Collab: Host Session (Copy Invite)",
             category: "Tools",
             subtitle: "Shares this map; the invite is copied to the clipboard",
@@ -642,7 +644,7 @@ function collabCommands(
     cmds.push(...collabJoinCommand(ctx));
     if (actions.leaveCollabSession) {
         cmds.push({
-            id: "dev.collab-leave",
+            id: "collab.leave",
             title: "Collab: Leave Session",
             category: "Tools",
             keywords: [...keywords, "leave", "disconnect", "end"],
@@ -657,7 +659,7 @@ function collabCommands(
     const notGuest = "Only for guests of a collab session";
     if (actions.downloadCollabMapFiles) {
         cmds.push({
-            id: "dev.collab-download-files",
+            id: "collab.download-files",
             title: "Collab: Download Map Files",
             category: "Tools",
             subtitle: "The song, background and hitsounds the host shares",
@@ -669,7 +671,7 @@ function collabCommands(
     }
     if (actions.downloadCollabVideo) {
         cmds.push({
-            id: "dev.collab-download-video",
+            id: "collab.download-video",
             title: "Collab: Download Video",
             category: "Tools",
             subtitle: "The background video is only downloaded on demand",
@@ -677,6 +679,29 @@ function collabCommands(
             disabled: role !== "guest",
             disabledReason: notGuest,
             run: actions.downloadCollabVideo,
+        });
+    }
+    if (actions.openCollabPanel) {
+        cmds.push({
+            id: "collab.panel",
+            title: "Collab: Open Session & Chat",
+            category: "Tools",
+            subtitle: "Host, join, the session's mappers and its chat",
+            keywords: [...keywords, "chat", "panel", "members", "invite"],
+            run: actions.openCollabPanel,
+        });
+    }
+    if (actions.pingCollabCurrentTime) {
+        cmds.push({
+            id: "collab.ping",
+            title: "Collab: Ping Current Time",
+            category: "Tools",
+            subtitle: "Points everyone at this moment of the map",
+            keywords: [...keywords, "ping", "mark", "point"],
+            shortcut: formatShortcut(ctx.shortcuts.collabPing) || undefined,
+            disabled: role !== "host" && role !== "guest",
+            disabledReason: "Not in a collab session",
+            run: actions.pingCollabCurrentTime,
         });
     }
     cmds.push(...collabHubCommands(ctx));
@@ -689,7 +714,7 @@ function collabJoinCommand(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
     if (!actions.joinCollabSession) return [];
     return [
         {
-            id: "dev.collab-join",
+            id: "collab.join",
             title: "Collab: Join Session (Paste Invite)",
             category: "Tools",
             subtitle:
@@ -709,7 +734,7 @@ function collabHubCommands(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
     const cmds: PaletteCommand[] = [];
     if (actions.saveCollabCopy) {
         cmds.push({
-            id: "dev.collab-save-copy",
+            id: "collab.save-copy",
             title: "Collab: Save a Copy to Workspace",
             category: "Tools",
             subtitle: "The host's map and its files, as a new map in Hiro Workspace",
@@ -721,7 +746,7 @@ function collabHubCommands(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
     }
     cmds.push(
         {
-            id: "dev.collab-auto-download",
+            id: "collab.auto-download",
             title: "Collab: Toggle Auto-download New Map Files",
             category: "Tools",
             subtitle: "As a guest, download files the host adds during a session",
@@ -735,7 +760,7 @@ function collabHubCommands(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
                 ),
         },
         {
-            id: "dev.collab-auto-accept",
+            id: "collab.auto-accept",
             title: "Collab: Toggle Auto-accept Uploads from Guests",
             category: "Tools",
             subtitle: "As the host, take guests' backgrounds and hitsounds without asking",

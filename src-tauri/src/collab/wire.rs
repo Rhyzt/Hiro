@@ -185,8 +185,20 @@ pub fn rejected_message(reason: &str) -> String {
     .unwrap_or_default()
 }
 
-// The host's answer to `hello`: Ok for a welcome, Err(reason) otherwise
-pub fn check_host_reply(text: &str) -> Result<(), String> {
+// Sent before the welcome when the host has to let the guest in first
+pub fn pending_message() -> String {
+    r#"{"type":"pending"}"#.to_string()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostReply {
+    Welcome,
+    // Waiting for the host: the welcome (or a rejection) comes later
+    Pending,
+}
+
+// The host's answer to `hello`: a welcome, a wait, or Err(reason)
+pub fn check_host_reply(text: &str) -> Result<HostReply, String> {
     #[derive(Deserialize)]
     struct Kind {
         #[serde(rename = "type")]
@@ -194,7 +206,8 @@ pub fn check_host_reply(text: &str) -> Result<(), String> {
         reason: Option<String>,
     }
     match serde_json::from_str::<Kind>(text) {
-        Ok(k) if k.kind == "welcome" => Ok(()),
+        Ok(k) if k.kind == "welcome" => Ok(HostReply::Welcome),
+        Ok(k) if k.kind == "pending" => Ok(HostReply::Pending),
         Ok(k) if k.kind == "rejected" => Err(k
             .reason
             .unwrap_or_else(|| "The host refused to join".to_string())),
@@ -343,8 +356,9 @@ mod tests {
         assert!(parse_hello(r#"{"type":"submit","protocol":1,"secret":""}"#).is_none());
         assert_eq!(
             check_host_reply(r#"{"type":"welcome","welcome":{}}"#),
-            Ok(())
+            Ok(HostReply::Welcome)
         );
+        assert_eq!(check_host_reply(&pending_message()), Ok(HostReply::Pending));
         assert_eq!(
             check_host_reply(&rejected_message("full")),
             Err("full".to_string())

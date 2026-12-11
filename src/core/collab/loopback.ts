@@ -8,6 +8,7 @@
 
 import type { Chart } from "../model";
 import { idFloorFor, type IdBlock } from "./noteIds";
+import { takeRateSlot } from "./rateLimit";
 import {
     COLLAB_PROTOCOL_VERSION,
     decodeClientMessage,
@@ -15,8 +16,13 @@ import {
     encodeMessage,
     ID_BLOCK_SIZE,
     INITIAL_ID_BLOCKS,
+    CHAT_RATE,
+    MAX_CHAT_HISTORY,
     MAX_COLLAB_PEERS,
+    PING_RATE,
     sanitizeProfile,
+    type ChatEntry,
+    type MemberRole,
     type ClientId,
     type CollabConnection,
     type CollabPeer,
@@ -30,6 +36,8 @@ import {
 // Who connects: without one, a client gets "loopback-<clientId>"
 export interface LoopbackMember extends CollabProfile {
     uid: string;
+    // Editor when absent
+    role?: MemberRole;
 }
 
 export type Schedule = (run: () => void, delayMs: number) => void;
@@ -38,6 +46,8 @@ export interface LoopbackOptions {
     // One-way delay of each message (a function gives each message its own)
     latencyMs?: number | (() => number);
     schedule?: Schedule;
+    // Clock for chat stamps and rate limits (ms since the epoch)
+    now?: () => number;
 }
 
 export type LoopbackConnection = CollabConnection;
@@ -48,6 +58,9 @@ interface Peer {
     // Messages from this client not yet received, oldest first: a
     // connection keeps them in order whatever each one's latency
     upstream: string[];
+    // Recent chat messages and pings (rate limits)
+    chatTimes: number[];
+    pingTimes: number[];
 }
 
 export class CollabRoomFullError extends Error {
@@ -78,9 +91,13 @@ export class LoopbackSequencer {
     private nextClientId = 1;
     private nextBlockStart: number;
     private hostId: ClientId | null = null;
+    private readonly now: () => number;
+    private readonly chat: ChatEntry[] = [];
+    private nextChatId = 1;
 
     constructor(initial: Chart, options: LoopbackOptions = {}) {
         this.initial = initial;
+        this.now = options.now ?? Date.now;
         this.schedule = options.schedule ?? defaultSchedule;
         const latency = options.latencyMs ?? 0;
         this.latency = typeof latency === "function" ? latency : () => latency;
@@ -138,6 +155,7 @@ export class LoopbackSequencer {
                 avatar: member?.avatar,
                 color: member?.color,
             }),
+            role: member?.role ?? "editor",
         };
         const peer: Peer = {
             info,
@@ -147,6 +165,8 @@ export class LoopbackSequencer {
                 if (decoded !== null) onMessage(decoded);
             },
             upstream: [],
+            chatTimes: [],
+            pingTimes: [],
         };
         this.broadcast({ type: "peerJoined", ...info });
         this.peers.set(clientId, peer);
@@ -175,6 +195,7 @@ export class LoopbackSequencer {
             assets: [],
             peers: [...this.peers.values()].map((p) => ({ ...p.info })),
             hostSaveState: this.hostSave === null ? null : { ...this.hostSave },
+            chat: this.chat.map((e) => ({ ...e })),
         };
 
         return {
@@ -244,8 +265,54 @@ export class LoopbackSequencer {
                 clientId,
                 uid: peer.info.uid,
                 ...sanitizeProfile(profile),
+                role: peer.info.role,
             };
             this.broadcast({ type: "peerUpdated", ...peer.info });
+            return;
+        }
+        if (msg.type === "setRole") {
+            const target = this.peers.get(msg.clientId);
+            if (clientId !== this.hostId || msg.clientId === this.hostId || !target) {
+                return;
+            }
+            target.info = { ...target.info, role: msg.role };
+            this.broadcast({ type: "peerUpdated", ...target.info });
+            return;
+        }
+        if (msg.type === "chat") {
+            const peer = this.peers.get(clientId);
+            const now = this.now();
+            if (!peer || !takeRateSlot(peer.chatTimes, now, CHAT_RATE)) return;
+            const entry: ChatEntry = {
+                id: this.nextChatId++,
+                clientId,
+                uid: peer.info.uid,
+                name: peer.info.name,
+                ...(peer.info.color !== undefined ? { color: peer.info.color } : {}),
+                text: msg.text,
+                at: now,
+            };
+            this.chat.push(entry);
+            if (this.chat.length > MAX_CHAT_HISTORY) this.chat.shift();
+            this.broadcast({ type: "chat", entry });
+            return;
+        }
+        if (msg.type === "ping") {
+            const peer = this.peers.get(clientId);
+            const now = this.now();
+            if (!peer || !takeRateSlot(peer.pingTimes, now, PING_RATE)) return;
+            this.broadcast({
+                type: "ping",
+                clientId,
+                time: msg.time,
+                ...(msg.x !== undefined ? { x: msg.x } : {}),
+                at: now,
+            });
+            return;
+        }
+        // A viewer's edit is never sequenced (sequencer.rs does the same)
+        if (this.peers.get(clientId)?.info.role === "viewer") {
+            this.sendTo(clientId, { type: "batchRejected", batchId: msg.batchId });
             return;
         }
         const batch: SequencedBatch = {

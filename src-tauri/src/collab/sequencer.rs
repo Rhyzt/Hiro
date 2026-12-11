@@ -8,8 +8,9 @@
 // sequences a batch the clients would drop (that would leave a gap that
 // blocks every client).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
@@ -18,7 +19,7 @@ use super::assets::{AssetEntry, AssetKind};
 use super::wire::{Profile, clean_profile};
 
 // Mirrors of src/core/collab/protocol.ts: keep both sides equal
-pub const PROTOCOL_VERSION: u32 = 5; // COLLAB_PROTOCOL_VERSION
+pub const PROTOCOL_VERSION: u32 = 6; // COLLAB_PROTOCOL_VERSION
 pub const MAX_PEERS: usize = 10; // MAX_COLLAB_PEERS
 pub const MAX_OPS_PER_BATCH: usize = 200_000; // MAX_OPS_PER_BATCH
 pub const ID_BLOCK_SIZE: u64 = 1 << 20; // ID_BLOCK_SIZE
@@ -27,8 +28,124 @@ pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024; // MAX_MESSAGE_BYTES
 pub const MAX_PRESENCE_SELECTION: usize = 2000; // MAX_PRESENCE_SELECTION
 const MAX_CURSOR_TIME_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0; // MAX_TIME_MS
 const MAX_CURSOR_X: f64 = 64.0; // MAX_CURSOR_X
+// Chat: longest message, messages kept for the welcome, and how many
+// messages / pings one client may send per window
+pub const MAX_CHAT_CHARS: usize = 500; // MAX_CHAT_CHARS
+pub const MAX_CHAT_HISTORY: usize = 200; // MAX_CHAT_HISTORY
+pub const CHAT_RATE_MAX: usize = 5; // CHAT_RATE.max
+pub const PING_RATE_MAX: usize = 3; // PING_RATE.max
+pub const RATE_WINDOW_MS: u64 = 5000; // CHAT_RATE.windowMs
 // Largest integer a JS number holds exactly (Number.isSafeInteger)
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+// What a mapper may do in the session: viewers see everything live but
+// their edits and uploads are refused
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    #[default]
+    Editor,
+    Viewer,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// One line of at most MAX_CHAT_CHARS characters (cleanChatText in
+// protocol.ts); None when nothing is left
+pub fn clean_chat_text(raw: &str) -> Option<String> {
+    let flat: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let text: String = flat.trim().chars().take(MAX_CHAT_CHARS).collect();
+    let text = text.trim_end().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+// A chat message as everyone receives it (and as the welcome lists it)
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatEntry {
+    id: u64,
+    client_id: ClientId,
+    uid: Arc<str>,
+    // The sender's name and color when they wrote it
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    text: String,
+    at: u64,
+}
+
+#[derive(Serialize)]
+struct ChatMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    entry: &'a ChatEntry,
+}
+
+#[derive(Deserialize)]
+struct ChatIn {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct PingIn {
+    time: f64,
+    #[serde(default)]
+    x: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PingOut {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    client_id: ClientId,
+    time: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<f64>,
+    at: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetRoleIn {
+    client_id: ClientId,
+    role: Role,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchRejected {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    batch_id: u64,
+}
+
+// Times of a client's recent chat messages and pings (rate limits)
+#[derive(Default)]
+struct Recent {
+    chat: VecDeque<u64>,
+    pings: VecDeque<u64>,
+}
+
+// True (and `times` records `now`) when another one fits the window
+fn take_slot(times: &mut VecDeque<u64>, now: u64, max: usize) -> bool {
+    while times.front().is_some_and(|&t| now.saturating_sub(t) >= RATE_WINDOW_MS) {
+        times.pop_front();
+    }
+    if times.len() >= max {
+        return false;
+    }
+    times.push_back(now);
+    true
+}
 
 pub type ClientId = u32;
 
@@ -41,6 +158,7 @@ pub struct Member {
     // Their run of Hiro (identity::instance_id): the same uid with another
     // instance is a copy of that identity, not a reconnect
     pub instance: Arc<str>,
+    pub role: Role,
 }
 
 // Whether the host's map has unsaved changes, and when the host last saved
@@ -123,6 +241,7 @@ struct PeerOut<'a> {
     avatar: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<&'a str>,
+    role: Role,
 }
 
 fn peer_out(client_id: ClientId, member: &Member) -> PeerOut<'_> {
@@ -132,6 +251,7 @@ fn peer_out(client_id: ClientId, member: &Member) -> PeerOut<'_> {
         name: &member.profile.name,
         avatar: member.profile.avatar.as_deref(),
         color: member.profile.color.as_deref(),
+        role: member.role,
     }
 }
 
@@ -279,6 +399,8 @@ struct WelcomeOut<'a> {
     peers: Vec<PeerOut<'a>>,
     // The host's save state (null until the host reports it)
     host_save_state: Option<HostSave>,
+    // The latest chat messages, oldest first
+    chat: &'a VecDeque<ChatEntry>,
 }
 
 #[derive(Serialize)]
@@ -435,6 +557,10 @@ pub struct Sequencer {
     next_block_start: u64,
     host_id: ClientId,
     host_save: Option<HostSave>,
+    // Kept in memory for the welcome only, never written anywhere
+    chat: VecDeque<ChatEntry>,
+    next_chat_id: u64,
+    recent: HashMap<ClientId, Recent>,
 }
 
 impl Sequencer {
@@ -453,7 +579,15 @@ impl Sequencer {
             next_block_start: id_floor.max(1),
             host_id: 1,
             host_save: None,
+            chat: VecDeque::new(),
+            next_chat_id: 1,
+            recent: HashMap::new(),
         }
+    }
+
+    // A guest's role changed (setRole, or the host's admission list)
+    pub fn role_of(&self, client_id: ClientId) -> Option<Role> {
+        self.members.get(&client_id).map(|m| m.role)
     }
 
     // The host's chart after batch `seq` replaces the snapshot, and the
@@ -545,6 +679,7 @@ impl Sequencer {
                 assets,
                 peers,
                 host_save_state: self.host_save,
+                chat: &self.chat,
             },
         });
         Ok((client_id, welcome))
@@ -568,8 +703,18 @@ impl Sequencer {
         self.clients.contains(&client_id)
     }
 
-    // Handles one message from a client (submit or id block request)
+    // Handles one message from a client (submit, id block request, ...)
     pub fn handle(&mut self, from: ClientId, text: &str) -> Result<Outcome, SequencerError> {
+        self.handle_at(from, text, now_ms())
+    }
+
+    // `handle` at `now` (ms since the epoch: chat stamps and rate limits)
+    pub fn handle_at(
+        &mut self,
+        from: ClientId,
+        text: &str,
+        now: u64,
+    ) -> Result<Outcome, SequencerError> {
         if !self.is_client(from) {
             return Err(SequencerError::UnknownClient);
         }
@@ -596,6 +741,14 @@ impl Sequencer {
                     .ok_or(SequencerError::Malformed("missing ops"))?;
                 if !is_valid_op_list(&ops) {
                     return Err(SequencerError::Malformed("bad ops"));
+                }
+                // A viewer's edit is never sequenced: the sender drops it
+                // (it may have become a viewer while the edit was on its way)
+                if self.role_of(from) == Some(Role::Viewer) {
+                    return Ok(Outcome::Reply(encode(&BatchRejected {
+                        kind: "batchRejected",
+                        batch_id,
+                    })));
                 }
                 let batch = LoggedBatch {
                     seq: self.seq + 1,
@@ -660,6 +813,80 @@ impl Sequencer {
                     peer: peer_out(from, member),
                 })))
             }
+            // The host makes a guest an editor or a viewer
+            "setRole" => {
+                if from != self.host_id {
+                    return Err(SequencerError::Malformed("host only"));
+                }
+                let set: SetRoleIn = serde_json::from_str(text)
+                    .map_err(|_| SequencerError::Malformed("bad role"))?;
+                if set.client_id == self.host_id || !self.is_client(set.client_id) {
+                    return Err(SequencerError::Malformed("bad role target"));
+                }
+                let member = self
+                    .members
+                    .get_mut(&set.client_id)
+                    .ok_or(SequencerError::UnknownClient)?;
+                member.role = set.role;
+                Ok(Outcome::Broadcast(encode(&PeerJoinedMessage {
+                    kind: "peerUpdated",
+                    peer: peer_out(set.client_id, member),
+                })))
+            }
+            // Anyone may chat, viewers included, at a limited rate
+            "chat" => {
+                let chat: ChatIn = serde_json::from_str(text)
+                    .map_err(|_| SequencerError::Malformed("bad chat"))?;
+                let text = clean_chat_text(&chat.text)
+                    .ok_or(SequencerError::Malformed("empty chat"))?;
+                let recent = self.recent.entry(from).or_default();
+                if !take_slot(&mut recent.chat, now, CHAT_RATE_MAX) {
+                    return Err(SequencerError::Malformed("chat too fast"));
+                }
+                let member = self.members.get(&from).ok_or(SequencerError::UnknownClient)?;
+                let entry = ChatEntry {
+                    id: self.next_chat_id,
+                    client_id: from,
+                    uid: member.uid.clone(),
+                    name: member.profile.name.clone(),
+                    color: member.profile.color.clone(),
+                    text,
+                    at: now,
+                };
+                self.next_chat_id += 1;
+                let message = encode(&ChatMessage {
+                    kind: "chat",
+                    entry: &entry,
+                });
+                self.chat.push_back(entry);
+                while self.chat.len() > MAX_CHAT_HISTORY {
+                    self.chat.pop_front();
+                }
+                Ok(Outcome::Broadcast(message))
+            }
+            // A mark at a time of the map everyone sees for a moment (not
+            // kept for later joins)
+            "ping" => {
+                let ping: PingIn = serde_json::from_str(text)
+                    .map_err(|_| SequencerError::Malformed("bad ping"))?;
+                let x_ok = ping
+                    .x
+                    .is_none_or(|x| x.is_finite() && x.abs() <= MAX_CURSOR_X);
+                if !ping.time.is_finite() || ping.time.abs() > MAX_CURSOR_TIME_MS || !x_ok {
+                    return Err(SequencerError::Malformed("bad ping"));
+                }
+                let recent = self.recent.entry(from).or_default();
+                if !take_slot(&mut recent.pings, now, PING_RATE_MAX) {
+                    return Err(SequencerError::Malformed("pings too fast"));
+                }
+                Ok(Outcome::Broadcast(encode(&PingOut {
+                    kind: "ping",
+                    client_id: from,
+                    time: ping.time,
+                    x: ping.x,
+                    at: now,
+                })))
+            }
             _ => Err(SequencerError::Malformed("unknown type")),
         }
     }
@@ -686,7 +913,116 @@ mod tests {
                 color: None,
             },
             instance: Arc::from("run"),
+            role: Role::Editor,
         }
+    }
+
+    #[test]
+    fn viewers_edits_are_rejected_and_only_the_host_sets_roles() {
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
+        seq.join(&[], member("a")).unwrap();
+        // A guest cannot change roles, nor can anyone change the host's
+        assert!(seq.handle(2, r#"{"type":"setRole","clientId":2,"role":"viewer"}"#).is_err());
+        assert!(seq.handle(1, r#"{"type":"setRole","clientId":1,"role":"viewer"}"#).is_err());
+        assert!(seq.handle(1, r#"{"type":"setRole","clientId":9,"role":"viewer"}"#).is_err());
+        let Outcome::Broadcast(updated) = seq
+            .handle(1, r#"{"type":"setRole","clientId":2,"role":"viewer"}"#)
+            .unwrap()
+        else {
+            panic!("expected a broadcast");
+        };
+        assert!(updated.contains(r#""type":"peerUpdated""#));
+        assert!(updated.contains(r#""role":"viewer""#));
+        assert_eq!(seq.role_of(2), Some(Role::Viewer));
+        assert_eq!(
+            seq.handle(2, &submit(7, "[]")).unwrap(),
+            Outcome::Reply(r#"{"type":"batchRejected","batchId":7}"#.to_string())
+        );
+        assert_eq!(seq.last_seq(), 0);
+        // Back to editor: edits go through again
+        seq.handle(1, r#"{"type":"setRole","clientId":2,"role":"editor"}"#)
+            .unwrap();
+        assert!(matches!(seq.handle(2, &submit(8, "[]")), Ok(Outcome::Broadcast(_))));
+        let (_, welcome) = seq.join(&[], member("b")).unwrap();
+        assert!(welcome.contains(r#""uid":"a","name":"a name","role":"editor""#));
+    }
+
+    #[test]
+    fn chat_is_stamped_kept_for_welcomes_and_rate_limited() {
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
+        seq.join(&[], member("a")).unwrap();
+        let Outcome::Broadcast(text) = seq
+            .handle_at(2, r#"{"type":"chat","text":"  hi\nthere  "}"#, 1000)
+            .unwrap()
+        else {
+            panic!("expected a broadcast");
+        };
+        assert_eq!(
+            text,
+            r#"{"type":"chat","entry":{"id":1,"clientId":2,"uid":"a","name":"a name","text":"hi there","at":1000}}"#
+        );
+        for bad in [
+            r#"{"type":"chat","text":"   "}"#,
+            r#"{"type":"chat"}"#,
+            r#"{"type":"chat","text":5}"#,
+        ] {
+            assert!(seq.handle_at(2, bad, 1000).is_err(), "accepted {bad}");
+        }
+        // Five per window: the sixth waits for the window to move on
+        for i in 0..4 {
+            seq.handle_at(2, r#"{"type":"chat","text":"x"}"#, 1100 + i).unwrap();
+        }
+        assert!(seq.handle_at(2, r#"{"type":"chat","text":"x"}"#, 1200).is_err());
+        assert!(seq.handle_at(2, r#"{"type":"chat","text":"x"}"#, 6000).is_ok());
+        // Long messages are cut
+        let long = format!(r#"{{"type":"chat","text":"{}"}}"#, "a".repeat(600));
+        let Outcome::Broadcast(cut) = seq.handle_at(1, &long, 7000).unwrap() else {
+            panic!("expected a broadcast");
+        };
+        assert!(cut.contains(&format!(r#""text":"{}""#, "a".repeat(MAX_CHAT_CHARS))));
+        let (_, welcome) = seq.join(&[], member("b")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&welcome).unwrap();
+        assert_eq!(parsed["welcome"]["chat"].as_array().unwrap().len(), 7);
+        // Only the latest MAX_CHAT_HISTORY are kept
+        for i in 0..(MAX_CHAT_HISTORY as u64) {
+            seq.handle_at(1, r#"{"type":"chat","text":"y"}"#, 100_000 + i * RATE_WINDOW_MS)
+                .unwrap();
+        }
+        let (_, later) = seq.join(&[], member("c")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&later).unwrap();
+        assert_eq!(parsed["welcome"]["chat"].as_array().unwrap().len(), MAX_CHAT_HISTORY);
+        assert_eq!(seq.last_seq(), 0);
+    }
+
+    #[test]
+    fn pings_reach_everyone_at_a_limited_rate() {
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
+        let Outcome::Broadcast(text) = seq
+            .handle_at(1, r#"{"type":"ping","time":1234.5,"x":1.5}"#, 50)
+            .unwrap()
+        else {
+            panic!("expected a broadcast");
+        };
+        assert_eq!(
+            text,
+            r#"{"type":"ping","clientId":1,"time":1234.5,"x":1.5,"at":50}"#
+        );
+        assert!(seq.handle_at(1, r#"{"type":"ping","time":10}"#, 60).is_ok());
+        assert!(seq.handle_at(1, r#"{"type":"ping","time":10}"#, 70).is_ok());
+        assert!(seq.handle_at(1, r#"{"type":"ping","time":10}"#, 80).is_err());
+        for bad in [
+            r#"{"type":"ping","time":1,"x":65}"#,
+            r#"{"type":"ping","x":1}"#,
+            r#"{"type":"ping","time":1e12}"#,
+        ] {
+            assert!(seq.handle_at(1, bad, 99_999).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn chat_text_is_one_trimmed_line() {
+        assert_eq!(clean_chat_text(" a\tb \n").as_deref(), Some("a b"));
+        assert_eq!(clean_chat_text("\n\n"), None);
     }
 
     #[test]
@@ -842,7 +1178,7 @@ mod tests {
         };
         assert_eq!(
             text,
-            r##"{"type":"peerUpdated","clientId":2,"uid":"a","name":"Ana","color":"#aabbcc"}"##
+            r##"{"type":"peerUpdated","clientId":2,"uid":"a","name":"Ana","color":"#aabbcc","role":"editor"}"##
         );
         // A bad color is dropped, not the whole profile
         let Outcome::Broadcast(plain) = seq
@@ -938,7 +1274,7 @@ mod tests {
     fn builds_peer_and_closed_messages() {
         assert_eq!(
             peer_joined_message(3, &member("a")),
-            r#"{"type":"peerJoined","clientId":3,"uid":"a","name":"a name"}"#
+            r#"{"type":"peerJoined","clientId":3,"uid":"a","name":"a name","role":"editor"}"#
         );
         assert_eq!(
             peer_left_message(3, false),

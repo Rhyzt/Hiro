@@ -22,6 +22,7 @@ import {
     type ClientMessage,
     type CollabConnection,
     type CollabProfile,
+    type MemberRole,
     type ServerMessage,
 } from "../core/collab/protocol";
 
@@ -44,6 +45,8 @@ export interface HostCollabOptions {
     assets: AssetSpec[];
     // What guests see of the host
     profile: CollabProfile;
+    // Who may join (setCollabAdmission changes it later)
+    admission: CollabAdmission;
 }
 
 export interface CollabIdentity {
@@ -156,9 +159,11 @@ export async function hostCollabSession(
                         clientId: started.clientId,
                         uid: started.uid,
                         ...sanitizeProfile(started.profile),
+                        role: "editor",
                     },
                 ],
                 hostSaveState: null,
+                chat: [],
             },
             send,
             close: createCloser(),
@@ -176,12 +181,15 @@ export async function hostCollabSession(
 // Joins the session of `invite`. Resolves with the host's welcome; later
 // messages go to `onMessage`, download progress to `onAsset`. A rejoin
 // passes its session folder to keep the files it already has.
+// `onPending`: the host has to let this mapper in first (leaveCollabSession
+// gives up).
 export function joinCollabSession(
     invite: string,
     profile: CollabProfile,
     onMessage: (msg: ServerMessage) => void,
     onAsset: (event: AssetEvent) => void,
     reuseSessionDir?: string,
+    onPending?: () => void,
 ): Promise<JoinedCollabSession> {
     return new Promise((resolve, reject) => {
         let connection: CollabConnection | null = null;
@@ -200,6 +208,10 @@ export function joinCollabSession(
                 const msg = decodeServerMessage(text);
                 if (msg !== null) onMessage(msg);
                 else console.warn("[collab] dropped an unreadable message");
+                return;
+            }
+            if (text === JOIN_PENDING) {
+                onPending?.();
                 return;
             }
             const welcome = decodeWelcomeMessage(text);
@@ -237,6 +249,49 @@ export function joinCollabSession(
                 reject(e instanceof Error ? e : new Error(String(e)));
             });
     });
+}
+
+// Sent by the Rust guest before the welcome when the host is asked
+const JOIN_PENDING = '{"type":"joinPending"}';
+
+// --- Host: who may join ---
+
+export type JoinPolicy = "open" | "ask" | "whitelistOnly";
+
+export interface CollabAdmission {
+    policy: JoinPolicy;
+    // Uids that join without asking (the only ones with "whitelistOnly")
+    whitelist: string[];
+    // No new mappers at all (those already let in still rejoin)
+    locked: boolean;
+    defaultRole: MemberRole;
+}
+
+export function setCollabAdmission(admission: CollabAdmission): Promise<void> {
+    return invoke<void>("collab_set_admission", { admission });
+}
+
+// `always`: also put them on the whitelist (for this session's checks; the
+// frontend keeps the setting)
+export function answerCollabJoin(
+    requestId: number,
+    accept: boolean,
+    always: boolean,
+): Promise<void> {
+    return invoke<void>("collab_answer_join", { requestId, accept, always });
+}
+
+export function kickCollabMember(clientId: number, block: boolean): Promise<void> {
+    return invoke<void>("collab_kick", { clientId, block });
+}
+
+export function unblockCollabMember(uid: string): Promise<void> {
+    return invoke<void>("collab_unblock", { uid });
+}
+
+// A new invite; the old one only lets back in mappers already let in
+export function newCollabInvite(): Promise<string> {
+    return invoke<string>("collab_new_invite");
 }
 
 // --- Map files ---

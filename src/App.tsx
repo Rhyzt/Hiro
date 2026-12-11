@@ -9,8 +9,15 @@ import {
 } from "react";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { useAudioVisuals } from "./app/useAudioVisuals";
-import { COLLAB_COMMANDS_ENABLED } from "./app/collabBuild";
+import { COLLAB_LOOPBACK_ENABLED } from "./app/collabBuild";
 import type { CollabMember } from "./app/useCollabSession";
+import type { CollabUi } from "./app/collabUi";
+import { CollabPanel, type CollabPanelTab } from "./ui/CollabPanel";
+import { JoinSessionModal } from "./ui/JoinSessionModal";
+import {
+    MAX_COLLAB_PEERS,
+    type CollabCursor,
+} from "./core/collab/protocol";
 import { useLibrary } from "./app/useLibrary";
 import { useSkins } from "./app/useSkins";
 import { usePlugins } from "./app/usePlugins";
@@ -39,6 +46,7 @@ import {
     StableToolRail,
     StableTopBar,
     StableTransportBar,
+    useStableProps,
 } from "./app/editorViews";
 import {
     EMPTY_CHECK_PREFS,
@@ -584,6 +592,7 @@ export default function App() {
         uploadCollabAsset,
         canSaveCollabCopy,
         saveCollabGuestCopy,
+        collabUi,
         collabOfferModalProps,
         commitChartWithSelection,
         commitPluginChart,
@@ -627,6 +636,8 @@ export default function App() {
             promptLazerAction("open", lazerLibrary, info),
         referencedSampleFiles: (c) => clicker.referencedMapSampleFiles(c),
         setCollabProfileName: (name) => setSetting("collabProfileName", name),
+        updateCollabWhitelist: (update) =>
+            setSetting("collabWhitelist", update(settings.collabWhitelist)),
     });
 
     // Collab: the playfield shows sections assigned to other mappers as
@@ -907,6 +918,13 @@ export default function App() {
         workTimer.setPlaying(playing);
     }, [workTimer, playing]);
 
+    // Collab: Discord shows a party (a random id per session, never the
+    // invite) with how many mappers are in it
+    const inNetworkCollab = collabRole === "host" || collabRole === "guest";
+    const collabPartyId = useMemo(
+        () => (inNetworkCollab ? crypto.randomUUID() : null),
+        [inNetworkCollab],
+    );
     useDiscordPresence({
         enabled: settings.discordPresenceEnabled,
         showMapDetails: settings.discordShowMapDetails,
@@ -917,6 +935,18 @@ export default function App() {
         keyCount: chart.keyCount,
         format: activeFormat,
         workTimer,
+        collab:
+            collabPartyId !== null
+                ? {
+                      partyId: collabPartyId,
+                      size: collabMembers.length,
+                      maxSize: MAX_COLLAB_PEERS,
+                      others: collabMembers
+                          .filter((m) => !m.isSelf)
+                          .map((m) => m.label),
+                  }
+                : null,
+        showCollabUsers: settings.discordShowCollabUsers,
     });
 
     const updater = useUpdater({
@@ -1642,6 +1672,7 @@ export default function App() {
             toggleReferenceSync,
             requestCloseMap: () => requestCloseMap(true),
             navigateTo,
+            collabPing: () => pingCollabRef.current(true),
         },
     });
 
@@ -1958,19 +1989,17 @@ export default function App() {
                     ),
                 resetFpsPosition: () =>
                     uiLayoutState.setFpsPositionInLayout(null),
-                // Collab commands: dev and collab test builds only for now
-                ...(COLLAB_COMMANDS_ENABLED
-                    ? {
-                          toggleCollabLoopbackTest,
-                          hostCollabSession: () =>
-                              void startCollabHost(sharedCollabAudioOffset),
-                          joinCollabSession: requestJoinCollabSession,
-                          leaveCollabSession,
-                          downloadCollabMapFiles,
-                          downloadCollabVideo,
-                          saveCollabCopy: () => void saveCollabGuestCopy(),
-                      }
-                    : {}),
+                // Collab commands (the loopback test mode is dev only)
+                ...(COLLAB_LOOPBACK_ENABLED ? { toggleCollabLoopbackTest } : {}),
+                hostCollabSession: () =>
+                    void startCollabHost(sharedCollabAudioOffset),
+                joinCollabSession: () => requestJoinCollabSession(),
+                leaveCollabSession,
+                downloadCollabMapFiles,
+                downloadCollabVideo,
+                saveCollabCopy: () => void saveCollabGuestCopy(),
+                openCollabPanel: () => openCollabPanelRef.current("session"),
+                pingCollabCurrentTime: () => pingCollabRef.current(false),
             },
         });
     }, [
@@ -2041,15 +2070,181 @@ export default function App() {
         if (pluginsOpen) ids.add("plugins");
         return ids;
     }, [dockWindows, uiLayoutState.uiLayout, pluginsOpen]);
+    const openDockIdsRef = useRef(openDockIds);
+    openDockIdsRef.current = openDockIds;
+
+    // --- Collab: the Collab block, unread chat, join requests, pings ---
+    const [collabTab, setCollabTab] = useState<CollabPanelTab>("session");
+    const [joinModalOpen, setJoinModalOpen] = useState(false);
+    const collabInSession = collabUi.role !== null;
+    const collabChatVisible =
+        view === "editor" &&
+        inspectorOpen &&
+        openDockIds.has("collab") &&
+        collabTab === "chat";
+    const collabLines = collabUi.chat;
+    const lastCollabLine =
+        collabLines.length > 0 ? collabLines[collabLines.length - 1] : null;
+    const collabSelfClientId = collabUi.self?.clientId;
+    // The last chat line read (and the last one a toast was shown for)
+    const [collabSeenKey, setCollabSeenKey] = useState<string | null>(null);
+    const toastedLineRef = useRef<string | null>(null);
+    const wasInCollabRef = useRef(false);
+
+    function openCollabPanel(tab: CollabPanelTab) {
+        setCollabTab(tab);
+        if (viewRef.current !== "editor") navigateTo("editor");
+        setInspectorOpen(true);
+        if (!openDockIdsRef.current.has("collab")) toggleDockBlock("collab");
+    }
+    const openCollabPanelRef = useRef(openCollabPanel);
+    openCollabPanelRef.current = openCollabPanel;
+
+    // The history a mapper gets when joining counts as read; then each new
+    // message from someone else shows a toast while the chat is not visible
+    useEffect(() => {
+        const justStarted = collabInSession && !wasInCollabRef.current;
+        wasInCollabRef.current = collabInSession;
+        if (!collabInSession) {
+            toastedLineRef.current = null;
+            setCollabSeenKey(null);
+            return;
+        }
+        if (justStarted) {
+            toastedLineRef.current = lastCollabLine?.key ?? null;
+            setCollabSeenKey(lastCollabLine?.key ?? null);
+            return;
+        }
+        if (lastCollabLine === null || lastCollabLine.key === toastedLineRef.current) {
+            return;
+        }
+        toastedLineRef.current = lastCollabLine.key;
+        if (
+            collabChatVisible ||
+            lastCollabLine.kind !== "message" ||
+            lastCollabLine.entry.clientId === collabSelfClientId
+        ) {
+            return;
+        }
+        const { entry } = lastCollabLine;
+        const sender =
+            collabUi.members.find((m) => m.uid === entry.uid)?.label ?? entry.name;
+        const text =
+            entry.text.length > 80 ? `${entry.text.slice(0, 79)}…` : entry.text;
+        showStageToast(`${sender}: ${text}`, "ok", {
+            label: "Reply",
+            run: () => openCollabPanelRef.current("chat"),
+        });
+    }, [collabInSession, lastCollabLine]);
+
+    useEffect(() => {
+        if (collabChatVisible) setCollabSeenKey(lastCollabLine?.key ?? null);
+    }, [collabChatVisible, lastCollabLine]);
+
+    const collabUnread = useMemo(() => {
+        const seen =
+            collabSeenKey === null
+                ? -1
+                : collabLines.findIndex((l) => l.key === collabSeenKey);
+        let count = 0;
+        for (let i = seen + 1; i < collabLines.length; i++) {
+            const line = collabLines[i];
+            if (line.kind === "message" && line.entry.clientId !== collabSelfClientId) {
+                count++;
+            }
+        }
+        return count;
+    }, [collabLines, collabSeenKey, collabSelfClientId]);
+
+    // Host: each new join request is announced once
+    const announcedRequestsRef = useRef(new Set<number>());
+    useEffect(() => {
+        for (const request of collabUi.joinRequests) {
+            if (announcedRequestsRef.current.has(request.requestId)) continue;
+            announcedRequestsRef.current.add(request.requestId);
+            showStageToast(`${request.name} wants to join the session`, "warn", {
+                label: "Review",
+                run: () => openCollabPanelRef.current("session"),
+            });
+        }
+    }, [collabUi.joinRequests]);
+
+    // Joined from Home: the dialog is done
+    useEffect(() => {
+        if (collabInSession) setJoinModalOpen(false);
+    }, [collabInSession]);
+
+    // Where this mapper's mouse is on the playfield (for "ping at mouse")
+    const collabPointerRef = useRef<CollabCursor | null>(null);
+    function reportFieldPointer(cursor: CollabCursor | null) {
+        collabPointerRef.current = cursor;
+        reportCollabPointer(cursor);
+    }
+
+    // A ping at the mouse (when it is on the playfield) or at the current time
+    function pingCollab(atMouse: boolean) {
+        if (collabUi.role === null) {
+            showStageToast("Host or join a collab session to ping", "warn");
+            return;
+        }
+        const pointer = atMouse ? collabPointerRef.current : null;
+        const sent =
+            pointer !== null
+                ? collabUi.sendPing(pointer.time, pointer.x)
+                : collabUi.sendPing(clock.getNow());
+        if (!sent) showStageToast("Too many pings — wait a moment", "warn");
+    }
+    const pingCollabRef = useRef(pingCollab);
+    pingCollabRef.current = pingCollab;
+
+    // The timestamp Ctrl+C copies for the selection (the chat inserts it)
+    function collabSelectionTimestamp(): string {
+        const ids = selectedIdsRef.current;
+        const notes = chartRef.current.notes.filter((n) => ids.has(n.id));
+        if (notes.length === 0) return "";
+        return formatModTimestamp(notes, chartFormat(chartRef.current) === "osu");
+    }
+
+    // A chat timestamp does what the time readout does with one
+    function openCollabTimestamp(stamp: ParsedModTimestamp) {
+        seek(Math.min(Math.max(0, timestampSeekTime(stamp)), maxTime));
+        selectTimestampNotes(stamp.notes);
+    }
+
+    const collabPanelUi = useStableProps<CollabUi>({
+        ...collabUi,
+        host: () => void startCollabHost(sharedCollabAudioOffset),
+    });
+    const collabPanelProps = useStableProps({
+        ui: collabPanelUi,
+        settings,
+        onChangeSetting: setSetting,
+        tab: collabTab,
+        onChangeTab: setCollabTab,
+        unreadCount: collabUnread,
+        selectionTimestamp: collabSelectionTimestamp,
+        onOpenTimestamp: openCollabTimestamp,
+        onPingCurrentTime: () => pingCollab(false),
+    });
+    // Memoized so the Inspector only renders again when the panel changes
+    const collabPanel = useMemo(
+        () => <CollabPanel {...collabPanelProps} />,
+        [collabPanelProps],
+    );
 
     const dockBadges = useMemo<Partial<Record<DockBlockId, DockBadgeTone>>>(
-        () =>
-            chartIssues.some((i) => i.severity === "error")
-                ? { checks: "error" }
-                : chartIssues.length > 0
-                  ? { checks: "warn" }
-                  : {},
-        [chartIssues],
+        () => {
+            const badges: Partial<Record<DockBlockId, DockBadgeTone>> =
+                chartIssues.some((i) => i.severity === "error")
+                    ? { checks: "error" }
+                    : chartIssues.length > 0
+                      ? { checks: "warn" }
+                      : {};
+            if (collabUi.joinRequests.length > 0) badges.collab = "warn";
+            else if (collabUnread > 0) badges.collab = "info";
+            return badges;
+        },
+        [chartIssues, collabUi.joinRequests.length, collabUnread],
     );
 
     function toggleDockBlock(id: DockBlockId) {
@@ -2452,7 +2647,23 @@ export default function App() {
                     onOpenOptions={() => openOptions()}
                     onExit={requestAppExit}
                     onResumeEditor={() => setView("editor")}
+                    onJoinSession={() => {
+                        if (collabUi.role !== null) {
+                            openCollabPanel("session");
+                            return;
+                        }
+                        setJoinModalOpen(true);
+                    }}
                 />
+                {joinModalOpen && (
+                    <JoinSessionModal
+                        connecting={collabUi.connecting}
+                        waitingForHost={collabUi.waitingForHost}
+                        onJoin={collabUi.join}
+                        onCancelJoin={collabUi.cancelJoin}
+                        onClose={() => setJoinModalOpen(false)}
+                    />
+                )}
                 {volumeOverlay}
                 {updateNotice}
                 {unsavedModal}
@@ -2541,7 +2752,13 @@ export default function App() {
                     onLabelModeChange: (mode) =>
                         setSetting("collabCursorLabel", mode),
                     onJumpTo: jumpToCollabMember,
+                    unread: collabUnread,
+                    onOpenPanel: () =>
+                        openCollabPanelRef.current(
+                            collabUnread > 0 ? "chat" : "session",
+                        ),
                 }}
+                collabViewer={collabUi.self?.role === "viewer"}
                 collabHostSave={collabHostSave}
                 onMenuOpenChange={setMenuBarOpen}
                 onTogglePlaytest={() => {
@@ -2783,7 +3000,12 @@ export default function App() {
                                             }
                                             onPointerMove={
                                                 collabSelf !== null
-                                                    ? reportCollabPointer
+                                                    ? reportFieldPointer
+                                                    : undefined
+                                            }
+                                            pings={
+                                                collabSelf !== null
+                                                    ? collabUi.pings
                                                     : undefined
                                             }
                                             remoteLabelMode={
@@ -2894,6 +3116,11 @@ export default function App() {
                                             pxPerMs={settings.pxPerMs}
                                             upscroll={settings.upscroll}
                                             sections={fieldSections}
+                                            pings={
+                                                collabSelf !== null
+                                                    ? collabUi.pings
+                                                    : undefined
+                                            }
                                             skin={editorSkinCtx}
                                             player={player}
                                             playing={
@@ -3229,6 +3456,7 @@ export default function App() {
 
                 {inspectorOpen && (
                     <StableInspector
+                        collab={collabPanel}
                         docked={{
                             active: zoneActive,
                             hosts: zoneHosts,

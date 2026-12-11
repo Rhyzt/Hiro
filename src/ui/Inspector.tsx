@@ -15,7 +15,7 @@ import type { BreakPatch } from "../core/breakEdit";
 import type { ChartIssue } from "../core/checks";
 import type { ChartSection, SectionPatch } from "../core/sections";
 import { clampZoom, MAX_ZOOM, MIN_ZOOM } from "../core/view";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
     dockBlockDef,
@@ -229,6 +229,8 @@ export interface InspectorProps {
     patterns: InspectorPatternsProps;
     windows: InspectorWindowsProps;
     docked: InspectorDockedProps;
+    // The Collab block's content (CollabPanel, built by App)
+    collab: ReactNode;
 }
 
 // Hosts the floating windows opened from the editor dock strips
@@ -241,6 +243,7 @@ export function Inspector({
     patterns,
     windows,
     docked,
+    collab,
 }: InspectorProps) {
     const { chart } = editor;
     const backgroundFile = chart.backgroundFile;
@@ -826,6 +829,8 @@ export function Inspector({
                 return renderMap("checks");
             case "view":
                 return renderView();
+            case "collab":
+                return collab;
             case "plugins":
                 // The plugins catalog is hosted by PluginsPanel
                 return null;

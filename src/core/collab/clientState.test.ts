@@ -138,6 +138,7 @@ describe("client state", () => {
             peers: [],
             baseSeq: 0,
             hostSaveState: null,
+            chat: [],
         };
         let state = createClientState(welcome);
         const lane = (l: number): ChartOp[] => [
@@ -185,6 +186,7 @@ describe("client state", () => {
             peers: [],
             baseSeq: 0,
             hostSaveState: null,
+            chat: [],
         };
         let state = createClientState(welcome);
         state = localEdit(state, [

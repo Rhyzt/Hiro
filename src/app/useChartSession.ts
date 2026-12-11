@@ -31,7 +31,11 @@ import {
     type AssetSpec,
 } from "../core/collab/assets";
 import { GuestAssetTable, type TrackedAsset } from "../core/collab/guestAssets";
-import type { CollabWelcome, HostSaveState } from "../core/collab/protocol";
+import type {
+    CollabWelcome,
+    HostSaveState,
+    JoinRequest,
+} from "../core/collab/protocol";
 import { setChartBackground } from "../core/mapBackground";
 import { buildSetFolderName } from "../core/newChart";
 import { LEGACY_ENCODINGS, type LegacyEncoding } from "../core/textEncoding";
@@ -84,7 +88,11 @@ import {
 } from "../core/saveMap";
 import { normalizeMapSectionKey, type ChartSection } from "../core/sections";
 import { shiftChartIndexKeys } from "../core/mapData";
-import type { Settings } from "../core/settings";
+import {
+    MAX_COLLAB_WHITELIST,
+    type CollabWhitelistEntry,
+    type Settings,
+} from "../core/settings";
 import {
     checkExternalDiskChange,
     listBackupVersions,
@@ -120,10 +128,15 @@ import {
     answerCollabOffer,
     downloadCollabAssets,
     fetchCollabOffer,
+    newCollabInvite,
     offerCollabAsset,
     saveCollabSessionCopy,
+    setCollabAdmission,
     shareCollabAssets,
+    unblockCollabMember as unblockCollabMemberInRust,
+    type CollabAdmission,
 } from "../platform/collabTransport";
+import type { CollabSessionUi } from "./collabUi";
 import {
     abortOpenTrace,
     beginOpenTrace,
@@ -370,6 +383,10 @@ export interface UseChartSessionOptions {
     referencedSampleFiles: (chart: Chart) => string[];
     // Saves the name other mappers see (asked on the first host / join)
     setCollabProfileName: (name: string) => void;
+    // Collab host: changes the saved whitelist (collabWhitelist)
+    updateCollabWhitelist: (
+        update: (list: readonly CollabWhitelistEntry[]) => CollabWhitelistEntry[],
+    ) => void;
 }
 
 export interface UseChartSessionResult {
@@ -410,7 +427,8 @@ export interface UseChartSessionResult {
     // `sharedAudioOffsetMs`: the offset guests apply to this map (null:
     // they keep their own)
     startCollabHost: (sharedAudioOffsetMs: number | null) => Promise<void>;
-    requestJoinCollabSession: () => void;
+    // Without an invite it is read from the clipboard (or asked for)
+    requestJoinCollabSession: (invite?: string) => void;
     leaveCollabSession: () => void;
     // Collab guest: map files and uploads
     collabMediaVersion: number;
@@ -423,6 +441,8 @@ export interface UseChartSessionResult {
     // A guest session (open or just ended) can be saved to the Workspace
     canSaveCollabCopy: boolean;
     saveCollabGuestCopy: () => Promise<void>;
+    // The collab panel's view of the session (without `host`, see CollabUi)
+    collabUi: CollabSessionUi;
     collabOfferModalProps: ComponentProps<typeof CollabOfferModal> | null;
     commitChartWithSelection: (
         nextChart: Chart,
@@ -489,6 +509,7 @@ export function useChartSession(
         onRequestLazerCopy,
         referencedSampleFiles,
         setCollabProfileName,
+        updateCollabWhitelist,
     } = options;
 
     // What other mappers see of this one (a name typed at the first host /
@@ -715,6 +736,13 @@ export function useChartSession(
         onOfferAnswered: (answer) => handleOfferAnswered(answer),
         onReconnected: (welcome) => handleGuestReconnected(welcome),
         getProfile: () => collabProfileRef.current,
+        onRoleChanged: (role) =>
+            showStageToast(
+                role === "viewer"
+                    ? "The host made you a viewer — you can watch, chat and ping, but not edit"
+                    : "The host made you an editor — you can edit again",
+                role === "viewer" ? "warn" : "ok",
+            ),
     });
 
     // A profile changed in Options (or from the session chip) reaches the
@@ -726,6 +754,45 @@ export function useChartSession(
         settings.collabProfileAvatar,
         settings.collabProfileColor,
     ]);
+
+    // --- Collab host: who may join ---
+    // The invite to share, whether new mappers may join (this session
+    // only), the mappers removed for the session, and a start in progress
+    const [collabInvite, setCollabInvite] = useState<string | null>(null);
+    const [collabRoomLocked, setCollabRoomLocked] = useState(false);
+    const [collabBlocked, setCollabBlocked] = useState<CollabWhitelistEntry[]>([]);
+    const [collabConnecting, setCollabConnecting] = useState(false);
+
+    function collabAdmission(locked: boolean): CollabAdmission {
+        return {
+            policy: settings.collabJoinPolicy,
+            whitelist: settings.collabWhitelist.map((e) => e.uid),
+            locked,
+            defaultRole: settings.collabDefaultRole,
+        };
+    }
+
+    // The host's rules follow the settings while the session runs
+    useEffect(() => {
+        if (collab.role !== "host") return;
+        setCollabAdmission(collabAdmission(collabRoomLocked)).catch((e: unknown) =>
+            console.warn("[collab] could not update who may join", e),
+        );
+    }, [
+        collab.role,
+        settings.collabJoinPolicy,
+        settings.collabWhitelist,
+        settings.collabDefaultRole,
+        collabRoomLocked,
+    ]);
+
+    // The invite and the session's own rules end with the session
+    useEffect(() => {
+        if (collab.role === "host") return;
+        setCollabInvite(null);
+        setCollabRoomLocked(false);
+        setCollabBlocked([]);
+    }, [collab.role]);
 
     // --- Collab map files state ---
     // Guest: the open guest session; the last one that ended (Save a copy)
@@ -875,6 +942,7 @@ export function useChartSession(
         const profile = ensureCollabProfile();
         if (profile === null) return;
         showStageToast("Starting collab session…", "ok");
+        setCollabConnecting(true);
         try {
             acceptedUploadsRef.current = new Map();
             const specs = hostAssetSpecs();
@@ -888,10 +956,12 @@ export function useChartSession(
                     audioOffsetMs: sharedAudioOffsetMs,
                     assets: specs,
                     profile,
+                    admission: collabAdmission(false),
                 },
             );
             hostSharedKeyRef.current = assetSpecsKey(specs);
             const invite = started.invite;
+            setCollabInvite(invite);
             console.info("[collab] invite:", invite);
             if (started.skipped.length > 0) {
                 console.warn("[collab] files not shared:", started.skipped);
@@ -916,41 +986,161 @@ export function useChartSession(
         } catch (e) {
             if (e instanceof CollabCancelledError) return;
             showStageToast(`Could not start the collab session — ${errorText(e)}`, "warn");
+        } finally {
+            setCollabConnecting(false);
         }
     }
 
     // Unsaved changes are offered a save first: the host's map replaces
-    // what the editor shows
-    function requestJoinCollabSession() {
+    // what the editor shows. Without `invite` it is read from the clipboard
+    // (or asked for).
+    function requestJoinCollabSession(invite?: string) {
         if (collab.isActive() || collab.isStarting()) {
             showStageToast("A collab session is already active", "warn");
             return;
         }
-        guardUnsaved(() => void joinCollab(), "joining a collab session");
+        guardUnsaved(() => void joinCollab(invite), "joining a collab session");
     }
 
-    async function joinCollab() {
+    async function joinCollab(given?: string) {
         if (collab.isActive() || collab.isStarting()) {
             showStageToast("A collab session is already active", "warn");
             return;
         }
         if (ensureCollabProfile() === null) return;
-        let invite = (await readClipboardText())?.trim() ?? "";
-        if (!invite.startsWith(COLLAB_INVITE_PREFIX)) {
-            invite = window.prompt("Paste the collab invite from the host:")?.trim() ?? "";
+        let invite = given?.trim() ?? "";
+        if (invite === "") {
+            invite = (await readClipboardText())?.trim() ?? "";
+            if (!invite.startsWith(COLLAB_INVITE_PREFIX)) {
+                invite =
+                    window.prompt("Paste the collab invite from the host:")?.trim() ?? "";
+            }
         }
         if (!invite) return;
+        if (!invite.startsWith(COLLAB_INVITE_PREFIX)) {
+            showStageToast("That is not a Hiro collab invite", "warn");
+            return;
+        }
         // Joining replaces the files of the last guest session
         lastGuestCopyRef.current = null;
         setHasLastGuestCopy(false);
         showStageToast("Joining collab session…", "ok");
+        setCollabConnecting(true);
         try {
             const joined = await collab.join(invite);
             openCollabGuestMap(joined);
         } catch (e) {
             if (e instanceof CollabCancelledError) return;
             showStageToast(`Could not join the collab session — ${errorText(e)}`, "warn");
+        } finally {
+            setCollabConnecting(false);
         }
+    }
+
+    // The panel's Leave / End session: a host with guests confirms first
+    async function endOrLeaveCollab() {
+        if (collab.isHost()) {
+            const others = collab.members.filter((m) => !m.isSelf).length;
+            if (others > 0) {
+                const whom =
+                    others === 1 ? "the other mapper" : `the ${others} other mappers`;
+                const ok = await ask(`End the collab session for ${whom}?`, {
+                    title: "Hiro — Collab session",
+                    kind: "warning",
+                });
+                if (!ok) return;
+            }
+        }
+        leaveCollabSession();
+    }
+
+    // Gives up a join still connecting or waiting for the host
+    function cancelCollabJoin() {
+        if (!collab.isStarting() || collab.role !== null) return;
+        collab.stop();
+        setCollabConnecting(false);
+        showStageToast("Stopped joining the collab session", "ok");
+    }
+
+    // --- Collab host: invite, members and join requests ---
+
+    function copyCollabInvite() {
+        if (collabInvite === null) return;
+        void writeClipboardText(collabInvite).then((ok) =>
+            showStageToast(
+                ok ? "Invite copied to the clipboard" : "Could not copy the invite",
+                ok ? "ok" : "warn",
+            ),
+        );
+    }
+
+    async function renewCollabInvite() {
+        if (!collab.isHost()) return;
+        try {
+            const invite = await newCollabInvite();
+            setCollabInvite(invite);
+            const copied = await writeClipboardText(invite);
+            showStageToast(
+                copied
+                    ? "New invite copied — the old one no longer lets new mappers in"
+                    : "New invite ready — the old one no longer lets new mappers in",
+                "ok",
+            );
+        } catch (e) {
+            showStageToast(`Could not make a new invite — ${errorText(e)}`, "warn");
+        }
+    }
+
+    function addToCollabWhitelist(entry: CollabWhitelistEntry) {
+        updateCollabWhitelist((list) =>
+            list.some((e) => e.uid === entry.uid) ||
+            list.length >= MAX_COLLAB_WHITELIST
+                ? [...list]
+                : [...list, entry],
+        );
+    }
+
+    function answerCollabJoinRequest(
+        request: JoinRequest,
+        accept: boolean,
+        always: boolean,
+    ) {
+        if (accept && always) {
+            addToCollabWhitelist({ uid: request.uid, name: request.name });
+        }
+        collab.answerJoinRequest(request, accept, always).catch((e: unknown) =>
+            showStageToast(`Could not answer ${request.name} — ${errorText(e)}`, "warn"),
+        );
+    }
+
+    function kickCollabMember(member: CollabMember, block: boolean) {
+        if (block) {
+            setCollabBlocked((prev) =>
+                prev.some((b) => b.uid === member.uid)
+                    ? prev
+                    : [...prev, { uid: member.uid, name: member.name }],
+            );
+        }
+        collab
+            .kick(member.clientId, block)
+            .then(() =>
+                showStageToast(
+                    block
+                        ? `${member.label} was removed and blocked for this session`
+                        : `${member.label} was removed from the session`,
+                    "ok",
+                ),
+            )
+            .catch((e: unknown) =>
+                showStageToast(`Could not remove ${member.label} — ${errorText(e)}`, "warn"),
+            );
+    }
+
+    function unblockCollabMember(uid: string) {
+        setCollabBlocked((prev) => prev.filter((b) => b.uid !== uid));
+        unblockCollabMemberInRust(uid).catch((e: unknown) =>
+            console.warn("[collab] could not unblock", e),
+        );
     }
 
     // Shows the host's map as this guest's open map. Its files are
@@ -1690,6 +1880,15 @@ export function useChartSession(
     // throttled so a drag or a held key doesn't spam it.
     const readOnlyToastAtRef = useRef(0);
     function blockReadOnlyEdit(): boolean {
+        // A collab viewer watches: the sequencer would refuse its edits
+        if (collab.isViewer()) {
+            const now = performance.now();
+            if (now - readOnlyToastAtRef.current > READ_ONLY_TOAST_INTERVAL_MS) {
+                readOnlyToastAtRef.current = now;
+                showStageToast("View only — the host made you a viewer", "warn");
+            }
+            return true;
+        }
         if (!sessionRef.current?.readOnly) return false;
         const now = performance.now();
         if (now - readOnlyToastAtRef.current > READ_ONLY_TOAST_INTERVAL_MS) {
@@ -3147,7 +3346,7 @@ export function useChartSession(
 
     function undoHistory() {
         if (collab.isActive()) {
-            collab.undo();
+            if (!blockReadOnlyEdit()) collab.undo();
             return;
         }
         setHistory((h) => undo(h));
@@ -3155,7 +3354,7 @@ export function useChartSession(
 
     function redoHistory() {
         if (collab.isActive()) {
-            collab.redo();
+            if (!blockReadOnlyEdit()) collab.redo();
             return;
         }
         setHistory((h) => redo(h));
@@ -3265,6 +3464,48 @@ export function useChartSession(
               }
             : null;
 
+    const canSaveCollabCopy =
+        hasLastGuestCopy ||
+        (collab.role === "guest" && isCollabGuestSession(session));
+    const collabUi: CollabSessionUi = {
+        role: collab.role,
+        self: collab.self,
+        members: collab.members,
+        connecting: collabConnecting,
+        waitingForHost: collab.waitingForHost,
+        reconnecting: collab.reconnecting,
+        invite: collab.role === "host" ? collabInvite : null,
+        joinRequests: collab.joinRequests,
+        roomLocked: collabRoomLocked,
+        blocked: collabBlocked,
+        hostSave: collab.role === "guest" ? collab.hostSave : null,
+        chat: collab.chat,
+        pings: collab.pings,
+        canHost:
+            collab.role === null &&
+            !collabConnecting &&
+            session !== null &&
+            !session.readOnly &&
+            !isCollabGuestSession(session),
+        canSaveCopy: canSaveCollabCopy,
+        join: (invite) => requestJoinCollabSession(invite),
+        cancelJoin: cancelCollabJoin,
+        leave: () => void endOrLeaveCollab(),
+        copyInvite: copyCollabInvite,
+        newInvite: () => void renewCollabInvite(),
+        setRoomLocked: setCollabRoomLocked,
+        setRole: collab.setRole,
+        kick: kickCollabMember,
+        unblock: unblockCollabMember,
+        answerJoin: answerCollabJoinRequest,
+        addToWhitelist: addToCollabWhitelist,
+        sendChat: collab.sendChat,
+        sendPing: collab.sendPing,
+        downloadFiles: downloadCollabMapFiles,
+        downloadVideo: downloadCollabVideo,
+        saveCopy: () => void saveCollabGuestCopy(),
+    };
+
     return {
         session,
         history,
@@ -3294,10 +3535,9 @@ export function useChartSession(
         downloadCollabMapFiles,
         downloadCollabVideo,
         uploadCollabAsset,
-        canSaveCollabCopy:
-            hasLastGuestCopy ||
-            (collab.role === "guest" && isCollabGuestSession(session)),
+        canSaveCollabCopy,
         saveCollabGuestCopy,
+        collabUi,
         collabOfferModalProps,
         commitChartWithSelection,
         commitPluginChart,

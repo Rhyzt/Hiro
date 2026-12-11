@@ -15,6 +15,17 @@ export interface PresenceMapInfo {
     format: ChartFormat;
 }
 
+// A collab session this mapper is in
+export interface PresenceCollabInfo {
+    // Random per session (never the invite)
+    partyId: string;
+    // Mappers in the session, this one included
+    size: number;
+    maxSize: number;
+    // The other mappers' names (shown only with showCollabUsers)
+    others: readonly string[];
+}
+
 export interface DiscordPresenceInput {
     enabled: boolean;
     view: PresenceView;
@@ -25,6 +36,10 @@ export interface DiscordPresenceInput {
     showMapDetails: boolean;
     appVersion: string | null;
     startTimestampMs: number | null;
+    // null outside a collab session
+    collab?: PresenceCollabInfo | null;
+    // Name the other mappers (off: only how many there are, as the party)
+    showCollabUsers?: boolean;
 }
 
 // Sent to the Rust `set_discord_presence` command (camelCase fields)
@@ -33,6 +48,24 @@ export interface DiscordPresencePayload {
     state?: string;
     largeText: string;
     startTimestampMs?: number;
+    partyId?: string;
+    // [mappers in the session, room size]
+    partySize?: [number, number];
+}
+
+// Names shown before "+N"
+const MAX_NAMED_MAPPERS = 3;
+
+// "Collab", or "Collab with Ana, Bo +2" when names may be shown
+export function collabStateText(
+    collab: PresenceCollabInfo,
+    showUsers: boolean,
+): string {
+    const others = collab.others.map((n) => n.trim()).filter((n) => n !== "");
+    if (!showUsers || others.length === 0) return "Collab";
+    const named = others.slice(0, MAX_NAMED_MAPPERS).join(", ");
+    const rest = others.length - MAX_NAMED_MAPPERS;
+    return `Collab with ${named}${rest > 0 ? ` +${rest}` : ""}`;
 }
 
 const FORMAT_LABELS: Record<ChartFormat, string> = {
@@ -117,6 +150,15 @@ export function buildDiscordPresence(
     } else {
         details = "In the editor";
     }
+    // A collab session: said in the editor's state, and shown as a party
+    // (how many mappers) wherever this mapper is
+    const collab = input.collab ?? null;
+    if (collab !== null && input.view === "editor") {
+        state = joinParts([
+            state ?? "",
+            collabStateText(collab, input.showCollabUsers === true),
+        ]);
+    }
 
     const largeText = input.appVersion ? `Hiro v${input.appVersion}` : "Hiro";
     const payload: DiscordPresencePayload = {
@@ -126,6 +168,13 @@ export function buildDiscordPresence(
     if (state) payload.state = fitPresenceText(state, "Mapping");
     if (input.startTimestampMs !== null) {
         payload.startTimestampMs = Math.floor(input.startTimestampMs);
+    }
+    if (collab !== null) {
+        payload.partyId = collab.partyId;
+        payload.partySize = [
+            Math.max(1, collab.size),
+            Math.max(collab.size, collab.maxSize),
+        ];
     }
     return payload;
 }

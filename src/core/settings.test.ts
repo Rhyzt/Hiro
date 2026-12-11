@@ -73,6 +73,10 @@ describe("settings", () => {
             collabProfileAvatar: "data:image/jpeg;base64,AAAA",
             collabProfileColor: "#12ab9f",
             collabCursorLabel: "picture",
+            collabJoinPolicy: "whitelistOnly",
+            collabDefaultRole: "viewer",
+            collabWhitelist: [{ uid: "abcd1234", name: "Ana" }],
+            discordShowCollabUsers: true,
             musicVolume: 0.45,
             clickVolume: 0.8,
             clicksOn: false,
@@ -298,6 +302,29 @@ describe("settings", () => {
         );
         expect(bad.collabProfileColor).toBe("");
         expect(bad.collabCursorLabel).toBe("name");
+    });
+
+    it("keeps a valid join policy, default role and whitelist", () => {
+        const parsed = parseSettings(
+            JSON.stringify({
+                collabJoinPolicy: "everyone",
+                collabDefaultRole: "admin",
+                collabWhitelist: [
+                    { uid: "a1", name: "Ana" },
+                    { uid: "a1", name: "Again" },
+                    { uid: "", name: "Empty" },
+                    "nope",
+                    { uid: "b2" },
+                ],
+            }),
+        );
+        expect(parsed.collabJoinPolicy).toBe("ask");
+        expect(parsed.collabDefaultRole).toBe("editor");
+        expect(parsed.collabWhitelist).toEqual([
+            { uid: "a1", name: "Ana" },
+            { uid: "b2", name: "" },
+        ]);
+        expect(parsed.discordShowCollabUsers).toBe(false);
     });
 });
 

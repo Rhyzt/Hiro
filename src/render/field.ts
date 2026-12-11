@@ -157,11 +157,28 @@ export interface FieldView {
     remoteSelection?: ReadonlyMap<number, string>;
     // Collab: what shows next to each cursor (default: the name)
     remoteLabelMode?: "name" | "picture";
+    // Collab: pings showing now
+    pings?: readonly FieldPing[];
 }
 
 // Another mapper's cursor, with their picture once it is loaded
 export interface FieldRemoteCursor extends RemoteCursor {
     image?: HTMLImageElement;
+}
+
+// A ping as drawn on one frame
+export interface FieldPing {
+    clientId: number;
+    time: number;
+    // Lane widths from the left edge of the lanes (absent: the whole width)
+    x?: number;
+    color: string;
+    label: string;
+    image?: HTMLImageElement;
+    // 0 → 1 over the ping's life (it fades out at the end)
+    progress: number;
+    // 0 → 1, repeating (the pulse)
+    phase: number;
 }
 
 // Text color that reads on `color` ("#rrggbb"; anything else gets white)
@@ -301,6 +318,80 @@ function drawCursorBadge(
     ctx.fillStyle = badgeTextColor(cursor.color);
     ctx.textAlign = "left";
     ctx.fillText(cursor.label, left + 5, top + h / 2 + 0.5);
+}
+
+// Collab: pings. One with an x is a pulsing ring there, one without is a
+// pulsing band across the lanes; each has the sender's badge, and one
+// above or below the view becomes an arrow at that edge.
+function drawPings(
+    ctx: CanvasRenderingContext2D,
+    pings: readonly FieldPing[],
+    mode: "name" | "picture",
+    x0: number,
+    laneWidth: number,
+    fieldWidth: number,
+    width: number,
+    height: number,
+    toY: (t: number) => number,
+): void {
+    ctx.save();
+    ctx.font = BADGE_FONT;
+    ctx.textBaseline = "middle";
+    for (const ping of pings) {
+        const y = toY(ping.time);
+        if (!Number.isFinite(y)) continue;
+        // Full strength most of its life, fading over the last quarter
+        const fade = ping.progress < 0.75 ? 1 : (1 - ping.progress) / 0.25;
+        const cx =
+            ping.x !== undefined
+                ? Math.max(1, Math.min(width - 1, x0 + ping.x * laneWidth))
+                : x0 + fieldWidth / 2;
+        const badge = { ...ping, avatar: undefined, x: 0 } as FieldRemoteCursor;
+        const size = cursorBadgeSize(ctx, badge, mode);
+        if (y < 0 || y > height) {
+            const up = y < 0;
+            ctx.globalAlpha = 0.9 * fade;
+            drawEdgeArrow(ctx, cx, up ? 3 : height - 3, up, ping.color);
+            const left = Math.max(2, Math.min(width - size.w - 2, cx - size.w / 2));
+            drawCursorBadge(ctx, badge, mode, left, up ? 14 : height - 14 - size.h, size.w);
+            ctx.globalAlpha = 1;
+            continue;
+        }
+        ctx.strokeStyle = ping.color;
+        ctx.fillStyle = ping.color;
+        if (ping.x !== undefined) {
+            for (const offset of [0, 0.5]) {
+                const t = (ping.phase + offset) % 1;
+                ctx.globalAlpha = (1 - t) * 0.9 * fade;
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.arc(cx, y, 6 + t * 24, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            ctx.globalAlpha = fade;
+            ctx.beginPath();
+            ctx.arc(cx, y, 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.lineWidth = 1.2;
+            ctx.strokeStyle = CURSOR_OUTLINE;
+            ctx.stroke();
+        } else {
+            const glow = 0.35 + 0.35 * Math.sin(ping.phase * Math.PI * 2);
+            ctx.globalAlpha = glow * fade;
+            ctx.fillRect(x0, y - 3, fieldWidth, 6);
+            ctx.globalAlpha = fade;
+            ctx.fillRect(x0, y - 1, fieldWidth, 2);
+        }
+        ctx.globalAlpha = fade;
+        let left = ping.x !== undefined ? cx + 12 : x0 + fieldWidth + 6;
+        if (left + size.w > width - 2) {
+            left = ping.x !== undefined ? cx - 12 - size.w : x0 - 6 - size.w;
+        }
+        const top = Math.max(2, Math.min(height - size.h - 2, y - size.h / 2));
+        drawCursorBadge(ctx, badge, mode, Math.max(2, left), top, size.w);
+        ctx.globalAlpha = 1;
+    }
+    ctx.restore();
 }
 
 // Collab: the other mappers' cursors. A cursor in view is a mouse pointer
@@ -1461,6 +1552,21 @@ export function drawField(
                 ctx.lineWidth = 1;
             }
         }
+    }
+
+    // Collab: pings, under the cursors
+    if (view.pings && view.pings.length > 0) {
+        drawPings(
+            ctx,
+            view.pings,
+            view.remoteLabelMode ?? "name",
+            x0,
+            view.laneWidth,
+            fieldWidth,
+            width,
+            height,
+            toY,
+        );
     }
 
     // Collab: the other mappers' cursors

@@ -48,6 +48,9 @@ export interface CollabChipControls {
     onLabelModeChange: (mode: CollabCursorLabel) => void;
     // Jump to where another mapper's mouse is
     onJumpTo: (member: CollabMember) => void;
+    // Chat messages not read yet, and opening the Collab block
+    unread: number;
+    onOpenPanel: () => void;
 }
 
 interface CollabPeersChipProps {
@@ -99,6 +102,14 @@ export function CollabPeersChip({ members, controls }: CollabPeersChipProps) {
                     ))}
                 </span>
                 {extra > 0 && <span className="collab-chip-extra">+{extra}</span>}
+                {controls && controls.unread > 0 && (
+                    <span
+                        className="collab-chip-badge"
+                        title={`${controls.unread} unread chat ${controls.unread === 1 ? "message" : "messages"}`}
+                    >
+                        {controls.unread > 99 ? "99+" : controls.unread}
+                    </span>
+                )}
             </button>
             {open && (
                 <div className="collab-chip-list" role="dialog">
@@ -144,6 +155,19 @@ export function CollabPeersChip({ members, controls }: CollabPeersChipProps) {
                             </button>
                         );
                     })}
+                    {controls && (
+                        <button
+                            className="full-btn"
+                            onClick={() => {
+                                setOpen(false);
+                                controls.onOpenPanel();
+                            }}
+                        >
+                            {controls.unread > 0
+                                ? `Open session & chat (${controls.unread} new)`
+                                : "Open session & chat"}
+                        </button>
+                    )}
                     {controls && self && (
                         <div className="collab-chip-section">
                             <span className="collab-chip-section-label">

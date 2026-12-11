@@ -8,6 +8,7 @@ import {
     createCollabClient,
     receiveBatch,
     receiveIdBlock,
+    rejectBatch,
     rejoinCollabClient,
     type CollabClient,
     type LocalChangeOptions,
@@ -110,6 +111,8 @@ export class TestClient {
             this.client = receiveBatch(this.client, msg.batch);
         } else if (msg.type === "idBlock") {
             this.client = receiveIdBlock(this.client, msg.block);
+        } else if (msg.type === "batchRejected") {
+            this.client = rejectBatch(this.client, msg.batchId);
         }
     }
 

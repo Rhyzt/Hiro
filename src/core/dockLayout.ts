@@ -11,6 +11,7 @@ export type DockBlockId =
     | "setup"
     | "checks"
     | "view"
+    | "collab"
     | "plugins";
 
 export interface DockBlockDef {
@@ -78,6 +79,14 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         label: "View",
         icon: "◐",
         title: "View — zoom, playfield & audio visual",
+    },
+    {
+        id: "collab",
+        name: "Collab",
+        side: "right",
+        label: "Collab",
+        icon: "⇄",
+        title: "Collab — map together: session, mappers & chat",
     },
     {
         id: "plugins",

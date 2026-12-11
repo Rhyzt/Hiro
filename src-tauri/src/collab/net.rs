@@ -12,7 +12,7 @@
 // frontend asks for into its session folder, and serves the files it offered
 // to the host.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -31,8 +31,8 @@ use super::assets::{
 };
 use super::identity;
 use super::sequencer::{
-    self, ClientId, IdBlock, MAX_MESSAGE_BYTES, Member, Outcome, PROTOCOL_VERSION, Sequencer,
-    SessionInfo,
+    self, ClientId, IdBlock, MAX_MESSAGE_BYTES, Member, Outcome, PROTOCOL_VERSION, Role,
+    Sequencer, SessionInfo,
 };
 use super::transfer::{self, FileRequest};
 use super::wire::{self, ALPN, MAX_HELLO_BYTES, MAX_WELCOME_BYTES, Profile};
@@ -58,6 +58,82 @@ const MAX_OPEN_OFFERS_PER_GUEST: usize = 8;
 const PRESENCE_MIN_FREE_SLOTS: usize = GUEST_QUEUE / 2;
 
 const HOST_ENDED: &str = "The host ended the session";
+const REMOVED: &str = "The host removed you from the session";
+const LOCKED: &str = "The host is not letting new mappers in right now";
+const NOT_WHITELISTED: &str = "Only mappers on the host's whitelist can join this session";
+const DECLINED: &str = "The host declined your request to join";
+const NO_ANSWER: &str = "The host did not answer your request to join";
+const TOO_MANY_WAITING: &str = "Too many mappers are waiting for the host — try again soon";
+const BAD_INVITE: &str = "This invite is not valid for the session (ask the host for a new one)";
+// Join requests waiting for the host at once, and how long each may wait
+const MAX_PENDING_JOINS: usize = 5;
+const JOIN_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+// Mappers on the host's whitelist (collabWhitelist in settings.ts)
+const MAX_WHITELIST: usize = 200;
+
+// Who may join a session (collab_set_admission). Mappers already let in
+// during the session always get back in (a rejoin), whatever the policy,
+// even with an invite that was replaced since.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JoinPolicy {
+    Open,
+    #[default]
+    Ask,
+    WhitelistOnly,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Admission {
+    #[serde(default)]
+    pub policy: JoinPolicy,
+    // Uids that join without asking (and the only ones with WhitelistOnly)
+    #[serde(default)]
+    pub whitelist: Vec<String>,
+    // No new mappers at all (those already let in still rejoin)
+    #[serde(default)]
+    pub locked: bool,
+    // The role of mappers joining for the first time in the session
+    #[serde(default)]
+    pub default_role: Role,
+}
+
+// What HostState::admit decides for a guest saying hello
+#[derive(Debug, PartialEq, Eq)]
+enum Admit {
+    Now,
+    Ask,
+    Refuse(String),
+}
+
+// Someone waiting for the host to let them in
+struct PendingJoin {
+    member: Member,
+    reply: oneshot::Sender<Result<Joined, String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JoinRequestMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    request_id: u64,
+    uid: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JoinRequestClosedMessage {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    request_id: u64,
+}
 // A guest whose identity is a copy of the host's (a copied data folder)
 const SAME_ID_AS_HOST: &str = "Your collab ID is the same as the host's (was a Hiro data folder copied?). Reset it in Options → General → Collab Profile, then join again.";
 // Another Hiro with this guest's identity is in the session
@@ -114,7 +190,36 @@ enum HostEvent {
         protocol: u32,
         secret: String,
         member: Member,
+        // Numbers the request if the host is asked
+        request_id: u64,
+        // Fired when the guest has to wait for the host's answer
+        asked: oneshot::Sender<()>,
         reply: oneshot::Sender<Result<Joined, String>>,
+    },
+    // The host's answer to a join request (`always`: also whitelist them)
+    AnswerJoin {
+        request_id: u64,
+        accept: bool,
+        always: bool,
+    },
+    // A waiting guest left or waited too long: it is told `reason`
+    JoinGone {
+        request_id: u64,
+        reason: &'static str,
+    },
+    SetAdmission {
+        admission: Admission,
+    },
+    // A new invite replaces the current one
+    NewSecret {
+        secret: String,
+    },
+    Kick {
+        client_id: ClientId,
+        block: bool,
+    },
+    Unblock {
+        uid: String,
     },
     FromGuest {
         client_id: ClientId,
@@ -162,6 +267,7 @@ struct HostShared {
     conns: Mutex<HashMap<ClientId, Connection>>,
     offers: Mutex<HashMap<(ClientId, u64), HostOffer>>,
     incoming_dir: PathBuf,
+    next_request_id: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -182,6 +288,7 @@ pub struct HostConfig {
     pub assets: Vec<AssetSpec>,
     // Where files offered by guests are downloaded before the host takes them
     pub incoming_dir: PathBuf,
+    pub admission: Admission,
 }
 
 pub struct HostStart {
@@ -215,6 +322,7 @@ pub async fn start_host(config: HostConfig, frontend: Channel<String>) -> Result
         conns: Mutex::new(HashMap::new()),
         offers: Mutex::new(HashMap::new()),
         incoming_dir: config.incoming_dir,
+        next_request_id: AtomicU64::new(1),
     });
     let (_, skipped) = scan_and_merge(&shared, config.assets).await;
 
@@ -236,19 +344,27 @@ pub async fn start_host(config: HostConfig, frontend: Channel<String>) -> Result
             uid: Arc::from(uid.as_str()),
             profile: wire::clean_profile(config.profile),
             instance: Arc::from(identity::instance_id()),
+            role: Role::Editor,
         },
     );
     let host_id = sequencer.host_id();
     let id_blocks = sequencer.take_initial_blocks();
 
     let (events, rx) = mpsc::unbounded_channel();
-    let state = HostState {
+    let mut state = HostState {
         sequencer,
         secret,
+        old_secrets: Vec::new(),
         guests: HashMap::new(),
         frontend,
         shared: shared.clone(),
+        admission: Admission::default(),
+        whitelist: HashSet::new(),
+        admitted: HashMap::new(),
+        blocked: HashSet::new(),
+        pending: HashMap::new(),
     };
+    state.set_admission(config.admission);
     tauri::async_runtime::spawn(run_host(state, rx));
     tauri::async_runtime::spawn(accept_guests(
         endpoint.clone(),
@@ -275,6 +391,42 @@ impl HostSession {
         self.events
             .send(HostEvent::FromHost { text })
             .map_err(|_| "The collab session has ended".to_string())
+    }
+
+    fn event(&self, event: HostEvent) -> Result<(), String> {
+        self.events
+            .send(event)
+            .map_err(|_| "The collab session has ended".to_string())
+    }
+
+    pub fn set_admission(&self, admission: Admission) -> Result<(), String> {
+        self.event(HostEvent::SetAdmission { admission })
+    }
+
+    pub fn answer_join(&self, request_id: u64, accept: bool, always: bool) -> Result<(), String> {
+        self.event(HostEvent::AnswerJoin {
+            request_id,
+            accept,
+            always,
+        })
+    }
+
+    // Removes a guest (`block`: they cannot come back this session)
+    pub fn kick(&self, client_id: ClientId, block: bool) -> Result<(), String> {
+        self.event(HostEvent::Kick { client_id, block })
+    }
+
+    pub fn unblock(&self, uid: String) -> Result<(), String> {
+        self.event(HostEvent::Unblock { uid })
+    }
+
+    // A new invite: the old one stops letting new mappers in (those already
+    // let in may still rejoin with it)
+    pub fn new_invite(&self) -> Result<String, String> {
+        let secret = wire::new_secret()?;
+        let invite = wire::encode_invite(&secret, self.endpoint.id());
+        self.event(HostEvent::NewSecret { secret })?;
+        Ok(invite)
     }
 
     // The host frontend's chart after batch `seq` (JSON): later welcomes
@@ -368,12 +520,204 @@ impl HostSession {
 struct HostState {
     sequencer: Sequencer,
     secret: String,
+    // Invites replaced since (still valid for mappers already let in)
+    old_secrets: Vec<String>,
     guests: HashMap<ClientId, mpsc::Sender<Arc<str>>>,
     frontend: Channel<String>,
     shared: Arc<HostShared>,
+    admission: Admission,
+    whitelist: HashSet<String>,
+    // Mappers let in during this session, with their role
+    admitted: HashMap<String, Role>,
+    // Mappers the host removed for the rest of the session
+    blocked: HashSet<String>,
+    pending: HashMap<u64, PendingJoin>,
 }
 
 impl HostState {
+    fn set_admission(&mut self, admission: Admission) {
+        self.whitelist = admission
+            .whitelist
+            .iter()
+            .take(MAX_WHITELIST)
+            .cloned()
+            .collect();
+        self.admission = admission;
+    }
+
+    // Who gets in, in order: the host's own identity and blocked mappers
+    // never; the invite must be the current one (or a replaced one, for
+    // mappers already let in, who always get back in); then the room must
+    // be open and the policy decides.
+    fn admit(&self, protocol: u32, secret: &str, member: &Member) -> Admit {
+        if protocol != PROTOCOL_VERSION {
+            return Admit::Refuse(format!(
+                "This session needs another Hiro version (collab protocol {PROTOCOL_VERSION}, yours is {protocol})"
+            ));
+        }
+        let host_uid = self
+            .sequencer
+            .member(self.sequencer.host_id())
+            .map(|m| m.uid.clone());
+        if host_uid.as_deref() == Some(&*member.uid) {
+            return Admit::Refuse(SAME_ID_AS_HOST.to_string());
+        }
+        if self.blocked.contains(&*member.uid) {
+            return Admit::Refuse(REMOVED.to_string());
+        }
+        let known = self.admitted.contains_key(&*member.uid);
+        let valid = wire::same_secret(secret, &self.secret)
+            || (known && self.old_secrets.iter().any(|s| wire::same_secret(secret, s)));
+        if !valid {
+            return Admit::Refuse(BAD_INVITE.to_string());
+        }
+        if known {
+            return Admit::Now;
+        }
+        if self.admission.locked {
+            return Admit::Refuse(LOCKED.to_string());
+        }
+        let listed = self.whitelist.contains(&*member.uid);
+        match self.admission.policy {
+            JoinPolicy::Open => Admit::Now,
+            JoinPolicy::WhitelistOnly if !listed => Admit::Refuse(NOT_WHITELISTED.to_string()),
+            JoinPolicy::Ask if !listed => Admit::Ask,
+            _ => Admit::Now,
+        }
+    }
+
+    // Seats an admitted guest and answers it with the welcome
+    fn complete_join(&mut self, mut member: Member, reply: oneshot::Sender<Result<Joined, String>>) {
+        member.role = self
+            .admitted
+            .get(&*member.uid)
+            .copied()
+            .unwrap_or(self.admission.default_role);
+        let uid = member.uid.to_string();
+        let role = member.role;
+        match self.seat(member) {
+            Ok((client_id, welcome)) => {
+                let (tx, outbound) = mpsc::channel(GUEST_QUEUE);
+                let joined = Joined {
+                    client_id,
+                    welcome,
+                    outbound,
+                };
+                if reply.send(Ok(joined)).is_ok() {
+                    self.guests.insert(client_id, tx);
+                    self.admitted.insert(uid, role);
+                    let message = self
+                        .sequencer
+                        .member(client_id)
+                        .map(|m| sequencer::peer_joined_message(client_id, m));
+                    if let Some(message) = message {
+                        self.broadcast(&message, Some(client_id));
+                    }
+                } else {
+                    self.sequencer.leave(client_id);
+                }
+            }
+            Err(reason) => {
+                let _ = reply.send(Err(reason));
+            }
+        }
+    }
+
+    fn handle_join(
+        &mut self,
+        protocol: u32,
+        secret: &str,
+        member: Member,
+        request_id: u64,
+        asked: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<Joined, String>>,
+    ) {
+        match self.admit(protocol, secret, &member) {
+            Admit::Refuse(reason) => {
+                let _ = reply.send(Err(reason));
+            }
+            Admit::Now => self.complete_join(member, reply),
+            Admit::Ask if self.pending.len() >= MAX_PENDING_JOINS => {
+                let _ = reply.send(Err(TOO_MANY_WAITING.to_string()));
+            }
+            Admit::Ask => {
+                let _ = asked.send(());
+                let text = serde_json::to_string(&JoinRequestMessage {
+                    kind: "joinRequest",
+                    request_id,
+                    uid: &member.uid,
+                    name: &member.profile.name,
+                    avatar: member.profile.avatar.as_deref(),
+                    color: member.profile.color.as_deref(),
+                })
+                .unwrap_or_default();
+                let _ = self.frontend.send(text);
+                self.pending.insert(request_id, PendingJoin { member, reply });
+            }
+        }
+    }
+
+    fn answer_join(&mut self, request_id: u64, accept: bool, always: bool) {
+        let Some(pending) = self.pending.remove(&request_id) else {
+            return;
+        };
+        if !accept {
+            let _ = pending.reply.send(Err(DECLINED.to_string()));
+            return;
+        }
+        if always && self.whitelist.len() < MAX_WHITELIST {
+            self.whitelist.insert(pending.member.uid.to_string());
+        }
+        self.complete_join(pending.member, pending.reply);
+    }
+
+    // A waiting guest left or timed out: tells it why and the host frontend
+    // drops the request
+    fn join_gone(&mut self, request_id: u64, reason: &str) {
+        if let Some(pending) = self.pending.remove(&request_id) {
+            let _ = pending.reply.send(Err(reason.to_string()));
+            let text = serde_json::to_string(&JoinRequestClosedMessage {
+                kind: "joinRequestClosed",
+                request_id,
+            })
+            .unwrap_or_default();
+            let _ = self.frontend.send(text);
+        }
+    }
+
+    fn kick(&mut self, client_id: ClientId, block: bool) {
+        if !self.guests.contains_key(&client_id) {
+            return;
+        }
+        let Some(uid) = self.sequencer.member(client_id).map(|m| m.uid.to_string()) else {
+            return;
+        };
+        // Queued before the guest's writer is dropped, so it is read first
+        if let Some(tx) = self.guests.get(&client_id) {
+            let _ = tx.try_send(Arc::from(sequencer::session_closed_message(REMOVED)));
+        }
+        self.admitted.remove(&uid);
+        if block {
+            self.blocked.insert(uid);
+        }
+        self.drop_guest(client_id);
+    }
+
+    // After the host changed someone's role: rejoins keep it
+    fn remember_role(&mut self, text: &str) {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Target {
+            client_id: ClientId,
+        }
+        let Ok(target) = serde_json::from_str::<Target>(text) else {
+            return;
+        };
+        let member = self.sequencer.member(target.client_id);
+        if let Some((uid, role)) = member.map(|m| (m.uid.to_string(), m.role)) {
+            self.admitted.insert(uid, role);
+        }
+    }
     // Every guest (but `skip`) and the host frontend
     fn broadcast(&mut self, text: &str, skip: Option<ClientId>) {
         let shared: Arc<str> = Arc::from(text);
@@ -450,27 +794,8 @@ impl HostState {
         }
     }
 
-    fn join(
-        &mut self,
-        protocol: u32,
-        secret: &str,
-        member: Member,
-    ) -> Result<(ClientId, String), String> {
-        if protocol != PROTOCOL_VERSION {
-            return Err(format!(
-                "This session needs another Hiro version (collab protocol {PROTOCOL_VERSION}, yours is {protocol})"
-            ));
-        }
-        if !wire::same_secret(secret, &self.secret) {
-            return Err("This invite is not valid for the session".to_string());
-        }
-        let host_uid = self
-            .sequencer
-            .member(self.sequencer.host_id())
-            .map(|m| m.uid.clone());
-        if host_uid.as_deref() == Some(&*member.uid) {
-            return Err(SAME_ID_AS_HOST.to_string());
-        }
+    // The sequencer side of a join (the guest was admitted)
+    fn seat(&mut self, member: Member) -> Result<(ClientId, String), String> {
         if let Some(old) = self.sequencer.client_with_uid(&member.uid) {
             // The same Hiro reconnecting: its old connection is usually dead
             // but not timed out yet, and the new one takes its place. Another
@@ -502,14 +827,18 @@ impl HostState {
     }
 
     fn handle(&mut self, from: ClientId, text: &str) {
-        if from != self.sequencer.host_id()
-            && message_type(text).as_deref() == Some("offerAsset")
-        {
+        let kind = message_type(text);
+        if from != self.sequencer.host_id() && kind.as_deref() == Some("offerAsset") {
             self.handle_offer(from, text);
             return;
         }
         match self.sequencer.handle(from, text) {
-            Ok(Outcome::Broadcast(message)) => self.broadcast(&message, None),
+            Ok(Outcome::Broadcast(message)) => {
+                self.broadcast(&message, None);
+                if kind.as_deref() == Some("setRole") {
+                    self.remember_role(text);
+                }
+            }
             Ok(Outcome::Reply(message)) => self.send_to(from, message),
             Ok(Outcome::Presence(message)) => self.broadcast_presence(&message, from),
             Err(e) => eprintln!("[collab] dropped a message from client {from}: {e}"),
@@ -526,6 +855,10 @@ impl HostState {
             let text = sequencer::offer_answered_message(offer.offer_id, false, None, Some(reason));
             state.send_to(from, text);
         };
+        if self.sequencer.role_of(from) == Some(Role::Viewer) {
+            reject(self, "Viewers can't send files to the host");
+            return;
+        }
         if !is_valid_offer(&offer) {
             reject(self, "The host cannot take that file (type or size)");
             return;
@@ -566,32 +899,25 @@ async fn run_host(mut state: HostState, mut rx: mpsc::UnboundedReceiver<HostEven
                 protocol,
                 secret,
                 member,
+                request_id,
+                asked,
                 reply,
-            } => match state.join(protocol, &secret, member) {
-                Ok((client_id, welcome)) => {
-                    let (tx, outbound) = mpsc::channel(GUEST_QUEUE);
-                    let joined = Joined {
-                        client_id,
-                        welcome,
-                        outbound,
-                    };
-                    if reply.send(Ok(joined)).is_ok() {
-                        state.guests.insert(client_id, tx);
-                        let message = state
-                            .sequencer
-                            .member(client_id)
-                            .map(|m| sequencer::peer_joined_message(client_id, m));
-                        if let Some(message) = message {
-                            state.broadcast(&message, Some(client_id));
-                        }
-                    } else {
-                        state.sequencer.leave(client_id);
-                    }
-                }
-                Err(reason) => {
-                    let _ = reply.send(Err(reason));
-                }
-            },
+            } => state.handle_join(protocol, &secret, member, request_id, asked, reply),
+            HostEvent::AnswerJoin {
+                request_id,
+                accept,
+                always,
+            } => state.answer_join(request_id, accept, always),
+            HostEvent::JoinGone { request_id, reason } => state.join_gone(request_id, reason),
+            HostEvent::SetAdmission { admission } => state.set_admission(admission),
+            HostEvent::NewSecret { secret } => {
+                let old = std::mem::replace(&mut state.secret, secret);
+                state.old_secrets.push(old);
+            }
+            HostEvent::Kick { client_id, block } => state.kick(client_id, block),
+            HostEvent::Unblock { uid } => {
+                state.blocked.remove(&uid);
+            }
             HostEvent::FromGuest { client_id, text } => {
                 if state.guests.contains_key(&client_id) {
                     state.handle(client_id, &text);
@@ -671,18 +997,50 @@ async fn serve_guest(
         uid: Arc::from(conn.remote_id().to_string().as_str()),
         profile: wire::clean_profile(hello.profile),
         instance: Arc::from(instance.as_str()),
+        role: Role::Editor,
     };
 
-    let (reply, answer) = oneshot::channel();
+    let request_id = shared.next_request_id.fetch_add(1, Ordering::Relaxed);
+    let (reply, mut answer) = oneshot::channel();
+    let (asked_tx, mut asked) = oneshot::channel();
     events
         .send(HostEvent::Join {
             protocol: hello.protocol,
             secret: hello.secret,
             member,
+            request_id,
+            asked: asked_tx,
             reply,
         })
         .map_err(|_| HOST_ENDED.to_string())?;
-    let joined = match answer.await {
+    // When the host is asked, the guest learns it has to wait. It may then
+    // leave or wait too long: the host drops the request and answers.
+    let mut waiting = false;
+    let mut gone = false;
+    let answered = loop {
+        tokio::select! {
+            result = &mut answer => break result,
+            Ok(()) = &mut asked, if !waiting => {
+                waiting = true;
+                let _ = wire::write_frame(&mut send, &wire::pending_message()).await;
+            }
+            _ = conn.closed(), if waiting && !gone => {
+                gone = true;
+                let _ = events.send(HostEvent::JoinGone {
+                    request_id,
+                    reason: "The guest left",
+                });
+            }
+            _ = tokio::time::sleep(JOIN_REQUEST_TIMEOUT), if waiting && !gone => {
+                gone = true;
+                let _ = events.send(HostEvent::JoinGone {
+                    request_id,
+                    reason: NO_ANSWER,
+                });
+            }
+        }
+    };
+    let joined = match answered {
         Ok(Ok(joined)) => joined,
         Ok(Err(reason)) => {
             let _ = wire::write_frame(&mut send, &wire::rejected_message(&reason)).await;
@@ -855,10 +1213,13 @@ pub struct OfferSent {
     pub hash: String,
 }
 
+// `cancel` fires when the guest gives up (collab_leave), e.g. while it
+// waits for the host to let it in
 pub async fn join(
     invite: &str,
     frontend: Channel<String>,
     config: GuestConfig,
+    cancel: oneshot::Receiver<()>,
 ) -> Result<GuestSession, String> {
     let (secret, host) = wire::parse_invite(invite)?;
     let endpoint = Endpoint::builder(presets::N0)
@@ -866,7 +1227,12 @@ pub async fn join(
         .bind()
         .await
         .map_err(|e| format!("Could not open the network endpoint: {e}"))?;
-    match connect_and_greet(&endpoint, host, &secret, &frontend, config).await {
+    let result = tokio::select! {
+        result = connect_and_greet(&endpoint, host, &secret, &frontend, config) => result,
+        // A dropped sender is not a cancel (the pattern does not match)
+        Ok(()) = cancel => Err("Joining was cancelled".to_string()),
+    };
+    match result {
         Ok(session) => Ok(session),
         Err(e) => {
             let _ = timeout(CLOSE_TIMEOUT, endpoint.close()).await;
@@ -891,6 +1257,15 @@ struct AssetsChanged {
     entries: Vec<AssetEntry>,
 }
 
+// The host's next handshake frame (a welcome, a wait or a rejection)
+async fn read_host_reply(recv: &mut RecvStream) -> Result<String, String> {
+    timeout(WELCOME_TIMEOUT, wire::read_frame(recv, MAX_WELCOME_BYTES))
+        .await
+        .map_err(|_| "The host did not answer in time".to_string())?
+        .map_err(|e| format!("Connection to the host failed: {e}"))?
+        .ok_or_else(|| "The host closed the connection".to_string())
+}
+
 async fn connect_and_greet(
     endpoint: &Endpoint,
     host: EndpointId,
@@ -913,15 +1288,17 @@ async fn connect_and_greet(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let first = timeout(
-        WELCOME_TIMEOUT,
-        wire::read_frame(&mut recv, MAX_WELCOME_BYTES),
-    )
-    .await
-    .map_err(|_| "The host did not answer in time".to_string())?
-    .map_err(|e| format!("Connection to the host failed: {e}"))?
-    .ok_or_else(|| "The host closed the connection".to_string())?;
-    wire::check_host_reply(&first)?;
+    let mut first = read_host_reply(&mut recv).await?;
+    if wire::check_host_reply(&first)? == wire::HostReply::Pending {
+        // The frontend shows "waiting for the host" until the answer
+        frontend
+            .send(r#"{"type":"joinPending"}"#.to_string())
+            .map_err(|e| e.to_string())?;
+        first = read_host_reply(&mut recv).await?;
+        if wire::check_host_reply(&first)? != wire::HostReply::Welcome {
+            return Err("The host sent an unexpected reply".to_string());
+        }
+    }
 
     let shared = Arc::new(GuestShared {
         manifest: Mutex::new(HashMap::new()),
@@ -1316,6 +1693,134 @@ mod tests {
         RawValue::from_string(r#"{"keyCount":4,"metadata":{},"notes":[]}"#.to_string()).unwrap()
     }
 
+    fn mapper(uid: &str) -> Member {
+        Member {
+            uid: Arc::from(uid),
+            profile: profile(uid),
+            instance: Arc::from("run"),
+            role: Role::Editor,
+        }
+    }
+
+    // A host without a network endpoint, to check its admission rules
+    fn admission_state(admission: Admission) -> HostState {
+        let root = temp_dir("admission");
+        let (frontend, _) = collector();
+        let mut state = HostState {
+            sequencer: Sequencer::new(snapshot(), 1, SessionInfo::default(), mapper("host")),
+            secret: "current".to_string(),
+            old_secrets: vec!["old".to_string()],
+            guests: HashMap::new(),
+            frontend,
+            shared: Arc::new(HostShared {
+                manifest: Mutex::new(HostManifest::new(&root).unwrap()),
+                conns: Mutex::new(HashMap::new()),
+                offers: Mutex::new(HashMap::new()),
+                incoming_dir: root.join("incoming"),
+                next_request_id: AtomicU64::new(1),
+            }),
+            admission: Admission::default(),
+            whitelist: HashSet::new(),
+            admitted: HashMap::new(),
+            blocked: HashSet::new(),
+            pending: HashMap::new(),
+        };
+        state.set_admission(admission);
+        state
+    }
+
+    #[test]
+    fn admission_follows_the_policy_in_order() {
+        let ask = Admission {
+            policy: JoinPolicy::Ask,
+            whitelist: vec!["friend".to_string()],
+            ..Admission::default()
+        };
+        let mut state = admission_state(ask.clone());
+        let p = PROTOCOL_VERSION;
+        assert_eq!(state.admit(p, "current", &mapper("new")), Admit::Ask);
+        assert_eq!(state.admit(p, "current", &mapper("friend")), Admit::Now);
+        assert!(matches!(state.admit(p, "wrong", &mapper("new")), Admit::Refuse(_)));
+        assert!(matches!(state.admit(p - 1, "current", &mapper("new")), Admit::Refuse(_)));
+        // The host's own identity, copied
+        assert!(matches!(state.admit(p, "current", &mapper("host")), Admit::Refuse(_)));
+        // A replaced invite only lets back in those already let in
+        assert!(matches!(state.admit(p, "old", &mapper("new")), Admit::Refuse(_)));
+        state.admitted.insert("back".to_string(), Role::Viewer);
+        assert_eq!(state.admit(p, "old", &mapper("back")), Admit::Now);
+        // Locked: nobody new, but those already let in still rejoin
+        state.set_admission(Admission {
+            locked: true,
+            ..ask.clone()
+        });
+        assert_eq!(state.admit(p, "current", &mapper("back")), Admit::Now);
+        assert!(matches!(state.admit(p, "current", &mapper("friend")), Admit::Refuse(_)));
+        // Whitelist only
+        state.set_admission(Admission {
+            policy: JoinPolicy::WhitelistOnly,
+            ..ask.clone()
+        });
+        assert_eq!(state.admit(p, "current", &mapper("friend")), Admit::Now);
+        assert!(matches!(state.admit(p, "current", &mapper("new")), Admit::Refuse(_)));
+        // Open, but blocked mappers stay out
+        state.set_admission(Admission {
+            policy: JoinPolicy::Open,
+            ..ask
+        });
+        assert_eq!(state.admit(p, "current", &mapper("new")), Admit::Now);
+        state.blocked.insert("new".to_string());
+        assert!(matches!(state.admit(p, "current", &mapper("new")), Admit::Refuse(_)));
+    }
+
+    #[test]
+    fn join_requests_wait_for_the_host() {
+        let mut state = admission_state(Admission::default());
+        let (asked_tx, mut asked) = oneshot::channel();
+        let (reply, mut answer) = oneshot::channel();
+        state.handle_join(PROTOCOL_VERSION, "current", mapper("new"), 7, asked_tx, reply);
+        assert!(asked.try_recv().is_ok());
+        assert!(answer.try_recv().is_err());
+        assert!(state.pending.contains_key(&7));
+        // Accepted with "always allow": seated, remembered and whitelisted
+        state.answer_join(7, true, true);
+        let joined = answer.try_recv().unwrap().unwrap();
+        assert_eq!(joined.client_id, 2);
+        assert!(state.whitelist.contains("new"));
+        assert_eq!(state.admitted.get("new"), Some(&Role::Editor));
+        // Declined, and gone while waiting
+        for (id, accept) in [(8, false), (9, true)] {
+            let (asked_tx, _asked) = oneshot::channel();
+            let (reply, mut answer) = oneshot::channel();
+            state.handle_join(PROTOCOL_VERSION, "current", mapper(&format!("m{id}")), id, asked_tx, reply);
+            if accept {
+                state.join_gone(id, NO_ANSWER);
+                assert_eq!(answer.try_recv().unwrap().err().as_deref(), Some(NO_ANSWER));
+            } else {
+                state.answer_join(id, false, false);
+                assert_eq!(answer.try_recv().unwrap().err().as_deref(), Some(DECLINED));
+            }
+        }
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn newcomers_get_the_default_role_and_kicks_can_block() {
+        let mut state = admission_state(Admission {
+            policy: JoinPolicy::Open,
+            default_role: Role::Viewer,
+            ..Admission::default()
+        });
+        let (asked_tx, _asked) = oneshot::channel();
+        let (reply, mut answer) = oneshot::channel();
+        state.handle_join(PROTOCOL_VERSION, "current", mapper("v"), 1, asked_tx, reply);
+        let joined = answer.try_recv().unwrap().unwrap();
+        assert_eq!(state.sequencer.role_of(joined.client_id), Some(Role::Viewer));
+        state.kick(joined.client_id, true);
+        assert!(!state.guests.contains_key(&joined.client_id));
+        assert!(state.blocked.contains("v"));
+        assert!(!state.admitted.contains_key("v"));
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("hiro_collab_net_{name}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1341,6 +1846,10 @@ mod tests {
             map_dir: root.join("map"),
             assets,
             incoming_dir: root.join("incoming"),
+            admission: Admission {
+                policy: JoinPolicy::Open,
+                ..Admission::default()
+            },
         }
     }
 
@@ -1383,6 +1892,7 @@ mod tests {
             &started.invite,
             guest_channel,
             guest_config(&root, asset_channel),
+            oneshot::channel().1,
         )
         .await
         .unwrap();
@@ -1460,7 +1970,7 @@ mod tests {
         let invite = wire::encode_invite(&"0".repeat(24), host);
         let (guest_channel, _guest_inbox) = collector();
         let (asset_channel, _asset_inbox) = collector();
-        let err = join(&invite, guest_channel, guest_config(&root, asset_channel))
+        let err = join(&invite, guest_channel, guest_config(&root, asset_channel), oneshot::channel().1)
             .await
             .err()
             .unwrap();
@@ -1485,6 +1995,7 @@ mod tests {
             &started.invite,
             first_channel,
             guest_config_with(&root, first_assets, key.clone()),
+            oneshot::channel().1,
         )
         .await
         .unwrap();
@@ -1496,6 +2007,7 @@ mod tests {
             &started.invite,
             second_channel,
             guest_config_with(&root, second_assets, key),
+            oneshot::channel().1,
         )
         .await
         .unwrap();

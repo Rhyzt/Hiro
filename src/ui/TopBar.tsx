@@ -38,6 +38,8 @@ interface TopBarProps {
     collabControls?: CollabChipControls;
     // Collab guests: whether the host's map is saved
     collabHostSave?: HostSaveState | null;
+    // Collab: the host made this mapper a viewer
+    collabViewer?: boolean;
     onMenuOpenChange: (open: boolean) => void;
     onToggleReference: () => void;
     onTogglePlaytest: () => void;
@@ -69,6 +71,7 @@ export function TopBar({
     collabMembers,
     collabControls,
     collabHostSave,
+    collabViewer = false,
     onMenuOpenChange,
     onToggleReference,
     onTogglePlaytest,
@@ -201,6 +204,14 @@ export function TopBar({
             <div className="topbar-center">
                 {dirty && (
                     <span className="dirty-dot" title="Unsaved changes" />
+                )}
+                {collabViewer && (
+                    <span
+                        className="pill warn-pill"
+                        title="The host made you a viewer: you can watch, chat and ping, but not edit"
+                    >
+                        View only
+                    </span>
                 )}
                 {collabHostSave && (
                     <span

@@ -84,6 +84,10 @@
     background: var(--selection);
 }
 
+.dock-badge.info {
+    background: var(--accent);
+}
+
 /* Layout customize mode: strip buttons */
 .dock-strip {
     position: relative;

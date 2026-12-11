@@ -17,7 +17,7 @@ import {
 import type { ChartOp } from "./chartOps";
 import type { IdBlock } from "./noteIds";
 
-export const COLLAB_PROTOCOL_VERSION = 5;
+export const COLLAB_PROTOCOL_VERSION = 6;
 // Invites start with this (wire.rs INVITE_PREFIX)
 export const COLLAB_INVITE_PREFIX = "HIRO2-";
 export const MAX_COLLAB_PEERS = 10;
@@ -30,6 +30,12 @@ export const MAX_PRESENCE_SELECTION = 2000;
 const MAX_UID_LENGTH = 128;
 // Cursor x, in lane widths from the left edge of the lanes
 export const MAX_CURSOR_X = 64;
+// Chat (sequencer.rs): longest message, messages kept for the welcome, and
+// how many messages / pings one client may send per window
+export const MAX_CHAT_CHARS = 500;
+export const MAX_CHAT_HISTORY = 200;
+export const CHAT_RATE = { max: 5, windowMs: 5000 } as const;
+export const PING_RATE = { max: 3, windowMs: 5000 } as const;
 const MAX_CURSOR_TIME_MS = 24 * 60 * 60 * 1000;
 // Largest encoded message (the welcome snapshot of a dense chart is the
 // biggest one; a plugin run over every note comes next)
@@ -51,12 +57,46 @@ export interface CollabProfile {
     color?: string;
 }
 
+// What someone may do in the session: viewers see everything live but the
+// sequencer refuses their edits and uploads
+export type MemberRole = "editor" | "viewer";
+
 // Someone in the session. `uid` is their Hiro identity (the network proves
 // it): the same person keeps it across sessions and reconnects, while
 // `clientId` is new on every join.
 export interface CollabPeer extends CollabProfile {
     clientId: ClientId;
     uid: string;
+    role: MemberRole;
+}
+
+// A chat message, stamped by the sequencer (`at`: ms since the epoch on
+// the host's clock). Name and color are the sender's when they wrote it.
+export interface ChatEntry {
+    id: number;
+    clientId: ClientId;
+    uid: string;
+    name: string;
+    color?: string;
+    text: string;
+    at: number;
+}
+
+// A mark at a time of the map (x: lane widths, absent: the whole width)
+export interface CollabPing {
+    clientId: ClientId;
+    time: number;
+    x?: number;
+    at: number;
+}
+
+// Someone waiting for the host to let them in (host only)
+export interface JoinRequest {
+    requestId: number;
+    uid: string;
+    name: string;
+    avatar?: string;
+    color?: string;
 }
 
 // Where a mapper's mouse is on the playfield. `x` is measured in lane
@@ -106,6 +146,9 @@ export interface CollabWelcome {
     peers: CollabPeer[];
     // The host's save state (null until the host reports it)
     hostSaveState: HostSaveState | null;
+    // The latest chat messages, oldest first (kept in the host's memory
+    // only while the session lasts)
+    chat: ChatEntry[];
 }
 
 // Cursor and selection updates: not sequenced, only relayed to the others.
@@ -122,7 +165,11 @@ export type ClientMessage =
     // This mapper changed its name, picture or color
     | ({ type: "updateProfile" } & CollabProfile)
     // The host saved, or has unsaved changes again (host only)
-    | ({ type: "hostSaveState" } & HostSaveState);
+    | ({ type: "hostSaveState" } & HostSaveState)
+    // The host makes a guest an editor or a viewer (host only)
+    | { type: "setRole"; clientId: ClientId; role: MemberRole }
+    | { type: "chat"; text: string }
+    | { type: "ping"; time: number; x?: number };
 
 export type ServerMessage =
     | { type: "batch"; batch: SequencedBatch }
@@ -132,6 +179,13 @@ export type ServerMessage =
     | ({ type: "peerUpdated" } & CollabPeer)
     // The host's save state changed
     | ({ type: "hostSaveState" } & HostSaveState)
+    // This client's batch was not sequenced (it is a viewer): drop it
+    | { type: "batchRejected"; batchId: number }
+    | { type: "chat"; entry: ChatEntry }
+    | ({ type: "ping" } & CollabPing)
+    // Host only: someone asks to join, or stopped waiting
+    | ({ type: "joinRequest" } & JoinRequest)
+    | { type: "joinRequestClosed"; requestId: number }
     // `replaced`: the same mapper reconnected (a new peerJoined follows)
     | { type: "peerLeft"; clientId: ClientId; replaced?: boolean }
     | ({ type: "presence"; clientId: ClientId } & PresenceUpdate)
@@ -278,7 +332,60 @@ function decodePeer(v: unknown): CollabPeer | null {
         clientId: v.clientId,
         uid: v.uid,
         ...sanitizeProfile(v),
+        role: v.role === "viewer" ? "viewer" : "editor",
     };
+}
+
+// One line of at most MAX_CHAT_CHARS characters (surrogate pairs kept
+// whole), like clean_chat_text in sequencer.rs; "" when nothing is left
+export function cleanChatText(raw: string): string {
+    const flat = Array.from(raw, (c) => {
+        const code = c.codePointAt(0) ?? 0;
+        return code < 0x20 || (code >= 0x7f && code <= 0x9f) ? " " : c;
+    })
+        .join("")
+        .trim();
+    return Array.from(flat).slice(0, MAX_CHAT_CHARS).join("").trimEnd();
+}
+
+function decodeChatEntry(v: unknown): ChatEntry | null {
+    if (
+        !isObject(v) ||
+        !isCount(v.id) ||
+        !isCount(v.clientId) ||
+        !isUid(v.uid) ||
+        typeof v.text !== "string" ||
+        !isCount(v.at)
+    ) {
+        return null;
+    }
+    const text = cleanChatText(v.text);
+    if (text === "") return null;
+    const profile = sanitizeProfile(v);
+    return {
+        id: v.id,
+        clientId: v.clientId,
+        uid: v.uid,
+        name: profile.name,
+        ...(profile.color !== undefined ? { color: profile.color } : {}),
+        text,
+        at: v.at,
+    };
+}
+
+function isPingX(v: unknown): v is number | undefined {
+    return (
+        v === undefined ||
+        (typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= MAX_CURSOR_X)
+    );
+}
+
+function isPingTime(v: unknown): v is number {
+    return (
+        typeof v === "number" &&
+        Number.isFinite(v) &&
+        Math.abs(v) <= MAX_CURSOR_TIME_MS
+    );
 }
 
 function decodeCursor(v: unknown): CollabCursor | null | undefined {
@@ -361,6 +468,24 @@ export function decodeClientMessage(text: string): ClientMessage | null {
         const state = decodeHostSave(msg);
         return state === null ? null : { type: "hostSaveState", ...state };
     }
+    if (msg.type === "setRole") {
+        if (!isCount(msg.clientId) || (msg.role !== "editor" && msg.role !== "viewer")) {
+            return null;
+        }
+        return { type: "setRole", clientId: msg.clientId, role: msg.role };
+    }
+    if (msg.type === "chat") {
+        const text = typeof msg.text === "string" ? cleanChatText(msg.text) : "";
+        return text === "" ? null : { type: "chat", text };
+    }
+    if (msg.type === "ping") {
+        if (!isPingTime(msg.time) || !isPingX(msg.x)) return null;
+        return {
+            type: "ping",
+            time: msg.time,
+            ...(msg.x !== undefined ? { x: msg.x } : {}),
+        };
+    }
     return null;
 }
 
@@ -410,6 +535,44 @@ export function decodeServerMessage(text: string): ServerMessage | null {
             const state = decodeHostSave(msg);
             return state === null ? null : { type: "hostSaveState", ...state };
         }
+        case "batchRejected":
+            return isCount(msg.batchId)
+                ? { type: "batchRejected", batchId: msg.batchId }
+                : null;
+        case "chat": {
+            const entry = decodeChatEntry(msg.entry);
+            return entry === null ? null : { type: "chat", entry };
+        }
+        case "ping":
+            if (
+                !isCount(msg.clientId) ||
+                !isPingTime(msg.time) ||
+                !isPingX(msg.x) ||
+                !isCount(msg.at)
+            ) {
+                return null;
+            }
+            return {
+                type: "ping",
+                clientId: msg.clientId,
+                time: msg.time,
+                ...(msg.x !== undefined ? { x: msg.x } : {}),
+                at: msg.at,
+            };
+        case "joinRequest": {
+            if (!isCount(msg.requestId) || !isUid(msg.uid)) return null;
+            const profile = sanitizeProfile(msg);
+            return {
+                type: "joinRequest",
+                requestId: msg.requestId,
+                uid: msg.uid,
+                ...profile,
+            };
+        }
+        case "joinRequestClosed":
+            return isCount(msg.requestId)
+                ? { type: "joinRequestClosed", requestId: msg.requestId }
+                : null;
         case "peerLeft":
             if (!isCount(msg.clientId)) return null;
             return msg.replaced === true
@@ -532,6 +695,14 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
         hostSaveState = decodeHostSave(w.hostSaveState);
         if (hostSaveState === null) return null;
     }
+    // A malformed message is left out (the rest of the chat still shows)
+    const chat: ChatEntry[] = [];
+    if (Array.isArray(w.chat)) {
+        for (const item of w.chat.slice(-MAX_CHAT_HISTORY)) {
+            const entry = decodeChatEntry(item);
+            if (entry !== null) chat.push(entry);
+        }
+    }
     const offset = w.audioOffsetMs;
     return {
         protocol: w.protocol,
@@ -549,5 +720,6 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
         assets,
         peers,
         hostSaveState,
+        chat,
     };
 }

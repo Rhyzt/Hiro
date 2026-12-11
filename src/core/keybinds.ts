@@ -344,6 +344,7 @@ export const SHORTCUT_ACTIONS = [
     "paste",
     "mirror",
     "deleteSelected",
+    "collabPing",
 ] as const;
 
 export type ShortcutAction = (typeof SHORTCUT_ACTIONS)[number];
@@ -364,7 +365,8 @@ export interface ShortcutDefinition {
     action: ShortcutAction;
     label: string;
     category: ShortcutCategory;
-    defaultCombo: ShortcutCombo;
+    // null: no key until the mapper picks one
+    defaultCombo: ShortcutCombo | null;
 }
 
 // Order matters inside each category (Options → Controls lists them in order)
@@ -584,6 +586,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         category: "tools",
         defaultCombo: { code: "PageDown" },
     },
+    {
+        action: "collabPing",
+        label: "Collab: ping at the mouse",
+        category: "tools",
+        defaultCombo: null,
+    },
     // Editing & Selection
     {
         action: "undo",
@@ -737,7 +745,9 @@ export function setShortcut(
         }
     }
 
-    if (normalized && sameCombo(normalized, def.defaultCombo)) {
+    // The default (unbound included, for actions without a default key) is
+    // not stored
+    if (sameCombo(normalized, def.defaultCombo)) {
         delete next[action];
     } else {
         next[action] = normalized;

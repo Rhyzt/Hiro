@@ -147,6 +147,11 @@ pub fn run() {
             collab::collab_save_session_copy,
             collab::collab_checkpoint,
             collab::collab_reset_identity,
+            collab::collab_set_admission,
+            collab::collab_answer_join,
+            collab::collab_kick,
+            collab::collab_unblock,
+            collab::collab_new_invite,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

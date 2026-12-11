@@ -200,13 +200,20 @@ describe("decodeServerMessage", () => {
             clientId: 3,
             uid: "abc",
             name: "Andre",
+            role: "editor",
         });
-        // A bad avatar is dropped, the peer is kept
+        // A bad avatar is dropped, the peer is kept; a viewer stays one
         expect(
             decodeServerMessage(
-                '{"type":"peerJoined","clientId":3,"uid":"abc","name":"","avatar":"javascript:x"}',
+                '{"type":"peerJoined","clientId":3,"uid":"abc","name":"","avatar":"javascript:x","role":"viewer"}',
             ),
-        ).toEqual({ type: "peerJoined", clientId: 3, uid: "abc", name: "Mapper" });
+        ).toEqual({
+            type: "peerJoined",
+            clientId: 3,
+            uid: "abc",
+            name: "Mapper",
+            role: "viewer",
+        });
         expect(
             decodeServerMessage('{"type":"peerJoined","clientId":3}'),
         ).toBeNull();
@@ -373,7 +380,7 @@ describe("decodeServerMessage", () => {
         // Shaped like the peerUpdated sequencer.rs writes
         expect(
             decodeServerMessage(
-                '{"type":"peerUpdated","clientId":2,"uid":"a","name":"Ana","color":"#00ff00"}',
+                '{"type":"peerUpdated","clientId":2,"uid":"a","name":"Ana","color":"#00ff00","role":"editor"}',
             ),
         ).toEqual({
             type: "peerUpdated",
@@ -381,6 +388,7 @@ describe("decodeServerMessage", () => {
             uid: "a",
             name: "Ana",
             color: "#00ff00",
+            role: "editor",
         });
         expect(
             decodeServerMessage('{"type":"peerUpdated","clientId":2,"name":"Ana"}'),
@@ -411,6 +419,7 @@ describe("profile updates through the loopback sequencer", () => {
             uid: "ana",
             name: "Ana B",
             color: "#00ff00",
+            role: "editor",
         };
         expect(hostInbox).toContainEqual(expected);
         expect(anaInbox).toContainEqual(expected);

@@ -19,8 +19,8 @@ import {
 const VIEWPORT = { width: 1600, height: 900 };
 
 describe("dock blocks", () => {
-    it("splits the 8 blocks into editing (left) and map (right) strips", () => {
-        expect(DOCK_BLOCKS).toHaveLength(8);
+    it("splits the 9 blocks into editing (left) and map (right) strips", () => {
+        expect(DOCK_BLOCKS).toHaveLength(9);
         expect(dockBlocksForSide("left").map((b) => b.id)).toEqual([
             "compose",
             "hitsounds",
@@ -31,6 +31,7 @@ describe("dock blocks", () => {
             "setup",
             "checks",
             "view",
+            "collab",
             "plugins",
         ]);
     });

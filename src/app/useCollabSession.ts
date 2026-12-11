@@ -10,10 +10,13 @@ import {
     createCollabClient,
     receiveBatch,
     receiveIdBlock,
+    rejectBatch,
     rejoinCollabClient,
     type CollabClient,
     type LocalChangeResult,
 } from "../core/collab/clientState";
+import { PingStore } from "../core/collab/pings";
+import { takeRateSlot } from "../core/collab/rateLimit";
 import type {
     AssetEntry,
     AssetEvent,
@@ -22,15 +25,22 @@ import type {
 import { LoopbackSequencer } from "../core/collab/loopback";
 import { ensureUniqueNoteIds } from "../core/collab/noteIds";
 import { PresenceOutbox, PresenceStore } from "../core/collab/presence";
-import type {
-    ClientId,
-    CollabConnection,
-    CollabCursor,
-    CollabPeer,
-    CollabProfile,
-    CollabWelcome,
-    HostSaveState,
-    ServerMessage,
+import {
+    CHAT_RATE,
+    cleanChatText,
+    MAX_CHAT_HISTORY,
+    PING_RATE,
+    type ChatEntry,
+    type ClientId,
+    type CollabConnection,
+    type CollabCursor,
+    type CollabPeer,
+    type CollabProfile,
+    type CollabWelcome,
+    type HostSaveState,
+    type JoinRequest,
+    type MemberRole,
+    type ServerMessage,
 } from "../core/collab/protocol";
 import {
     createRoster,
@@ -47,8 +57,10 @@ import { withForeignSectionsLocked } from "../core/collab/sectionAccess";
 import { breakUndoMerge } from "../core/collab/undo";
 import type { Chart } from "../core/model";
 import {
+    answerCollabJoin,
     hostCollabSession,
     joinCollabSession,
+    kickCollabMember,
     leaveCollabSession,
     type HostCollabOptions,
 } from "../platform/collabTransport";
@@ -79,6 +91,41 @@ export interface CollabSelf {
     clientId: ClientId;
     uid: string;
     isHost: boolean;
+    // A viewer sees everything live but cannot edit
+    role: MemberRole;
+}
+
+// What sendChat did with a message
+export type ChatSendResult = "sent" | "empty" | "tooFast" | "offline";
+
+// A line of the chat as this mapper sees it: a message, or a ping someone
+// made (pings are not kept by the sequencer, so only those seen live show)
+export type ChatLine =
+    | { kind: "message"; key: string; entry: ChatEntry }
+    | {
+          kind: "ping";
+          key: string;
+          clientId: ClientId;
+          uid: string;
+          name: string;
+          color: string;
+          time: number;
+          at: number;
+      };
+
+function messageLines(entries: readonly ChatEntry[]): ChatLine[] {
+    return entries.map((entry) => ({
+        kind: "message",
+        key: `m${entry.id}`,
+        entry,
+    }));
+}
+
+function appendLine(lines: readonly ChatLine[], line: ChatLine): ChatLine[] {
+    const next = [...lines, line];
+    return next.length > MAX_CHAT_HISTORY
+        ? next.slice(next.length - MAX_CHAT_HISTORY)
+        : next;
 }
 
 // loopback: test mode with an in-memory sequencer; host: this Hiro runs the
@@ -135,6 +182,12 @@ export interface UseCollabSessionOptions {
     onReconnected: (welcome: CollabWelcome) => void;
     // What the others see of this mapper (read when joining or rejoining)
     getProfile: () => CollabProfile;
+    // A chat message arrived (this mapper's own included)
+    onChat?: (entry: ChatEntry, fromSelf: boolean) => void;
+    // Host: someone asks to join
+    onJoinRequest?: (request: JoinRequest) => void;
+    // This mapper's role changed (the host made it a viewer or an editor)
+    onRoleChanged?: (role: MemberRole) => void;
 }
 
 export interface HostStartResult {
@@ -162,8 +215,32 @@ export interface CollabSession {
     self: CollabSelf | null;
     // Guests: whether the host's map is saved (null until the host says)
     hostSave: HostSaveState | null;
+    // Host: mappers waiting to be let in
+    joinRequests: readonly JoinRequest[];
+    // The session's chat, oldest first (never stored anywhere)
+    chat: readonly ChatLine[];
+    // A join is waiting for the host to let this mapper in
+    waitingForHost: boolean;
     // The other mappers' cursors and selections (read every frame)
     presence: PresenceStore;
+    // Pings on the map (read every frame while one shows)
+    pings: PingStore;
+    // Host: makes a guest a viewer or an editor
+    setRole: (clientId: ClientId, role: MemberRole) => void;
+    sendChat: (text: string) => ChatSendResult;
+    // A ping at `time` (x: lane widths; absent: the whole width); false
+    // when too many were sent just now
+    sendPing: (time: number, x?: number) => boolean;
+    // Host: lets a waiting mapper in or not (`always`: whitelist them too)
+    answerJoinRequest: (
+        request: JoinRequest,
+        accept: boolean,
+        always: boolean,
+    ) => Promise<void>;
+    // Host: removes a guest (`block`: for the rest of the session)
+    kick: (clientId: ClientId, block: boolean) => Promise<void>;
+    // This mapper is a viewer (for event handlers)
+    isViewer: () => boolean;
     // Where this mapper's mouse is on the playfield (null: outside it)
     setPointer: (cursor: CollabCursor | null) => void;
     // This mapper changed its name, picture or color: the others see it
@@ -210,9 +287,14 @@ interface CollabStatus {
     members: readonly CollabMember[];
     self: CollabSelf | null;
     hostSave: HostSaveState | null;
+    joinRequests: readonly JoinRequest[];
+    chat: readonly ChatLine[];
+    waitingForHost: boolean;
 }
 
 const NO_MEMBERS: readonly CollabMember[] = [];
+const NO_REQUESTS: readonly JoinRequest[] = [];
+const NO_CHAT: readonly ChatLine[] = [];
 
 const INACTIVE: CollabStatus = {
     role: null,
@@ -222,6 +304,9 @@ const INACTIVE: CollabStatus = {
     members: NO_MEMBERS,
     self: null,
     hostSave: null,
+    joinRequests: NO_REQUESTS,
+    chat: NO_CHAT,
+    waitingForHost: false,
 };
 
 function membersOf(roster: Roster): CollabMember[] {
@@ -258,6 +343,8 @@ interface LiveSession {
     invite?: string;
     sessionDir?: string;
     reconnecting?: boolean;
+    // A join waits for the host to let this mapper in
+    waitingForHost?: boolean;
 }
 
 // Profile changes waiting to be sent (see setProfile)
@@ -332,11 +419,23 @@ export function useCollabSession(
     const presenceRef = useRef<PresenceStore | null>(null);
     presenceRef.current ??= new PresenceStore();
     const presence = presenceRef.current;
+    const pingsRef = useRef<PingStore | null>(null);
+    pingsRef.current ??= new PingStore();
+    const pings = pingsRef.current;
+    // Host: waiting join requests; everyone: the chat and this mapper's
+    // recent sends (rate limits, checked before the sequencer drops them)
+    const joinRequestsRef = useRef<readonly JoinRequest[]>(NO_REQUESTS);
+    const chatRef = useRef<readonly ChatLine[]>(NO_CHAT);
+    const chatTimesRef = useRef<number[]>([]);
+    const pingTimesRef = useRef<number[]>([]);
     const [status, setStatus] = useState<CollabStatus>(INACTIVE);
 
     function selfOf(client: CollabClient): CollabSelf {
         const { clientId, hostId, uid } = client.state;
-        return { clientId, uid, isHost: clientId === hostId };
+        const role =
+            membersRef.current.find((m) => m.clientId === clientId)?.role ??
+            "editor";
+        return { clientId, uid, isHost: clientId === hostId, role };
     }
 
     function syncStatus(client: CollabClient | null) {
@@ -344,7 +443,9 @@ export function useCollabSession(
         const role = live?.role ?? null;
         const next: CollabStatus =
             client === null || role === null
-                ? INACTIVE
+                ? live?.waitingForHost === true
+                    ? { ...INACTIVE, waitingForHost: true }
+                    : INACTIVE
                 : {
                       role,
                       canUndo: canUndo(client),
@@ -353,6 +454,9 @@ export function useCollabSession(
                       members: membersRef.current,
                       self: selfOf(client),
                       hostSave: hostSaveRef.current,
+                      joinRequests: joinRequestsRef.current,
+                      chat: chatRef.current,
+                      waitingForHost: false,
                   };
         setStatus((prev) =>
             prev.role === next.role &&
@@ -361,9 +465,13 @@ export function useCollabSession(
             prev.reconnecting === next.reconnecting &&
             prev.members === next.members &&
             prev.hostSave === next.hostSave &&
+            prev.joinRequests === next.joinRequests &&
+            prev.chat === next.chat &&
+            prev.waitingForHost === next.waitingForHost &&
             prev.self?.clientId === next.self?.clientId &&
             prev.self?.uid === next.self?.uid &&
-            prev.self?.isHost === next.self?.isHost
+            prev.self?.isHost === next.self?.isHost &&
+            prev.self?.role === next.self?.role
                 ? prev
                 : next,
         );
@@ -420,6 +528,12 @@ export function useCollabSession(
             );
         }
         return true;
+    }
+
+    function dropJoinRequest(requestId: number) {
+        joinRequestsRef.current = joinRequestsRef.current.filter(
+            (r) => r.requestId !== requestId,
+        );
     }
 
     function show(client: CollabClient, selection: ReadonlySet<number>) {
@@ -479,12 +593,88 @@ export function useCollabSession(
                 const roster = rosterRef.current;
                 if (roster === null) return;
                 const { type: _type, ...peer } = msg;
+                const before = roster.online.get(peer.clientId)?.role;
                 const updated = rosterUpdate(roster, peer);
                 if (updated === roster) return;
                 setRoster(updated);
                 syncStatus(client);
+                if (
+                    peer.clientId === client.state.clientId &&
+                    before !== undefined &&
+                    before !== peer.role
+                ) {
+                    optionsRef.current.onRoleChanged?.(peer.role);
+                }
                 return;
             }
+            case "batchRejected": {
+                // This mapper is a viewer: its edit never reached the chart
+                const next = rejectBatch(client, msg.batchId);
+                if (next === client) return;
+                clientRef.current = next;
+                show(next, selectionRef.current);
+                syncStatus(next);
+                return;
+            }
+            case "chat": {
+                chatRef.current = appendLine(chatRef.current, {
+                    kind: "message",
+                    key: `m${msg.entry.id}`,
+                    entry: msg.entry,
+                });
+                syncStatus(client);
+                optionsRef.current.onChat?.(
+                    msg.entry,
+                    msg.entry.clientId === client.state.clientId,
+                );
+                return;
+            }
+            case "ping": {
+                const { type: _type, ...ping } = msg;
+                const sender = membersRef.current.find(
+                    (m) => m.clientId === ping.clientId,
+                );
+                if (sender === undefined) return;
+                pings.add(
+                    ping,
+                    {
+                        color: sender.color,
+                        label: sender.label,
+                        ...(sender.avatar !== undefined
+                            ? { avatar: sender.avatar }
+                            : {}),
+                    },
+                    performance.now(),
+                );
+                chatRef.current = appendLine(chatRef.current, {
+                    kind: "ping",
+                    key: `p${ping.clientId}:${ping.at}:${ping.time}`,
+                    clientId: ping.clientId,
+                    uid: sender.uid,
+                    name: sender.label,
+                    color: sender.color,
+                    time: ping.time,
+                    at: ping.at,
+                });
+                syncStatus(client);
+                return;
+            }
+            case "joinRequest": {
+                const { type: _type, ...request } = msg;
+                joinRequestsRef.current = [
+                    ...joinRequestsRef.current.filter(
+                        (r) => r.requestId !== request.requestId,
+                    ),
+                    request,
+                ];
+                syncStatus(client);
+                optionsRef.current.onJoinRequest?.(request);
+                return;
+            }
+            case "joinRequestClosed":
+                dropJoinRequest(msg.requestId);
+                syncStatus(client);
+                return;
             case "presence": {
                 const { type: _type, clientId, ...update } = msg;
                 presence.apply(clientId, update);
@@ -634,6 +824,9 @@ export function useCollabSession(
         clientRef.current = client;
         hostSaveRef.current = welcome.hostSaveState;
         sentHostSaveRef.current = "";
+        live.waitingForHost = false;
+        // A rejoin gets the chat again (what it missed included)
+        chatRef.current = messageLines(welcome.chat);
         clearCheckpointTimer();
         checkpointSeqRef.current = welcome.baseSeq;
         // The session knows the profile this mapper joined with
@@ -756,6 +949,12 @@ export function useCollabSession(
                 optionsRef.current.getProfile(),
                 deliverTo(live),
                 deliverAssetTo(live),
+                undefined,
+                () => {
+                    if (liveRef.current !== live) return;
+                    live.waitingForHost = true;
+                    syncStatus(null);
+                },
             );
             if (liveRef.current !== live) {
                 joined.connection.close();
@@ -768,7 +967,10 @@ export function useCollabSession(
                 sessionDir: joined.sessionDir,
             };
         } catch (e) {
-            if (liveRef.current === live) liveRef.current = null;
+            if (liveRef.current === live) {
+                liveRef.current = null;
+                syncStatus(null);
+            }
             throw e;
         }
     }
@@ -777,6 +979,8 @@ export function useCollabSession(
         const live = liveRef.current;
         const client = clientRef.current;
         liveRef.current = null;
+        // A join still connecting (or waiting for the host) gives up
+        if (live?.role === "guest" && client === null) void leaveCollabSession();
         connectionRef.current?.close();
         connectionRef.current = null;
         clientRef.current = null;
@@ -785,6 +989,11 @@ export function useCollabSession(
         resetProfileOutbox("");
         clearCheckpointTimer();
         hostSaveRef.current = null;
+        joinRequestsRef.current = NO_REQUESTS;
+        chatRef.current = NO_CHAT;
+        chatTimesRef.current = [];
+        pingTimesRef.current = [];
+        pings.clear();
         setRoster(null);
         syncStatus(null);
         if (live === null || client === null) return null;
@@ -908,6 +1117,62 @@ export function useCollabSession(
         connection.send({ type: "hostSaveState", ...state });
     }
 
+    function isViewer(): boolean {
+        const client = clientRef.current;
+        return client !== null && selfOf(client).role === "viewer";
+    }
+
+    function setRole(clientId: ClientId, role: MemberRole) {
+        const connection = connectionRef.current;
+        const client = clientRef.current;
+        if (connection === null || client === null || !selfOf(client).isHost) return;
+        connection.send({ type: "setRole", clientId, role });
+    }
+
+    function sendChat(raw: string): ChatSendResult {
+        const connection = connectionRef.current;
+        if (connection === null || liveRef.current?.reconnecting === true) {
+            return "offline";
+        }
+        const text = cleanChatText(raw);
+        if (text === "") return "empty";
+        if (!takeRateSlot(chatTimesRef.current, Date.now(), CHAT_RATE)) {
+            return "tooFast";
+        }
+        connection.send({ type: "chat", text });
+        return "sent";
+    }
+
+    function sendPing(time: number, x?: number): boolean {
+        const connection = connectionRef.current;
+        if (connection === null || liveRef.current?.reconnecting === true) {
+            return false;
+        }
+        if (!takeRateSlot(pingTimesRef.current, Date.now(), PING_RATE)) {
+            return false;
+        }
+        connection.send({
+            type: "ping",
+            time: Math.round(time),
+            ...(x !== undefined ? { x: Math.round(x * 100) / 100 } : {}),
+        });
+        return true;
+    }
+
+    async function answerJoinRequest(
+        request: JoinRequest,
+        accept: boolean,
+        always: boolean,
+    ): Promise<void> {
+        dropJoinRequest(request.requestId);
+        syncStatus(clientRef.current);
+        await answerCollabJoin(request.requestId, accept, always);
+    }
+
+    async function kick(clientId: ClientId, block: boolean): Promise<void> {
+        await kickCollabMember(clientId, block);
+    }
+
     function clearCheckpointTimer() {
         if (checkpointTimerRef.current !== null) {
             window.clearTimeout(checkpointTimerRef.current);
@@ -960,9 +1225,16 @@ export function useCollabSession(
     return {
         ...status,
         presence,
+        pings,
         setPointer,
         setProfile,
         setHostSaveState,
+        setRole,
+        sendChat,
+        sendPing,
+        answerJoinRequest,
+        kick,
+        isViewer,
         getView: () => clientRef.current?.state.view ?? null,
         active: status.role !== null,
         isActive: () => clientRef.current !== null,

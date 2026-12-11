@@ -232,9 +232,51 @@ export interface Settings {
     collabProfileColor: string;
     // What the other mappers' cursors show next to them
     collabCursorLabel: CollabCursorLabel;
+    // Collab host: who may join, the role newcomers get, and the mappers
+    // that join without asking
+    collabJoinPolicy: CollabJoinPolicy;
+    collabDefaultRole: CollabMemberRole;
+    collabWhitelist: CollabWhitelistEntry[];
+    // Discord: name the other mappers of a collab session (off: only how
+    // many there are)
+    discordShowCollabUsers: boolean;
 }
 
 export type CollabCursorLabel = "name" | "picture";
+export type CollabJoinPolicy = "open" | "ask" | "whitelistOnly";
+export type CollabMemberRole = "editor" | "viewer";
+
+// A mapper the host lets in without asking (the name only helps recognize
+// them; the uid decides)
+export interface CollabWhitelistEntry {
+    uid: string;
+    name: string;
+}
+
+export const MAX_COLLAB_WHITELIST = 200;
+
+function readWhitelist(raw: unknown): CollabWhitelistEntry[] {
+    if (!Array.isArray(raw)) return [];
+    const out: CollabWhitelistEntry[] = [];
+    for (const item of raw) {
+        if (out.length >= MAX_COLLAB_WHITELIST) break;
+        if (typeof item !== "object" || item === null) continue;
+        const rec = item as Record<string, unknown>;
+        if (
+            typeof rec.uid !== "string" ||
+            rec.uid === "" ||
+            rec.uid.length > 128 ||
+            out.some((e) => e.uid === rec.uid)
+        ) {
+            continue;
+        }
+        out.push({
+            uid: rec.uid,
+            name: typeof rec.name === "string" ? cleanProfileName(rec.name) : "",
+        });
+    }
+    return out;
+}
 
 export type PluginParamValue = string | number | boolean;
 export type PluginParamStore = Record<string, Record<string, PluginParamValue>>;
@@ -321,6 +363,10 @@ export const DEFAULT_SETTINGS: Settings = {
     collabProfileAvatar: "",
     collabProfileColor: "",
     collabCursorLabel: "name",
+    collabJoinPolicy: "ask",
+    collabDefaultRole: "editor",
+    collabWhitelist: [],
+    discordShowCollabUsers: false,
 };
 
 // Keeps only JSON-safe primitive values (booleans, finite numbers, strings)
@@ -842,6 +888,23 @@ export function parseSettings(raw: string | null): Settings {
                 obj.collabCursorLabel === "picture"
                     ? obj.collabCursorLabel
                     : DEFAULT_SETTINGS.collabCursorLabel,
+            collabJoinPolicy:
+                obj.collabJoinPolicy === "open" ||
+                obj.collabJoinPolicy === "ask" ||
+                obj.collabJoinPolicy === "whitelistOnly"
+                    ? obj.collabJoinPolicy
+                    : DEFAULT_SETTINGS.collabJoinPolicy,
+            collabDefaultRole:
+                obj.collabDefaultRole === "editor" ||
+                obj.collabDefaultRole === "viewer"
+                    ? obj.collabDefaultRole
+                    : DEFAULT_SETTINGS.collabDefaultRole,
+            collabWhitelist: readWhitelist(obj.collabWhitelist),
+            discordShowCollabUsers: readBoolean(
+                obj,
+                "discordShowCollabUsers",
+                DEFAULT_SETTINGS.discordShowCollabUsers,
+            ),
             editorSkinId: readString(
                 obj,
                 "editorSkinId",

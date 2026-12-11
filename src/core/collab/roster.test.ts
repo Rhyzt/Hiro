@@ -12,7 +12,7 @@ import {
 } from "./roster";
 
 function peer(clientId: number, uid: string, name = uid): CollabPeer {
-    return { clientId, uid, name };
+    return { clientId, uid, name, role: "editor" };
 }
 
 describe("roster", () => {

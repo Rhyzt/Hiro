@@ -14,6 +14,7 @@ import { tauriFs } from "../platform/tauriFs";
 import { HomeEqualizer } from "./HomeEqualizer";
 import {
     ExitIcon,
+    JoinSessionIcon,
     LibraryIcon,
     MusicIcon,
     MutedIcon,
@@ -89,6 +90,8 @@ interface HomeViewProps {
     onToggleHomeMusic: () => void;
     onOpenOptions: () => void;
     onNewChart: () => void;
+    // Opens the collab join dialog
+    onJoinSession: () => void;
     onOpenExplorer: (libraryId?: string | "all") => void;
     onOpenRecent: (entry: RecentMapEntry) => void;
     onRemoveRecents: (keys: string[]) => void;
@@ -239,6 +242,7 @@ export function HomeView({
     onToggleHomeMusic,
     onOpenOptions,
     onNewChart,
+    onJoinSession,
     onOpenExplorer,
     onOpenRecent,
     onRemoveRecents,
@@ -603,6 +607,19 @@ export function HomeView({
                                     {newChartShortcut}
                                 </kbd>
                             )}
+                        </button>
+
+                        <button
+                            className="home-menu-btn"
+                            data-home-nav
+                            onClick={onJoinSession}
+                        >
+                            <JoinSessionIcon className="home-menu-icon" />
+                            <span className="home-menu-text">
+                                <span className="home-menu-label">
+                                    Join Session
+                                </span>
+                            </span>
                         </button>
 
                         <button

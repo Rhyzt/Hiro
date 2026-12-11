@@ -47,8 +47,8 @@ import {
 import type { ScanProgress } from "../platform/libraryScanner";
 import type { DefaultHitsoundControls } from "../app/useDefaultHitsound";
 import { AudioOutputSection } from "./AudioOutputSection";
-import { COLLAB_COMMANDS_ENABLED } from "../app/collabBuild";
 import { CollabProfileSection } from "./CollabProfileSection";
+import { CollabWhitelistSection } from "./CollabWhitelistSection";
 import { KeybindsPanel } from "./KeybindsPanel";
 import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
@@ -360,13 +360,12 @@ export function OptionsModal({
                             </label>
                         </section>
 
-                        {COLLAB_COMMANDS_ENABLED && (
-                            <CollabProfileSection
-                                settings={settings}
-                                collabActive={collabActive}
-                                onChange={onChange}
-                            />
-                        )}
+                        <CollabProfileSection
+                            settings={settings}
+                            collabActive={collabActive}
+                            onChange={onChange}
+                        />
+                        <CollabWhitelistSection settings={settings} onChange={onChange} />
 
                         <section className="options-section">
                             <h4 className="section-title">Discord</h4>
@@ -407,6 +406,28 @@ export function OptionsModal({
                                     }
                                 />
                                 <span>Show map title and difficulty</span>
+                            </label>
+                            <label
+                                className="check-row"
+                                title="When off, a collab session only shows how many mappers are in it"
+                                style={
+                                    settings.discordPresenceEnabled
+                                        ? undefined
+                                        : { opacity: 0.5, cursor: "default" }
+                                }
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.discordShowCollabUsers}
+                                    disabled={!settings.discordPresenceEnabled}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "discordShowCollabUsers",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Show who is mapping with you (collab)</span>
                             </label>
                         </section>
 

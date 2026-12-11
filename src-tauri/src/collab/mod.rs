@@ -54,6 +54,13 @@ fn active() -> MutexGuard<'static, Option<Active>> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// Gives up the join in progress (collab_leave while it waits for the host)
+static JOIN_CANCEL: Mutex<Option<tokio::sync::oneshot::Sender<()>>> = Mutex::new(None);
+
+fn join_cancel() -> MutexGuard<'static, Option<tokio::sync::oneshot::Sender<()>>> {
+    JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 // Stores a session that just started; gives it back if another one won
 fn install(session: Active) -> Result<(), Active> {
     let mut slot = active();
@@ -135,6 +142,9 @@ pub struct HostOptions {
     assets: Vec<AssetSpec>,
     // What other mappers see of the host
     profile: wire::Profile,
+    // Who may join (changed later with collab_set_admission)
+    #[serde(default)]
+    admission: net::Admission,
 }
 
 #[derive(Serialize)]
@@ -185,6 +195,7 @@ pub async fn collab_host(
         map_dir,
         assets: options.assets,
         incoming_dir: dirs.incoming,
+        admission: options.admission,
     };
     let started = net::start_host(config, on_message).await?;
     let reply = HostStarted {
@@ -299,7 +310,11 @@ pub async fn collab_join(
         key: identity.key,
         profile,
     };
-    let session = net::join(&invite, on_message, config).await?;
+    let (cancel_tx, cancel) = tokio::sync::oneshot::channel();
+    *join_cancel() = Some(cancel_tx);
+    let joined = net::join(&invite, on_message, config, cancel).await;
+    join_cancel().take();
+    let session = joined?;
     let reply = JoinStarted {
         session_dir: session.session_dir().to_string_lossy().to_string(),
     };
@@ -339,8 +354,41 @@ pub fn collab_send(message: String) -> Result<(), String> {
     }
 }
 
+// Host: who may join (policy, whitelist, room locked, default role)
+#[tauri::command]
+pub fn collab_set_admission(admission: net::Admission) -> Result<(), String> {
+    hosted()?.set_admission(admission)
+}
+
+// Host: lets a waiting mapper in or not (`always`: also whitelist them)
+#[tauri::command]
+pub fn collab_answer_join(request_id: u64, accept: bool, always: bool) -> Result<(), String> {
+    hosted()?.answer_join(request_id, accept, always)
+}
+
+// Host: removes a mapper (`block`: they cannot come back this session)
+#[tauri::command]
+pub fn collab_kick(client_id: u32, block: bool) -> Result<(), String> {
+    hosted()?.kick(client_id, block)
+}
+
+#[tauri::command]
+pub fn collab_unblock(uid: String) -> Result<(), String> {
+    hosted()?.unblock(uid)
+}
+
+// Host: a new invite (the old one stops letting new mappers in)
+#[tauri::command]
+pub fn collab_new_invite() -> Result<String, String> {
+    hosted()?.new_invite()
+}
+
+// Leaves the session, or gives up a join still in progress
 #[tauri::command]
 pub async fn collab_leave() {
+    if let Some(cancel) = join_cancel().take() {
+        let _ = cancel.send(());
+    }
     let session = active().take();
     if let Some(session) = session {
         session.close().await;

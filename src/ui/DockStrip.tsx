@@ -9,7 +9,8 @@ import {
 } from "../core/uiLayout";
 import { usePopupPlacement } from "./usePopupPlacement";
 
-export type DockBadgeTone = "error" | "warn";
+// error / warn: problems or something waiting; info: something new to read
+export type DockBadgeTone = "error" | "warn" | "info";
 
 export interface StripDropMarker {
     side: DockSide;
@@ -256,7 +257,9 @@ export function DockStrip({
                                         aria-label={
                                             badge === "error"
                                                 ? "Has errors"
-                                                : "Has warnings"
+                                                : badge === "warn"
+                                                  ? "Needs attention"
+                                                  : "Something new"
                                         }
                                     />
                                 )}

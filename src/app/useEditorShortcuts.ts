@@ -145,6 +145,8 @@ export interface UseEditorShortcutsOptions {
         toggleReferenceSync: () => void;
         requestCloseMap: () => void;
         navigateTo: (next: AppView) => void;
+        // Collab: a ping where the mouse is (or at the current time)
+        collabPing: () => void;
     };
 }
 
@@ -240,6 +242,7 @@ export function useEditorShortcuts(
         toggleReferenceSync,
         requestCloseMap,
         navigateTo,
+        collabPing,
     } = options.actions;
 
     const [keyboardMode, setKeyboardMode] = useState(false);
@@ -449,6 +452,12 @@ export function useEditorShortcuts(
             e.preventDefault();
             target.blur();
             toggleEditorMinimap();
+            return;
+        }
+
+        if (match("collabPing")) {
+            e.preventDefault();
+            collabPing();
             return;
         }
 

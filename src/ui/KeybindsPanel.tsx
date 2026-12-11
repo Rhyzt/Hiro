@@ -554,7 +554,7 @@ export function KeybindsPanel({
                                                     <button
                                                         className="btn-step"
                                                         disabled={!isCustom}
-                                                        title={`Reset to default (${formatShortcut(def.defaultCombo)})`}
+                                                        title={`Reset to default (${def.defaultCombo ? formatShortcut(def.defaultCombo) : "no key"})`}
                                                         onClick={() => {
                                                             setCapturingAction(
                                                                 null,
@@ -564,10 +564,12 @@ export function KeybindsPanel({
                                                                     shortcuts,
                                                                     def.action,
                                                                 ),
-                                                                {
-                                                                    combo: def.defaultCombo,
-                                                                    by: def.action,
-                                                                },
+                                                                def.defaultCombo
+                                                                    ? {
+                                                                          combo: def.defaultCombo,
+                                                                          by: def.action,
+                                                                      }
+                                                                    : undefined,
                                                             );
                                                         }}
                                                     >

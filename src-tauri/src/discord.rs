@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use discord_rich_presence::activity::{Activity, Assets, Timestamps};
+use discord_rich_presence::activity::{Activity, Assets, Party, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use serde::Deserialize;
 
@@ -31,6 +31,12 @@ pub struct DiscordPresencePayload {
     large_text: String,
     // Unix time in milliseconds
     start_timestamp_ms: Option<i64>,
+    // A collab session: a random id per session (never the invite) and
+    // [mappers in it, room size]
+    #[serde(default)]
+    party_id: Option<String>,
+    #[serde(default)]
+    party_size: Option<[i32; 2]>,
 }
 
 impl DiscordPresencePayload {
@@ -42,6 +48,9 @@ impl DiscordPresencePayload {
         );
         if let Some(state) = &self.state {
             activity = activity.state(state.as_str());
+        }
+        if let (Some(id), Some(size)) = (&self.party_id, self.party_size) {
+            activity = activity.party(Party::new().id(id.as_str()).size(size));
         }
         if let Some(start) = self.start_timestamp_ms {
             activity = activity.timestamps(Timestamps::new().start(start));
@@ -265,12 +274,29 @@ mod tests {
             state: None,
             large_text: "Hiro".into(),
             start_timestamp_ms: None,
+            party_id: None,
+            party_size: None,
         };
         let json = serde_json::to_value(payload.to_activity()).unwrap();
         assert_eq!(json["details"], "In Home Screen");
         assert_eq!(json["assets"]["large_image"], LARGE_IMAGE_KEY);
         assert!(json.get("state").is_none());
         assert!(json.get("timestamps").is_none());
+        assert!(json.get("party").is_none());
+    }
+
+    #[test]
+    fn shows_a_collab_party() {
+        let payload: DiscordPresencePayload = serde_json::from_value(serde_json::json!({
+            "details": "Editing a map",
+            "largeText": "Hiro",
+            "partyId": "abc123",
+            "partySize": [3, 10],
+        }))
+        .unwrap();
+        let json = serde_json::to_value(payload.to_activity()).unwrap();
+        assert_eq!(json["party"]["id"], "abc123");
+        assert_eq!(json["party"]["size"], serde_json::json!([3, 10]));
     }
 
     #[test]

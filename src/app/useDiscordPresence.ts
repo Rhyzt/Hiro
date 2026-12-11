@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { buildDiscordPresence } from "../core/discordPresence";
+import {
+    buildDiscordPresence,
+    type PresenceCollabInfo,
+} from "../core/discordPresence";
 import type { ChartFormat, Metadata } from "../core/model";
 import { loadAppVersion } from "../platform/appWindow";
 import { updateDiscordPresence } from "../platform/discordRpc";
@@ -17,6 +20,9 @@ interface UseDiscordPresenceOptions {
     keyCount: number;
     format: ChartFormat;
     workTimer: ChartWorkTimer;
+    // The collab session this mapper is in (null outside one)
+    collab: PresenceCollabInfo | null;
+    showCollabUsers: boolean;
 }
 
 // Mirrors the current screen and open map to Discord Rich Presence
@@ -30,7 +36,11 @@ export function useDiscordPresence({
     keyCount,
     format,
     workTimer,
+    collab,
+    showCollabUsers,
 }: UseDiscordPresenceOptions): void {
+    // Compared as text: the caller builds a new object on every render
+    const collabKey = collab === null ? "" : JSON.stringify(collab);
     const [appVersion, setAppVersion] = useState<string | null>(null);
     const [idle, setIdle] = useState(() => workTimer.snapshot().idle);
     const appStartMsRef = useRef(Date.now());
@@ -74,9 +84,16 @@ export function useDiscordPresence({
                 showMapDetails,
                 appVersion,
                 startTimestampMs: mapStartMs ?? appStartMsRef.current,
+                collab:
+                    collabKey === ""
+                        ? null
+                        : (JSON.parse(collabKey) as PresenceCollabInfo),
+                showCollabUsers,
             }),
         );
     }, [
+        collabKey,
+        showCollabUsers,
         enabled,
         showMapDetails,
         view,
