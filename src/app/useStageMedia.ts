@@ -12,6 +12,7 @@ import {
     listSiblingBackgroundMaps,
     setChartBackground,
 } from "../core/mapBackground";
+import { setChartVideo, setChartVideoOffset } from "../core/mapVideo";
 import type { Chart } from "../core/model";
 import { dirName, joinPath, relativePathInside } from "../core/openMap";
 import type { LibrarySource } from "../core/library";
@@ -20,6 +21,7 @@ import { invalidateThumbnails } from "../platform/thumbnailCache";
 import {
     backupDirFor,
     copyBackgroundIntoMapDir,
+    copyVideoIntoMapDir,
     tauriFs,
 } from "../platform/tauriFs";
 import { isCollabGuestSession, type Session } from "./storage";
@@ -52,6 +54,10 @@ export interface UseStageMediaResult {
     handlePickBackground: () => Promise<void>;
     handleRemoveBackground: () => void;
     handleApplyBackgroundToSiblings: () => Promise<void>;
+    // Background video of a .osu map (other formats cannot save it)
+    handlePickVideo: () => Promise<void>;
+    handleRemoveVideo: () => void;
+    handleSetVideoOffset: (offsetMs: number) => void;
     // Stage resets the chart session triggers on open and close
     resetStageMediaForOpen: (info: {
         loadedBg: LoadedImage | null;
@@ -80,6 +86,11 @@ export function useStageMedia(
     const loadedBgKeyRef = useRef(mediaRefreshKey);
     const [videoPath, setVideoPath] = useState<string | null>(null);
     const [videoAvailable, setVideoAvailable] = useState(false);
+    // Last chart.videoFile seen for the open map (null: nothing to follow)
+    const videoSyncRef = useRef<{
+        mapPath: string;
+        videoFile: string | undefined;
+    } | null>(null);
 
     function resetStageMediaForOpen(info: {
         loadedBg: LoadedImage | null;
@@ -149,6 +160,39 @@ export function useStageMedia(
         session?.libraryKind,
         chart.backgroundFile,
         mediaRefreshKey,
+    ]);
+
+    // Follows chart.videoFile edits (Change / Remove, Undo/Redo, restore).
+    // Opening a map already resolved its video path, and a collab guest's
+    // video comes from the session cache (syncGuestMedia)
+    useEffect(() => {
+        if (
+            !session ||
+            session.libraryKind === "osu-lazer" ||
+            session.collabGuest !== undefined
+        ) {
+            videoSyncRef.current = null;
+            return;
+        }
+        const videoFile = chart.videoFile?.trim() || undefined;
+        const prev = videoSyncRef.current;
+        videoSyncRef.current = { mapPath: session.mapPath, videoFile };
+        if (
+            prev === null ||
+            prev.mapPath !== session.mapPath ||
+            prev.videoFile === videoFile
+        ) {
+            return;
+        }
+        setVideoPath(
+            videoFile ? joinPath(dirName(session.mapPath), videoFile) : null,
+        );
+        setVideoAvailable(false);
+    }, [
+        session?.mapPath,
+        session?.libraryKind,
+        session?.collabGuest,
+        chart.videoFile,
     ]);
 
     async function handleAssignBackgroundFromPath(sourceBgPath: string) {
@@ -276,6 +320,76 @@ export function useStageMedia(
         );
     }
 
+    // The open map is a .osu the editor may change
+    function videoEditableSession(): Session | null {
+        const activeSession = sessionRef.current;
+        if (
+            !activeSession ||
+            activeSession.readOnly ||
+            activeSession.format !== "osu"
+        ) {
+            return null;
+        }
+        return activeSession;
+    }
+
+    async function handlePickVideo() {
+        const activeSession = videoEditableSession();
+        if (!activeSession) return;
+        if (isCollabGuestSession(activeSession)) {
+            showStageToast("Only the host can change the video", "warn");
+            return;
+        }
+        const picked = await open({
+            title: "Select Background Video",
+            defaultPath: dirName(activeSession.mapPath),
+            filters: [
+                {
+                    name: "Videos",
+                    extensions: [
+                        "mp4",
+                        "webm",
+                        "m4v",
+                        "mov",
+                        "mkv",
+                        "avi",
+                        "flv",
+                        "mpg",
+                        "mpeg",
+                    ],
+                },
+            ],
+        });
+        if (!picked || Array.isArray(picked)) return;
+        try {
+            const res = await copyVideoIntoMapDir(activeSession.mapPath, picked);
+            edit((c) => setChartVideo(c, res.fileName));
+            showStageToast(
+                res.copied
+                    ? `Video set: ${res.fileName} (copied to map folder)`
+                    : `Video set: ${res.fileName}`,
+                "ok",
+            );
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro — Video",
+                kind: "error",
+            });
+        }
+    }
+
+    function handleRemoveVideo() {
+        if (!videoEditableSession()) return;
+        if (!chartRef.current.videoFile) return;
+        edit((c) => setChartVideo(c, undefined));
+        showStageToast("Video removed — Ctrl+Z to undo", "ok");
+    }
+
+    function handleSetVideoOffset(offsetMs: number) {
+        if (!videoEditableSession()) return;
+        edit((c) => setChartVideoOffset(c, offsetMs), "video-offset");
+    }
+
     return {
         background,
         videoPath,
@@ -289,6 +403,9 @@ export function useStageMedia(
         handlePickBackground,
         handleRemoveBackground,
         handleApplyBackgroundToSiblings,
+        handlePickVideo,
+        handleRemoveVideo,
+        handleSetVideoOffset,
         resetStageMediaForOpen,
         resetStageMediaForClose,
     };

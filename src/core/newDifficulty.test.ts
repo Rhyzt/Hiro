@@ -48,6 +48,9 @@ describe("buildSiblingDifficultyChart", () => {
                 audioFile: "audio.mp3",
                 backgroundFile: "bg.jpg",
             }),
+            // As parseOsu reads the Video line below
+            videoFile: "mv.mp4",
+            videoOffsetMs: 500,
             original: {
                 format: "osu",
                 sections: {

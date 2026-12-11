@@ -167,6 +167,23 @@ export async function copyBackgroundIntoMapDir(
     });
 }
 
+export interface CopiedMapVideo {
+    fileName: string;
+    copied: boolean;
+}
+
+// Copies an external background video into a beatmapset's folder (or reuses
+// its relative path directly if it already resides inside that folder).
+export async function copyVideoIntoMapDir(
+    mapPath: string,
+    sourceVideoPath: string,
+): Promise<CopiedMapVideo> {
+    return invoke<CopiedMapVideo>("copy_video_into_map_dir", {
+        mapPath,
+        sourceVideoPath,
+    });
+}
+
 export async function extractChartPackage(
     sourceArchivePath: string,
     targetLibraryRoot: string,

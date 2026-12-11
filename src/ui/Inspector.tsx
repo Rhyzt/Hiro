@@ -40,10 +40,13 @@ import {
     MIN_MINIMAP_WIDTH,
     type MinimapLayout,
 } from "../core/minimap";
+import { MAX_VIDEO_OFFSET_MS, MIN_VIDEO_OFFSET_MS } from "../core/mapVideo";
+import { usePlaybackClock } from "../app/playbackTime";
 import { FloatingWindow } from "./FloatingWindow";
 import { MapPanel, type MapPanelView } from "./MapPanel";
 import type { SectionsCollab } from "./SectionsPanel";
 import { NumberField } from "./NumberField";
+import { OffsetStepper } from "./OffsetStepper";
 import { TimingPanel } from "./TimingPanel";
 import { PatternsPanel, type PatternsPanelView } from "./PatternsPanel";
 import { WaveformSection } from "./WaveformSection";
@@ -90,6 +93,11 @@ export interface InspectorViewProps {
     onPickBackground: () => void;
     onRemoveBackground: () => void;
     onApplyBackgroundToSiblings: () => void;
+    // Background video: only .osu maps save it (StepMania shows it read-only)
+    canEditVideo: boolean;
+    onPickVideo: () => void;
+    onRemoveVideo: () => void;
+    onChangeVideoOffset: (offsetMs: number) => void;
     onOpenVersionHistory: () => void;
 }
 
@@ -236,6 +244,14 @@ export function Inspector({
 }: InspectorProps) {
     const { chart } = editor;
     const backgroundFile = chart.backgroundFile;
+    const videoFile = chart.videoFile;
+    const videoIsOsu = editor.chartFormat === "osu";
+    // .qua has no video; StepMania only shows the one it has
+    const showVideo =
+        videoIsOsu ||
+        (Boolean(videoFile) &&
+            (editor.chartFormat === "sm" || editor.chartFormat === "ssc"));
+    const playbackClock = usePlaybackClock();
 
     function renderPatterns(panelView: PatternsPanelView) {
         return (
@@ -476,6 +492,99 @@ export function Inspector({
                                 >
                                     Apply BG to all diffs
                                 </button>
+                            )}
+                        </div>
+                    )}
+
+                    {editor.hasSession && showVideo && (
+                        <div className="field-row">
+                            <div className="field-header">
+                                <span>Video</span>
+                                <span
+                                    className="field-value"
+                                    title={
+                                        videoFile ||
+                                        "No background video assigned"
+                                    }
+                                    style={{
+                                        maxWidth: 150,
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        whiteSpace: "nowrap",
+                                    }}
+                                >
+                                    {videoFile || "None"}
+                                </span>
+                            </div>
+                            {videoFile && (
+                                <fieldset
+                                    className="plain-fieldset"
+                                    disabled={!view.canEditVideo}
+                                >
+                                    <div className="inline-row">
+                                        <span title="Song time at which the video starts">
+                                            Offset
+                                        </span>
+                                        <div className="unit-input">
+                                            <OffsetStepper
+                                                value={chart.videoOffsetMs ?? 0}
+                                                min={MIN_VIDEO_OFFSET_MS}
+                                                max={MAX_VIDEO_OFFSET_MS}
+                                                coarseStep={10}
+                                                fineStep={1}
+                                                onChange={view.onChangeVideoOffset}
+                                            />
+                                            <span className="unit">ms</span>
+                                            <button
+                                                type="button"
+                                                className="btn-compact"
+                                                title="Start the video at the current playback time"
+                                                onClick={() =>
+                                                    view.onChangeVideoOffset(
+                                                        playbackClock.getSnapshot(),
+                                                    )
+                                                }
+                                            >
+                                                Here
+                                            </button>
+                                        </div>
+                                    </div>
+                                </fieldset>
+                            )}
+                            {videoIsOsu ? (
+                                <div className="inline-row">
+                                    <button
+                                        type="button"
+                                        className="btn-compact"
+                                        style={{ flex: 1 }}
+                                        disabled={!view.canEditVideo}
+                                        title={
+                                            view.canEditVideo
+                                                ? "Choose a video file for this difficulty"
+                                                : "Read-only map — copy to an editable library first"
+                                        }
+                                        onClick={view.onPickVideo}
+                                    >
+                                        Change…
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="btn-compact"
+                                        disabled={
+                                            !view.canEditVideo || !videoFile
+                                        }
+                                        title="Unlink the video from this difficulty (keeps the file on disk)"
+                                        onClick={view.onRemoveVideo}
+                                    >
+                                        Remove
+                                    </button>
+                                </div>
+                            ) : (
+                                <div className="panel-hint">
+                                    StepMania stores the video offset as a
+                                    beat in #BGCHANGES: Hiro only edits it in
+                                    .osu maps.
+                                </div>
                             )}
                         </div>
                     )}

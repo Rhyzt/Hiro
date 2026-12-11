@@ -1367,6 +1367,9 @@ export default function App() {
         handlePickBackground,
         handleRemoveBackground,
         handleApplyBackgroundToSiblings,
+        handlePickVideo,
+        handleRemoveVideo,
+        handleSetVideoOffset,
         resetStageMediaForOpen,
         resetStageMediaForClose,
     } = useStageMedia({
@@ -3316,6 +3319,14 @@ export default function App() {
                             onRemoveBackground: handleRemoveBackground,
                             onApplyBackgroundToSiblings: () =>
                                 void handleApplyBackgroundToSiblings(),
+                            canEditVideo: Boolean(
+                                session &&
+                                    !session.readOnly &&
+                                    activeFormat === "osu",
+                            ),
+                            onPickVideo: () => void handlePickVideo(),
+                            onRemoveVideo: handleRemoveVideo,
+                            onChangeVideoOffset: handleSetVideoOffset,
                             onOpenVersionHistory: openVersionHistory,
                         }}
                         audio={{

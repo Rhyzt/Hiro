@@ -687,6 +687,80 @@ pub async fn copy_background_into_map_dir(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CopiedMapVideo {
+    pub file_name: String,
+    pub copied: bool,
+}
+
+fn do_copy_video_into_map_dir(
+    map_path: &Path,
+    source_video_path: &Path,
+) -> Result<CopiedMapVideo, String> {
+    if !source_video_path.is_file() {
+        return Err("The selected video does not exist.".to_string());
+    }
+    let ext = ext_lower(&source_video_path.to_string_lossy());
+    if !is_video_ext(&ext) {
+        return Err(
+            "Unsupported video format. Use .mp4, .webm, .m4v, .mov, .mkv, .avi, .flv, .mpg, or .mpeg."
+                .to_string(),
+        );
+    }
+    let map_dir = map_path
+        .parent()
+        .ok_or_else(|| "Could not determine the beatmapset folder.".to_string())?;
+    if !map_dir.is_dir() {
+        return Err("The beatmapset folder does not exist on disk.".to_string());
+    }
+
+    // Reuse directly if the video already lives inside the beatmapset folder
+    if let (Ok(canon_dir), Ok(canon_src)) =
+        (fs::canonicalize(map_dir), fs::canonicalize(source_video_path))
+    {
+        if let Ok(rel) = canon_src.strip_prefix(&canon_dir) {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if !rel_str.is_empty() {
+                return Ok(CopiedMapVideo {
+                    file_name: rel_str,
+                    copied: false,
+                });
+            }
+        }
+    }
+
+    let raw_name = source_video_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid video file name.".to_string())?;
+
+    let (final_name, dest_path) = unique_dest_file(map_dir, raw_name)?;
+    fs::copy(source_video_path, &dest_path)
+        .map_err(|e| format!("Could not copy video into beatmapset folder: {e}"))?;
+
+    Ok(CopiedMapVideo {
+        file_name: final_name,
+        copied: true,
+    })
+}
+
+#[tauri::command]
+pub async fn copy_video_into_map_dir(
+    app: AppHandle,
+    map_path: String,
+    source_video_path: String,
+) -> Result<CopiedMapVideo, String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&map_path))?;
+        gate.check(Path::new(&source_video_path))?;
+        do_copy_video_into_map_dir(Path::new(&map_path), Path::new(&source_video_path))
+    })
+    .await
+    .map_err(|e| format!("Copy video task failed: {e}"))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportedHitsoundFile {
     pub rel_path: String,
     pub full_path: String,
@@ -845,6 +919,14 @@ fn is_audio_ext(ext: &str) -> bool {
 
 fn is_image_ext(ext: &str) -> bool {
     matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "bmp")
+}
+
+// Same list collab shares as video (collab/assets.rs)
+fn is_video_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4" | "webm" | "avi" | "flv" | "mkv" | "m4v" | "mov" | "mpg" | "mpeg"
+    )
 }
 
 // Fast header check for Mode: 3 (osu!mania) inside a zipped .osu entry.
@@ -2570,6 +2652,41 @@ mod import_source_tests {
 
         // Non-image rejected
         assert!(super::do_copy_background_into_map_dir(&map_path, &bad_file).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copies_external_video_reuses_local_video_and_avoids_overwrite() {
+        let root = make_temp_dir("video_copy");
+        let map_dir = root.join("MapSet");
+        let ext_dir = root.join("External");
+        fs::create_dir_all(&map_dir).unwrap();
+        fs::create_dir_all(&ext_dir).unwrap();
+
+        let map_path = map_dir.join("diff.osu");
+        let local_video = map_dir.join("mv.mp4");
+        let ext_video = ext_dir.join("mv.mp4");
+        let bad_file = ext_dir.join("bg.png");
+        fs::write(&map_path, "osu file format v14\n").unwrap();
+        fs::write(&local_video, b"local-mp4").unwrap();
+        fs::write(&ext_video, b"external-mp4").unwrap();
+        fs::write(&bad_file, b"png").unwrap();
+
+        // Already in map folder -> reused directly
+        let local_res = super::do_copy_video_into_map_dir(&map_path, &local_video).unwrap();
+        assert_eq!(local_res.file_name, "mv.mp4");
+        assert!(!local_res.copied);
+
+        // External file with same name -> copied as mv (2).mp4 without overwriting
+        let ext_res = super::do_copy_video_into_map_dir(&map_path, &ext_video).unwrap();
+        assert_eq!(ext_res.file_name, "mv (2).mp4");
+        assert!(ext_res.copied);
+        assert_eq!(fs::read(&local_video).unwrap(), b"local-mp4");
+        assert_eq!(fs::read(map_dir.join("mv (2).mp4")).unwrap(), b"external-mp4");
+
+        // Non-video rejected
+        assert!(super::do_copy_video_into_map_dir(&map_path, &bad_file).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

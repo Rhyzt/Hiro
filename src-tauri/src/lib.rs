@@ -102,6 +102,7 @@ pub fn run() {
             workspace::purge_old_backups,
             workspace::copy_audio_into_map_dir,
             workspace::copy_background_into_map_dir,
+            workspace::copy_video_into_map_dir,
             workspace::read_audio_metadata,
             workspace::create_sibling_osu_difficulty,
             workspace::extract_chart_package,

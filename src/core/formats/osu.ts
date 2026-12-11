@@ -431,6 +431,55 @@ function parseVideo(
     return undefined;
 }
 
+function isVideoLine(line: string): boolean {
+    const kind = line.split(",")[0]?.trim();
+    return kind === "1" || kind === "Video";
+}
+
+// Writes the model's video (file + offset) into [Events]. The first video
+// line is updated in place, keeping its type token ("Video" or "1") and any
+// extra fields; unchanged values return the original lines untouched.
+function mergeEventVideo(
+    origEvents: readonly string[],
+    videoFile: string | undefined,
+    videoOffsetMs: number | undefined,
+): string[] {
+    // A quote would end the quoted file name early
+    const nextFile =
+        singleLine(videoFile ?? "")
+            .replace(/"/g, "")
+            .trim() || undefined;
+    const prev = parseVideo([...origEvents]);
+    if (!nextFile) {
+        return prev
+            ? origEvents.filter((l) => !isVideoLine(l))
+            : [...origEvents];
+    }
+    const offset =
+        videoOffsetMs !== undefined && Number.isFinite(videoOffsetMs)
+            ? videoOffsetMs
+            : 0;
+    if (prev && prev.file === nextFile && prev.offsetMs === offset) {
+        return [...origEvents];
+    }
+    const offsetText = String(Math.round(offset));
+    const index = origEvents.findIndex(
+        (l) => parseVideo([l]) !== undefined,
+    );
+    const out = [...origEvents];
+    if (index === -1) {
+        // New video line right after the background (osu! keeps them together)
+        const bgIndex = origEvents.findIndex(isBackgroundLine);
+        out.splice(bgIndex + 1, 0, `Video,${offsetText},"${nextFile}"`);
+        return out;
+    }
+    const parts = origEvents[index].split(",");
+    parts[1] = offsetText;
+    if (prev?.file !== nextFile) parts[2] = `"${nextFile}"`;
+    out[index] = parts.join(",");
+    return out;
+}
+
 function formatBreak(b: BreakPeriod): string {
     return `2,${Math.round(b.start)},${Math.round(b.end)}`;
 }
@@ -568,7 +617,15 @@ export function writeOsu(chart: Chart): string {
     );
 
     const origEvents = original["Events"] ?? [];
-    const mergedEvents = mergeEventBackground(origEvents, chart.backgroundFile);
+    const withBackground = mergeEventBackground(
+        origEvents,
+        chart.backgroundFile,
+    );
+    // Only charts read from a .osu: a chart converted from another format
+    // keeps exporting without a video line, as before
+    const mergedEvents = isOsuOriginal
+        ? mergeEventVideo(withBackground, chart.videoFile, chart.videoOffsetMs)
+        : withBackground;
     sections.set("Events", [...mergedEvents, ...chart.breaks.map(formatBreak)]);
 
     sections.set("TimingPoints", formatTimingSection(chart));
