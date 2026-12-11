@@ -18,7 +18,7 @@ use super::assets::{AssetEntry, AssetKind};
 use super::wire::{Profile, clean_profile};
 
 // Mirrors of src/core/collab/protocol.ts: keep both sides equal
-pub const PROTOCOL_VERSION: u32 = 4; // COLLAB_PROTOCOL_VERSION
+pub const PROTOCOL_VERSION: u32 = 5; // COLLAB_PROTOCOL_VERSION
 pub const MAX_PEERS: usize = 10; // MAX_COLLAB_PEERS
 pub const MAX_OPS_PER_BATCH: usize = 200_000; // MAX_OPS_PER_BATCH
 pub const ID_BLOCK_SIZE: u64 = 1 << 20; // ID_BLOCK_SIZE
@@ -38,6 +38,26 @@ pub type ClientId = u32;
 pub struct Member {
     pub uid: Arc<str>,
     pub profile: Profile,
+    // Their run of Hiro (identity::instance_id): the same uid with another
+    // instance is a copy of that identity, not a reconnect
+    pub instance: Arc<str>,
+}
+
+// Whether the host's map has unsaved changes, and when the host last saved
+// it (ms since the epoch)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSave {
+    pub dirty: bool,
+    pub saved_at: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct HostSaveMessage {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    state: HostSave,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -247,6 +267,8 @@ struct WelcomeOut<'a> {
     protocol: u32,
     client_id: ClientId,
     host_id: ClientId,
+    // The snapshot is the chart after this sequence number (a checkpoint)
+    base_seq: u64,
     snapshot: &'a RawValue,
     backlog: Vec<BatchOut<'a>>,
     id_blocks: Vec<IdBlock>,
@@ -255,6 +277,8 @@ struct WelcomeOut<'a> {
     assets: &'a [AssetEntry],
     // Everyone in the session now, the new client included
     peers: Vec<PeerOut<'a>>,
+    // The host's save state (null until the host reports it)
+    host_save_state: Option<HostSave>,
 }
 
 #[derive(Serialize)]
@@ -396,9 +420,12 @@ impl std::fmt::Display for SequencerError {
 }
 
 pub struct Sequencer {
-    // The chart at sequence 0, as the host sent it
+    // The chart after sequence `base_seq`: as the host sent it at the start
+    // (0), then the host's latest checkpoint
     snapshot: Box<RawValue>,
+    base_seq: u64,
     info: SessionInfo,
+    // Every batch after `base_seq`
     log: Vec<LoggedBatch>,
     seq: u64,
     // Clients in the session now, in join order
@@ -407,6 +434,7 @@ pub struct Sequencer {
     next_client_id: ClientId,
     next_block_start: u64,
     host_id: ClientId,
+    host_save: Option<HostSave>,
 }
 
 impl Sequencer {
@@ -415,6 +443,7 @@ impl Sequencer {
     pub fn new(snapshot: Box<RawValue>, id_floor: u64, info: SessionInfo, host: Member) -> Self {
         Sequencer {
             snapshot,
+            base_seq: 0,
             info,
             log: Vec::new(),
             seq: 0,
@@ -423,7 +452,27 @@ impl Sequencer {
             next_client_id: 2,
             next_block_start: id_floor.max(1),
             host_id: 1,
+            host_save: None,
         }
+    }
+
+    // The host's chart after batch `seq` replaces the snapshot, and the
+    // batches up to it leave the log: welcomes stay small in long sessions.
+    // Every client computes the same chart for a sequence number, so a
+    // client starting from the checkpoint ends up like the others.
+    pub fn checkpoint(&mut self, seq: u64, snapshot: Box<RawValue>) -> Result<(), SequencerError> {
+        if seq <= self.base_seq || seq > self.seq {
+            return Err(SequencerError::Malformed("checkpoint out of range"));
+        }
+        self.snapshot = snapshot;
+        self.base_seq = seq;
+        self.log.retain(|b| b.seq > seq);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn log_len(&self) -> usize {
+        self.log.len()
     }
 
     pub fn host_id(&self) -> ClientId {
@@ -487,6 +536,7 @@ impl Sequencer {
                 protocol: PROTOCOL_VERSION,
                 client_id,
                 host_id: self.host_id,
+                base_seq: self.base_seq,
                 snapshot: &self.snapshot,
                 backlog: self.log.iter().map(LoggedBatch::out).collect(),
                 id_blocks,
@@ -494,6 +544,7 @@ impl Sequencer {
                 audio_offset_ms: self.info.audio_offset_ms,
                 assets,
                 peers,
+                host_save_state: self.host_save,
             },
         });
         Ok((client_id, welcome))
@@ -578,6 +629,22 @@ impl Sequencer {
                     selection: presence.selection.as_deref(),
                 })))
             }
+            // The host saved, or has unsaved changes again (host only)
+            "hostSaveState" => {
+                if from != self.host_id {
+                    return Err(SequencerError::Malformed("host only"));
+                }
+                let state: HostSave = serde_json::from_str(text)
+                    .map_err(|_| SequencerError::Malformed("bad save state"))?;
+                if state.saved_at.is_some_and(|t| t > MAX_SAFE_INTEGER) {
+                    return Err(SequencerError::Malformed("bad save state"));
+                }
+                self.host_save = Some(state);
+                Ok(Outcome::Broadcast(encode(&HostSaveMessage {
+                    kind: "hostSaveState",
+                    state,
+                })))
+            }
             // A new name, picture or color: later welcomes and peerJoined
             // messages carry it too
             "updateProfile" => {
@@ -618,6 +685,7 @@ mod tests {
                 avatar: None,
                 color: None,
             },
+            instance: Arc::from("run"),
         }
     }
 
@@ -693,6 +761,66 @@ mod tests {
             r#"{"type":"presence","cursor":{"time":1,"lane":2}}"#,
             r#"{"type":"presence","selection":[0]}"#,
             too_many.as_str(),
+        ] {
+            assert!(seq.handle(1, bad).is_err(), "accepted {bad}");
+        }
+        assert_eq!(seq.last_seq(), 0);
+    }
+
+    #[test]
+    fn checkpoints_shrink_the_backlog_of_later_welcomes() {
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
+        for i in 1..=3 {
+            seq.handle(1, &submit(i, "[]")).unwrap();
+        }
+        // Out of range: nothing sequenced that far, or not past the base
+        let chart = || RawValue::from_string(r#"{"keyCount":7,"notes":[]}"#.to_string()).unwrap();
+        assert!(seq.checkpoint(4, chart()).is_err());
+        assert!(seq.checkpoint(0, chart()).is_err());
+        seq.checkpoint(2, chart()).unwrap();
+        assert_eq!(seq.log_len(), 1);
+        assert!(seq.checkpoint(2, chart()).is_err());
+        let (_, welcome) = seq.join(&[], member("guest")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&welcome).unwrap();
+        let w = &parsed["welcome"];
+        assert_eq!(w["baseSeq"], 2);
+        assert_eq!(w["snapshot"]["keyCount"], 7);
+        let backlog = w["backlog"].as_array().unwrap();
+        assert_eq!(backlog.len(), 1);
+        assert_eq!(backlog[0]["seq"], 3);
+        // Numbering goes on after the checkpoint
+        let Outcome::Broadcast(next) = seq.handle(1, &submit(9, "[]")).unwrap() else {
+            panic!("expected a broadcast");
+        };
+        assert!(next.contains(r#""seq":4"#));
+    }
+
+    #[test]
+    fn only_the_host_reports_its_save_state() {
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
+        seq.join(&[], member("a")).unwrap();
+        let (_, before) = seq.join(&[], member("b")).unwrap();
+        assert!(before.contains(r#""hostSaveState":null"#));
+        assert!(
+            seq.handle(2, r#"{"type":"hostSaveState","dirty":false,"savedAt":5}"#)
+                .is_err()
+        );
+        let Outcome::Broadcast(text) = seq
+            .handle(1, r#"{"type":"hostSaveState","dirty":true,"savedAt":1700000000000}"#)
+            .unwrap()
+        else {
+            panic!("expected a broadcast");
+        };
+        assert_eq!(
+            text,
+            r#"{"type":"hostSaveState","dirty":true,"savedAt":1700000000000}"#
+        );
+        let (_, after) = seq.join(&[], member("c")).unwrap();
+        assert!(after.contains(r#""hostSaveState":{"dirty":true,"savedAt":1700000000000}"#));
+        for bad in [
+            r#"{"type":"hostSaveState","savedAt":1}"#,
+            r#"{"type":"hostSaveState","dirty":true,"savedAt":-1}"#,
+            r#"{"type":"hostSaveState","dirty":true,"savedAt":9007199254740993}"#,
         ] {
             assert!(seq.handle(1, bad).is_err(), "accepted {bad}");
         }

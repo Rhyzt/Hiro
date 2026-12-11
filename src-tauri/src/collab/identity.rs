@@ -8,7 +8,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use iroh::SecretKey;
 
@@ -25,7 +25,7 @@ struct Loaded {
     key: SecretKey,
     persistent: bool,
     // Kept open for the life of the app (the lock on Windows)
-    _file: Option<File>,
+    file: Option<File>,
 }
 
 static IDENTITY: Mutex<Option<Loaded>> = Mutex::new(None);
@@ -52,6 +52,13 @@ fn open_exclusive(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
+fn write_key(file: &mut File, key: &SecretKey) -> Result<(), String> {
+    file.set_len(0).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    file.write_all(&key.to_bytes()).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())
+}
+
 // Reads the key in `file`, or writes a new one when it is empty or broken
 fn read_or_create(file: &mut File) -> Result<SecretKey, String> {
     let mut bytes = Vec::new();
@@ -60,10 +67,7 @@ fn read_or_create(file: &mut File) -> Result<SecretKey, String> {
         return Ok(SecretKey::from_bytes(&raw));
     }
     let key = random_key()?;
-    file.set_len(0).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    file.write_all(&key.to_bytes()).map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
+    write_key(file, &key)?;
     Ok(key)
 }
 
@@ -76,7 +80,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
             Ok(key) => Ok(Loaded {
                 key,
                 persistent: true,
-                _file: Some(file),
+                file: Some(file),
             }),
             Err(e) => {
                 eprintln!("[collab] could not keep the identity ({e}); using a temporary one");
@@ -94,7 +98,7 @@ fn temporary() -> Result<Loaded, String> {
     Ok(Loaded {
         key: random_key()?,
         persistent: false,
-        _file: None,
+        file: None,
     })
 }
 
@@ -108,6 +112,41 @@ pub fn identity(path: &Path) -> Result<Identity, String> {
     Ok(Identity {
         key: loaded.key.clone(),
         persistent: loaded.persistent,
+    })
+}
+
+// Replaces this Hiro's identity with a new random one (kept in the file
+// when the identity is persistent). For a Hiro whose data folder was
+// copied: two Hiros with the same identity cannot be in a session together.
+pub fn reset(path: &Path) -> Result<Identity, String> {
+    let mut slot = slot();
+    if slot.is_none() {
+        *slot = Some(load(path)?);
+    }
+    let loaded = slot.as_mut().ok_or("No collab identity")?;
+    let key = random_key()?;
+    if let Some(file) = loaded.file.as_mut() {
+        write_key(file, &key)?;
+    }
+    loaded.key = key;
+    Ok(Identity {
+        key: loaded.key.clone(),
+        persistent: loaded.persistent,
+    })
+}
+
+// A random id of this run of Hiro (never stored). A guest sends it when it
+// joins, so the host tells the same Hiro reconnecting from another Hiro
+// that uses a copy of the same identity.
+pub fn instance_id() -> &'static str {
+    static INSTANCE: OnceLock<String> = OnceLock::new();
+    INSTANCE.get_or_init(|| {
+        let mut bytes = [0u8; 16];
+        if getrandom::fill(&mut bytes).is_err() {
+            // Without randomness a reconnect still matches (same id)
+            return String::from("0");
+        }
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
     })
 }
 
@@ -129,6 +168,29 @@ mod tests {
         assert_eq!(second.key.public(), id);
         drop(second);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_a_new_key_when_reset() {
+        let dir = std::env::temp_dir().join("hiro_collab_identity_reset");
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("identity.key");
+        let mut loaded = load(&path).unwrap();
+        let old = loaded.key.public();
+        let key = random_key().unwrap();
+        write_key(loaded.file.as_mut().unwrap(), &key).unwrap();
+        drop(loaded);
+        let again = load(&path).unwrap();
+        assert_eq!(again.key.public(), key.public());
+        assert_ne!(again.key.public(), old);
+        drop(again);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_instance_id_stays_the_same_in_one_run() {
+        assert_eq!(instance_id(), instance_id());
+        assert!(!instance_id().is_empty());
     }
 
     #[test]

@@ -22,6 +22,7 @@ import {
     type CollabPeer,
     type CollabProfile,
     type CollabWelcome,
+    type HostSaveState,
     type SequencedBatch,
     type ServerMessage,
 } from "./protocol";
@@ -61,8 +62,12 @@ const defaultSchedule: Schedule = (run, delayMs) => {
 };
 
 export class LoopbackSequencer {
-    private readonly initial: Chart;
+    // The chart after sequence `baseSeq` (the start, then the latest
+    // checkpoint), and its JSON for clients that join later
+    private initial: Chart;
     private initialJson: string | null = null;
+    private baseSeq = 0;
+    private hostSave: HostSaveState | null = null;
     private readonly schedule: Schedule;
     private readonly latency: () => number;
     private readonly peers = new Map<ClientId, Peer>();
@@ -88,6 +93,22 @@ export class LoopbackSequencer {
 
     get lastSeq(): number {
         return this.seq;
+    }
+
+    get backlogLength(): number {
+        return this.log.length;
+    }
+
+    // Same contract as Sequencer::checkpoint in sequencer.rs
+    checkpoint(seq: number, snapshot: Chart): boolean {
+        if (seq <= this.baseSeq || seq > this.seq) return false;
+        this.initialJson = JSON.stringify(snapshot);
+        this.initial = JSON.parse(this.initialJson) as Chart;
+        this.baseSeq = seq;
+        const keep = this.log.filter((b) => b.seq > seq);
+        this.log.length = 0;
+        this.log.push(...keep);
+        return true;
     }
 
     private takeBlock(): IdBlock {
@@ -134,15 +155,17 @@ export class LoopbackSequencer {
         const idBlocks: IdBlock[] = [];
         for (let i = 0; i < INITIAL_ID_BLOCKS; i++)
             idBlocks.push(this.takeBlock());
-        const snapshot = isHost
-            ? this.initial
-            : (JSON.parse(
-                  (this.initialJson ??= JSON.stringify(this.initial)),
-              ) as Chart);
+        const snapshot =
+            isHost && this.baseSeq === 0
+                ? this.initial
+                : (JSON.parse(
+                      (this.initialJson ??= JSON.stringify(this.initial)),
+                  ) as Chart);
         const welcome: CollabWelcome = {
             protocol: COLLAB_PROTOCOL_VERSION,
             clientId,
             hostId: this.hostId,
+            baseSeq: this.baseSeq,
             snapshot,
             backlog: this.log.map((b) => ({ ...b })),
             idBlocks,
@@ -151,10 +174,18 @@ export class LoopbackSequencer {
             audioOffsetMs: null,
             assets: [],
             peers: [...this.peers.values()].map((p) => ({ ...p.info })),
+            hostSaveState: this.hostSave === null ? null : { ...this.hostSave },
         };
 
         return {
             welcome,
+            ...(isHost
+                ? {
+                      checkpoint: (seq: number, chart: Chart) => {
+                          if (open) this.checkpoint(seq, chart);
+                      },
+                  }
+                : {}),
             send: (msg) => {
                 if (!open) return;
                 peer.upstream.push(encodeMessage(msg));
@@ -196,6 +227,13 @@ export class LoopbackSequencer {
         if (msg.type === "presence") {
             const { type: _type, ...update } = msg;
             this.broadcast({ type: "presence", clientId, ...update }, clientId);
+            return;
+        }
+        if (msg.type === "hostSaveState") {
+            if (clientId !== this.hostId) return;
+            const { type: _type, ...state } = msg;
+            this.hostSave = state;
+            this.broadcast({ type: "hostSaveState", ...state });
             return;
         }
         if (msg.type === "updateProfile") {

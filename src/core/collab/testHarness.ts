@@ -8,9 +8,11 @@ import {
     createCollabClient,
     receiveBatch,
     receiveIdBlock,
+    rejoinCollabClient,
     type CollabClient,
     type LocalChangeOptions,
     type LocalChangeResult,
+    type RejoinResult,
 } from "./clientState";
 import type {
     LoopbackConnection,
@@ -67,11 +69,32 @@ export function seededRandom(seed: number): () => number {
 export class TestClient {
     client: CollabClient;
     selection: ReadonlySet<number> = new Set();
-    readonly connection: LoopbackConnection;
+    connection: LoopbackConnection;
 
     constructor(sequencer: LoopbackSequencer, member?: LoopbackMember) {
         this.connection = sequencer.connect((msg) => this.onMessage(msg), member);
         this.client = createCollabClient(this.connection.welcome);
+    }
+
+    // The connection drops (messages still on their way to the sequencer
+    // are lost) and the client joins again, like useCollabSession's
+    // reconnect. Returns null when the client had to start over.
+    rejoin(
+        sequencer: LoopbackSequencer,
+        member?: LoopbackMember,
+    ): RejoinResult | null {
+        this.connection.close();
+        this.connection = sequencer.connect((msg) => this.onMessage(msg), member);
+        const kept = rejoinCollabClient(this.client, this.connection.welcome);
+        this.client = kept?.client ?? createCollabClient(this.connection.welcome);
+        for (const batch of kept?.resend ?? []) {
+            this.connection.send({
+                type: "submit",
+                batchId: batch.batchId,
+                ops: [...batch.ops],
+            });
+        }
+        return kept;
     }
 
     get view(): Chart {

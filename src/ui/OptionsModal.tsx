@@ -80,6 +80,8 @@ interface OptionsModalProps {
     // Keymode preselected in Controls → Lane Keys (the open chart's keymode)
     activeKeyCount: number;
     defaultHitsound: DefaultHitsoundControls;
+    // A collab session is active (the collab ID cannot be reset then)
+    collabActive: boolean;
     onChange: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
     onToggleClicks: (enabled: boolean) => void;
     onToggleMetronome: (enabled: boolean) => void;
@@ -110,6 +112,7 @@ export function OptionsModal({
     initialTab = "general",
     activeKeyCount,
     defaultHitsound,
+    collabActive,
     onChange,
     onToggleClicks,
     onToggleMetronome,
@@ -360,6 +363,7 @@ export function OptionsModal({
                         {COLLAB_COMMANDS_ENABLED && (
                             <CollabProfileSection
                                 settings={settings}
+                                collabActive={collabActive}
                                 onChange={onChange}
                             />
                         )}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import {
     AVATAR_SIDE_PX,
     cleanProfileName,
@@ -10,6 +10,7 @@ import { peerColor, shortUid } from "../core/collab/roster";
 import type { Settings } from "../core/settings";
 import {
     getCollabIdentity,
+    resetCollabIdentity,
     type CollabIdentity,
 } from "../platform/collabTransport";
 import { createAvatarImage } from "../platform/media";
@@ -18,12 +19,15 @@ import { CollabAvatar } from "./CollabPeersChip";
 
 interface CollabProfileSectionProps {
     settings: Settings;
+    // The collab ID cannot be reset during a session
+    collabActive: boolean;
     onChange: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
 }
 
 // Options → General: what other mappers see of you in collab sessions
 export function CollabProfileSection({
     settings,
+    collabActive,
     onChange,
 }: CollabProfileSectionProps) {
     const [nameDraft, setNameDraft] = useState(settings.collabProfileName);
@@ -73,6 +77,22 @@ export function CollabProfileSection({
                 MAX_AVATAR_BYTES,
             );
             onChange("collabProfileAvatar", avatar);
+        } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+        }
+    }
+
+    // For a Hiro whose data folder was copied: two Hiros with the same
+    // collab ID cannot be in one session
+    async function resetIdentity() {
+        setError(null);
+        const ok = await ask(
+            "Get a new collab ID? Other mappers will see you as a new person: sections they assigned to you stop matching.",
+            { title: "Hiro — Reset collab ID", kind: "warning" },
+        );
+        if (!ok) return;
+        try {
+            setIdentity(await resetCollabIdentity());
         } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
         }
@@ -151,6 +171,23 @@ export function CollabProfileSection({
                     : identity.persistent
                       ? `Your collab ID: #${shortUid(uid)} — it tells you apart from mappers with the same name.`
                       : `Temporary collab ID #${shortUid(uid)}: another Hiro on this computer uses your usual one.`}
+            </div>
+            <div className="inline-row">
+                <span className="panel-hint">
+                    Copied Hiro to another computer? Give one of them a new ID.
+                </span>
+                <button
+                    className="btn-compact"
+                    disabled={collabActive || identity === null}
+                    title={
+                        collabActive
+                            ? "Leave the collab session first"
+                            : "Replace your collab ID with a new one"
+                    }
+                    onClick={() => void resetIdentity()}
+                >
+                    Reset collab ID…
+                </button>
             </div>
         </section>
     );

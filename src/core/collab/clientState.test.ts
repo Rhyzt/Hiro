@@ -136,6 +136,8 @@ describe("client state", () => {
             audioOffsetMs: null,
             assets: [],
             peers: [],
+            baseSeq: 0,
+            hostSaveState: null,
         };
         let state = createClientState(welcome);
         const lane = (l: number): ChartOp[] => [
@@ -181,6 +183,8 @@ describe("client state", () => {
             audioOffsetMs: null,
             assets: [],
             peers: [],
+            baseSeq: 0,
+            hostSaveState: null,
         };
         let state = createClientState(welcome);
         state = localEdit(state, [

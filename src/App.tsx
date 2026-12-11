@@ -571,6 +571,7 @@ export default function App() {
         collabRole,
         collabMembers,
         collabSelf,
+        collabHostSave,
         collabPresence,
         reportCollabPointer,
         toggleCollabLoopbackTest,
@@ -2355,6 +2356,7 @@ export default function App() {
             initialTab={optionsInitialTab}
             activeKeyCount={chart.keyCount}
             defaultHitsound={defaultHitsound}
+            collabActive={collabRole !== null}
             onChange={setSetting}
             onToggleClicks={(enabled) => {
                 setSetting("clicksOn", enabled);
@@ -2540,6 +2542,7 @@ export default function App() {
                         setSetting("collabCursorLabel", mode),
                     onJumpTo: jumpToCollabMember,
                 }}
+                collabHostSave={collabHostSave}
                 onMenuOpenChange={setMenuBarOpen}
                 onTogglePlaytest={() => {
                     if (sideMode === "playtest") exitPlaytest(clock.getNow());

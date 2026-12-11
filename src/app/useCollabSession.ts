@@ -5,9 +5,12 @@ import {
     applyLocalUndo,
     canRedo,
     canUndo,
+    CHECKPOINT_IDLE_MS,
+    checkpointDue,
     createCollabClient,
     receiveBatch,
     receiveIdBlock,
+    rejoinCollabClient,
     type CollabClient,
     type LocalChangeResult,
 } from "../core/collab/clientState";
@@ -26,6 +29,7 @@ import type {
     CollabPeer,
     CollabProfile,
     CollabWelcome,
+    HostSaveState,
     ServerMessage,
 } from "../core/collab/protocol";
 import {
@@ -100,6 +104,8 @@ export interface CollabCommitOptions {
     // Chart a precomputed edit was built from (paste, plugin runs): only
     // what it changed is applied, so edits that arrived since are kept
     base?: Chart;
+    // Not an Undo step (the map file changed, see LocalChangeOptions)
+    skipUndo?: boolean;
 }
 
 export interface CollabLeft {
@@ -154,6 +160,8 @@ export interface CollabSession {
     members: readonly CollabMember[];
     // This mapper in the session (null when not in one)
     self: CollabSelf | null;
+    // Guests: whether the host's map is saved (null until the host says)
+    hostSave: HostSaveState | null;
     // The other mappers' cursors and selections (read every frame)
     presence: PresenceStore;
     // Where this mapper's mouse is on the playfield (null: outside it)
@@ -161,6 +169,11 @@ export interface CollabSession {
     // This mapper changed its name, picture or color: the others see it
     // at once (does nothing outside a session)
     setProfile: (profile: CollabProfile) => void;
+    // Host: tells the guests whether the map is saved
+    setHostSaveState: (state: HostSaveState) => void;
+    // The chart the session shows now (null outside a session); unlike the
+    // editor state it is up to date right after commit()
+    getView: () => Chart | null;
     // For event handlers and async code (does not wait for a render)
     isActive: () => boolean;
     isGuest: () => boolean;
@@ -196,6 +209,7 @@ interface CollabStatus {
     reconnecting: boolean;
     members: readonly CollabMember[];
     self: CollabSelf | null;
+    hostSave: HostSaveState | null;
 }
 
 const NO_MEMBERS: readonly CollabMember[] = [];
@@ -207,6 +221,7 @@ const INACTIVE: CollabStatus = {
     reconnecting: false,
     members: NO_MEMBERS,
     self: null,
+    hostSave: null,
 };
 
 function membersOf(roster: Roster): CollabMember[] {
@@ -308,6 +323,12 @@ export function useCollabSession(
         lastSentAt: -Infinity,
         timer: null,
     });
+    // Guests: the host's save state; host: the one sent last (as a key)
+    const hostSaveRef = useRef<HostSaveState | null>(null);
+    const sentHostSaveRef = useRef("");
+    // Host: sequence number of the last checkpoint, and the idle timer
+    const checkpointSeqRef = useRef(0);
+    const checkpointTimerRef = useRef<number | null>(null);
     const presenceRef = useRef<PresenceStore | null>(null);
     presenceRef.current ??= new PresenceStore();
     const presence = presenceRef.current;
@@ -331,6 +352,7 @@ export function useCollabSession(
                       reconnecting: live?.reconnecting === true,
                       members: membersRef.current,
                       self: selfOf(client),
+                      hostSave: hostSaveRef.current,
                   };
         setStatus((prev) =>
             prev.role === next.role &&
@@ -338,6 +360,7 @@ export function useCollabSession(
             prev.canRedo === next.canRedo &&
             prev.reconnecting === next.reconnecting &&
             prev.members === next.members &&
+            prev.hostSave === next.hostSave &&
             prev.self?.clientId === next.self?.clientId &&
             prev.self?.uid === next.self?.uid &&
             prev.self?.isHost === next.self?.isHost
@@ -422,6 +445,13 @@ export function useCollabSession(
                     show(next, selectionRef.current);
                 }
                 syncStatus(next);
+                if (msg.type === "batch") scheduleCheckpoint(next);
+                return;
+            }
+            case "hostSaveState": {
+                const { type: _type, ...state } = msg;
+                hostSaveRef.current = state;
+                syncStatus(client);
                 return;
             }
             case "peerJoined": {
@@ -514,8 +544,10 @@ export function useCollabSession(
     }
 
     // Rejoins with the same invite and session folder. The view keeps the
-    // last chart meanwhile; on success it is replaced by the host's chart
-    // (Undo starts over, edits the host had not confirmed are lost).
+    // last chart meanwhile. On success Undo is kept and the edits the host
+    // never received are sent again (rejoinCollabClient); when that cannot
+    // be told (a checkpoint passed them), the view is replaced by the
+    // host's chart, Undo starts over and those edits are lost.
     async function reconnect(live: LiveSession, reason: string) {
         if (live.reconnecting === true || live.invite === undefined) return;
         live.reconnecting = true;
@@ -542,12 +574,34 @@ export function useCollabSession(
                 }
                 live.sessionDir = joined.sessionDir;
                 live.reconnecting = false;
-                begin(live, joined.connection, selectionRef.current);
+                const old = clientRef.current;
+                const kept =
+                    old === null
+                        ? null
+                        : rejoinCollabClient(old, joined.connection.welcome);
+                begin(live, joined.connection, selectionRef.current, kept?.client);
+                for (const batch of kept?.resend ?? []) {
+                    joined.connection.send({
+                        type: "submit",
+                        batchId: batch.batchId,
+                        ops: [...batch.ops],
+                    });
+                }
                 optionsRef.current.onReconnected(joined.connection.welcome);
-                toastRef.current(
-                    "Reconnected — Undo was reset; edits the host had not received were lost",
-                    "ok",
-                );
+                if (kept === null) {
+                    toastRef.current(
+                        "Reconnected — Undo was reset; edits the host had not received were lost",
+                        "ok",
+                    );
+                } else {
+                    const resent = kept.resend.length;
+                    toastRef.current(
+                        resent > 0
+                            ? `Reconnected — ${resent} ${resent === 1 ? "edit" : "edits"} the host had missed were sent again`
+                            : "Reconnected",
+                        "ok",
+                    );
+                }
                 return;
             } catch (e) {
                 if (liveRef.current !== live) return;
@@ -566,15 +620,22 @@ export function useCollabSession(
         }
     }
 
+    // `kept`: a rejoining guest's client (rejoinCollabClient); otherwise a
+    // new one is made from the welcome
     function begin(
         live: LiveSession,
         connection: CollabConnection,
         selectedIds: ReadonlySet<number>,
+        kept?: CollabClient,
     ) {
         const welcome = connection.welcome;
-        const client = createCollabClient(welcome);
+        const client = kept ?? createCollabClient(welcome);
         connectionRef.current = connection;
         clientRef.current = client;
+        hostSaveRef.current = welcome.hostSaveState;
+        sentHostSaveRef.current = "";
+        clearCheckpointTimer();
+        checkpointSeqRef.current = welcome.baseSeq;
         // The session knows the profile this mapper joined with
         const own = welcome.peers.find((p) => p.clientId === welcome.clientId);
         resetProfileOutbox(own !== undefined ? profileKey(own) : "");
@@ -722,6 +783,8 @@ export function useCollabSession(
         outboxRef.current?.stop();
         outboxRef.current = null;
         resetProfileOutbox("");
+        clearCheckpointTimer();
+        hostSaveRef.current = null;
         setRoster(null);
         syncStatus(null);
         if (live === null || client === null) return null;
@@ -757,6 +820,7 @@ export function useCollabSession(
                     ? { nextSelection: opts.selectedIds }
                     : {}),
                 ...(opts.breakMerge ? { breakMerge: true } : {}),
+                ...(opts.skipUndo ? { skipUndo: true } : {}),
             }),
         );
     }
@@ -832,9 +896,60 @@ export function useCollabSession(
         flushProfile();
     }
 
+    function setHostSaveState(state: HostSaveState) {
+        const connection = connectionRef.current;
+        const client = clientRef.current;
+        if (connection === null || client === null || !selfOf(client).isHost) {
+            return;
+        }
+        const key = `${state.dirty}:${state.savedAt ?? ""}`;
+        if (key === sentHostSaveRef.current) return;
+        sentHostSaveRef.current = key;
+        connection.send({ type: "hostSaveState", ...state });
+    }
+
+    function clearCheckpointTimer() {
+        if (checkpointTimerRef.current !== null) {
+            window.clearTimeout(checkpointTimerRef.current);
+            checkpointTimerRef.current = null;
+        }
+    }
+
+    // Host: the confirmed chart becomes the sequencer's snapshot, so a
+    // guest joining or rejoining later does not replay every batch
+    function checkpointNow() {
+        clearCheckpointTimer();
+        const client = clientRef.current;
+        const connection = connectionRef.current;
+        if (client === null || connection?.checkpoint === undefined) return;
+        const seq = client.state.confirmedSeq;
+        if (seq <= checkpointSeqRef.current) return;
+        checkpointSeqRef.current = seq;
+        connection.checkpoint(seq, client.state.confirmed);
+    }
+
+    // After each batch: checkpoint now, or once no batch came for a while
+    function scheduleCheckpoint(client: CollabClient) {
+        if (connectionRef.current?.checkpoint === undefined) return;
+        const due = checkpointDue(
+            client.state.confirmedSeq,
+            checkpointSeqRef.current,
+        );
+        if (due === "now") {
+            checkpointNow();
+        } else if (due === "whenIdle") {
+            clearCheckpointTimer();
+            checkpointTimerRef.current = window.setTimeout(
+                checkpointNow,
+                CHECKPOINT_IDLE_MS,
+            );
+        }
+    }
+
     useEffect(
         () => () => {
             resetProfileOutbox("");
+            clearCheckpointTimer();
             outboxRef.current?.stop();
             connectionRef.current?.close();
             connectionRef.current = null;
@@ -847,6 +962,8 @@ export function useCollabSession(
         presence,
         setPointer,
         setProfile,
+        setHostSaveState,
+        getView: () => clientRef.current?.state.view ?? null,
         active: status.role !== null,
         isActive: () => clientRef.current !== null,
         isGuest: () =>

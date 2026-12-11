@@ -31,7 +31,7 @@ import {
     type AssetSpec,
 } from "../core/collab/assets";
 import { GuestAssetTable, type TrackedAsset } from "../core/collab/guestAssets";
-import type { CollabWelcome } from "../core/collab/protocol";
+import type { CollabWelcome, HostSaveState } from "../core/collab/protocol";
 import { setChartBackground } from "../core/mapBackground";
 import { buildSetFolderName } from "../core/newChart";
 import { LEGACY_ENCODINGS, type LegacyEncoding } from "../core/textEncoding";
@@ -194,6 +194,8 @@ const READ_ONLY_TOAST_INTERVAL_MS = 2500;
 // before the host shares the files a changed chart uses
 const COLLAB_PROGRESS_TOAST_INTERVAL_MS = 500;
 const COLLAB_SHARE_DEBOUNCE_MS = 800;
+// The host's save state reaches the guests once it settled this long
+const COLLAB_SAVE_STATE_DEBOUNCE_MS = 500;
 const COLLAB_HITSOUND_RELOAD_DEBOUNCE_MS = 400;
 
 // What "Save a copy to Workspace" needs from a guest session that ended
@@ -398,6 +400,8 @@ export interface UseChartSessionResult {
     // Everyone in the session and this mapper's place in it
     collabMembers: readonly CollabMember[];
     collabSelf: CollabSelf | null;
+    // Guests: whether the host's map is saved (null until the host says)
+    collabHostSave: HostSaveState | null;
     // The other mappers' cursors and selections (read every frame)
     collabPresence: PresenceStore;
     // Where this mapper's mouse is on the playfield (null: outside it)
@@ -682,6 +686,12 @@ export function useChartSession(
     // The chart as it is on disk. Charts are immutable, so comparing
     // references tells us if anything changed (undo back to it = no changes).
     const [savedChart, setSavedChart] = useState<Chart>(EMPTY_CHART);
+    // When a map was last saved (ms since the epoch) and which one. A collab
+    // host shows it to its guests.
+    const [lastSave, setLastSave] = useState<{
+        entryKey: string;
+        at: number;
+    } | null>(null);
     // Action waiting for the user to decide what to do with unsaved changes
     const [pending, setPending] = useState<(() => void) | null>(null);
     const [pendingReason, setPendingReason] = useState("continuing");
@@ -747,6 +757,11 @@ export function useChartSession(
         !session.readOnly &&
         chart !== savedChart &&
         collab.role !== "guest";
+    // When the open map was last saved (null: not since it was opened)
+    const savedAtMs =
+        session !== null && lastSave?.entryKey === session.entryKey
+            ? lastSave.at
+            : null;
 
     const sectionStoreRef = useRef(sectionStore);
     sectionStoreRef.current = sectionStore;
@@ -907,6 +922,10 @@ export function useChartSession(
     // Unsaved changes are offered a save first: the host's map replaces
     // what the editor shows
     function requestJoinCollabSession() {
+        if (collab.isActive() || collab.isStarting()) {
+            showStageToast("A collab session is already active", "warn");
+            return;
+        }
         guardUnsaved(() => void joinCollab(), "joining a collab session");
     }
 
@@ -1448,7 +1467,9 @@ export function useChartSession(
                 sessionDir: source.sessionDir,
                 targetRoot: library.rootPath,
                 folderName: buildSetFolderName(m.artist, m.title),
-                mapFileName: source.mapFileName,
+                // The host may have converted the chart (.sm -> .ssc) since
+                // this guest joined: the name follows the chart's format
+                mapFileName: guestMapFileName(source.mapFileName, source.chart),
                 chartText: text,
             });
             const entries: LibraryMapEntry[] =
@@ -1579,6 +1600,12 @@ export function useChartSession(
     }
 
     async function reloadCleanActiveMap(active: Session) {
+        // A reload would end the collab session: show the usual "changed on
+        // disk" notice instead, and let the mapper decide
+        if (collab.isActive()) {
+            void checkExternalNowRef.current();
+            return;
+        }
         const text = await tauriFs.readText(active.mapPath);
         const parsed = parseChartText(active.format, text, {
             chartIndex: active.chartIndex,
@@ -1599,7 +1626,10 @@ export function useChartSession(
     // Keeps the open session, undo stack, and savedChart aligned with an .sm /
     // .ssc file that was rewritten on disk (e.g. a new difficulty was appended).
     function applyActiveSmTextUpdate(mapPath: string, updatedText: string) {
-        endCollabForReset("the map file was rewritten");
+        if (collab.isActive()) {
+            applySmTextUpdateInSession(mapPath, updatedText);
+            return;
+        }
         const wasClean = chartRef.current === savedChartRef.current;
         const patchedPresent = patchSmRawText(chartRef.current, updatedText);
         const patchedSaved = wasClean
@@ -1628,6 +1658,25 @@ export function useChartSession(
                 chart: patchSmRawText(snap.chart, updatedText),
             })),
         }));
+    }
+
+    // The same during a collab session: the new file text reaches every
+    // mapper as an edit (not an Undo step) and the session goes on
+    function applySmTextUpdateInSession(mapPath: string, updatedText: string) {
+        const wasClean = chartRef.current === savedChartRef.current;
+        collab.commit((c) => patchSmRawText(c, updatedText), {
+            skipUnchanged: true,
+            skipUndo: true,
+        });
+        const view = collab.getView();
+        dismissedExternalTextRef.current = null;
+        setExternalChange(null);
+        commitKnown(mapPath, { text: updatedText });
+        setSavedChart(
+            wasClean && view !== null
+                ? view
+                : patchSmRawText(savedChartRef.current, updatedText),
+        );
     }
 
     // .osu charts keep every note on the whole ms osu! uses, so notes placed,
@@ -1876,14 +1925,31 @@ export function useChartSession(
                 );
                 dismissedExternalTextRef.current = null;
                 setExternalChange(null);
-                endCollabForReset("the map was saved as .ssc");
-                setSavedChart(committedChart);
-                setHistory((h) =>
-                    createEditorHistory(
-                        committedChart,
-                        pruneSelectedIds(committedChart, h.present.selectedIds),
-                    ),
-                );
+                if (collab.isActive()) {
+                    // The session goes on: the new file text reaches every
+                    // mapper as an edit (not an Undo step). Edits that came
+                    // in during the save are kept, and stay unsaved.
+                    const unchangedMeanwhile = chartRef.current === toSave;
+                    collab.commit(() => committedChart, {
+                        base: toSave,
+                        skipUnchanged: true,
+                        skipUndo: true,
+                    });
+                    const view = collab.getView();
+                    setSavedChart(
+                        unchangedMeanwhile && view !== null ? view : committedChart,
+                    );
+                    collab.breakMerge();
+                } else {
+                    setSavedChart(committedChart);
+                    setHistory((h) =>
+                        createEditorHistory(
+                            committedChart,
+                            pruneSelectedIds(committedChart, h.present.selectedIds),
+                        ),
+                    );
+                }
+                setLastSave({ entryKey: nextEntryKey, at: Date.now() });
 
                 if (result.known.text) {
                     const parsedAll = parseSmCharts(result.known.text);
@@ -1962,6 +2028,7 @@ export function useChartSession(
                 chartRef.current.sections,
             );
             setSavedChart(toSave);
+            setLastSave({ entryKey: session.entryKey, at: Date.now() });
             setHistory((h) => breakMerge(h));
             collab.breakMerge();
             return true;
@@ -2036,6 +2103,10 @@ export function useChartSession(
                     chartRef.current.sections,
                 );
                 setSavedChart(toSave);
+                setLastSave({
+                    entryKey: activeSession.entryKey,
+                    at: now.getTime(),
+                });
                 setHistory((h) => breakMerge(h));
                 collab.breakMerge();
                 if (
@@ -2107,6 +2178,7 @@ export function useChartSession(
     async function reloadMapFromDisk(): Promise<void> {
         const activeSession = sessionRef.current;
         if (!activeSession || savingRef.current) return;
+        if (!(await confirmLeaveCollab("reloading the map from disk"))) return;
         if (dirtyRef.current) {
             const ok = await ask(
                 "Discard your unsaved changes in Hiro and reload the version from disk?",
@@ -2254,14 +2326,52 @@ export function useChartSession(
         guardUnsaved(() => closeActiveMap(returnToHub), "closing the map");
     }
 
-    // Runs `action` now, or after asking what to do with unsaved changes
-    function guardUnsaved(action: () => void, reason: string = "continuing") {
-        if (!dirty) {
+    // What to ask before an action that replaces the open map ends a
+    // collab session (null: nothing to ask). `doing` reads like "opening
+    // another map". A host alone in its session is not asked.
+    function collabLeaveQuestion(doing: string): string | null {
+        if (!collab.isActive() || collab.role === "loopback") return null;
+        const what = doing.charAt(0).toUpperCase() + doing.slice(1);
+        if (collab.isGuest()) {
+            return `${what} leaves the collab session. Continue?`;
+        }
+        const others = collab.members.filter((m) => !m.isSelf).length;
+        if (others === 0) return null;
+        const whom =
+            others === 1 ? "the other mapper" : `the ${others} other mappers`;
+        return `${what} ends the collab session for ${whom}. Continue?`;
+    }
+    const collabLeaveQuestionRef = useRef(collabLeaveQuestion);
+    collabLeaveQuestionRef.current = collabLeaveQuestion;
+
+    async function confirmLeaveCollab(doing: string): Promise<boolean> {
+        const question = collabLeaveQuestion(doing);
+        if (question === null) return true;
+        return ask(question, { title: "Hiro — Collab session", kind: "warning" });
+    }
+
+    // Runs `action` now, or after confirming that it ends the collab session
+    function guardCollab(action: () => void, reason: string) {
+        if (collabLeaveQuestion(reason) === null) {
             action();
             return;
         }
-        setPendingReason(reason);
-        setPending(() => action);
+        void confirmLeaveCollab(reason).then((ok) => {
+            if (ok) action();
+        });
+    }
+
+    // Runs `action` now, or after asking what to do with unsaved changes
+    // (and, first, whether to end the collab session)
+    function guardUnsaved(action: () => void, reason: string = "continuing") {
+        guardCollab(() => {
+            if (!dirtyRef.current) {
+                action();
+                return;
+            }
+            setPendingReason(reason);
+            setPending(() => action);
+        }, reason);
     }
 
     // Background autosave timer (resets cleanly after every save)
@@ -2317,6 +2427,17 @@ export function useChartSession(
         return () => window.clearTimeout(id);
     }, [collab.role, chart]);
 
+    // Collab host: tells the guests whether the map is saved (a moment
+    // after it settles, so typing does not send one message per edit)
+    useEffect(() => {
+        if (collab.role !== "host") return;
+        const id = window.setTimeout(
+            () => collab.setHostSaveState({ dirty, savedAt: savedAtMs }),
+            COLLAB_SAVE_STATE_DEBOUNCE_MS,
+        );
+        return () => window.clearTimeout(id);
+    }, [collab.role, dirty, savedAtMs]);
+
     // Collab guest: the host may point the chart at another song or video
     useEffect(() => {
         syncGuestMedia();
@@ -2353,6 +2474,30 @@ export function useChartSession(
         const win = getCurrentWindow();
         const unlisten = win.onCloseRequested(async (event) => {
             flushSettingsSave();
+            // Leaving a collab session (or ending it for the guests) asks
+            // first; the unsaved-changes question comes after
+            const question = collabLeaveQuestionRef.current("closing Hiro");
+            if (question !== null) {
+                event.preventDefault();
+                const ok = await ask(question, {
+                    title: "Hiro — Collab session",
+                    kind: "warning",
+                });
+                if (!ok) return;
+                const close = () => {
+                    void Promise.all([
+                        flushMapData(),
+                        flushLibraryCache(),
+                    ]).finally(() => win.destroy());
+                };
+                if (dirtyRef.current) {
+                    setPendingReason("exiting Hiro");
+                    setPending(() => close);
+                } else {
+                    close();
+                }
+                return;
+            }
             if (dirtyRef.current) {
                 event.preventDefault();
                 setPendingReason("exiting Hiro");
@@ -3138,6 +3283,7 @@ export function useChartSession(
         collabRole: collab.role,
         collabMembers: collab.members,
         collabSelf: collab.self,
+        collabHostSave: collab.role === "guest" ? collab.hostSave : null,
         collabPresence: collab.presence,
         reportCollabPointer: collab.setPointer,
         toggleCollabLoopbackTest,

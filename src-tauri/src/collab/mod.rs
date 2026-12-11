@@ -107,6 +107,23 @@ pub async fn collab_identity(app: AppHandle) -> Result<IdentityInfo, String> {
     })
 }
 
+// Replaces this Hiro's collab uid with a new one (for a Hiro whose data
+// folder was copied from another computer). Not during a session.
+#[tauri::command]
+pub async fn collab_reset_identity(app: AppHandle) -> Result<IdentityInfo, String> {
+    if active().is_some() {
+        return Err("Leave the collab session first".to_string());
+    }
+    let path = dirs(&app)?.identity;
+    let identity = tauri::async_runtime::spawn_blocking(move || identity::reset(&path))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(IdentityInfo {
+        uid: identity.key.public().to_string(),
+        persistent: identity.persistent,
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostOptions {
@@ -191,6 +208,13 @@ pub async fn collab_host(
 #[tauri::command]
 pub async fn collab_share_assets(assets: Vec<AssetSpec>) -> Result<Vec<String>, String> {
     Ok(hosted()?.share_assets(assets).await)
+}
+
+// Host: its chart after batch `seq` (JSON); later welcomes start from it
+// instead of replaying every batch since the start
+#[tauri::command]
+pub fn collab_checkpoint(seq: u64, snapshot: String) -> Result<(), String> {
+    hosted()?.checkpoint(seq, snapshot)
 }
 
 // Downloads a file a guest offered (the host accepted it); returns its path

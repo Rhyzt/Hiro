@@ -58,6 +58,11 @@ export function getCollabIdentity(): Promise<CollabIdentity> {
     return invoke<CollabIdentity>("collab_identity");
 }
 
+// A new collab uid for this Hiro (refused during a session)
+export function resetCollabIdentity(): Promise<CollabIdentity> {
+    return invoke<CollabIdentity>("collab_reset_identity");
+}
+
 export interface HostedCollabSession {
     // Paste it on the other computer to join
     invite: string;
@@ -72,14 +77,24 @@ export interface JoinedCollabSession {
     sessionDir: string;
 }
 
-function createSender(): (msg: ClientMessage) => void {
+interface Sender {
+    (msg: ClientMessage): void;
+    // Runs `task` once every message sent before it reached Rust
+    after: (task: () => Promise<unknown>) => void;
+}
+
+function createSender(): Sender {
     let queue: Promise<unknown> = Promise.resolve();
-    return (msg) => {
-        const message = encodeMessage(msg);
+    const after = (task: () => Promise<unknown>) => {
         queue = queue
-            .then(() => invoke("collab_send", { message }))
+            .then(task)
             .catch((e) => console.warn("[collab] send failed", e));
     };
+    const send = (msg: ClientMessage) => {
+        const message = encodeMessage(msg);
+        after(() => invoke("collab_send", { message }));
+    };
+    return Object.assign(send, { after });
 }
 
 // Resolves once the Rust side closed the session (safe to join again)
@@ -119,6 +134,7 @@ export async function hostCollabSession(
         options,
         onMessage: listen(onMessage),
     });
+    const send = createSender();
     return {
         invite: started.invite,
         skipped: started.skipped,
@@ -127,6 +143,7 @@ export async function hostCollabSession(
                 protocol: COLLAB_PROTOCOL_VERSION,
                 clientId: started.clientId,
                 hostId: started.hostId,
+                baseSeq: 0,
                 snapshot,
                 backlog: [],
                 idBlocks: started.idBlocks,
@@ -141,9 +158,17 @@ export async function hostCollabSession(
                         ...sanitizeProfile(started.profile),
                     },
                 ],
+                hostSaveState: null,
             },
-            send: createSender(),
+            send,
             close: createCloser(),
+            // Queued behind the messages sent so far, like any message
+            checkpoint: (seq, chart) => {
+                const text = JSON.stringify(chart);
+                send.after(() =>
+                    invoke("collab_checkpoint", { seq, snapshot: text }),
+                );
+            },
         },
     };
 }

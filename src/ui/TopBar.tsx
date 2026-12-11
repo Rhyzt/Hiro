@@ -11,6 +11,8 @@ import { WorkTimerPill } from "./WorkTimerPill";
 import { HiroMark } from "./HiroMark";
 import { CollabPeersChip, type CollabChipControls } from "./CollabPeersChip";
 import type { CollabMember } from "../app/useCollabSession";
+import { formatClockHHMM } from "../app/storage";
+import type { HostSaveState } from "../core/collab/protocol";
 
 interface TopBarProps {
     dirty: boolean;
@@ -34,6 +36,8 @@ interface TopBarProps {
     // Collab: everyone in the session (empty when not in one)
     collabMembers?: readonly CollabMember[];
     collabControls?: CollabChipControls;
+    // Collab guests: whether the host's map is saved
+    collabHostSave?: HostSaveState | null;
     onMenuOpenChange: (open: boolean) => void;
     onToggleReference: () => void;
     onTogglePlaytest: () => void;
@@ -64,6 +68,7 @@ export function TopBar({
     workTimer,
     collabMembers,
     collabControls,
+    collabHostSave,
     onMenuOpenChange,
     onToggleReference,
     onTogglePlaytest,
@@ -196,6 +201,18 @@ export function TopBar({
             <div className="topbar-center">
                 {dirty && (
                     <span className="dirty-dot" title="Unsaved changes" />
+                )}
+                {collabHostSave && (
+                    <span
+                        className={`pill ${collabHostSave.dirty ? "warn-pill" : "muted"}`}
+                        title="Only the host saves the map of a collab session"
+                    >
+                        {collabHostSave.dirty
+                            ? "Unsaved on host"
+                            : collabHostSave.savedAt !== null
+                              ? `Saved by host · ${formatClockHHMM(new Date(collabHostSave.savedAt))}`
+                              : "Saved by host"}
+                    </span>
                 )}
                 {libraryName && (
                     <span className="pill muted">{libraryName}</span>

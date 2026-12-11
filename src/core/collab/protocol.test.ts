@@ -26,6 +26,7 @@ function rustWelcome(overrides: Record<string, unknown> = {}): string {
             protocol: COLLAB_PROTOCOL_VERSION,
             clientId: 2,
             hostId: 1,
+            baseSeq: 0,
             snapshot: demoChart,
             backlog: [
                 {
@@ -57,6 +58,7 @@ function rustWelcome(overrides: Record<string, unknown> = {}): string {
                     kind: "audio",
                 },
             ],
+            hostSaveState: null,
             ...overrides,
         },
     });
@@ -108,6 +110,42 @@ describe("decodeWelcomeMessage", () => {
         )!;
         expect(other.audioOffsetMs).toBeNull();
         expect(other.assets).toEqual([]);
+        expect(welcome.hostSaveState).toBeNull();
+    });
+
+    it("starts from a checkpoint and reads the host's save state", () => {
+        // The snapshot is the chart after batch 4; batch 5 follows it
+        const welcome = decodeWelcomeMessage(
+            rustWelcome({
+                baseSeq: 4,
+                backlog: [
+                    {
+                        seq: 5,
+                        clientId: 1,
+                        uid: "host-uid",
+                        batchId: 9,
+                        ops: [{ kind: "noteUpdate", id: 1, set: { lane: 2 } }],
+                    },
+                ],
+                hostSaveState: { dirty: true, savedAt: 1_700_000_000_000 },
+            }),
+        )!;
+        expect(welcome.baseSeq).toBe(4);
+        expect(welcome.hostSaveState).toEqual({
+            dirty: true,
+            savedAt: 1_700_000_000_000,
+        });
+        const client = createCollabClient(welcome);
+        expect(client.state.confirmedSeq).toBe(5);
+        expect(client.state.view.notes.find((n) => n.id === 1)?.lane).toBe(2);
+        for (const bad of [
+            { baseSeq: -1 },
+            { baseSeq: undefined },
+            { hostSaveState: { dirty: "yes", savedAt: null } },
+            { hostSaveState: { dirty: false, savedAt: -5 } },
+        ]) {
+            expect(decodeWelcomeMessage(rustWelcome(bad)), JSON.stringify(bad)).toBeNull();
+        }
     });
 
     it("rejects other protocol versions and malformed welcomes", () => {
@@ -303,6 +341,27 @@ describe("decodeServerMessage", () => {
         expect(
             decodeClientMessage('{"type":"presence","cursor":{"time":5,"x":-1.5}}'),
         ).toEqual({ type: "presence", cursor: { time: 5, x: -1.5 } });
+    });
+
+    it("reads the host's save state", () => {
+        // Shaped like the message sequencer.rs writes
+        expect(
+            decodeServerMessage(
+                '{"type":"hostSaveState","dirty":false,"savedAt":1700000000000}',
+            ),
+        ).toEqual({ type: "hostSaveState", dirty: false, savedAt: 1700000000000 });
+        expect(
+            decodeServerMessage('{"type":"hostSaveState","dirty":true,"savedAt":null}'),
+        ).toEqual({ type: "hostSaveState", dirty: true, savedAt: null });
+        expect(
+            decodeClientMessage('{"type":"hostSaveState","dirty":true}'),
+        ).toEqual({ type: "hostSaveState", dirty: true, savedAt: null });
+        for (const bad of [
+            '{"type":"hostSaveState","savedAt":1}',
+            '{"type":"hostSaveState","dirty":true,"savedAt":1.5}',
+        ]) {
+            expect(decodeServerMessage(bad), bad).toBeNull();
+        }
     });
 
     it("reads profile updates", () => {

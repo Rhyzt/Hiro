@@ -29,6 +29,7 @@ use tokio::time::timeout;
 use super::assets::{
     self, AssetEntry, AssetKind, AssetSpec, HostManifest, MAX_PREVIEW_BYTES,
 };
+use super::identity;
 use super::sequencer::{
     self, ClientId, IdBlock, MAX_MESSAGE_BYTES, Member, Outcome, PROTOCOL_VERSION, Sequencer,
     SessionInfo,
@@ -57,6 +58,10 @@ const MAX_OPEN_OFFERS_PER_GUEST: usize = 8;
 const PRESENCE_MIN_FREE_SLOTS: usize = GUEST_QUEUE / 2;
 
 const HOST_ENDED: &str = "The host ended the session";
+// A guest whose identity is a copy of the host's (a copied data folder)
+const SAME_ID_AS_HOST: &str = "Your collab ID is the same as the host's (was a Hiro data folder copied?). Reset it in Options → General → Collab Profile, then join again.";
+// Another Hiro with this guest's identity is in the session
+const SAME_ID_IN_SESSION: &str = "Someone with your collab ID is already in this session. If you just restarted Hiro, try again in a few seconds; otherwise reset your collab ID in Options → General → Collab Profile.";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -117,6 +122,11 @@ enum HostEvent {
     },
     FromHost {
         text: String,
+    },
+    // The host's chart after batch `seq` (Sequencer::checkpoint)
+    Checkpoint {
+        seq: u64,
+        snapshot: Box<RawValue>,
     },
     // New or replaced map files every guest has to learn about
     AssetsChanged {
@@ -225,6 +235,7 @@ pub async fn start_host(config: HostConfig, frontend: Channel<String>) -> Result
         Member {
             uid: Arc::from(uid.as_str()),
             profile: wire::clean_profile(config.profile),
+            instance: Arc::from(identity::instance_id()),
         },
     );
     let host_id = sequencer.host_id();
@@ -263,6 +274,16 @@ impl HostSession {
     pub fn send(&self, text: String) -> Result<(), String> {
         self.events
             .send(HostEvent::FromHost { text })
+            .map_err(|_| "The collab session has ended".to_string())
+    }
+
+    // The host frontend's chart after batch `seq` (JSON): later welcomes
+    // start from it
+    pub fn checkpoint(&self, seq: u64, snapshot: String) -> Result<(), String> {
+        let snapshot = RawValue::from_string(snapshot)
+            .map_err(|_| "The checkpoint is not valid JSON".to_string())?;
+        self.events
+            .send(HostEvent::Checkpoint { seq, snapshot })
             .map_err(|_| "The collab session has ended".to_string())
     }
 
@@ -448,11 +469,24 @@ impl HostState {
             .member(self.sequencer.host_id())
             .map(|m| m.uid.clone());
         if host_uid.as_deref() == Some(&*member.uid) {
-            return Err("This Hiro is the host of the session".to_string());
+            return Err(SAME_ID_AS_HOST.to_string());
         }
-        // A mapper reconnecting: its old connection is usually dead but not
-        // timed out yet. The new one takes its place.
         if let Some(old) = self.sequencer.client_with_uid(&member.uid) {
+            // The same Hiro reconnecting: its old connection is usually dead
+            // but not timed out yet, and the new one takes its place. Another
+            // Hiro with a copy of the identity is refused while the first
+            // one is still connected (replacing it would make both drop
+            // each other in turn).
+            let same_hiro = self
+                .sequencer
+                .member(old)
+                .is_some_and(|m| m.instance == member.instance);
+            let old_closed = lock(&self.shared.conns)
+                .get(&old)
+                .is_none_or(|conn| conn.close_reason().is_some());
+            if !same_hiro && !old_closed {
+                return Err(SAME_ID_IN_SESSION.to_string());
+            }
             self.drop_guest_as(old, true);
         }
         let assets = lock(&self.shared.manifest).entries().to_vec();
@@ -567,6 +601,11 @@ async fn run_host(mut state: HostState, mut rx: mpsc::UnboundedReceiver<HostEven
                 let host_id = state.sequencer.host_id();
                 state.handle(host_id, &text);
             }
+            HostEvent::Checkpoint { seq, snapshot } => {
+                if let Err(e) = state.sequencer.checkpoint(seq, snapshot) {
+                    eprintln!("[collab] checkpoint at {seq} dropped: {e}");
+                }
+            }
             HostEvent::AssetsChanged { entries } => {
                 state.broadcast_guests(&sequencer::assets_changed_message(&entries));
             }
@@ -627,9 +666,11 @@ async fn serve_guest(
     let hello = wire::parse_hello(&hello_text).ok_or_else(|| "invalid hello".to_string())?;
     // The uid comes from the connection (the handshake proved it), never
     // from what the guest says
+    let instance: String = hello.instance.chars().take(wire::MAX_INSTANCE_CHARS).collect();
     let member = Member {
         uid: Arc::from(conn.remote_id().to_string().as_str()),
         profile: wire::clean_profile(hello.profile),
+        instance: Arc::from(instance.as_str()),
     };
 
     let (reply, answer) = oneshot::channel();
@@ -868,7 +909,7 @@ async fn connect_and_greet(
     let profile = wire::clean_profile(config.profile);
     wire::write_frame(
         &mut send,
-        &wire::hello_message(PROTOCOL_VERSION, secret, &profile),
+        &wire::hello_message(PROTOCOL_VERSION, secret, identity::instance_id(), &profile),
     )
     .await
     .map_err(|e| e.to_string())?;

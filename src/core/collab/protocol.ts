@@ -17,7 +17,7 @@ import {
 import type { ChartOp } from "./chartOps";
 import type { IdBlock } from "./noteIds";
 
-export const COLLAB_PROTOCOL_VERSION = 4;
+export const COLLAB_PROTOCOL_VERSION = 5;
 // Invites start with this (wire.rs INVITE_PREFIX)
 export const COLLAB_INVITE_PREFIX = "HIRO2-";
 export const MAX_COLLAB_PEERS = 10;
@@ -78,12 +78,21 @@ export interface SequencedBatch {
     ops: ChartOp[];
 }
 
-// Everything a client needs to join: the chart as it was at sequence 0 plus
-// every batch sequenced since then
+// Whether the host's map has unsaved changes, and when the host last saved
+// it (ms since the epoch; null: not during this session)
+export interface HostSaveState {
+    dirty: boolean;
+    savedAt: number | null;
+}
+
+// Everything a client needs to join: the chart as it was at sequence
+// `baseSeq` (0, or the host's latest checkpoint) plus every batch
+// sequenced since then
 export interface CollabWelcome {
     protocol: number;
     clientId: ClientId;
     hostId: ClientId;
+    baseSeq: number;
     snapshot: Chart;
     backlog: SequencedBatch[];
     idBlocks: IdBlock[];
@@ -95,6 +104,8 @@ export interface CollabWelcome {
     assets: AssetEntry[];
     // Everyone in the session, this client included
     peers: CollabPeer[];
+    // The host's save state (null until the host reports it)
+    hostSaveState: HostSaveState | null;
 }
 
 // Cursor and selection updates: not sequenced, only relayed to the others.
@@ -109,7 +120,9 @@ export type ClientMessage =
     | { type: "requestIdBlock" }
     | ({ type: "presence" } & PresenceUpdate)
     // This mapper changed its name, picture or color
-    | ({ type: "updateProfile" } & CollabProfile);
+    | ({ type: "updateProfile" } & CollabProfile)
+    // The host saved, or has unsaved changes again (host only)
+    | ({ type: "hostSaveState" } & HostSaveState);
 
 export type ServerMessage =
     | { type: "batch"; batch: SequencedBatch }
@@ -117,6 +130,8 @@ export type ServerMessage =
     | ({ type: "peerJoined" } & CollabPeer)
     // Someone changed its profile (sent to everyone, the sender included)
     | ({ type: "peerUpdated" } & CollabPeer)
+    // The host's save state changed
+    | ({ type: "hostSaveState" } & HostSaveState)
     // `replaced`: the same mapper reconnected (a new peerJoined follows)
     | { type: "peerLeft"; clientId: ClientId; replaced?: boolean }
     | ({ type: "presence"; clientId: ClientId } & PresenceUpdate)
@@ -142,6 +157,9 @@ export interface CollabConnection {
     welcome: CollabWelcome;
     send: (msg: ClientMessage) => void;
     close: () => void;
+    // Host only: its confirmed chart after batch `seq` replaces the
+    // sequencer's snapshot, and the batches up to it leave the backlog
+    checkpoint?: (seq: number, snapshot: Chart) => void;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -307,6 +325,14 @@ function decodePresence(msg: Record<string, unknown>): PresenceUpdate | null {
     return out.cursor === undefined && out.selection === undefined ? null : out;
 }
 
+// `{ dirty, savedAt }` of a message or welcome; null when malformed
+function decodeHostSave(v: Record<string, unknown>): HostSaveState | null {
+    if (typeof v.dirty !== "boolean") return null;
+    const savedAt = v.savedAt ?? null;
+    if (savedAt !== null && !isCount(savedAt)) return null;
+    return { dirty: v.dirty, savedAt };
+}
+
 function isOpList(v: unknown): v is ChartOp[] {
     // Each op is validated when it is applied (chartOps.validateOp)
     return (
@@ -330,6 +356,10 @@ export function decodeClientMessage(text: string): ClientMessage | null {
     }
     if (msg.type === "updateProfile") {
         return { type: "updateProfile", ...sanitizeProfile(msg) };
+    }
+    if (msg.type === "hostSaveState") {
+        const state = decodeHostSave(msg);
+        return state === null ? null : { type: "hostSaveState", ...state };
     }
     return null;
 }
@@ -375,6 +405,10 @@ export function decodeServerMessage(text: string): ServerMessage | null {
         case "peerUpdated": {
             const peer = decodePeer(msg);
             return peer === null ? null : { type: "peerUpdated", ...peer };
+        }
+        case "hostSaveState": {
+            const state = decodeHostSave(msg);
+            return state === null ? null : { type: "hostSaveState", ...state };
         }
         case "peerLeft":
             if (!isCount(msg.clientId)) return null;
@@ -466,6 +500,7 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
         w.protocol !== COLLAB_PROTOCOL_VERSION ||
         !isCount(w.clientId) ||
         !isCount(w.hostId) ||
+        !isCount(w.baseSeq) ||
         !isObject(snapshot) ||
         !Array.isArray(snapshot.notes) ||
         !Number.isInteger(snapshot.keyCount) ||
@@ -491,11 +526,18 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
     }
     const assets = decodeAssetEntries(w.assets ?? []);
     if (assets === null) return null;
+    let hostSaveState: HostSaveState | null = null;
+    if (w.hostSaveState !== undefined && w.hostSaveState !== null) {
+        if (!isObject(w.hostSaveState)) return null;
+        hostSaveState = decodeHostSave(w.hostSaveState);
+        if (hostSaveState === null) return null;
+    }
     const offset = w.audioOffsetMs;
     return {
         protocol: w.protocol,
         clientId: w.clientId as number,
         hostId: w.hostId as number,
+        baseSeq: w.baseSeq as number,
         snapshot: snapshot as unknown as Chart,
         backlog,
         idBlocks: w.idBlocks as IdBlock[],
@@ -506,5 +548,6 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
                 : null,
         assets,
         peers,
+        hostSaveState,
     };
 }

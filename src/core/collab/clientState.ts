@@ -84,7 +84,8 @@ export function createClientState(welcome: CollabWelcome): ClientState {
         hostId: welcome.hostId,
         uid: welcomeUid(welcome),
         confirmed: welcome.snapshot,
-        confirmedSeq: 0,
+        // The snapshot is the chart after this sequence number
+        confirmedSeq: welcome.baseSeq,
         pending: [],
         view: welcome.snapshot,
         nextBatchId: 1,
@@ -213,6 +214,84 @@ export function createCollabClient(welcome: CollabWelcome): CollabClient {
     };
 }
 
+// The host checkpoints its confirmed chart (CollabConnection.checkpoint)
+// after this many batches, or once CHECKPOINT_IDLE_BATCHES piled up and no
+// batch came for CHECKPOINT_IDLE_MS
+export const CHECKPOINT_EVERY_BATCHES = 500;
+export const CHECKPOINT_IDLE_BATCHES = 100;
+export const CHECKPOINT_IDLE_MS = 5000;
+
+// When the next checkpoint is due, from the batches confirmed since the
+// last one: now, once the session goes idle, or not yet
+export function checkpointDue(
+    confirmedSeq: number,
+    checkpointSeq: number,
+): "now" | "whenIdle" | null {
+    const since = confirmedSeq - checkpointSeq;
+    if (since >= CHECKPOINT_EVERY_BATCHES) return "now";
+    if (since >= CHECKPOINT_IDLE_BATCHES) return "whenIdle";
+    return null;
+}
+
+export interface RejoinResult {
+    client: CollabClient;
+    // Edits the host never received, to send again
+    resend: PendingBatch[];
+}
+
+// A guest got back into the same session on a new connection (a new client
+// id). It keeps its Undo history, and the edits it had sent but not seen
+// confirmed are sorted out: those the host sequenced before the connection
+// dropped come back in the backlog under the old client id, the others are
+// applied again and sent again. Note ids in them stay valid: blocks are
+// never handed out twice in a session.
+//
+// Returns null when that cannot be told apart: the welcome starts from a
+// checkpoint newer than what this client had confirmed (the batches in
+// between are gone), it comes from another session, or for another uid.
+export function rejoinCollabClient(
+    old: CollabClient,
+    welcome: CollabWelcome,
+): RejoinResult | null {
+    const prev = old.state;
+    if (welcomeUid(welcome) !== prev.uid || welcome.baseSeq > prev.confirmedSeq) {
+        return null;
+    }
+    let lastSeq = welcome.baseSeq;
+    for (const b of welcome.backlog) lastSeq = Math.max(lastSeq, b.seq);
+    // Sequence numbers never go back within a session
+    if (lastSeq < prev.confirmedSeq) return null;
+
+    const sequenced = new Set<number>();
+    const remoteKeys: string[] = [];
+    for (const b of welcome.backlog) {
+        if (b.seq <= prev.confirmedSeq) continue;
+        if (b.clientId === prev.clientId) {
+            sequenced.add(b.batchId);
+        } else {
+            for (const op of b.ops) remoteKeys.push(opEntityKey(op));
+        }
+    }
+
+    let state = createClientState(welcome);
+    const resend: PendingBatch[] = [];
+    for (const pending of prev.pending) {
+        if (sequenced.has(pending.batchId)) continue;
+        const edited = localEdit(state, pending.ops);
+        state = edited.state;
+        if (edited.batch !== null) resend.push(edited.batch);
+    }
+    return {
+        client: {
+            state,
+            undo: breakUndoMerge(markRemote(old.undo, remoteKeys)),
+            ids: createIdAllocator(welcome.idBlocks),
+            idBlockRequested: false,
+        },
+        resend,
+    };
+}
+
 export interface LocalChangeOptions {
     mergeKey?: string;
     // Selection the tool asked for (ids as the tool created them)
@@ -221,6 +300,10 @@ export interface LocalChangeOptions {
     skipUnchanged: boolean;
     breakMerge?: boolean;
     nowMs?: number;
+    // Not an Undo step (the map file itself changed, e.g. a difficulty was
+    // added to the .sm on disk): older steps stop reverting what it wrote,
+    // like after another mapper's edit
+    skipUndo?: boolean;
 }
 
 export interface LocalChangeResult {
@@ -310,12 +393,14 @@ export function applyLocalChange(
 
     // Reverts what was actually applied (invalid ops were skipped)
     const inverse = diffChart(edited.state.view, prev);
-    let undo = recordEdit(client.undo, inverse, selection, {
-        ...(options.mergeKey !== undefined
-            ? { mergeKey: options.mergeKey }
-            : {}),
-        ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
-    });
+    let undo = options.skipUndo
+        ? markRemote(client.undo, inverse.map(opEntityKey))
+        : recordEdit(client.undo, inverse, selection, {
+              ...(options.mergeKey !== undefined
+                  ? { mergeKey: options.mergeKey }
+                  : {}),
+              ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+          });
     if (options.breakMerge) undo = breakUndoMerge(undo);
 
     const asked = needsIdBlock({

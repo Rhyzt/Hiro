@@ -144,14 +144,22 @@ pub struct Hello {
     pub secret: String,
     #[serde(default)]
     pub profile: Profile,
+    // The guest's run of Hiro (identity::instance_id): the host tells a
+    // reconnect from another Hiro with a copy of the same identity
+    #[serde(default)]
+    pub instance: String,
 }
 
-pub fn hello_message(protocol: u32, secret: &str, profile: &Profile) -> String {
+// Longest instance id a host keeps
+pub const MAX_INSTANCE_CHARS: usize = 64;
+
+pub fn hello_message(protocol: u32, secret: &str, instance: &str, profile: &Profile) -> String {
     serde_json::to_string(&Hello {
         kind: "hello".to_string(),
         protocol,
         secret: secret.to_string(),
         profile: profile.clone(),
+        instance: instance.to_string(),
     })
     .unwrap_or_default()
 }
@@ -324,10 +332,11 @@ mod tests {
             avatar: None,
             color: Some("#12ab9f".to_string()),
         };
-        let hello = parse_hello(&hello_message(1, "abc", &profile)).unwrap();
+        let hello = parse_hello(&hello_message(1, "abc", "run-1", &profile)).unwrap();
         assert_eq!(hello.protocol, 1);
         assert_eq!(hello.secret, "abc");
         assert_eq!(hello.profile, profile);
+        assert_eq!(hello.instance, "run-1");
         // An older hello without a profile still parses
         let bare = parse_hello(r#"{"type":"hello","protocol":3,"secret":"x"}"#).unwrap();
         assert_eq!(bare.profile, Profile::default());
