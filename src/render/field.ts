@@ -50,7 +50,14 @@ import {
     type SvSegmentCursor,
     type SvTimeRange,
 } from "../core/svEdit";
-import { drawFieldLabels, type FieldLabel } from "./fieldLabels";
+import {
+    buildTimingLabelRows,
+    drawFieldLabels,
+    fieldLabelLineHeight,
+    TIMING_LABEL_SIZE_PX,
+    type FieldLabel,
+    type FieldLabelRow,
+} from "./fieldLabels";
 
 const GIMMICK_STYLES: Record<
     SmGimmickMarkerKind,
@@ -686,6 +693,97 @@ export function forEachNoteInRanges(
     }
 }
 
+const TIMING_LABEL_HEIGHT = fieldLabelLineHeight(TIMING_LABEL_SIZE_PX);
+
+interface TimedLabelRow {
+    time: number;
+    // Their `y` is not used: the row carries the live position
+    labels: FieldLabel[];
+}
+
+interface TimingLabelCacheEntry {
+    svPoints: Chart["svPoints"];
+    smTiming: Chart["smTiming"];
+    svTrack: SvScrollTrack | undefined;
+    pxPerMs: number;
+    rows: TimedLabelRow[];
+}
+
+// Chart data is immutable, so rows are rebuilt only after a timing edit, a
+// zoom change or a Preview SV toggle (last one per timing points array)
+const timingLabelCache = new WeakMap<
+    Chart["timingPoints"],
+    TimingLabelCacheEntry
+>();
+
+// BPM, SV and gimmick labels of the whole chart, thinned for this zoom
+function timingLabelRows(
+    chart: Chart,
+    pxPerMs: number,
+    svTrack: SvScrollTrack | undefined,
+): readonly TimedLabelRow[] {
+    const hit = timingLabelCache.get(chart.timingPoints);
+    if (
+        hit &&
+        hit.svPoints === chart.svPoints &&
+        hit.smTiming === chart.smTiming &&
+        hit.svTrack === svTrack &&
+        hit.pxPerMs === pxPerMs
+    ) {
+        return hit.rows;
+    }
+    const tps = chart.timingPoints;
+    const svs = chart.svPoints;
+    const markers = chart.smTiming
+        ? getCachedSmGimmickMarkers(chart.smTiming)
+        : [];
+    const toLabel = (kind: number, index: number): FieldLabel => {
+        const base = { y: 0, sizePx: TIMING_LABEL_SIZE_PX };
+        if (kind === 0) {
+            return {
+                ...base,
+                text: `${formatBpm(tps[index].bpm)} BPM`,
+                color: "#ff8585",
+            };
+        }
+        if (kind === 1) {
+            const { multiplier } = svs[index];
+            return {
+                ...base,
+                text: `${formatSv(multiplier)}x`,
+                color:
+                    multiplier < 0
+                        ? "#ffc078"
+                        : multiplier === 0
+                          ? "#c4c4d8"
+                          : "#7be88c",
+            };
+        }
+        const mk = markers[index];
+        return {
+            ...base,
+            text: mk.label,
+            color: GIMMICK_STYLES[mk.kind].text,
+        };
+    };
+    const rows = buildTimingLabelRows(
+        [tps, svs, markers.map((mk) => ({ time: mk.timeMs }))],
+        pxPerMs,
+        svTrack,
+    ).map((row) => ({
+        time: row.time,
+        labels: row.items.map((it) => toLabel(it.kind, it.index)),
+    }));
+    timingLabelCache.set(chart.timingPoints, {
+        svPoints: chart.svPoints,
+        smTiming: chart.smTiming,
+        svTrack,
+        pxPerMs,
+        rows,
+    });
+    return rows;
+}
+
 // Precomputed 16x16 quantized DJ-style RGB palette (zero string allocations per frame)
 const RGB_LUT_BINS = 15;
 const RGB_LUT_STRIDE = RGB_LUT_BINS + 1;
@@ -987,8 +1085,10 @@ export function drawField(
         visibleRanges.some((r) => end >= r.start && start <= r.end);
 
     // Every label beside the field is collected here and placed in one pass
-    // at the end, so labels of different kinds never overlap
+    // at the end, so labels of different kinds never overlap: breaks and
+    // sections first, then the timing rows around them
     const fieldLabels: FieldLabel[] = [];
+    const timingRows: FieldLabelRow[] = [];
 
     // Break period bands (tinted blue when clean, red when overlapping notes)
     if (chart.breaks.length > 0) {
@@ -1248,13 +1348,6 @@ export function drawField(
             ctx.moveTo(x0, y);
             ctx.lineTo(x0 + fieldWidth, y);
             ctx.stroke();
-
-            fieldLabels.push({
-                text: `${formatBpm(tp.bpm)} BPM`,
-                y: y - 2,
-                color: "#ff8585",
-                sizePx: 10,
-            });
         }
         ctx.lineWidth = 1;
 
@@ -1278,7 +1371,6 @@ export function drawField(
                 const svStride =
                     totalSvInView > 1600 ? Math.ceil(totalSvInView / 1600) : 1;
                 const drawnRows = new Set<number>();
-                const drawnLabelSlots = new Set<number>();
                 const rightEdge = x0 + fieldWidth;
                 const svCursor: SvSegmentCursor = { segIdx: -1 };
 
@@ -1314,25 +1406,6 @@ export function drawField(
                             (sharesRed ? zeroDash : zeroSolid).push(y);
                         } else {
                             (sharesRed ? posDash : posSolid).push(y);
-                        }
-
-                        // Dense SVs keep one label per row; a red line on
-                        // the same row is laid out next to it
-                        const labelY = y - 2;
-                        const labelSlot = Math.floor(labelY / 11);
-                        if (!drawnLabelSlots.has(labelSlot)) {
-                            drawnLabelSlots.add(labelSlot);
-                            fieldLabels.push({
-                                text: `${formatSv(sv.multiplier)}x`,
-                                y: labelY,
-                                sizePx: 10,
-                                color:
-                                    sv.multiplier < 0
-                                        ? "#ffc078"
-                                        : sv.multiplier === 0
-                                          ? "#c4c4d8"
-                                          : "#7be88c",
-                            });
                         }
                     }
                 }
@@ -1371,7 +1444,6 @@ export function drawField(
             const markers = getCachedSmGimmickMarkers(chart.smTiming);
             if (markers.length > 0) {
                 const rightEdge = x0 + fieldWidth;
-                const drawnSlots = new Set<number>();
 
                 for (const mk of markers) {
                     const endMs = mk.endTimeMs ?? mk.timeMs;
@@ -1410,23 +1482,31 @@ export function drawField(
                     ctx.lineTo(rightEdge, yStart);
                     ctx.stroke();
                     ctx.restore();
-
-                    const slot = Math.floor(yStart / 11);
-                    if (!drawnSlots.has(slot)) {
-                        drawnSlots.add(slot);
-                        fieldLabels.push({
-                            text: mk.label,
-                            y: yStart - 2,
-                            color: style.text,
-                            sizePx: 10,
-                        });
-                    }
                 }
+            }
+        }
+
+        // BPM / SV / gimmick labels: rows fixed to the chart, only moved
+        const rows = timingLabelRows(chart, view.pxPerMs, view.svTrack);
+        const labelCursor: SvSegmentCursor = { segIdx: -1 };
+        for (const range of visibleRanges) {
+            for (
+                let i = lowerBoundTime(rows, range.start - 1);
+                i < rows.length && rows[i].time <= range.end + 1;
+                i++
+            ) {
+                const y = toYWithCursor(rows[i].time, labelCursor);
+                if (!Number.isFinite(y) || y < -20 || y > height + 20) continue;
+                timingRows.push({
+                    y: y - 2,
+                    height: TIMING_LABEL_HEIGHT,
+                    labels: rows[i].labels,
+                });
             }
         }
     }
 
-    drawFieldLabels(ctx, fieldLabels, x0 + fieldWidth, width);
+    drawFieldLabels(ctx, fieldLabels, x0 + fieldWidth, width, timingRows);
 
     // Judgment line
     ctx.strokeStyle = "#ffffff";

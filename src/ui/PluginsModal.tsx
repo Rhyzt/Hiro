@@ -12,7 +12,7 @@ interface PluginsModalProps {
     loading: boolean;
     onToggleEnabled: (pluginId: string, enabled: boolean) => void;
     onImportPluginFile: (sourcePath: string) => Promise<void>;
-    onCreateSample: () => Promise<void>;
+    onCreateSample: (kind: "analysis" | "showcase") => Promise<void>;
     onReloadUserPlugins: () => Promise<void>;
     onOpenPluginsFolder: () => Promise<void>;
     onDeleteUserPlugin: (fileName: string) => Promise<void>;
@@ -138,12 +138,25 @@ export function PluginsModal({
                         disabled={busy || loading}
                         onClick={() =>
                             void runAction(
-                                onCreateSample,
+                                () => onCreateSample("analysis"),
                                 "Sample plugin created in your plugins folder.",
                             )
                         }
                     >
                         Create Sample
+                    </button>
+                    <button
+                        className="btn-compact"
+                        disabled={busy || loading}
+                        title="Example element for Showcase mode: the difficulty of each part of the map"
+                        onClick={() =>
+                            void runAction(
+                                () => onCreateSample("showcase"),
+                                "Showcase sample created. Add it in Showcase mode: Customize, then right-click.",
+                            )
+                        }
+                    >
+                        Create Showcase Sample
                     </button>
                     <button
                         className="btn-compact"
@@ -172,7 +185,8 @@ export function PluginsModal({
                 Hiro&apos;s plugins folder and run in an isolated Web Worker
                 sandbox. Transform plugins respect Undo/Redo and locked
                 sections; keymode converters always create a new difficulty
-                file.
+                file. Showcase plugins add elements to Showcase mode
+                (Customize, then right-click).
             </p>
 
             {status && (
@@ -278,19 +292,25 @@ export function PluginsModal({
   author: "You",
   description: "What it does",
   category: "custom", // conversion | timing | patterns | analysis | custom
-  kind: "transform",  // transform | new-difficulty | analysis
+  kind: "transform",  // transform | new-difficulty | analysis | showcase
   params: [
     { key: "mode", label: "Mode", type: "select", default: "auto", options: [{ value: "auto", label: "Auto" }, { value: "custom", label: "Custom" }] },
     { key: "value", label: "Custom Value", type: "number", default: 1.5, visibleWhen: { key: "mode", equals: "custom" } },
   ],
   run(ctx, params) {
-    // ctx: { chart, selectedIds, currentTime, snapDivisor, maxTime, playbackRate, helpers }
+    // ctx: { chart, selectedIds, currentTime, snapDivisor, maxTime, playbackRate, helpers, difficulty }
     // helpers: noteEnd, nextNoteId, selectedNotes, notesInRange, notesByLane, groupByTime,
     //   isRangeOccupied, addNote, removeNotes, moveNotes, mirrorNotes, resizeNote,
     //   timingPointAt, snapStep, snapTime, stepSnap, beatGrid, addTimingPoint,
     //   dominantBpm, activeSvAt, roundSv, clampSv, buildSvTrack, svTimeToPos, svPosToTime,
     //   addSvPoint, setSvRange, addBookmark, addBreak, isNoteLocked, isRangeLocked, filterUnlockedNotes
     // Editable chart fields: notes, timingPoints, svPoints, breaks, bookmarks, sections, metadata, difficulty
+    // difficulty (open chart; use "await" in an async run). calculator: "auto" | "osu-mania" | "quaver" | "sunny" | "etterna"
+    //   await ctx.difficulty.rating({ calculator, rate })            -> { rating, unit, rate, calculator }
+    //   await ctx.difficulty.overTime({ calculator, rate, blockMs }) -> { blocks: [{ startMs, endMs, value }], unit, ... }
+    //     (overTime does not support "sunny")
+    // kind "showcase" returns a timeline instead; Hiro runs it once and draws it in sync:
+    //   { type: "showcase", frames: [{ startMs, endMs, text, label?, color?: "#rrggbb" }] }
     return { type: "chart", chart: ctx.chart, summary: "Done!", seekTo: ctx.currentTime };
   },
 };`}</pre>

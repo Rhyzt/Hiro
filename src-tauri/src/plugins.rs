@@ -187,7 +187,7 @@ pub async fn delete_user_plugin(app: AppHandle, file_name: String) -> Result<(),
 }
 
 const SAMPLE_PLUGIN_JS: &str = r#"// Sample Hiro user plugin (place .js files in Hiro's plugins folder)
-// Supported kinds: "analysis" | "transform" | "new-difficulty"
+// Supported kinds: "analysis" | "transform" | "new-difficulty" | "showcase"
 
 module.exports = {
     id: "user.sample-note-stats",
@@ -250,12 +250,23 @@ module.exports = {
 };
 "#;
 
+// Element for Showcase mode, using Hiro's difficulty calculators
+const SAMPLE_SHOWCASE_PLUGIN_JS: &str = include_str!("samples/showcase-difficulty.js");
+
 #[tauri::command]
-pub async fn create_sample_plugin(app: AppHandle) -> Result<StoredUserPlugin, String> {
+pub async fn create_sample_plugin(
+    app: AppHandle,
+    showcase: bool,
+) -> Result<StoredUserPlugin, String> {
     let dir = plugins_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let (final_name, dest) = unique_plugin_file(&dir, "sample-note-stats.js")?;
-        fs::write(&dest, SAMPLE_PLUGIN_JS.as_bytes())
+        let (name, code) = if showcase {
+            ("sample-showcase-difficulty.js", SAMPLE_SHOWCASE_PLUGIN_JS)
+        } else {
+            ("sample-note-stats.js", SAMPLE_PLUGIN_JS)
+        };
+        let (final_name, dest) = unique_plugin_file(&dir, name)?;
+        fs::write(&dest, code.as_bytes())
             .map_err(|e| format!("Could not write sample plugin: {e}"))?;
         read_plugin_file(&dest, final_name)
     })

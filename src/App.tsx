@@ -1042,9 +1042,11 @@ export default function App() {
         setPluginsOpen,
         pluginsModalOpen,
         setPluginsModalOpen,
-        pluginCatalog,
+        editorPlugins,
+        showcasePlugins,
         pluginsHydrated,
         handleRunPlugin,
+        runShowcasePlugin,
         handleApproveUserPlugin,
         pluginsModalProps,
     } = usePlugins({
@@ -1793,7 +1795,7 @@ export default function App() {
             sectionsCount: sections.length,
             inspectorOpen,
             pluginsOpen,
-            pluginCatalog,
+            pluginCatalog: editorPlugins,
             customizingLayout: uiLayoutState.customizing,
             layoutPresets: uiLayoutState.presets,
             activeLayoutPresetId: settings.activeLayoutPresetId,
@@ -2094,7 +2096,7 @@ export default function App() {
         sections.length,
         inspectorOpen,
         pluginsOpen,
-        pluginCatalog,
+        editorPlugins,
     ]);
 
     // The selection toolbar only lives while notes are selectable in the editor
@@ -2833,6 +2835,8 @@ export default function App() {
                     }}
                     onTogglePlay={togglePlay}
                     onSeek={seek}
+                    plugins={showcasePlugins}
+                    onRunPlugin={runShowcasePlugin}
                     onExit={exitShowcase}
                 />
                 {volumeOverlay}
@@ -3542,7 +3546,7 @@ export default function App() {
 
                 <StablePluginsPanel
                     drawerOpen={pluginsOpen}
-                    catalog={pluginCatalog}
+                    catalog={editorPlugins}
                     catalogReady={pluginsHydrated}
                     savedCatalog={settings.dockLayout.plugins}
                     savedWindows={settings.dockLayout.pluginWindows}

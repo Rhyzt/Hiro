@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent } from "react";
+import { useRef, type MouseEvent, type PointerEvent } from "react";
 import {
     clampHudScale,
     hudFractionFromPoint,
@@ -27,6 +27,8 @@ interface HudHandlesProps<Id extends string> {
     onChange: (id: Id, patch: Partial<HudElementLayout> | null) => void;
     // Elements that can be removed (stickers) show × instead of the eye
     onRemove?: (id: Id) => void;
+    // Right-click on an element
+    onContextMenu?: (id: Id, e: MouseEvent<HTMLElement>) => void;
 }
 
 type Drag =
@@ -56,6 +58,7 @@ export function HudHandles<Id extends string>({
     paneHeight,
     onChange,
     onRemove,
+    onContextMenu,
 }: HudHandlesProps<Id>) {
     return (
         <div className="hud-handles">
@@ -67,6 +70,9 @@ export function HudHandles<Id extends string>({
                     paneHeight={paneHeight}
                     onChange={(patch) => onChange(id, patch)}
                     onRemove={onRemove ? () => onRemove(id) : undefined}
+                    onContextMenu={
+                        onContextMenu ? (e) => onContextMenu(id, e) : undefined
+                    }
                 />
             ))}
         </div>
@@ -79,12 +85,14 @@ function HudHandle({
     paneHeight,
     onChange,
     onRemove,
+    onContextMenu,
 }: {
     box: HudHandleBox;
     paneWidth: number;
     paneHeight: number;
     onChange: (patch: Partial<HudElementLayout> | null) => void;
     onRemove?: () => void;
+    onContextMenu?: (e: MouseEvent<HTMLElement>) => void;
 }) {
     const dragRef = useRef<Drag | null>(null);
     const w = Math.max(24, box.w * box.scale);
@@ -178,6 +186,7 @@ function HudHandle({
             onPointerMove={onPointerMove}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
+            onContextMenu={onContextMenu}
             onDoubleClick={(e) => {
                 e.stopPropagation();
                 onChange(null);

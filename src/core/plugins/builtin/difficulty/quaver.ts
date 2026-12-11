@@ -15,6 +15,7 @@ import type {
     DifficultyReport,
     HardestSection,
 } from "./types";
+import { buildTimeline } from "./types";
 
 const SECONDS_TO_MILLISECONDS = 1000;
 const BIN_SIZE_MS = 1000;
@@ -993,6 +994,10 @@ export function calculateQuaverDifficulty(
         strainCurve,
         strainMaxTimeMs: Math.max(1, mapLength),
         hardestSections,
+        timeline: buildTimeline(
+            playableNotes,
+            bins.map((b) => ({ noteIds: b.noteIds, value: b.avgStrain })),
+        ),
         ...(warnings.length > 0 ? { warnings } : {}),
     };
 }

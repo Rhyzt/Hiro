@@ -33,8 +33,16 @@ export async function deleteUserPlugin(fileName: string): Promise<void> {
     return invoke<void>("delete_user_plugin", { fileName });
 }
 
-export async function createSamplePlugin(): Promise<StoredUserPlugin> {
-    return withHash(await invoke<RawStoredUserPlugin>("create_sample_plugin"));
+export type SamplePluginKind = "analysis" | "showcase";
+
+export async function createSamplePlugin(
+    kind: SamplePluginKind,
+): Promise<StoredUserPlugin> {
+    return withHash(
+        await invoke<RawStoredUserPlugin>("create_sample_plugin", {
+            showcase: kind === "showcase",
+        }),
+    );
 }
 
 export async function openPluginsDir(): Promise<void> {

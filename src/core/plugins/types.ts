@@ -10,7 +10,13 @@ export type PluginCategory =
     | "analysis"
     | "custom";
 
-export type PluginKind = "transform" | "new-difficulty" | "analysis";
+// "showcase" plugins add an element to Showcase mode; they run from there,
+// not from the Plugins panel
+export type PluginKind =
+    | "transform"
+    | "new-difficulty"
+    | "analysis"
+    | "showcase";
 
 export type PluginSource = "builtin" | "user";
 
@@ -231,6 +237,39 @@ export interface PluginHelpers {
     ) => number;
 }
 
+export interface PluginDifficultyOptions {
+    // "auto" (default: the map's own game), "osu-mania", "quaver", "sunny"
+    // or "etterna"
+    calculator?: string;
+    // Playback rate (default: the editor's)
+    rate?: number;
+}
+
+export interface PluginDifficultyOverTimeOptions
+    extends PluginDifficultyOptions {
+    // Length of each block, 1000-30000 ms of the chart (default 4000)
+    blockMs?: number;
+}
+
+// Hiro's difficulty calculators, always on the open chart. Both reject with
+// the reason when the chart cannot be rated.
+export interface PluginDifficultyApi {
+    rating: (options?: PluginDifficultyOptions) => Promise<{
+        calculator: string;
+        unit: string;
+        rate: number;
+        rating: number;
+    }>;
+    // Blocks without notes are left out
+    overTime: (options?: PluginDifficultyOverTimeOptions) => Promise<{
+        calculator: string;
+        unit: string;
+        rate: number;
+        blockMs: number;
+        blocks: { startMs: number; endMs: number; value: number }[];
+    }>;
+}
+
 export interface PluginContext {
     chart: Chart;
     selectedIds: readonly number[];
@@ -240,7 +279,12 @@ export interface PluginContext {
     playbackRate: number;
     waveform?: PluginWaveformData;
     helpers: PluginHelpers;
+    difficulty: PluginDifficultyApi;
 }
+
+// What the editor provides for a run; the rest of the context is built by
+// the runner (built-in) or inside the worker (user plugins)
+export type PluginRunInput = Omit<PluginContext, "helpers" | "difficulty">;
 
 export interface AnalysisMetricItem {
     label: string;
@@ -359,6 +403,24 @@ export interface PluginAnalysisResult {
     warnings?: string[];
 }
 
+// What a showcase element shows between two times of the chart
+export interface ShowcaseFrame {
+    startMs: number;
+    endMs: number;
+    text: string;
+    // Small line under the text
+    label?: string;
+    // "#rgb", "#rrggbb" or "#rrggbbaa"
+    color?: string;
+}
+
+export interface PluginShowcaseResult {
+    type: "showcase";
+    summary: string;
+    frames: readonly ShowcaseFrame[];
+    warnings?: string[];
+}
+
 export interface PluginErrorResult {
     type: "error";
     message: string;
@@ -368,6 +430,7 @@ export type PluginResult =
     | PluginChartResult
     | PluginNewDifficultyResult
     | PluginAnalysisResult
+    | PluginShowcaseResult
     | PluginErrorResult;
 
 export interface HiroPlugin {

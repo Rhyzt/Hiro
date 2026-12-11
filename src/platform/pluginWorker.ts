@@ -1,18 +1,24 @@
 import {
+    callPluginDifficultyApi,
+    createPluginDifficultyApi,
+} from "../core/plugins/difficultyApi";
+import {
     sanitizeParamValues,
     validatePluginResult,
 } from "../core/plugins/runner";
 import type {
     PluginCategory,
-    PluginContext,
     PluginKind,
     PluginMeta,
     PluginParamDef,
     PluginResult,
+    PluginRunInput,
 } from "../core/plugins/types";
 
 const INSPECT_TIMEOUT_MS = 2500;
 const RUN_TIMEOUT_MS = 6000;
+// ctx.difficulty calls one run may make
+const MAX_PLUGIN_CALLS = 32;
 
 // Pure helper runtime injected into the isolated Web Worker for user plugins.
 const WORKER_HELPERS_SOURCE = `
@@ -455,8 +461,32 @@ function loadPluginModule() {
     return exported;
 }
 
+// ctx.difficulty: asks the editor and waits for its answer
+const __hiroCalls = new Map();
+let __hiroCallSeq = 0;
+function hiroCall(method, options) {
+    return new Promise((resolve, reject) => {
+        const id = ++__hiroCallSeq;
+        const optionsJson = JSON.stringify(options === undefined ? null : options);
+        __hiroCalls.set(id, { resolve, reject });
+        __hiroPost({ call: { id, method, optionsJson } });
+    });
+}
+const HIRO_DIFFICULTY = {
+    rating: (options) => hiroCall("difficulty.rating", options),
+    overTime: (options) => hiroCall("difficulty.overTime", options),
+};
+
 self.onmessage = async (event) => {
     const msg = event.data;
+    if (msg.op === "callResult") {
+        const pending = __hiroCalls.get(msg.id);
+        if (!pending) return;
+        __hiroCalls.delete(msg.id);
+        if (msg.ok) pending.resolve(msg.value);
+        else pending.reject(new Error(msg.error));
+        return;
+    }
     try {
         const plugin = loadPluginModule();
         if (msg.op === "inspect") {
@@ -485,7 +515,7 @@ self.onmessage = async (event) => {
             if (typeof plugin.run !== "function") {
                 throw new Error("Plugin does not export a run(ctx, params) function.");
             }
-            const ctx = Object.assign({}, msg.ctx, { helpers: HIRO_HELPERS });
+            const ctx = Object.assign({}, msg.ctx, { helpers: HIRO_HELPERS, difficulty: HIRO_DIFFICULTY });
             const result = await plugin.run(ctx, msg.params);
             // Sent as text: the editor measures it before parsing anything
             __hiroPost({ ok: true, resultJson: JSON.stringify(result === undefined ? null : result) });
@@ -523,10 +553,14 @@ ${WORKER_BOOTSTRAP}
 // JSON text size a plugin run may return (chars ≈ bytes for this data)
 const MAX_PLUGIN_RESULT_CHARS = 64_000_000;
 
+// Answers the API calls a plugin makes while it runs
+type PluginCallHandler = (method: unknown, options: unknown) => Promise<unknown>;
+
 function runWorkerRequest<T>(
     code: string,
     payload: unknown,
     timeoutMs: number,
+    onCall?: PluginCallHandler,
 ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
         const blob = new Blob([buildPluginWorkerSource(code)], {
@@ -548,24 +582,76 @@ function runWorkerRequest<T>(
         URL.revokeObjectURL(url);
 
         let settled = false;
-        const timer = window.setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            worker.terminate();
-            reject(
-                new Error(
-                    `Plugin timed out after ${(timeoutMs / 1000).toFixed(1)}s and was stopped.`,
-                ),
+        // The limit is for the plugin's own time: it stops counting while
+        // Hiro works on one of its calls
+        let timer = 0;
+        let timerStartedAt = 0;
+        let timeLeftMs = timeoutMs;
+        let callCount = 0;
+        let callsInFlight = 0;
+
+        const startTimer = () => {
+            timerStartedAt = performance.now();
+            timer = window.setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                worker.terminate();
+                reject(
+                    new Error(
+                        `Plugin timed out after ${(timeoutMs / 1000).toFixed(1)}s and was stopped.`,
+                    ),
+                );
+            }, timeLeftMs);
+        };
+        const pauseTimer = () => {
+            window.clearTimeout(timer);
+            timeLeftMs = Math.max(
+                0,
+                timeLeftMs - (performance.now() - timerStartedAt),
             );
-        }, timeoutMs);
+        };
+        startTimer();
 
         const cleanup = () => {
             window.clearTimeout(timer);
             worker.terminate();
         };
 
+        const answerCall = async (call: Record<string, unknown>) => {
+            const { id, method, optionsJson } = call;
+            if (callsInFlight++ === 0) pauseTimer();
+            let reply: Record<string, unknown>;
+            try {
+                if (!onCall) throw new Error("Not available here.");
+                if (++callCount > MAX_PLUGIN_CALLS) {
+                    throw new Error(
+                        `A plugin can make up to ${MAX_PLUGIN_CALLS} calls per run.`,
+                    );
+                }
+                const options: unknown =
+                    typeof optionsJson === "string" && optionsJson.length < 10_000
+                        ? JSON.parse(optionsJson)
+                        : null;
+                reply = { ok: true, value: await onCall(method, options) };
+            } catch (err) {
+                reply = {
+                    ok: false,
+                    error: err instanceof Error ? err.message : String(err),
+                };
+            }
+            callsInFlight--;
+            if (settled) return;
+            if (callsInFlight === 0) startTimer();
+            worker.postMessage({ op: "callResult", id, ...reply });
+        };
+
         worker.onmessage = (e: MessageEvent) => {
             if (settled) return;
+            const call = (e.data as { call?: unknown } | null)?.call;
+            if (call && typeof call === "object") {
+                void answerCall(call as Record<string, unknown>);
+                return;
+            }
             settled = true;
             cleanup();
             const data = e.data as {
@@ -746,6 +832,7 @@ const VALID_KINDS = new Set<PluginKind>([
     "transform",
     "new-difficulty",
     "analysis",
+    "showcase",
 ]);
 const VALID_CATEGORIES = new Set<PluginCategory>([
     "conversion",
@@ -810,7 +897,7 @@ export async function inspectUserPlugin(
 export async function executeUserPlugin(
     code: string,
     meta: PluginMeta,
-    input: Omit<PluginContext, "helpers">,
+    input: PluginRunInput,
     rawParams: Record<string, unknown>,
 ): Promise<PluginResult> {
     if (meta.requiresSelection && input.selectedIds.length === 0) {
@@ -833,10 +920,16 @@ export async function executeUserPlugin(
         input.chart.keyCount,
     );
     try {
+        const difficulty = createPluginDifficultyApi(
+            input.chart,
+            input.playbackRate,
+        );
         const res = await runWorkerRequest<{ result: unknown }>(
             code,
             { op: "run", ctx: input, params },
             RUN_TIMEOUT_MS,
+            (method, options) =>
+                callPluginDifficultyApi(difficulty, method, options),
         );
         return validatePluginResult(meta, input.chart, res.result);
     } catch (e) {

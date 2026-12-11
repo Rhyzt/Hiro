@@ -6,6 +6,7 @@ import {
 } from "../core/plugins/builtin/difficulty";
 import {
     setMinaCalcBackend,
+    setMinaCalcBlocksBackend,
     type MinaCalcRow,
     type MinaCalcScores,
 } from "../core/plugins/builtin/difficulty/etterna";
@@ -107,6 +108,18 @@ async function computeMinaCalc(
     });
 }
 
+async function computeMinaCalcBlocks(
+    blocks: MinaCalcRow[][],
+    keyCount: number,
+    rate: number,
+): Promise<(MinaCalcScores | null)[]> {
+    return invoke<(MinaCalcScores | null)[]>("compute_minacalc_blocks", {
+        blocks,
+        keyCount,
+        rate,
+    });
+}
+
 let installed = false;
 
 // Wires the difficulty plugin to its off-thread worker and native MinaCalc
@@ -115,4 +128,5 @@ export function installDifficultyBackends(): void {
     installed = true;
     setDifficultyWorkerExecutor(runInWorker);
     setMinaCalcBackend(computeMinaCalc);
+    setMinaCalcBlocksBackend(computeMinaCalcBlocks);
 }

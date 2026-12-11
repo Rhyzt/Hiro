@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Chart, Note } from "./model";
 import {
+    addShowcasePlugin,
     addShowcaseSticker,
     canSkipIntro,
     computeSnapRuns,
@@ -8,11 +9,14 @@ import {
     gapSnapDivisor,
     INTRO_SKIP_LEAD_MS,
     introSkipTarget,
+    MAX_SHOWCASE_PLUGINS,
+    removeShowcasePlugin,
     removeShowcaseSticker,
     sanitizeShowcaseLayout,
     setShowcaseElement,
     showcaseBoxes,
     snapRunAt,
+    updateShowcasePlugin,
     updateShowcaseSticker,
 } from "./showcase";
 import { defaultUiLayout, sanitizeUiLayout } from "./uiLayout";
@@ -169,6 +173,58 @@ describe("showcase layout", () => {
         expect(removeShowcaseSticker(layout, "s1").stickers).toEqual([]);
     });
 
+    it("places a sticker where it was asked for", () => {
+        const layout = addShowcaseSticker(defaultShowcaseLayout(), "a.png", "s", {
+            x: 0.8,
+            y: 1.4,
+        });
+        expect(layout.stickers[0]).toMatchObject({ x: 0.8, y: 1, scale: 1 });
+    });
+
+    it("places, moves, configures and removes plugin elements", () => {
+        let layout = addShowcasePlugin(defaultShowcaseLayout(), "p", "a", {
+            x: 0.25,
+            y: 0.75,
+        });
+        // The same plugin twice, each with its own settings
+        layout = addShowcasePlugin(layout, "p", "b", { x: 0.5, y: 0.5 });
+        layout = updateShowcasePlugin(layout, "b", {
+            scale: 99,
+            params: { calculator: "quaver", blockSec: 2 },
+        });
+        expect(layout.plugins).toEqual([
+            { id: "a", pluginId: "p", x: 0.25, y: 0.75, scale: 1, params: {} },
+            {
+                id: "b",
+                pluginId: "p",
+                x: 0.5,
+                y: 0.5,
+                scale: 4,
+                params: { calculator: "quaver", blockSec: 2 },
+            },
+        ]);
+        expect(updateShowcasePlugin(layout, "a", { x: 0.25 })).toBe(layout);
+        expect(sanitizeShowcaseLayout(layout).plugins).toEqual(layout.plugins);
+        expect(
+            removeShowcasePlugin(layout, "a").plugins.map((p) => p.id),
+        ).toEqual(["b"]);
+    });
+
+    it("sanitizes stored plugin elements", () => {
+        const box = { pluginId: "p", x: 0.5, y: 0.5 };
+        const { plugins } = sanitizeShowcaseLayout({
+            plugins: [
+                { ...box, id: "a", params: { n: 1, bad: {}, nan: Number.NaN } },
+                { ...box, id: "a" },
+                { id: "c", pluginId: "p" },
+                null,
+                ...Array.from({ length: 20 }, (_, i) => ({ ...box, id: `x${i}` })),
+            ],
+        });
+        expect(plugins).toHaveLength(MAX_SHOWCASE_PLUGINS);
+        expect(plugins[0]).toMatchObject({ id: "a", params: { n: 1 } });
+        expect(new Set(plugins.map((p) => p.id)).size).toBe(plugins.length);
+    });
     it("sanitizes stored data and is part of the UI layout", () => {
         const layout = sanitizeShowcaseLayout({
             backgroundOpacity: 5,

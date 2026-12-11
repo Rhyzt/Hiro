@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { buildPluginWorkerSource } from "./pluginWorker";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import showcaseSample from "../../src-tauri/src/samples/showcase-difficulty.js?raw";
+import type { Chart } from "../core/model";
+import type { PluginMeta } from "../core/plugins/types";
+import {
+    buildPluginWorkerSource,
+    executeUserPlugin,
+    inspectUserPlugin,
+} from "./pluginWorker";
 
 interface FakeWorkerScope {
     fetch?: unknown;
@@ -104,5 +111,135 @@ describe("plugin worker script", () => {
         expect(messages).toHaveLength(1);
         const msg = messages[0] as { meta: { name: string } };
         expect(msg.meta.name).toBe("undefined");
+    });
+});
+
+// Stands in for the browser's Worker: runs the real worker script on a fake
+// global, with messages crossing in both directions
+function installFakeWorker() {
+    const sources = new Map<string, Blob>();
+    let nextUrl = 0;
+    class FakeWorker {
+        onmessage: ((e: { data: unknown }) => void) | null = null;
+        onerror: ((e: { message: string }) => void) | null = null;
+        private readonly scope: Promise<FakeWorkerScope>;
+        private stopped = false;
+
+        constructor(url: string) {
+            const blob = sources.get(url) as Blob;
+            this.scope = blob.text().then((source) => {
+                const scope: FakeWorkerScope = {
+                    postMessage: (msg) => {
+                        const data: unknown = structuredClone(msg);
+                        queueMicrotask(() => {
+                            if (!this.stopped) this.onmessage?.({ data });
+                        });
+                    },
+                };
+                new Function("self", source)(scope);
+                return scope;
+            });
+        }
+
+        postMessage(msg: unknown) {
+            const data: unknown = structuredClone(msg);
+            void this.scope.then((scope) => scope.onmessage?.({ data }));
+        }
+
+        terminate() {
+            this.stopped = true;
+        }
+    }
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("Worker", FakeWorker);
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+        const url = `blob:fake-${nextUrl++}`;
+        sources.set(url, blob as Blob);
+        return url;
+    });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+}
+
+describe("ctx.difficulty in user plugins", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    const chart = {
+        keyCount: 4,
+        metadata: {},
+        timingPoints: [{ time: 0, bpm: 180, meter: 4 }],
+        svPoints: [],
+        breaks: [],
+        notes: Array.from({ length: 200 }, (_, i) => ({
+            id: i + 1,
+            type: "rice",
+            lane: (i * 3) % 4,
+            // The second half is twice as dense
+            time: i < 100 ? i * 200 : 20000 + (i - 100) * 100,
+        })),
+    } as unknown as Chart;
+    const input = {
+        chart,
+        selectedIds: [],
+        currentTime: 0,
+        snapDivisor: 4,
+        maxTime: 30000,
+        playbackRate: 1,
+    };
+    const run = async (code: string, params: Record<string, unknown> = {}) => {
+        const meta: PluginMeta = await inspectUserPlugin("x.js", code);
+        return { meta, result: await executeUserPlugin(code, meta, input, params) };
+    };
+
+    it("runs the Showcase sample against Hiro's calculators", async () => {
+        installFakeWorker();
+        const { meta, result } = await run(showcaseSample, { blockSec: 10 });
+        expect(meta.kind).toBe("showcase");
+        expect(meta.params.map((p) => p.key)).toEqual([
+            "calculator",
+            "blockSec",
+            "showMap",
+        ]);
+        expect(result.type).toBe("showcase");
+        if (result.type !== "showcase") return;
+        expect(result.frames.map((f) => f.startMs)).toEqual([0, 10000, 20000]);
+        for (const f of result.frames) {
+            expect(f.text).toMatch(/^\d+\.\d\d★$/);
+            expect(f.label).toMatch(/^Map \d+\.\d\d★$/);
+        }
+        // The densest part is the hardest one, in red
+        expect(result.frames[2].color).toBe("#ff7a7a");
+        expect(result.frames[0].color).not.toBe("#ff7a7a");
+    });
+
+    it("gives the plugin the reason when a map cannot be rated", async () => {
+        installFakeWorker();
+        const { result } = await run(`module.exports = {
+            kind: "analysis",
+            async run(ctx) {
+                try { await ctx.difficulty.rating({ calculator: "nope" }); }
+                catch (e) { return { type: "analysis", summary: e.message, blocks: [] }; }
+            },
+        };`);
+        expect(result).toMatchObject({
+            type: "analysis",
+            summary: 'Unknown difficulty calculator "nope".',
+        });
+    });
+
+    it("limits how many calls a run makes", async () => {
+        installFakeWorker();
+        const { result } = await run(`module.exports = {
+            kind: "analysis",
+            async run(ctx) {
+                for (let i = 0; i < 40; i++) await ctx.difficulty.rating();
+                return { type: "analysis", summary: "no limit", blocks: [] };
+            },
+        };`);
+        expect(result).toMatchObject({ type: "error" });
+        if (result.type !== "error") return;
+        expect(result.message).toContain("up to 32 calls");
     });
 });

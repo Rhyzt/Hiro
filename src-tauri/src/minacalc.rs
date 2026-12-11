@@ -15,6 +15,8 @@ const MAX_RATE: f32 = 2.0;
 const RATE_EPSILON: f32 = 1e-4;
 const MAX_ROWS: usize = 500_000;
 const MAX_RATES: usize = 32;
+// Blocks of one "difficulty over time" request
+const MAX_BLOCKS: usize = 5_000;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,11 +57,49 @@ impl MinaCalcScores {
     }
 }
 
-struct Job {
-    rows: Vec<Note>,
-    rates: Vec<f32>,
+enum Job {
+    // One chart at several rates
+    Rates {
+        rows: Vec<Note>,
+        rates: Vec<f32>,
+        keys: u32,
+        reply: Sender<Result<Vec<SkillsetScores>, String>>,
+    },
+    // Many short excerpts at one rate (None: MinaCalc could not rate it)
+    Blocks {
+        blocks: Vec<Vec<Note>>,
+        rate: f32,
+        keys: u32,
+        reply: Sender<Result<Vec<Option<SkillsetScores>>, String>>,
+    },
+}
+
+const CALC_UNAVAILABLE: &str = "Could not start the MinaCalc calculator.";
+
+// MSD of each excerpt on its own. MinaCalc scales short files down (to 10%
+// at worst) so they cannot be farmed; an excerpt is short by design, so that
+// scaling is off here and back on afterwards.
+fn rate_blocks(
+    calc: &mut Calc,
+    blocks: &[Vec<Note>],
+    rate: f32,
     keys: u32,
-    reply: Sender<Result<Vec<SkillsetScores>, String>>,
+) -> Vec<Option<SkillsetScores>> {
+    calc.set_grind_scaling_enabled(false);
+    let scores = blocks
+        .iter()
+        .map(|rows| {
+            // MinaCalc rates nothing with a single row
+            if rows.len() < 2 {
+                return None;
+            }
+            calc.calc_rates(rows, &[rate], keys, CalcMode::Msd)
+                .ok()
+                .and_then(|s| s.into_iter().next())
+        })
+        .collect();
+    calc.set_grind_scaling_enabled(true);
+    scores
 }
 
 static SENDER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
@@ -77,13 +117,34 @@ fn sender() -> Option<&'static Sender<Job>> {
                         if calc.is_none() {
                             calc = Calc::new().ok();
                         }
-                        let result = match calc.as_ref() {
-                            Some(c) => c
-                                .calc_rates(&job.rows, &job.rates, job.keys, CalcMode::Msd)
-                                .map_err(|e| e.to_string()),
-                            None => Err("Could not start the MinaCalc calculator.".to_string()),
-                        };
-                        let _ = job.reply.send(result);
+                        match job {
+                            Job::Rates {
+                                rows,
+                                rates,
+                                keys,
+                                reply,
+                            } => {
+                                let result = match calc.as_ref() {
+                                    Some(c) => c
+                                        .calc_rates(&rows, &rates, keys, CalcMode::Msd)
+                                        .map_err(|e| e.to_string()),
+                                    None => Err(CALC_UNAVAILABLE.to_string()),
+                                };
+                                let _ = reply.send(result);
+                            }
+                            Job::Blocks {
+                                blocks,
+                                rate,
+                                keys,
+                                reply,
+                            } => {
+                                let result = match calc.as_mut() {
+                                    Some(c) => Ok(rate_blocks(c, &blocks, rate, keys)),
+                                    None => Err(CALC_UNAVAILABLE.to_string()),
+                                };
+                                let _ = reply.send(result);
+                            }
+                        }
                     }
                 }) {
                 Ok(_) => Some(tx),
@@ -132,6 +193,25 @@ fn validate_request(rows: &[MinaCalcRow], key_count: u32, rates: &[f32]) -> Resu
     Ok(())
 }
 
+fn validate_blocks(blocks: &[Vec<MinaCalcRow>], key_count: u32, rate: f32) -> Result<(), String> {
+    if blocks.len() > MAX_BLOCKS || blocks.iter().map(Vec::len).sum::<usize>() > MAX_ROWS {
+        return Err("The chart is too long to rate in blocks.".to_string());
+    }
+    for rows in blocks.iter().filter(|rows| !rows.is_empty()) {
+        validate_request(rows, key_count, &[rate])?;
+    }
+    Ok(())
+}
+
+fn to_notes(rows: &[MinaCalcRow]) -> Vec<Note> {
+    rows.iter()
+        .map(|r| Note {
+            notes: r.notes,
+            row_time: r.time,
+        })
+        .collect()
+}
+
 // MSD skillsets of the chart at each requested rate (0.7x–2.0x)
 #[tauri::command]
 pub async fn compute_minacalc(
@@ -142,14 +222,8 @@ pub async fn compute_minacalc(
     validate_request(&rows, key_count, &rates)?;
     let tx = sender().ok_or("The MinaCalc calculator is unavailable.")?;
     let (reply_tx, reply_rx) = mpsc::channel();
-    let job = Job {
-        rows: rows
-            .iter()
-            .map(|r| Note {
-                notes: r.notes,
-                row_time: r.time,
-            })
-            .collect(),
+    let job = Job::Rates {
+        rows: to_notes(&rows),
         rates: rates.clone(),
         keys: key_count,
         reply: reply_tx,
@@ -164,6 +238,35 @@ pub async fn compute_minacalc(
         .iter()
         .zip(scores)
         .map(|(rate, s)| MinaCalcScores::new(*rate, s))
+        .collect())
+}
+
+// MSD skillsets of each block of a chart at one rate, for "difficulty over
+// time". Row times are relative to their block; None = nothing to rate.
+#[tauri::command]
+pub async fn compute_minacalc_blocks(
+    blocks: Vec<Vec<MinaCalcRow>>,
+    key_count: u32,
+    rate: f32,
+) -> Result<Vec<Option<MinaCalcScores>>, String> {
+    validate_blocks(&blocks, key_count, rate)?;
+    let tx = sender().ok_or("The MinaCalc calculator is unavailable.")?;
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let job = Job::Blocks {
+        blocks: blocks.iter().map(|rows| to_notes(rows)).collect(),
+        rate,
+        keys: key_count,
+        reply: reply_tx,
+    };
+    tx.send(job)
+        .map_err(|_| "The MinaCalc calculator stopped.".to_string())?;
+    let scores = tauri::async_runtime::spawn_blocking(move || reply_rx.recv())
+        .await
+        .map_err(|e| format!("MinaCalc task failed: {e}"))?
+        .map_err(|_| "The MinaCalc calculator stopped.".to_string())??;
+    Ok(scores
+        .into_iter()
+        .map(|s| s.map(|s| MinaCalcScores::new(rate, s)))
         .collect())
 }
 
@@ -210,5 +313,67 @@ mod tests {
         let scores = calc.calc_rates(&notes, &rates, 4, CalcMode::Msd).unwrap();
         assert!(scores[0].overall > 5.0);
         assert!(scores[1].overall > scores[0].overall);
+    }
+
+    // 4K 1/4 stream of `secs` seconds at `bpm`, in a mixed order without
+    // jacks (a plain 1234 roll is rated apart by MinaCalc's roll detection)
+    fn stream(bpm: f32, secs: f32) -> Vec<MinaCalcRow> {
+        let step = 60.0 / bpm / 4.0;
+        let mut seed = 12345u32;
+        let mut lane = 0u32;
+        (0..(secs / step) as usize)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                lane = (lane + 1 + (seed >> 16) % 3) % 4;
+                row(1 << lane, i as f32 * step)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn validates_blocks() {
+        let ok = vec![stream(180.0, 4.0), vec![]];
+        assert!(validate_blocks(&ok, 4, 1.0).is_ok());
+        assert!(validate_blocks(&ok, 5, 1.0).is_err());
+        assert!(validate_blocks(&ok, 4, 2.5).is_err());
+        let many: Vec<Vec<MinaCalcRow>> = vec![vec![]; MAX_BLOCKS + 1];
+        assert!(validate_blocks(&many, 4, 1.0).is_err());
+    }
+
+    #[test]
+    fn rates_short_blocks_without_the_short_file_penalty() {
+        let mut calc = Calc::new().unwrap();
+        let full = to_notes(&stream(180.0, 120.0));
+        let whole = |c: &Calc| {
+            c.calc_rates(&full, &[1.0], 4, CalcMode::Msd).unwrap()[0].overall
+        };
+        let before = whole(&calc);
+        let blocks = vec![
+            to_notes(&stream(180.0, 4.0)),
+            to_notes(&stream(240.0, 4.0)),
+            to_notes(&stream(180.0, 0.05)),
+            vec![],
+        ];
+        let scores = rate_blocks(&mut calc, &blocks, 1.0, 4);
+        let slow = scores[0].unwrap().overall;
+        let fast = scores[1].unwrap().overall;
+        println!("whole {before:.2} slow block {slow:.2} fast block {fast:.2}");
+        // The same stream rates close to the whole map, not to a tenth of it
+        assert!(slow > before * 0.75 && slow < before * 1.25);
+        assert!(fast > slow);
+        assert!(scores[2].is_none() && scores[3].is_none());
+        // The normal rating is untouched afterwards
+        assert_eq!(whole(&calc), before);
+    }
+
+    #[test]
+    fn rates_a_long_chart_in_blocks() {
+        // 10 minutes in 4 s blocks
+        let mut calc = Calc::new().unwrap();
+        let blocks: Vec<Vec<Note>> = (0..150).map(|_| to_notes(&stream(200.0, 4.0))).collect();
+        let start = std::time::Instant::now();
+        let scores = rate_blocks(&mut calc, &blocks, 1.0, 4);
+        println!("150 blocks in {:?}", start.elapsed());
+        assert!(scores.iter().all(|s| s.is_some()));
     }
 }

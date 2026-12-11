@@ -39,6 +39,7 @@ const KINDS: readonly PluginKind[] = [
     "transform",
     "new-difficulty",
     "analysis",
+    "showcase",
 ];
 const CATEGORIES: readonly PluginCategory[] = [
     "conversion",

@@ -55,6 +55,20 @@ export interface ShowcaseSticker {
     scale: number;
 }
 
+export type ShowcasePluginParams = Record<string, boolean | number | string>;
+
+// A "showcase" plugin placed on the showcase: same placement as stickers,
+// with its own settings, so one plugin can be placed more than once
+export interface ShowcasePluginBox {
+    id: string;
+    pluginId: string;
+    x: number;
+    y: number;
+    scale: number;
+    // Only the settings the user changed
+    params: ShowcasePluginParams;
+}
+
 export interface ShowcaseLayout {
     // Playfield: x = center, scale = column width (y is not used);
     // info / snap: position, size and visibility
@@ -63,6 +77,7 @@ export interface ShowcaseLayout {
     backgroundOpacity: number;
     info: Record<ShowcaseInfoField, boolean>;
     stickers: ShowcaseSticker[];
+    plugins: ShowcasePluginBox[];
     // Fewest consecutive note rows (chords count once) the snap indicator
     // needs to show a snap (one of SNAP_MIN_ROWS_OPTIONS)
     snapMinRows: number;
@@ -72,6 +87,11 @@ export interface ShowcaseLayout {
 
 export const STICKER_BASE_WIDTH = 160;
 export const MAX_SHOWCASE_STICKERS = 40;
+export const MAX_SHOWCASE_PLUGINS = 8;
+// Size of a plugin element's box at scale 1 (its text is centered in it)
+export const SHOWCASE_PLUGIN_BOX: HudSize = { w: 170, h: 50 };
+const MAX_PLUGIN_BOX_PARAMS = 64;
+const MAX_PLUGIN_PARAM_TEXT = 1000;
 export const DEFAULT_SHOWCASE_BG_OPACITY = 0.35;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -92,6 +112,7 @@ export function defaultShowcaseLayout(): ShowcaseLayout {
         backgroundOpacity: DEFAULT_SHOWCASE_BG_OPACITY,
         info,
         stickers: [],
+        plugins: [],
         snapMinRows: SNAP_RUN_MIN_ROWS,
         autoSkipIntro: false,
     };
@@ -119,6 +140,45 @@ function sanitizeSticker(raw: unknown): ShowcaseSticker | null {
     };
 }
 
+// Keeps only plain values; the plugin's own definitions check them on a run
+function sanitizePluginBoxParams(raw: unknown): ShowcasePluginParams {
+    const out: ShowcasePluginParams = {};
+    if (!isRecord(raw)) return out;
+    for (const [key, value] of Object.entries(raw).slice(
+        0,
+        MAX_PLUGIN_BOX_PARAMS,
+    )) {
+        if (
+            typeof value === "boolean" ||
+            (typeof value === "number" && Number.isFinite(value))
+        ) {
+            out[key] = value;
+        } else if (typeof value === "string") {
+            out[key] = value.slice(0, MAX_PLUGIN_PARAM_TEXT);
+        }
+    }
+    return out;
+}
+
+function sanitizePluginBox(raw: unknown): ShowcasePluginBox | null {
+    if (!isRecord(raw)) return null;
+    const { id, pluginId, x, y, scale } = raw;
+    if (typeof id !== "string" || !id || id.length > 64) return null;
+    if (typeof pluginId !== "string" || !pluginId || pluginId.length > 300) {
+        return null;
+    }
+    if (typeof x !== "number" || typeof y !== "number") return null;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return {
+        id,
+        pluginId,
+        x: round3(Math.min(1, Math.max(0, x))),
+        y: round3(Math.min(1, Math.max(0, y))),
+        scale: clampHudScale(typeof scale === "number" ? scale : 1),
+        params: sanitizePluginBoxParams(raw.params),
+    };
+}
+
 export function sanitizeShowcaseLayout(raw: unknown): ShowcaseLayout {
     const fallback = defaultShowcaseLayout();
     if (!isRecord(raw)) return fallback;
@@ -138,6 +198,15 @@ export function sanitizeShowcaseLayout(raw: unknown): ShowcaseLayout {
             stickers.push(sticker);
         }
     }
+    const plugins: ShowcasePluginBox[] = [];
+    if (Array.isArray(raw.plugins)) {
+        for (const item of raw.plugins) {
+            if (plugins.length >= MAX_SHOWCASE_PLUGINS) break;
+            const box = sanitizePluginBox(item);
+            if (!box || plugins.some((p) => p.id === box.id)) continue;
+            plugins.push(box);
+        }
+    }
     const opacity = raw.backgroundOpacity;
     return {
         elements: sanitizeHudLayout(
@@ -151,6 +220,7 @@ export function sanitizeShowcaseLayout(raw: unknown): ShowcaseLayout {
                 : fallback.backgroundOpacity,
         info,
         stickers,
+        plugins,
         snapMinRows: sanitizeSnapMinRows(raw.snapMinRows),
         autoSkipIntro:
             typeof raw.autoSkipIntro === "boolean"
@@ -177,17 +247,21 @@ export function addShowcaseSticker(
     layout: ShowcaseLayout,
     path: string,
     id: string,
+    at?: HudPoint,
 ): ShowcaseLayout {
     if (layout.stickers.length >= MAX_SHOWCASE_STICKERS) return layout;
-    // New stickers start near the middle, slightly cascaded
+    // Without a spot, new stickers start near the middle, slightly cascaded
     const n = layout.stickers.length % 6;
-    return {
-        ...layout,
-        stickers: [
-            ...layout.stickers,
-            { id, path, x: 0.3 + n * 0.04, y: 0.3 + n * 0.04, scale: 1 },
-        ],
-    };
+    const sticker = sanitizeSticker({
+        id,
+        path,
+        x: at?.x ?? 0.3 + n * 0.04,
+        y: at?.y ?? 0.3 + n * 0.04,
+        scale: 1,
+    });
+    return sticker
+        ? { ...layout, stickers: [...layout.stickers, sticker] }
+        : layout;
 }
 
 export function updateShowcaseSticker(
@@ -215,6 +289,43 @@ export function removeShowcaseSticker(
     return stickers.length === layout.stickers.length
         ? layout
         : { ...layout, stickers };
+}
+
+export function addShowcasePlugin(
+    layout: ShowcaseLayout,
+    pluginId: string,
+    id: string,
+    at: HudPoint,
+): ShowcaseLayout {
+    if (layout.plugins.length >= MAX_SHOWCASE_PLUGINS) return layout;
+    const box = sanitizePluginBox({ id, pluginId, ...at, scale: 1 });
+    return box ? { ...layout, plugins: [...layout.plugins, box] } : layout;
+}
+
+export function updateShowcasePlugin(
+    layout: ShowcaseLayout,
+    id: string,
+    patch: Partial<Pick<ShowcasePluginBox, "x" | "y" | "scale" | "params">>,
+): ShowcaseLayout {
+    let changed = false;
+    const plugins = layout.plugins.map((p) => {
+        if (p.id !== id) return p;
+        const next = sanitizePluginBox({ ...p, ...patch }) ?? p;
+        if (JSON.stringify(next) === JSON.stringify(p)) return p;
+        changed = true;
+        return next;
+    });
+    return changed ? { ...layout, plugins } : layout;
+}
+
+export function removeShowcasePlugin(
+    layout: ShowcaseLayout,
+    id: string,
+): ShowcaseLayout {
+    const plugins = layout.plugins.filter((p) => p.id !== id);
+    return plugins.length === layout.plugins.length
+        ? layout
+        : { ...layout, plugins };
 }
 
 // --- Geometry ---

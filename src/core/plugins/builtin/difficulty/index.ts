@@ -1,4 +1,4 @@
-import type { Chart } from "../../../model";
+import { chartFormat, type Chart } from "../../../model";
 import type {
     AnalysisBlock,
     AnalysisMetricItem,
@@ -108,6 +108,19 @@ export function getDifficultyCalculator(
     id: string,
 ): DifficultyCalculator | undefined {
     return DIFFICULTY_CALCULATORS.find((c) => c.id === id);
+}
+
+// Calculator of the map's own game
+export function defaultCalculatorId(chart: Chart): string {
+    switch (chartFormat(chart)) {
+        case "qua":
+            return "quaver";
+        case "sm":
+        case "ssc":
+            return "etterna";
+        default:
+            return "osu-mania";
+    }
 }
 
 function buildSingleCalculatorBlocks(

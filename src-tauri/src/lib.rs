@@ -138,6 +138,7 @@ pub fn run() {
             path_guard::authorize_library_roots,
             discord::set_discord_presence,
             minacalc::compute_minacalc,
+            minacalc::compute_minacalc_blocks,
             collab::collab_identity,
             collab::collab_host,
             collab::collab_join,

@@ -9,6 +9,7 @@ import type {
     DifficultyCalculator,
     DifficultyCalcOptions,
     DifficultyReport,
+    DifficultyTimelineBin,
 } from "./types";
 import { unsupportedDifficultyReport } from "./types";
 
@@ -39,7 +40,21 @@ export type MinaCalcBackend = (
     rates: number[],
 ) => Promise<MinaCalcScores[]>;
 
+// Rates each block of a chart on its own (null: nothing to rate in it)
+export type MinaCalcBlocksBackend = (
+    blocks: MinaCalcRow[][],
+    keyCount: number,
+    rate: number,
+) => Promise<(MinaCalcScores | null)[]>;
+
 let backend: MinaCalcBackend | null = null;
+let blocksBackend: MinaCalcBlocksBackend | null = null;
+
+export function setMinaCalcBlocksBackend(
+    fn: MinaCalcBlocksBackend | null,
+): void {
+    blocksBackend = fn;
+}
 
 export function setMinaCalcBackend(fn: MinaCalcBackend | null): void {
     backend = fn;
@@ -148,6 +163,64 @@ export function buildEtternaReport(
     };
 }
 
+const NO_BACKEND_REASON =
+    "Etterna MinaCalc runs in Hiro's desktop backend, which is not available here.";
+
+// Why MinaCalc cannot rate this chart at this rate (null when it can)
+function unsupportedReason(keyCount: number, rate: number): string | null {
+    if (!MINACALC_KEYMODES.includes(keyCount)) {
+        return `Etterna MinaCalc only supports 4K, 6K and 7K charts; this chart is ${keyCount}K.`;
+    }
+    if (!isMinaCalcRateSupported(rate)) {
+        return `Etterna MinaCalc only rates ${MINACALC_MIN_RATE.toFixed(2)}x–${MINACALC_MAX_RATE.toFixed(2)}x (selected ${rate.toFixed(2)}x).`;
+    }
+    return null;
+}
+
+// MSD of every `blockMs` of the chart, each block rated on its own. MinaCalc
+// does not give its per-interval values, so this is close to them but not
+// equal: pure rolls read too high, streams a little low.
+export async function calculateEtternaBlocks(
+    chart: Chart,
+    rate: number,
+    blockMs: number,
+): Promise<DifficultyTimelineBin[]> {
+    const reason = unsupportedReason(chart.keyCount, rate);
+    if (reason) throw new Error(reason);
+    if (!blocksBackend) throw new Error(NO_BACKEND_REASON);
+
+    const blockSec = blockMs / 1000;
+    const byBlock = new Map<number, MinaCalcRow[]>();
+    for (const row of buildMinaCalcRows(chart.notes, chart.keyCount)) {
+        const block = Math.floor(row.time / blockSec + 1e-9);
+        const local = {
+            notes: row.notes,
+            time: Math.max(0, row.time - block * blockSec),
+        };
+        const rows = byBlock.get(block);
+        if (rows) rows.push(local);
+        else byBlock.set(block, [local]);
+    }
+    const blocks = [...byBlock.keys()];
+    if (blocks.length === 0) return [];
+    const scores = await blocksBackend(
+        [...byBlock.values()],
+        chart.keyCount,
+        rate,
+    );
+    const out: DifficultyTimelineBin[] = [];
+    blocks.forEach((block, i) => {
+        const overall = scores[i]?.overall;
+        if (overall === undefined || !(overall > 0)) return;
+        out.push({
+            startMs: block * blockMs,
+            endMs: (block + 1) * blockMs,
+            value: overall,
+        });
+    });
+    return out;
+}
+
 export async function calculateEtternaDifficulty(
     chart: Chart,
     options: DifficultyCalcOptions,
@@ -155,25 +228,15 @@ export async function calculateEtternaDifficulty(
     const rate = options.rate || 1;
     const keyCount = chart.keyCount;
 
-    if (!MINACALC_KEYMODES.includes(keyCount)) {
-        return unsupportedDifficultyReport(
-            etternaCalculator,
-            rate,
-            `Etterna MinaCalc only supports 4K, 6K and 7K charts; this chart is ${keyCount}K.`,
-        );
-    }
-    if (!isMinaCalcRateSupported(rate)) {
-        return unsupportedDifficultyReport(
-            etternaCalculator,
-            rate,
-            `Etterna MinaCalc only rates ${MINACALC_MIN_RATE.toFixed(2)}x–${MINACALC_MAX_RATE.toFixed(2)}x (selected ${rate.toFixed(2)}x).`,
-        );
+    const reason = unsupportedReason(keyCount, rate);
+    if (reason) {
+        return unsupportedDifficultyReport(etternaCalculator, rate, reason);
     }
     if (!backend) {
         return unsupportedDifficultyReport(
             etternaCalculator,
             rate,
-            "Etterna MinaCalc runs in Hiro's desktop backend, which is not available here.",
+            NO_BACKEND_REASON,
         );
     }
 

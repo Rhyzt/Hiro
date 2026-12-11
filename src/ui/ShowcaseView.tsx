@@ -1,7 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type MouseEvent as ReactMouseEvent,
+} from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useModalLayer, modalLayerCount } from "../app/modalLayer";
-import { chartFormat, type Chart } from "../core/model";
+import { useShowcasePlugins } from "../app/useShowcasePlugins";
+import type { HudPoint } from "../core/hudLayout";
+import type { Chart } from "../core/model";
+import { showcaseFrameAt } from "../core/plugins/showcaseFrames";
+import type { PluginCatalogEntry, PluginResult } from "../core/plugins/types";
 import {
     createPlaytestState,
     DEFAULT_PLAYTEST_WINDOWS,
@@ -9,20 +19,26 @@ import {
 } from "../core/playtest";
 import { defaultPlaytestHud, type PlaytestHudLayout } from "../core/playtestHud";
 import {
+    addShowcasePlugin,
     addShowcaseSticker,
     canSkipIntro,
     computeSnapRuns,
     introSkipTarget,
+    MAX_SHOWCASE_PLUGINS,
+    MAX_SHOWCASE_STICKERS,
+    removeShowcasePlugin,
     removeShowcaseSticker,
     setShowcaseElement,
     SHOWCASE_ELEMENT_LABELS,
     SHOWCASE_ELEMENTS,
     SHOWCASE_INFO_FIELDS,
     SHOWCASE_INFO_LABELS,
+    SHOWCASE_PLUGIN_BOX,
     showcaseBoxes,
     SNAP_MIN_ROWS_OPTIONS,
     snapRunAt,
     STICKER_BASE_WIDTH,
+    updateShowcasePlugin,
     updateShowcaseSticker,
     type ShowcaseElementId,
     type ShowcaseLayout,
@@ -32,6 +48,7 @@ import { formatSnapDivisor } from "../core/snaps";
 import { computeFieldLayout } from "../core/view";
 import {
     computeDifficulty,
+    defaultCalculatorId,
     getDifficultyCalculator,
 } from "../core/plugins/builtin/difficulty";
 import type { LoadedImage } from "../platform/media";
@@ -46,6 +63,8 @@ import {
 import { drawPlaytestField } from "../render/playtest";
 import type { SkinRenderContext } from "../render/skinDraw";
 import { HudHandles, type HudHandleBox } from "./HudHandles";
+import { ShowcasePluginSettings } from "./ShowcasePluginSettings";
+import { ShowcasePopover } from "./ShowcasePopover";
 
 // The playtest HUD stays hidden in showcase recordings
 const HIDDEN_HUD: PlaytestHudLayout = (() => {
@@ -59,17 +78,14 @@ const TOOLBAR_HIDE_MS = 2200;
 // How long the "Press H" hint stays after hiding the toolbar
 const HIDDEN_HINT_MS = 1500;
 
-function calculatorIdFor(chart: Chart): string {
-    switch (chartFormat(chart)) {
-        case "qua":
-            return "quaver";
-        case "sm":
-        case "ssc":
-            return "etterna";
-        default:
-            return "osu-mania";
-    }
-}
+// What Customize mode has open at a spot (px) of the showcase
+type CustomizePopover = { x: number; y: number } & (
+    | { kind: "menu" }
+    | { kind: "stickers" }
+    | { kind: "sticker-menu"; id: string }
+    | { kind: "plugin-menu"; id: string }
+    | { kind: "plugin-settings"; id: string }
+);
 
 interface ShowcaseViewProps {
     chart: Chart;
@@ -92,6 +108,12 @@ interface ShowcaseViewProps {
     onTogglePlay: () => void;
     // Moves the song (and hitsounds) to `ms`; used by the intro skip
     onSeek: (ms: number) => void;
+    // Enabled "showcase" plugins, placed from Customize's right-click menu
+    plugins: readonly PluginCatalogEntry[];
+    onRunPlugin: (
+        entry: PluginCatalogEntry,
+        params: Record<string, unknown>,
+    ) => Promise<PluginResult>;
     onExit: () => void;
 }
 
@@ -116,6 +138,8 @@ export function ShowcaseView({
     onToggleHitsounds,
     onTogglePlay,
     onSeek,
+    plugins,
+    onRunPlugin,
     onExit,
 }: ShowcaseViewProps) {
     useModalLayer({ onEscape: onExit });
@@ -128,7 +152,9 @@ export function ShowcaseView({
     const [infoSize, setInfoSize] = useState({ w: 260, h: 90 });
     const [customizing, setCustomizing] = useState(false);
     const [toolbarVisible, setToolbarVisible] = useState(true);
-    const [panel, setPanel] = useState<"info" | "stickers" | null>(null);
+    const [panel, setPanel] = useState<"info" | null>(null);
+    const [popover, setPopover] = useState<CustomizePopover | null>(null);
+    const pluginElsRef = useRef(new Map<string, HTMLDivElement>());
     const [library, setLibrary] = useState<string[]>([]);
     const [libraryError, setLibraryError] = useState<string | null>(null);
     const [stickerAspect, setStickerAspect] = useState<Record<string, number>>(
@@ -151,6 +177,13 @@ export function ShowcaseView({
         [chart, layout.snapMinRows],
     );
     const skipTarget = useMemo(() => introSkipTarget(chart), [chart]);
+    const pluginRuns = useShowcasePlugins(
+        layout.plugins,
+        plugins,
+        chart,
+        playbackRate,
+        onRunPlugin,
+    );
 
     const fieldScale = layout.elements.playfield.scale;
     const baseField = computeFieldLayout(
@@ -185,6 +218,8 @@ export function ShowcaseView({
         skipTarget,
         autoSkipIntro: layout.autoSkipIntro,
         onSeek,
+        pluginRuns,
+        customizing,
     });
     liveRef.current = {
         chart,
@@ -200,6 +235,8 @@ export function ShowcaseView({
         skipTarget,
         autoSkipIntro: layout.autoSkipIntro,
         onSeek,
+        pluginRuns,
+        customizing,
     };
 
     useEffect(() => {
@@ -232,7 +269,7 @@ export function ShowcaseView({
     // Star rating of the map's own game, at the current rate
     useEffect(() => {
         let cancelled = false;
-        const calc = getDifficultyCalculator(calculatorIdFor(chart));
+        const calc = getDifficultyCalculator(defaultCalculatorId(chart));
         if (!calc) return;
         computeDifficulty(calc, chart, { rate: playbackRate })
             .then((report) => {
@@ -348,6 +385,33 @@ export function ShowcaseView({
                 const text = run ? formatSnapDivisor(run.divisor) : "";
                 if (snapEl.textContent !== text) snapEl.textContent = text;
             }
+            for (const [id, el] of pluginElsRef.current) {
+                const run = live.pluginRuns[id];
+                const now = run ? showcaseFrameAt(run.frames, songMs) : null;
+                let text = now?.text ?? "";
+                // Something to see and move while customizing
+                if (!now && live.customizing) {
+                    if (run?.error) text = "⚠";
+                    else if (!run || run.loading) text = "…";
+                    else text = run.frames[0]?.text ?? "—";
+                }
+                const label = now?.label ?? "";
+                const color = now?.color ?? "";
+                const [textEl, labelEl] = el.children as unknown as [
+                    HTMLElement,
+                    HTMLElement,
+                ];
+                if (textEl.textContent !== text) textEl.textContent = text;
+                if (labelEl.textContent !== label) labelEl.textContent = label;
+                if (el.dataset.color !== color) {
+                    el.dataset.color = color;
+                    textEl.style.color = color;
+                }
+                const visibility = text || label ? "" : "hidden";
+                if (el.style.visibility !== visibility) {
+                    el.style.visibility = visibility;
+                }
+            }
             raf = requestAnimationFrame(frame);
         }
         raf = requestAnimationFrame(frame);
@@ -403,6 +467,7 @@ export function ShowcaseView({
         }
         if (next) {
             setPanel(null);
+            setPopover(null);
             setCustomizing(false);
             setToolbarVisible(false);
             setHiddenHint(true);
@@ -456,10 +521,10 @@ export function ShowcaseView({
     }
 
     useEffect(() => {
-        if (panel === "stickers") void refreshLibrary();
-    }, [panel]);
+        if (popover?.kind === "stickers") void refreshLibrary();
+    }, [popover?.kind]);
 
-    async function addImageToLibrary() {
+    async function addImageToLibrary(at: HudPoint) {
         try {
             const picked = await open({
                 multiple: false,
@@ -474,16 +539,61 @@ export function ShowcaseView({
             if (typeof picked !== "string") return;
             const path = await importSticker(picked);
             await refreshLibrary();
-            placeSticker(path);
+            placeSticker(path, at);
         } catch (e) {
             setLibraryError(e instanceof Error ? e.message : String(e));
         }
     }
 
-    function placeSticker(path: string) {
-        const id = `st-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
-        onLayoutChange((prev) => addShowcaseSticker(prev, path, id));
-        setCustomizing(true);
+    function newElementId(prefix: string): string {
+        return `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+    }
+
+    // Pane fractions of a spot in px
+    function toFractions(spot: HudPoint): HudPoint {
+        return {
+            x: spot.x / Math.max(1, size.width),
+            y: spot.y / Math.max(1, size.height),
+        };
+    }
+
+    function placeSticker(path: string, at: HudPoint) {
+        const id = newElementId("st");
+        onLayoutChange((prev) =>
+            addShowcaseSticker(prev, path, id, toFractions(at)),
+        );
+        setPopover(null);
+    }
+
+    function placePlugin(pluginId: string, at: HudPoint) {
+        const id = newElementId("pl");
+        onLayoutChange((prev) =>
+            addShowcasePlugin(prev, pluginId, id, toFractions(at)),
+        );
+        setPopover(null);
+    }
+
+    function pluginName(pluginId: string): string {
+        return plugins.find((p) => p.meta.id === pluginId)?.meta.name ?? pluginId;
+    }
+
+    // Customize mode: right-click adds elements, or acts on the one under
+    // the mouse
+    function openMenu(
+        e: ReactMouseEvent<HTMLElement>,
+        target:
+            | { kind: "menu" }
+            | { kind: "sticker-menu"; id: string }
+            | { kind: "plugin-menu"; id: string },
+    ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = rootRef.current?.getBoundingClientRect();
+        setPopover({
+            ...target,
+            x: e.clientX - (rect?.left ?? 0),
+            y: e.clientY - (rect?.top ?? 0),
+        });
     }
 
     async function removeFromLibrary(path: string) {
@@ -527,6 +637,18 @@ export function ShowcaseView({
         };
     }
 
+    const pluginBoxes: Record<string, HudHandleBox> = {};
+    for (const p of layout.plugins) {
+        pluginBoxes[p.id] = {
+            x: p.x * size.width,
+            y: p.y * size.height,
+            ...SHOWCASE_PLUGIN_BOX,
+            scale: p.scale,
+            visible: true,
+            label: pluginName(p.pluginId),
+        };
+    }
+
     const m = chart.metadata;
     const info = layout.info;
     const diffLine = [
@@ -537,11 +659,202 @@ export function ShowcaseView({
         .filter(Boolean)
         .join(" · ");
 
+    function renderPopover(p: CustomizePopover) {
+        const close = () => setPopover(null);
+        if (p.kind === "stickers") {
+            return (
+                <ShowcasePopover
+                    key="stickers"
+                    x={p.x}
+                    y={p.y}
+                    ariaLabel="Sticker library"
+                    className="stickers"
+                    onClose={close}
+                >
+                    <div className="inline-row">
+                        <button
+                            type="button"
+                            className="btn-compact"
+                            onClick={() => void addImageToLibrary(p)}
+                        >
+                            Add image…
+                        </button>
+                        <span className="panel-hint">
+                            Click a sticker to place it here.
+                        </span>
+                    </div>
+                    {libraryError && (
+                        <div className="panel-hint active">{libraryError}</div>
+                    )}
+                    <div className="showcase-sticker-grid">
+                        {library.length === 0 && (
+                            <span className="panel-hint">
+                                Your sticker library is empty.
+                            </span>
+                        )}
+                        {library.map((path) => (
+                            <div key={path} className="showcase-sticker-cell">
+                                <button
+                                    type="button"
+                                    title="Place on the showcase"
+                                    onClick={() => placeSticker(path, p)}
+                                >
+                                    <img src={stickerUrl(path)} alt="" />
+                                </button>
+                                <button
+                                    type="button"
+                                    className="showcase-sticker-delete"
+                                    title="Delete from the library"
+                                    onClick={() => void removeFromLibrary(path)}
+                                >
+                                    ×
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                </ShowcasePopover>
+            );
+        }
+
+        if (p.kind === "plugin-settings") {
+            const box = layout.plugins.find((b) => b.id === p.id);
+            if (!box) return null;
+            return (
+                <ShowcasePopover
+                    key="plugin-settings"
+                    x={p.x}
+                    y={p.y}
+                    ariaLabel={`${pluginName(box.pluginId)} settings`}
+                    onClose={close}
+                >
+                    <ShowcasePluginSettings
+                        name={pluginName(box.pluginId)}
+                        entry={plugins.find((e) => e.meta.id === box.pluginId)}
+                        params={box.params}
+                        run={pluginRuns[box.id]}
+                        keyCount={chart.keyCount}
+                        onChange={(params) =>
+                            onLayoutChange((prev) =>
+                                updateShowcasePlugin(prev, box.id, { params }),
+                            )
+                        }
+                    />
+                </ShowcasePopover>
+            );
+        }
+
+        if (p.kind === "sticker-menu" || p.kind === "plugin-menu") {
+            const { id } = p;
+            const isPlugin = p.kind === "plugin-menu";
+            return (
+                <ShowcasePopover
+                    key={`${p.kind}-${id}`}
+                    x={p.x}
+                    y={p.y}
+                    ariaLabel="Element menu"
+                    className="menu"
+                    onClose={close}
+                >
+                    {isPlugin && (
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setPopover({
+                                    kind: "plugin-settings",
+                                    id,
+                                    x: p.x,
+                                    y: p.y,
+                                })
+                            }
+                        >
+                            Settings…
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onClick={() => {
+                            onLayoutChange((prev) =>
+                                isPlugin
+                                    ? updateShowcasePlugin(prev, id, { scale: 1 })
+                                    : updateShowcaseSticker(prev, id, {
+                                          scale: 1,
+                                      }),
+                            );
+                            close();
+                        }}
+                    >
+                        Reset size
+                    </button>
+                    <button
+                        type="button"
+                        className="danger"
+                        onClick={() => {
+                            onLayoutChange((prev) =>
+                                isPlugin
+                                    ? removeShowcasePlugin(prev, id)
+                                    : removeShowcaseSticker(prev, id),
+                            );
+                            close();
+                        }}
+                    >
+                        Remove
+                    </button>
+                </ShowcasePopover>
+            );
+        }
+
+        const pluginsFull = layout.plugins.length >= MAX_SHOWCASE_PLUGINS;
+        return (
+            <ShowcasePopover
+                key="menu"
+                x={p.x}
+                y={p.y}
+                ariaLabel="Add to the showcase"
+                className="menu"
+                onClose={close}
+            >
+                <button
+                    type="button"
+                    disabled={layout.stickers.length >= MAX_SHOWCASE_STICKERS}
+                    onClick={() =>
+                        setPopover({ kind: "stickers", x: p.x, y: p.y })
+                    }
+                >
+                    Add sticker…
+                </button>
+                <div className="showcase-menu-title">
+                    {pluginsFull
+                        ? `Add plugin (limit of ${MAX_SHOWCASE_PLUGINS} reached)`
+                        : "Add plugin"}
+                </div>
+                {plugins.length === 0 && (
+                    <span className="panel-hint">
+                        No Showcase plugins enabled.
+                    </span>
+                )}
+                {plugins.map((entry) => (
+                    <button
+                        key={entry.meta.id}
+                        type="button"
+                        disabled={pluginsFull}
+                        title={entry.meta.description}
+                        onClick={() => placePlugin(entry.meta.id, p)}
+                    >
+                        {entry.meta.name}
+                    </button>
+                ))}
+            </ShowcasePopover>
+        );
+    }
+
     return (
         <div
             ref={rootRef}
             className={`showcase${toolbarVisible || customizing ? "" : " hide-cursor"}`}
             onMouseMove={revealToolbar}
+            onContextMenu={(e) => {
+                if (customizing) openMenu(e, { kind: "menu" });
+            }}
         >
             {background && (
                 <img
@@ -580,6 +893,30 @@ export function ShowcaseView({
                             );
                         }}
                     />
+                );
+            })}
+
+            {layout.plugins.map((p) => {
+                const box = pluginBoxes[p.id];
+                return (
+                    <div
+                        key={p.id}
+                        ref={(el) => {
+                            if (el) pluginElsRef.current.set(p.id, el);
+                            else pluginElsRef.current.delete(p.id);
+                        }}
+                        className="showcase-plugin"
+                        style={{
+                            left: box.x - box.w / 2,
+                            top: box.y - box.h / 2,
+                            width: box.w,
+                            height: box.h,
+                            transform: `scale(${box.scale})`,
+                        }}
+                    >
+                        <span className="showcase-plugin-text" />
+                        <span className="showcase-plugin-label" />
+                    </div>
                 );
             })}
 
@@ -670,13 +1007,52 @@ export function ShowcaseView({
                                 removeShowcaseSticker(prev, id),
                             )
                         }
+                        onContextMenu={(id, e) =>
+                            openMenu(e, { kind: "sticker-menu", id })
+                        }
                     />
+                    <HudHandles
+                        boxes={pluginBoxes}
+                        order={layout.plugins.map((p) => p.id)}
+                        paneWidth={size.width}
+                        paneHeight={size.height}
+                        onChange={(id, patch) =>
+                            onLayoutChange((prev) =>
+                                updateShowcasePlugin(prev, id, {
+                                    ...(typeof patch?.x === "number" &&
+                                    typeof patch.y === "number"
+                                        ? { x: patch.x, y: patch.y }
+                                        : {}),
+                                    // null: double-click, back to its size
+                                    ...(patch === null
+                                        ? { scale: 1 }
+                                        : patch.scale !== undefined
+                                          ? { scale: patch.scale }
+                                          : {}),
+                                }),
+                            )
+                        }
+                        onRemove={(id) =>
+                            onLayoutChange((prev) =>
+                                removeShowcasePlugin(prev, id),
+                            )
+                        }
+                        onContextMenu={(id, e) =>
+                            openMenu(e, { kind: "plugin-menu", id })
+                        }
+                    />
+                    <div className="showcase-hint bottom visible">
+                        Right-click to add stickers or plugins
+                    </div>
                 </>
             )}
+
+            {customizing && popover && renderPopover(popover)}
 
             <div
                 className={`showcase-toolbar${toolbarVisible || customizing || panel ? " visible" : ""}`}
                 onMouseMove={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.stopPropagation()}
                 onMouseEnter={() => {
                     if (barHidden) return;
                     if (hideTimerRef.current !== null) {
@@ -729,15 +1105,6 @@ export function ShowcaseView({
                     onClick={() => setPanel((p) => (p === "info" ? null : "info"))}
                 >
                     Map info ▾
-                </button>
-                <button
-                    type="button"
-                    className={`btn-compact${panel === "stickers" ? " active-seg" : ""}`}
-                    onClick={() =>
-                        setPanel((p) => (p === "stickers" ? null : "stickers"))
-                    }
-                >
-                    Stickers ▾
                 </button>
                 <button
                     type="button"
@@ -865,57 +1232,6 @@ export function ShowcaseView({
                             />
                             <span>Auto-skip intro</span>
                         </label>
-                    </div>
-                )}
-
-                {panel === "stickers" && (
-                    <div className="showcase-panel stickers">
-                        <div className="inline-row">
-                            <button
-                                type="button"
-                                className="btn-compact"
-                                onClick={() => void addImageToLibrary()}
-                            >
-                                Add image…
-                            </button>
-                            <span className="panel-hint">
-                                Click a sticker to place it; Customize moves
-                                and resizes it.
-                            </span>
-                        </div>
-                        {libraryError && (
-                            <div className="panel-hint active">
-                                {libraryError}
-                            </div>
-                        )}
-                        <div className="showcase-sticker-grid">
-                            {library.length === 0 && (
-                                <span className="panel-hint">
-                                    Your sticker library is empty.
-                                </span>
-                            )}
-                            {library.map((path) => (
-                                <div key={path} className="showcase-sticker-cell">
-                                    <button
-                                        type="button"
-                                        title="Place on the showcase"
-                                        onClick={() => placeSticker(path)}
-                                    >
-                                        <img src={stickerUrl(path)} alt="" />
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="showcase-sticker-delete"
-                                        title="Delete from the library"
-                                        onClick={() =>
-                                            void removeFromLibrary(path)
-                                        }
-                                    >
-                                        ×
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
                     </div>
                 )}
             </div>

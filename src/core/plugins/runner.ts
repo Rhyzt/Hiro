@@ -10,7 +10,9 @@ import {
 } from "../model";
 import { isNoteLocked, type ChartSection } from "../sections";
 import { clampSv } from "../svEdit";
+import { createPluginDifficultyApi } from "./difficultyApi";
 import { createPluginHelpers } from "./helpers";
+import { sanitizeShowcaseFrames } from "./showcaseFrames";
 import type {
     AnalysisBlock,
     HiroPlugin,
@@ -18,6 +20,7 @@ import type {
     PluginMeta,
     PluginParamDef,
     PluginResult,
+    PluginRunInput,
 } from "./types";
 
 const MAX_PLUGIN_NOTES = 200_000;
@@ -933,6 +936,26 @@ export function validatePluginResult(
         };
     }
 
+    // Showcase elements only take a timeline, and only they can return one
+    if ((type === "showcase") !== (meta.kind === "showcase")) {
+        return {
+            type: "error",
+            message:
+                meta.kind === "showcase"
+                    ? 'A showcase plugin must return { type: "showcase", frames: [...] }.'
+                    : `This plugin is declared as '${meta.kind}' and cannot return showcase frames.`,
+        };
+    }
+
+    if (type === "showcase") {
+        return {
+            type: "showcase",
+            summary: summaryText(`${meta.name} ready.`),
+            frames: sanitizeShowcaseFrames(res.frames),
+            ...(rawWarnings.length > 0 ? { warnings: rawWarnings } : {}),
+        };
+    }
+
     if (type === "analysis") {
         return {
             type: "analysis",
@@ -1046,7 +1069,7 @@ export function validatePluginResult(
 
 export async function runBuiltinPlugin(
     plugin: HiroPlugin,
-    input: Omit<PluginContext, "helpers">,
+    input: PluginRunInput,
     rawParams: Record<string, unknown>,
 ): Promise<PluginResult> {
     if (plugin.meta.requiresSelection && input.selectedIds.length === 0) {
@@ -1071,6 +1094,7 @@ export async function runBuiltinPlugin(
     const ctx: PluginContext = {
         ...input,
         helpers: createPluginHelpers(),
+        difficulty: createPluginDifficultyApi(input.chart, input.playbackRate),
     };
 
     try {

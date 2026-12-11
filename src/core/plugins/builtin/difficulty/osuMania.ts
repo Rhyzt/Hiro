@@ -10,6 +10,7 @@ import type {
     DifficultyReport,
     HardestSection,
 } from "./types";
+import { buildTimeline } from "./types";
 
 const DIFFICULTY_MULTIPLIER = 0.018;
 const INDIVIDUAL_DECAY_BASE = 0.125;
@@ -387,6 +388,13 @@ function downsampleCurve(
     return points;
 }
 
+// Star rating a chart would get by holding `strain` in every section:
+// difficulty is the sum of strain * 0.9^n, which tends to strain * 10.
+// Hiro's own reading of the strain (osu! has no official per-section SR).
+export function strainToStarRating(strain: number): number {
+    return (strain / (1 - DECAY_WEIGHT)) * DIFFICULTY_MULTIPLIER;
+}
+
 export function calculateOsuManiaDifficulty(
     chart: Chart,
     options: DifficultyCalcOptions,
@@ -501,6 +509,13 @@ export function calculateOsuManiaDifficulty(
         strainCurve: downsampleCurve(core.sections, rate),
         strainMaxTimeMs: Math.max(1, lastTime),
         hardestSections,
+        timeline: buildTimeline(
+            playableNotes,
+            core.sections.map((s) => ({
+                noteIds: s.noteIds,
+                value: strainToStarRating(s.peakStrain),
+            })),
+        ),
     };
 }
 

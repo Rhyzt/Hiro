@@ -11,7 +11,6 @@ import {
 import type {
     PluginCatalogEntry,
     PluginKind,
-    PluginParamDef,
     PluginResult,
 } from "../core/plugins/types";
 import type {
@@ -27,9 +26,8 @@ import {
     FloatingWindow,
     nextFloatingZ,
 } from "./FloatingWindow";
-import { NumberField } from "./NumberField";
+import { PluginParamField } from "./PluginParamField";
 
-const COMMON_SNAP_DIVISORS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
 const CATALOG_WIN_WIDTH = 300;
 const DOCK_STRIP_GAP = 60;
 
@@ -99,6 +97,8 @@ function kindLabel(kind: PluginKind): string {
             return "New Diff";
         case "analysis":
             return "Analysis";
+        case "showcase":
+            return "Showcase";
     }
 }
 
@@ -110,6 +110,7 @@ function runButtonLabel(kind: PluginKind, running: boolean): string {
         case "new-difficulty":
             return "Create New Difficulty";
         case "analysis":
+        case "showcase":
             return "Run Analysis";
     }
 }
@@ -180,149 +181,6 @@ function PluginFloatingWindow({
         entry.meta.kind === "new-difficulty" && !hasSession,
     );
 
-    function renderParam(def: PluginParamDef) {
-        const val = params[def.key];
-
-        if (def.type === "boolean") {
-            return (
-                <label
-                    key={def.key}
-                    className="check-row"
-                    title={def.description}
-                >
-                    <input
-                        type="checkbox"
-                        checked={Boolean(val)}
-                        onChange={(e) =>
-                            onUpdateParam(def.key, e.target.checked)
-                        }
-                    />
-                    <span>{def.label}</span>
-                </label>
-            );
-        }
-
-        if (def.type === "number") {
-            return (
-                <div
-                    key={def.key}
-                    className="inline-row"
-                    title={def.description}
-                >
-                    <span>{def.label}</span>
-                    <div className="unit-input">
-                        <NumberField
-                            value={typeof val === "number" ? val : def.default}
-                            min={def.min ?? -1_000_000}
-                            max={def.max ?? 1_000_000}
-                            step={def.step ?? 1}
-                            width={74}
-                            onChange={(v) => onUpdateParam(def.key, v)}
-                        />
-                        {def.unit && <span className="unit">{def.unit}</span>}
-                    </div>
-                </div>
-            );
-        }
-
-        if (def.type === "select") {
-            return (
-                <label
-                    key={def.key}
-                    className="field-row"
-                    title={def.description}
-                >
-                    <span className="field-label">{def.label}</span>
-                    <select
-                        value={typeof val === "string" ? val : def.default}
-                        onChange={(e) => onUpdateParam(def.key, e.target.value)}
-                    >
-                        {def.options.map((o) => (
-                            <option key={o.value} value={o.value}>
-                                {o.label}
-                            </option>
-                        ))}
-                    </select>
-                </label>
-            );
-        }
-
-        if (def.type === "text") {
-            return (
-                <label
-                    key={def.key}
-                    className="field-row"
-                    title={def.description}
-                >
-                    <span className="field-label">{def.label}</span>
-                    <input
-                        type="text"
-                        value={typeof val === "string" ? val : def.default}
-                        placeholder={def.placeholder}
-                        onChange={(e) => onUpdateParam(def.key, e.target.value)}
-                    />
-                </label>
-            );
-        }
-
-        if (def.type === "snap") {
-            const num = typeof val === "number" ? val : def.default;
-            return (
-                <div
-                    key={def.key}
-                    className="inline-row"
-                    title={def.description}
-                >
-                    <span>{def.label}</span>
-                    <select
-                        value={num}
-                        onChange={(e) =>
-                            onUpdateParam(def.key, Number(e.target.value))
-                        }
-                    >
-                        {COMMON_SNAP_DIVISORS.map((d) => (
-                            <option key={d} value={d}>
-                                1/{d}
-                            </option>
-                        ))}
-                    </select>
-                </div>
-            );
-        }
-
-        if (def.type === "lane") {
-            const lane = Math.min(
-                keyCount,
-                Math.max(1, typeof val === "number" ? val : def.default),
-            );
-            return (
-                <div
-                    key={def.key}
-                    className="inline-row"
-                    title={def.description}
-                >
-                    <span>{def.label}</span>
-                    <select
-                        value={lane}
-                        onChange={(e) =>
-                            onUpdateParam(def.key, Number(e.target.value))
-                        }
-                    >
-                        {Array.from({ length: keyCount }, (_, i) => i + 1).map(
-                            (k) => (
-                                <option key={k} value={k}>
-                                    K{k}
-                                </option>
-                            ),
-                        )}
-                    </select>
-                </div>
-            );
-        }
-
-        return null;
-    }
-
     return (
         <FloatingWindow
             title={
@@ -386,7 +244,15 @@ function PluginFloatingWindow({
                                 Reset to defaults
                             </button>
                         </div>
-                        {visibleParams.map(renderParam)}
+                        {visibleParams.map((def) => (
+                            <PluginParamField
+                                key={def.key}
+                                def={def}
+                                value={params[def.key]}
+                                keyCount={keyCount}
+                                onChange={(v) => onUpdateParam(def.key, v)}
+                            />
+                        ))}
                     </div>
                 )}
 

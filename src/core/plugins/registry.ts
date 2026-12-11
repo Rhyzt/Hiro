@@ -1,5 +1,6 @@
 import { columnDensityPlugin } from "./builtin/columnDensity";
 import { difficultyCalculatorPlugin } from "./builtin/difficulty";
+import { difficultyOverTimePlugin } from "./builtin/difficultyOverTime";
 import { lazyMapperPlugin } from "./builtin/lazyMapper";
 import { patternSimilarityPlugin } from "./builtin/patternSimilarity";
 import { svCurvePlugin } from "./builtin/svCurve";
@@ -18,6 +19,7 @@ export const BUILTIN_PLUGINS: readonly HiroPlugin[] = [
     columnDensityPlugin,
     patternSimilarityPlugin,
     difficultyCalculatorPlugin,
+    difficultyOverTimePlugin,
 ];
 
 export type PluginListFilter =
@@ -85,6 +87,21 @@ export function mergePluginCatalog(
     }
 
     return entries;
+}
+
+// Showcase plugins do nothing outside Showcase mode: they are listed there
+// (and in the plugin manager), not in the Plugins panel or the palette
+export function splitShowcasePlugins(entries: readonly PluginCatalogEntry[]): {
+    editor: PluginCatalogEntry[];
+    showcase: PluginCatalogEntry[];
+} {
+    const editor: PluginCatalogEntry[] = [];
+    const showcase: PluginCatalogEntry[] = [];
+    for (const entry of entries) {
+        if (entry.meta.kind !== "showcase") editor.push(entry);
+        else if (entry.enabled) showcase.push(entry);
+    }
+    return { editor, showcase };
 }
 
 export function filterPluginCatalog(

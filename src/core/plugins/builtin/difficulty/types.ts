@@ -1,4 +1,4 @@
-import type { Chart, ChartFormat } from "../../../model";
+import type { Chart, ChartFormat, Note } from "../../../model";
 import type { AnalysisSeriesPoint } from "../../types";
 
 export interface DifficultyCalcOptions {
@@ -33,6 +33,16 @@ export interface DifficultyMetric {
     accent?: "default" | "accent" | "ok" | "warn" | "danger";
 }
 
+// One stretch of the calculator's own time grid. Its times are those of the
+// notes in it (chart ms), not of the grid: a note on a grid line can belong
+// to the stretch before it, which would then rate a break.
+export interface DifficultyTimelineBin {
+    startMs: number;
+    endMs: number;
+    // In the calculator's rating unit
+    value: number;
+}
+
 export interface DifficultyReport {
     calculatorId: string;
     calculatorName: string;
@@ -48,6 +58,9 @@ export interface DifficultyReport {
     strainCurve: AnalysisSeriesPoint[];
     strainMaxTimeMs: number;
     hardestSections: HardestSection[];
+    // Difficulty over time at full resolution (strainCurve is downsampled);
+    // absent when the calculator only rates whole charts
+    timeline?: DifficultyTimelineBin[];
     warnings?: string[];
     // Set when the calculator can't rate this chart (keymode, rate, backend…)
     unsupported?: string;
@@ -69,6 +82,28 @@ export interface DifficultyCalculator {
         chart: Chart,
         options: DifficultyCalcOptions,
     ): DifficultyReport | Promise<DifficultyReport>;
+}
+
+// Timeline of a calculator's grid; stretches without notes are left out
+export function buildTimeline(
+    notes: readonly Note[],
+    stretches: readonly { noteIds: readonly number[]; value: number }[],
+): DifficultyTimelineBin[] {
+    const timeById = new Map<number, number>();
+    for (const n of notes) timeById.set(n.id, n.time);
+    const out: DifficultyTimelineBin[] = [];
+    for (const { noteIds, value } of stretches) {
+        let startMs = Infinity;
+        let endMs = -Infinity;
+        for (const id of noteIds) {
+            const time = timeById.get(id);
+            if (time === undefined) continue;
+            if (time < startMs) startMs = time;
+            if (time > endMs) endMs = time;
+        }
+        if (startMs <= endMs) out.push({ startMs, endMs, value });
+    }
+    return out;
 }
 
 // Empty report carrying the reason a calculator can't rate the chart

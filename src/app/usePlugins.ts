@@ -16,7 +16,11 @@ import {
 } from "../core/library";
 import type { Chart } from "../core/model";
 import { buildOsuFileName } from "../core/newChart";
-import { BUILTIN_PLUGINS, mergePluginCatalog } from "../core/plugins/registry";
+import {
+    BUILTIN_PLUGINS,
+    mergePluginCatalog,
+    splitShowcasePlugins,
+} from "../core/plugins/registry";
 import { runBuiltinPlugin } from "../core/plugins/runner";
 import {
     approvePlugin,
@@ -30,6 +34,7 @@ import {
 import type {
     LoadedUserPlugin,
     PluginCatalogEntry,
+    PluginResult,
     PluginWaveformData,
 } from "../core/plugins/types";
 import type { Settings } from "../core/settings";
@@ -39,6 +44,7 @@ import {
     importUserPlugin,
     listUserPlugins,
     openPluginsDir,
+    type SamplePluginKind,
 } from "../platform/pluginStore";
 import { executeUserPlugin, inspectUserPlugin } from "../platform/pluginWorker";
 import { createSiblingOsuDifficulty } from "../platform/tauriFs";
@@ -99,6 +105,11 @@ export function usePlugins(options: UsePluginsOptions) {
                 options.settings.disabledPluginIds,
             ),
         [userPlugins, options.settings.disabledPluginIds],
+    );
+
+    const { editor: editorPlugins, showcase: showcasePlugins } = useMemo(
+        () => splitShowcasePlugins(pluginCatalog),
+        [pluginCatalog],
     );
 
     // Which plugin file versions the user approved (see core/plugins/trust.ts)
@@ -201,6 +212,13 @@ export function usePlugins(options: UsePluginsOptions) {
             );
             return null;
         }
+        if (loaded.meta.kind === "showcase") {
+            optionsRef.current.showStageToast(
+                `${loaded.meta.name} loaded. Add it in Showcase mode: Customize, then right-click.`,
+                "ok",
+            );
+            return null;
+        }
         const catalogEntry = mergePluginCatalog(
             BUILTIN_PLUGINS,
             list ?? [],
@@ -247,8 +265,8 @@ export function usePlugins(options: UsePluginsOptions) {
     }
 
     // The sample is Hiro's own code, so it is trusted right away
-    async function handleCreateSamplePlugin() {
-        const stored = await createSamplePlugin();
+    async function handleCreateSamplePlugin(kind: SamplePluginKind) {
+        const stored = await createSamplePlugin(kind);
         commitTrust(approvePlugin(trustRef.current, stored.fileName, stored));
         await hydrateUserPlugins();
     }
@@ -256,6 +274,52 @@ export function usePlugins(options: UsePluginsOptions) {
     async function handleDeleteUserPlugin(fileName: string) {
         await deleteUserPlugin(fileName);
         await hydrateUserPlugins();
+    }
+
+    // Everything a run gets from the editor, as it is now
+    function pluginInput(pluginWaveform: PluginWaveformData | undefined) {
+        const opts = optionsRef.current;
+        return {
+            chart: opts.chart,
+            selectedIds: [...opts.selectedIds],
+            currentTime: opts.clock.getNow(),
+            snapDivisor: opts.divisor,
+            maxTime: opts.maxTime,
+            playbackRate: opts.settings.playbackRate,
+            ...(pluginWaveform ? { waveform: pluginWaveform } : {}),
+        };
+    }
+
+    async function executePlugin(
+        entry: PluginCatalogEntry,
+        input: ReturnType<typeof pluginInput>,
+        params: Record<string, unknown>,
+    ): Promise<PluginResult> {
+        return entry.builtin
+            ? await runBuiltinPlugin(entry.builtin, input, params)
+            : entry.user
+              ? await executeUserPlugin(
+                    entry.user.code,
+                    entry.meta,
+                    input,
+                    params,
+                )
+              : {
+                    type: "error" as const,
+                    message: "Plugin implementation is unavailable.",
+                };
+    }
+
+    // Timeline of a Showcase element. The waveform is only built for the
+    // plugins that ask for it.
+    async function runShowcasePlugin(
+        entry: PluginCatalogEntry,
+        params: Record<string, unknown>,
+    ): Promise<PluginResult> {
+        const waveform = entry.meta.requiresWaveform
+            ? await optionsRef.current.getPluginWaveformData()
+            : undefined;
+        return executePlugin(entry, pluginInput(waveform), params);
     }
 
     async function handleRunPlugin(
@@ -271,31 +335,8 @@ export function usePlugins(options: UsePluginsOptions) {
             };
         }
         const pluginWaveform = await optionsRef.current.getPluginWaveformData();
-        const opts = optionsRef.current;
-
-        const input = {
-            chart: opts.chart,
-            selectedIds: [...opts.selectedIds],
-            currentTime: opts.clock.getNow(),
-            snapDivisor: opts.divisor,
-            maxTime: opts.maxTime,
-            playbackRate: opts.settings.playbackRate,
-            ...(pluginWaveform ? { waveform: pluginWaveform } : {}),
-        };
-
-        const result = entry.builtin
-            ? await runBuiltinPlugin(entry.builtin, input, params)
-            : entry.user
-              ? await executeUserPlugin(
-                    entry.user.code,
-                    entry.meta,
-                    input,
-                    params,
-                )
-              : {
-                    type: "error" as const,
-                    message: "Plugin implementation is unavailable.",
-                };
+        const input = pluginInput(pluginWaveform);
+        const result = await executePlugin(entry, input, params);
 
         if (result.type === "chart") {
             const latest = optionsRef.current;
@@ -415,9 +456,11 @@ export function usePlugins(options: UsePluginsOptions) {
         pluginsModalOpen,
         setPluginsModalOpen,
         isPluginsModalOpen: () => pluginsModalOpenRef.current,
-        pluginCatalog,
+        editorPlugins,
+        showcasePlugins,
         pluginsHydrated,
         handleRunPlugin,
+        runShowcasePlugin,
         handleApproveUserPlugin,
         pluginsModalProps,
     };
