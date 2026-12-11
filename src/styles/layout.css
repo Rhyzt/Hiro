@@ -188,6 +188,16 @@
     opacity: 0.55;
 }
 
+/* A fieldset only used to disable the controls inside it: it adds no box,
+   so its children keep the parent's layout (flex gaps included) */
+.plain-fieldset {
+    display: contents;
+}
+
+.plain-fieldset:disabled > :not(.panel-hint) {
+    opacity: 0.5;
+}
+
 .section-assign {
     display: flex;
     flex-direction: column;

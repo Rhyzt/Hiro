@@ -7,6 +7,7 @@ import {
     isHoldNote,
     type Chart,
     type ChartFormat,
+    type Difficulty,
     type Note,
 } from "./model";
 import { buildChartFileName, buildSetFolderName } from "./newChart";
@@ -167,6 +168,25 @@ export interface ExportPlan {
 export interface BuildExportPlanOptions extends ExportAssetOptions {
     target: ExportTarget;
     offsetMs?: number;
+    // HP / OD for charts converted to .osu from another format (only .osu
+    // stores them); `osuDifficulties[i]` overrides it for charts[i]
+    osuDifficulty?: Difficulty;
+    osuDifficulties?: readonly (Difficulty | undefined)[];
+}
+
+// HP / OD a chart converted to .osu gets unless the mapper picks others
+export const DEFAULT_CONVERTED_OSU_DIFFICULTY: Difficulty = { hp: 8, od: 8 };
+
+// True when exporting `chart` to `target` makes a .osu out of another
+// format, so its HP / OD come from the export options
+export function needsOsuDifficulty(
+    chart: Chart,
+    target: ExportTarget,
+): boolean {
+    return (
+        getExportTargetOption(target).format === "osu" &&
+        chartFormat(chart) !== "osu"
+    );
 }
 
 export function analyzeExportCompatibility(
@@ -352,6 +372,7 @@ function adaptChartForFormat(
     chart: Chart,
     targetFormat: ChartFormat,
     offsetMs: number = 0,
+    difficulty?: Difficulty,
 ): Chart {
     const shifted = shiftChartTiming(chart, offsetMs);
     const sourceFormat = chartFormat(shifted);
@@ -397,6 +418,7 @@ function adaptChartForFormat(
         ...(keepOriginal && shifted.original
             ? { original: shifted.original }
             : {}),
+        ...(difficulty ? { difficulty: { ...difficulty } } : {}),
         notes: adaptedNotes,
     };
 }
@@ -485,8 +507,17 @@ export function buildExportPlan(
         effectiveCharts,
         targetFormat,
     );
-    const adapted = effectiveCharts.map((c) =>
-        adaptChartForFormat(c, targetFormat, offsetMs),
+    const adapted = effectiveCharts.map((c, i) =>
+        adaptChartForFormat(
+            c,
+            targetFormat,
+            offsetMs,
+            needsOsuDifficulty(c, options.target)
+                ? (options.osuDifficulties?.[i] ??
+                      options.osuDifficulty ??
+                      DEFAULT_CONVERTED_OSU_DIFFICULTY)
+                : undefined,
+        ),
     );
 
     const first = adapted[0];

@@ -3,6 +3,7 @@ import {
     analyzeExportCompatibility,
     buildExportPlan,
     collectExportAssets,
+    needsOsuDifficulty,
     shiftChartTiming,
 } from "./exportChart";
 import { parseOsu } from "./formats/osu";
@@ -65,6 +66,54 @@ function makeOsuSample(diffName: string, bpm: number): Chart {
 }
 
 describe("exportChart", () => {
+    it("writes the chosen HP / OD into charts converted to .osu", () => {
+        const noAssets = {
+            includeAudio: false,
+            includeBackground: false,
+            includeHitsounds: false,
+        };
+        const asQua = (diffName: string): Chart =>
+            parseQua(
+                buildExportPlan([makeOsuSample(diffName, 120)], {
+                    target: "qua",
+                    ...noAssets,
+                }).chartFiles[0].content,
+            );
+        const easy = asQua("Easy");
+        const hard = asQua("Hard");
+        const osuSource: Chart = {
+            ...makeOsuSample("Own", 120),
+            difficulty: { hp: 3, od: 4 },
+        };
+
+        expect(needsOsuDifficulty(easy, "osz")).toBe(true);
+        expect(needsOsuDifficulty(easy, "osu")).toBe(true);
+        expect(needsOsuDifficulty(easy, "qp")).toBe(false);
+        expect(needsOsuDifficulty(osuSource, "osz")).toBe(false);
+
+        // One pair for all, one difficulty set apart; a .osu keeps its own
+        const plan = buildExportPlan([easy, hard, osuSource], {
+            target: "osz",
+            ...noAssets,
+            osuDifficulty: { hp: 6.5, od: 7 },
+            osuDifficulties: [undefined, { hp: 9, od: 9.5 }, { hp: 1, od: 1 }],
+        });
+        expect(
+            plan.chartFiles.map((f) => parseOsu(f.content).difficulty),
+        ).toEqual([
+            { hp: 6.5, od: 7 },
+            { hp: 9, od: 9.5 },
+            { hp: 3, od: 4 },
+        ]);
+
+        // Nothing chosen: 8 / 8
+        const single = buildExportPlan([easy], { target: "osu", ...noAssets });
+        expect(parseOsu(single.chartFiles[0].content).difficulty).toEqual({
+            hp: 8,
+            od: 8,
+        });
+    });
+
     it("keeps asset names with consecutive dots but drops '..' traversal segments", () => {
         const chart: Chart = {
             ...makeOsuSample("Dots", 120),

@@ -269,69 +269,75 @@ export function MapPanel({
                             <span className="pill">{keyCount}K</span>
                         </div>
 
-                        <div className="field-row">
-                            <div className="field-header">
-                                <span>HP Drain</span>
-                                <NumberField
-                                    value={difficulty.hp}
-                                    min={MIN_DIFF_STAT}
-                                    max={MAX_DIFF_STAT}
-                                    step={0.1}
-                                    width={58}
-                                    onChange={(hp) =>
-                                        onUpdateDifficulty({
-                                            hp: clampDiffStat(hp),
-                                        })
-                                    }
-                                />
-                            </div>
-                            <input
-                                type="range"
-                                min={MIN_DIFF_STAT}
-                                max={MAX_DIFF_STAT}
-                                step={0.1}
-                                value={difficulty.hp}
-                                onChange={(e) =>
-                                    onUpdateDifficulty({
-                                        hp: clampDiffStat(
-                                            Number(e.target.value),
-                                        ),
-                                    })
-                                }
-                            />
-                        </div>
+                        {/* Only .osu stores HP / OD (other formats get them
+                            when exported to .osu) */}
+                        {chartFormat === "osu" && (
+                            <>
+                                <div className="field-row">
+                                    <div className="field-header">
+                                        <span>HP Drain</span>
+                                        <NumberField
+                                            value={difficulty.hp}
+                                            min={MIN_DIFF_STAT}
+                                            max={MAX_DIFF_STAT}
+                                            step={0.1}
+                                            width={58}
+                                            onChange={(hp) =>
+                                                onUpdateDifficulty({
+                                                    hp: clampDiffStat(hp),
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={MIN_DIFF_STAT}
+                                        max={MAX_DIFF_STAT}
+                                        step={0.1}
+                                        value={difficulty.hp}
+                                        onChange={(e) =>
+                                            onUpdateDifficulty({
+                                                hp: clampDiffStat(
+                                                    Number(e.target.value),
+                                                ),
+                                            })
+                                        }
+                                    />
+                                </div>
 
-                        <div className="field-row">
-                            <div className="field-header">
-                                <span>OD (Accuracy)</span>
-                                <NumberField
-                                    value={difficulty.od}
-                                    min={MIN_DIFF_STAT}
-                                    max={MAX_DIFF_STAT}
-                                    step={0.1}
-                                    width={58}
-                                    onChange={(od) =>
-                                        onUpdateDifficulty({
-                                            od: clampDiffStat(od),
-                                        })
-                                    }
-                                />
-                            </div>
-                            <input
-                                type="range"
-                                min={MIN_DIFF_STAT}
-                                max={MAX_DIFF_STAT}
-                                step={0.1}
-                                value={difficulty.od}
-                                onChange={(e) =>
-                                    onUpdateDifficulty({
-                                        od: clampDiffStat(
-                                            Number(e.target.value),
-                                        ),
-                                    })
-                                }
-                            />
-                        </div>
+                                <div className="field-row">
+                                    <div className="field-header">
+                                        <span>OD (Accuracy)</span>
+                                        <NumberField
+                                            value={difficulty.od}
+                                            min={MIN_DIFF_STAT}
+                                            max={MAX_DIFF_STAT}
+                                            step={0.1}
+                                            width={58}
+                                            onChange={(od) =>
+                                                onUpdateDifficulty({
+                                                    od: clampDiffStat(od),
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={MIN_DIFF_STAT}
+                                        max={MAX_DIFF_STAT}
+                                        step={0.1}
+                                        value={difficulty.od}
+                                        onChange={(e) =>
+                                            onUpdateDifficulty({
+                                                od: clampDiffStat(
+                                                    Number(e.target.value),
+                                                ),
+                                            })
+                                        }
+                                    />
+                                </div>
+                            </>
+                        )}
 
                         <button
                             className="full-btn"

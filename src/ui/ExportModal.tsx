@@ -2,13 +2,16 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useState } from "react";
 import {
     buildExportPlan,
+    DEFAULT_CONVERTED_OSU_DIFFICULTY,
     defaultPackageTargetForFormat,
     EXPORT_TARGETS,
     getExportTargetOption,
+    needsOsuDifficulty,
     type ExportTarget,
 } from "../core/exportChart";
 import { folderBaseName } from "../core/library";
-import { chartFormat, type Chart } from "../core/model";
+import { clampDiffStat, MAX_DIFF_STAT, MIN_DIFF_STAT } from "../core/mapMeta";
+import { chartFormat, type Chart, type Difficulty } from "../core/model";
 import {
     BUILTIN_EXPORT_TEMPLATES,
     buildTemplateExportPlan,
@@ -45,6 +48,44 @@ function loadSavedTemplateExt(): string {
         // Ignore storage errors
     }
     return BUILTIN_EXPORT_TEMPLATES[0].extension;
+}
+
+interface OsuDifficultyFieldsProps {
+    value: Difficulty;
+    disabled: boolean;
+    onChange: (patch: Partial<Difficulty>) => void;
+}
+
+// HP Drain + OD inputs for a chart exported to .osu
+function OsuDifficultyFields({
+    value,
+    disabled,
+    onChange,
+}: OsuDifficultyFieldsProps) {
+    return (
+        <fieldset className="plain-fieldset" disabled={disabled}>
+            <div className="inline-row">
+                <span>HP</span>
+                <NumberField
+                    value={value.hp}
+                    min={MIN_DIFF_STAT}
+                    max={MAX_DIFF_STAT}
+                    step={0.1}
+                    width={58}
+                    onChange={(hp) => onChange({ hp })}
+                />
+                <span>OD</span>
+                <NumberField
+                    value={value.od}
+                    min={MIN_DIFF_STAT}
+                    max={MAX_DIFF_STAT}
+                    step={0.1}
+                    width={58}
+                    onChange={(od) => onChange({ od })}
+                />
+            </div>
+        </fieldset>
+    );
 }
 
 export interface ExportModalProps {
@@ -97,6 +138,15 @@ export function ExportModal({
     const [includeBackground, setIncludeBackground] = useState(true);
     const [includeHitsounds, setIncludeHitsounds] = useState(true);
     const [offsetMs, setOffsetMs] = useState(0);
+    // HP / OD of charts converted to .osu: one pair for all of them, or
+    // (optionally) one per difficulty, keyed by index in `charts`
+    const [osuDifficulty, setOsuDifficulty] = useState<Difficulty>(
+        DEFAULT_CONVERTED_OSU_DIFFICULTY,
+    );
+    const [osuPerDifficulty, setOsuPerDifficulty] = useState(false);
+    const [osuDifficultyByIndex, setOsuDifficultyByIndex] = useState<
+        ReadonlyMap<number, Difficulty>
+    >(new Map());
     const [exporting, setExporting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [done, setDone] = useState<{
@@ -142,6 +192,18 @@ export function ExportModal({
         return charts.filter((_, i) => selectedIndices.has(i));
     }, [charts, selectedIndices, singleChartOnly, safeActiveIdx]);
 
+    // Chosen charts that become .osu from another format (index in `charts`)
+    const convertedToOsu = useMemo(
+        () =>
+            chosenCharts
+                .filter((c) => needsOsuDifficulty(c, target))
+                .map((c) => ({ chart: c, index: charts.indexOf(c) })),
+        [chosenCharts, charts, target],
+    );
+    const osuDifficultyFor = (index: number): Difficulty =>
+        (osuPerDifficulty ? osuDifficultyByIndex.get(index) : undefined) ??
+        osuDifficulty;
+
     const standardPlan = useMemo(() => {
         if (tab !== "standard" || chosenCharts.length === 0) return null;
         return buildExportPlan(chosenCharts, {
@@ -150,16 +212,45 @@ export function ExportModal({
             includeAudio,
             includeBackground,
             includeHitsounds,
+            osuDifficulty,
+            ...(osuPerDifficulty
+                ? {
+                      osuDifficulties: chosenCharts.map((c) =>
+                          osuDifficultyByIndex.get(charts.indexOf(c)),
+                      ),
+                  }
+                : {}),
         });
     }, [
         tab,
         chosenCharts,
+        charts,
         target,
         offsetMs,
         includeAudio,
         includeBackground,
         includeHitsounds,
+        osuDifficulty,
+        osuPerDifficulty,
+        osuDifficultyByIndex,
     ]);
+
+    function setOsuStat(index: number | null, patch: Partial<Difficulty>) {
+        const clamped: Partial<Difficulty> = {
+            ...(patch.hp !== undefined ? { hp: clampDiffStat(patch.hp) } : {}),
+            ...(patch.od !== undefined ? { od: clampDiffStat(patch.od) } : {}),
+        };
+        setDone(null);
+        if (index === null) {
+            setOsuDifficulty((d) => ({ ...d, ...clamped }));
+            return;
+        }
+        setOsuDifficultyByIndex((prev) => {
+            const next = new Map(prev);
+            next.set(index, { ...osuDifficultyFor(index), ...clamped });
+            return next;
+        });
+    }
 
     const templateChart = charts[templateChartIdx] ?? charts[safeActiveIdx];
     const templatePlan = useMemo(() => {
@@ -573,6 +664,58 @@ export function ExportModal({
                                     <span>Hitsounds</span>
                                 </label>
                             </div>
+                        </div>
+                    )}
+
+                    {convertedToOsu.length > 0 && (
+                        <div className="field-row">
+                            <span
+                                className="field-label"
+                                title="Only .osu stores HP Drain and OD: they are written into the charts converted from other formats"
+                            >
+                                osu! difficulty
+                                {convertedToOsu.length > 1
+                                    ? ` (${convertedToOsu.length} converted charts)`
+                                    : ""}
+                            </span>
+                            <OsuDifficultyFields
+                                value={osuDifficulty}
+                                disabled={exporting}
+                                onChange={(patch) => setOsuStat(null, patch)}
+                            />
+                            {convertedToOsu.length > 1 && (
+                                <label className="check-row">
+                                    <input
+                                        type="checkbox"
+                                        checked={osuPerDifficulty}
+                                        disabled={exporting}
+                                        onChange={(e) => {
+                                            setOsuPerDifficulty(e.target.checked);
+                                            setDone(null);
+                                        }}
+                                    />
+                                    <span>Set per difficulty</span>
+                                </label>
+                            )}
+                            {osuPerDifficulty &&
+                                convertedToOsu.length > 1 &&
+                                convertedToOsu.map(({ chart, index }) => (
+                                    <div
+                                        key={`${chart.metadata.diffName}-${index}`}
+                                        className="inline-row"
+                                    >
+                                        <span className="export-diff-name">
+                                            [{chart.metadata.diffName}]
+                                        </span>
+                                        <OsuDifficultyFields
+                                            value={osuDifficultyFor(index)}
+                                            disabled={exporting}
+                                            onChange={(patch) =>
+                                                setOsuStat(index, patch)
+                                            }
+                                        />
+                                    </div>
+                                ))}
                         </div>
                     )}
 

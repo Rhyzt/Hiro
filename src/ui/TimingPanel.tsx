@@ -25,7 +25,7 @@ import type {
 } from "../core/model";
 import { SmTimingPanel } from "./SmTimingPanel";
 import type { SvPatch } from "../core/svEdit";
-import { SvPanel } from "./SvPanel";
+import { LINE_SOUNDS_OSU_ONLY, SvPanel } from "./SvPanel";
 
 const TAP_RESET_MS = 2000;
 
@@ -171,6 +171,9 @@ export function TimingPanel({
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [taps, setTaps] = useState<number[]>([]);
     const pendingFocusTimeRef = useRef<number | null>(null);
+    // Other formats do not store line hitsounds (no format given: as before)
+    const lineSoundsEditable =
+        chartFormat === undefined || chartFormat === "osu";
     const [subTab, setSubTab] = useState<"red" | "green" | "resnap">("red");
 
     // Keep selection valid if timing points were added, removed, or re-sorted
@@ -436,96 +439,111 @@ export function TimingPanel({
                                 </div>
                             </div>
 
-                            <div
-                                className="section-header-row"
-                                style={{ marginTop: 8 }}
+                            <fieldset
+                                className="plain-fieldset"
+                                disabled={!lineSoundsEditable}
+                                title={
+                                    lineSoundsEditable
+                                        ? undefined
+                                        : LINE_SOUNDS_OSU_ONLY
+                                }
                             >
-                                <h4 className="section-title">Line Hitsound</h4>
-                                <label
-                                    className="check-row"
-                                    style={{ margin: 0 }}
-                                    title="Toggle osu! Kiai Time on this red line"
+                                <div
+                                    className="section-header-row"
+                                    style={{ marginTop: 8 }}
                                 >
-                                    <input
-                                        type="checkbox"
-                                        checked={isKiaiEffect(
-                                            selected.sound?.effects,
-                                        )}
+                                    <h4 className="section-title">Line Hitsound</h4>
+                                    <label
+                                        className="check-row"
+                                        style={{ margin: 0 }}
+                                        title="Toggle osu! Kiai Time on this red line"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked={isKiaiEffect(
+                                                selected.sound?.effects,
+                                            )}
+                                            onChange={(e) =>
+                                                handleUpdate({
+                                                    sound: {
+                                                        kiai: e.target.checked,
+                                                    },
+                                                })
+                                            }
+                                        />
+                                        <span>Kiai</span>
+                                    </label>
+                                </div>
+
+                                <div className="inline-row">
+                                    <span>Sample set</span>
+                                    <select
+                                        value={
+                                            selected.sound?.sampleSet ??
+                                            DEFAULT_LINE_SOUND.sampleSet
+                                        }
                                         onChange={(e) =>
                                             handleUpdate({
                                                 sound: {
-                                                    kiai: e.target.checked,
+                                                    sampleSet: Number(
+                                                        e.target.value,
+                                                    ),
                                                 },
                                             })
                                         }
-                                    />
-                                    <span>Kiai</span>
-                                </label>
-                            </div>
+                                    >
+                                        <option value={1}>Normal</option>
+                                        <option value={2}>Soft</option>
+                                        <option value={3}>Drum</option>
+                                    </select>
+                                </div>
 
-                            <div className="inline-row">
-                                <span>Sample set</span>
-                                <select
-                                    value={
-                                        selected.sound?.sampleSet ??
-                                        DEFAULT_LINE_SOUND.sampleSet
-                                    }
-                                    onChange={(e) =>
-                                        handleUpdate({
-                                            sound: {
-                                                sampleSet: Number(
-                                                    e.target.value,
-                                                ),
-                                            },
-                                        })
-                                    }
-                                >
-                                    <option value={1}>Normal</option>
-                                    <option value={2}>Soft</option>
-                                    <option value={3}>Drum</option>
-                                </select>
-                            </div>
-
-                            <div className="inline-row">
-                                <span>Custom index</span>
-                                <NumberField
-                                    value={
-                                        selected.sound?.sampleIndex ??
-                                        DEFAULT_LINE_SOUND.sampleIndex
-                                    }
-                                    min={0}
-                                    max={9999}
-                                    step={1}
-                                    width={68}
-                                    onChange={(v) =>
-                                        handleUpdate({
-                                            sound: { sampleIndex: v },
-                                        })
-                                    }
-                                />
-                            </div>
-
-                            <div className="inline-row">
-                                <span>Volume</span>
-                                <div className="unit-input">
+                                <div className="inline-row">
+                                    <span>Custom index</span>
                                     <NumberField
                                         value={
-                                            selected.sound?.volume ??
-                                            DEFAULT_LINE_SOUND.volume
+                                            selected.sound?.sampleIndex ??
+                                            DEFAULT_LINE_SOUND.sampleIndex
                                         }
                                         min={0}
-                                        max={100}
-                                        step={5}
+                                        max={9999}
+                                        step={1}
                                         width={68}
                                         onChange={(v) =>
                                             handleUpdate({
-                                                sound: { volume: v },
+                                                sound: { sampleIndex: v },
                                             })
                                         }
                                     />
-                                    <span className="unit">%</span>
                                 </div>
-                            </div>
+
+                                <div className="inline-row">
+                                    <span>Volume</span>
+                                    <div className="unit-input">
+                                        <NumberField
+                                            value={
+                                                selected.sound?.volume ??
+                                                DEFAULT_LINE_SOUND.volume
+                                            }
+                                            min={0}
+                                            max={100}
+                                            step={5}
+                                            width={68}
+                                            onChange={(v) =>
+                                                handleUpdate({
+                                                    sound: { volume: v },
+                                                })
+                                            }
+                                        />
+                                        <span className="unit">%</span>
+                                    </div>
+                                </div>
+                                {!lineSoundsEditable && (
+                                    <div className="panel-hint">
+                                        {LINE_SOUNDS_OSU_ONLY}
+                                    </div>
+                                )}
+                            </fieldset>
                         </section>
                     )}
 
@@ -607,6 +625,7 @@ export function TimingPanel({
                 <SvPanel
                     svPoints={svPoints}
                     svPreview={svPreview}
+                    lineSoundsEditable={lineSoundsEditable}
                     onToggleSvPreview={onToggleSvPreview}
                     onSeek={onSeek}
                     onSeekAndPause={onSeekAndPause}
