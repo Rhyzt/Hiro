@@ -11,6 +11,7 @@
 import type { Chart } from "../model";
 import {
     applyOps,
+    applyOpsWithReport,
     diffChart,
     opEntityKey,
     type ApplyContext,
@@ -49,6 +50,8 @@ export interface PendingBatch {
 export interface ClientState {
     clientId: ClientId;
     hostId: ClientId;
+    // This client's uid (section locks and assignments are checked with it)
+    uid: string;
     confirmed: Chart;
     confirmedSeq: number;
     pending: readonly PendingBatch[];
@@ -58,14 +61,28 @@ export interface ClientState {
     early: ReadonlyMap<number, SequencedBatch>;
 }
 
-function contextFor(state: ClientState, clientId: ClientId): ApplyContext {
-    return { fromHost: clientId === state.hostId };
+function contextFor(
+    state: ClientState,
+    clientId: ClientId,
+    uid: string,
+): ApplyContext {
+    return { fromHost: clientId === state.hostId, uid };
+}
+
+function ownContext(state: ClientState): ApplyContext {
+    return contextFor(state, state.clientId, state.uid);
+}
+
+// This client's uid as the welcome lists it
+export function welcomeUid(welcome: CollabWelcome): string {
+    return welcome.peers.find((p) => p.clientId === welcome.clientId)?.uid ?? "";
 }
 
 export function createClientState(welcome: CollabWelcome): ClientState {
     const base: ClientState = {
         clientId: welcome.clientId,
         hostId: welcome.hostId,
+        uid: welcomeUid(welcome),
         confirmed: welcome.snapshot,
         confirmedSeq: 0,
         pending: [],
@@ -79,14 +96,20 @@ export function createClientState(welcome: CollabWelcome): ClientState {
 }
 
 // Applies a local edit to the view and queues it. Returns no batch when the
-// ops changed nothing (all of them were no-ops or invalid).
+// ops changed nothing (all of them were no-ops, invalid or refused).
+// `refused`: ops skipped because they touch sections this client may not
+// edit (locked, or assigned to others).
 export function localEdit(
     state: ClientState,
     ops: readonly ChartOp[],
-): { state: ClientState; batch: PendingBatch | null } {
-    if (ops.length === 0) return { state, batch: null };
-    const view = applyOps(state.view, ops, contextFor(state, state.clientId));
-    if (view === state.view) return { state, batch: null };
+): { state: ClientState; batch: PendingBatch | null; refused: number } {
+    if (ops.length === 0) return { state, batch: null, refused: 0 };
+    const { chart: view, refused } = applyOpsWithReport(
+        state.view,
+        ops,
+        ownContext(state),
+    );
+    if (view === state.view) return { state, batch: null, refused };
     const batch: PendingBatch = { batchId: state.nextBatchId, ops };
     return {
         state: {
@@ -96,11 +119,12 @@ export function localEdit(
             nextBatchId: state.nextBatchId + 1,
         },
         batch,
+        refused,
     };
 }
 
 function replay(state: ClientState, confirmed: Chart): Chart {
-    const ctx = contextFor(state, state.clientId);
+    const ctx = ownContext(state);
     let view = confirmed;
     for (const batch of state.pending) view = applyOps(view, batch.ops, ctx);
     return view;
@@ -139,7 +163,7 @@ export function receive(
         confirmed = applyOps(
             confirmed,
             next.ops,
-            contextFor(state, next.clientId),
+            contextFor(state, next.clientId, next.uid),
         );
 
         if (next.clientId === state.clientId) {
@@ -209,6 +233,9 @@ export interface LocalChangeResult {
     requestIdBlock: boolean;
     // The edit was refused: not enough reserved ids for its new notes
     outOfIds?: boolean;
+    // Parts of the edit skipped: they touch sections this client may not
+    // edit (locked, or assigned to other mappers)
+    refused?: number;
 }
 
 function mapSelection(
@@ -270,7 +297,16 @@ export function applyLocalChange(
 
     const ops = diffChart(prev, sections.chart);
     const edited = localEdit(client.state, ops);
-    if (edited.batch === null) return selectionOnly();
+    if (edited.batch === null) {
+        if (edited.refused === 0) return selectionOnly();
+        return {
+            client,
+            batch: null,
+            selection,
+            requestIdBlock: false,
+            refused: edited.refused,
+        };
+    }
 
     // Reverts what was actually applied (invalid ops were skipped)
     const inverse = diffChart(edited.state.view, prev);
@@ -296,6 +332,7 @@ export function applyLocalChange(
                 ? mapSelection(options.nextSelection, notes.idMap)
                 : selection,
         requestIdBlock: asked.request,
+        ...(edited.refused > 0 ? { refused: edited.refused } : {}),
     };
 }
 
@@ -308,8 +345,12 @@ export function applyLocalUndo(
     const taken = takeEntry(client.undo, side);
     if (taken === null) return null;
     const prev = client.state.view;
-    const ctx = contextFor(client.state, client.state.clientId);
-    const target = applyOps(prev, taken.ops, ctx);
+    // `refused`: the step touches a section locked (or assigned away) since
+    const { chart: target, refused } = applyOpsWithReport(
+        prev,
+        taken.ops,
+        ownContext(client.state),
+    );
     const edited = localEdit(client.state, diffChart(prev, target));
     // Reverting this step goes to the other side (nothing if it was a no-op)
     const inverse =
@@ -325,6 +366,7 @@ export function applyLocalUndo(
         batch: edited.batch,
         selection: taken.entry.selection,
         requestIdBlock: false,
+        ...(refused > 0 ? { refused } : {}),
     };
 }
 

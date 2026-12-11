@@ -42,6 +42,7 @@ import {
 } from "../core/minimap";
 import { FloatingWindow } from "./FloatingWindow";
 import { MapPanel, type MapPanelView } from "./MapPanel";
+import type { SectionsCollab } from "./SectionsPanel";
 import { NumberField } from "./NumberField";
 import { TimingPanel } from "./TimingPanel";
 import { PatternsPanel, type PatternsPanelView } from "./PatternsPanel";
@@ -140,6 +141,8 @@ export interface InspectorTimingProps {
 
 export interface InspectorMapProps {
     sections: readonly ChartSection[];
+    // Collab session: assigning sections to mappers
+    sectionsCollab?: SectionsCollab;
     breakConflictIndices: ReadonlySet<number>;
     issues: readonly ChartIssue[];
     ignoredIssues: readonly ChartIssue[];
@@ -276,6 +279,7 @@ export function Inspector({
                 notes={chart.notes}
                 selectedCount={editor.selectedCount}
                 sections={map.sections}
+                sectionsCollab={map.sectionsCollab}
                 ignoredIssues={map.ignoredIssues}
                 allowedSnaps={map.allowedSnaps}
                 autoDetectedSnaps={map.autoDetectedSnaps}

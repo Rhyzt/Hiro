@@ -545,6 +545,47 @@ export function moveNotes(
     return { ...chart, notes };
 }
 
+// Moves the notes of `origins` (as they were when a drag started) to their
+// drag-start position + (deltaLane, deltaTime). Alone this is moveNotes; in
+// a collab session another mapper may have moved one of them meanwhile, and
+// it still lands where this drag put it. A hold keeps its current length,
+// so a resize made meanwhile is kept too.
+export function moveNotesFrom(
+    chart: Chart,
+    origins: readonly Note[],
+    deltaLane: number,
+    deltaTime: number,
+    sections?: readonly ChartSection[],
+): Chart {
+    const originById = new Map(origins.map((n) => [n.id, n]));
+    const ids = new Set(originById.keys());
+    let rebased = false;
+    const notes = chart.notes.map((note) => {
+        const origin = originById.get(note.id);
+        if (
+            origin === undefined ||
+            (origin.time === note.time && origin.lane === note.lane)
+        ) {
+            return note;
+        }
+        rebased = true;
+        const shift = origin.time - note.time;
+        return isHoldNote(note)
+            ? {
+                  ...note,
+                  lane: origin.lane,
+                  time: origin.time,
+                  release: note.release + shift,
+              }
+            : { ...note, lane: origin.lane, time: origin.time };
+    });
+    if (!rebased) return moveNotes(chart, ids, deltaLane, deltaTime, sections);
+    const atOrigin: Chart = { ...chart, notes };
+    const moved = moveNotes(atOrigin, ids, deltaLane, deltaTime, sections);
+    // Refused (or no move at all): the notes stay where they are now
+    return moved === atOrigin ? chart : moved;
+}
+
 const NUDGE_GRID_TOLERANCE = 0.5; // ms: treat anchor as snapped when within half a ms
 
 // Shifts all unlocked notes in `ids` forward (direction = 1) or backward (-1)

@@ -20,6 +20,7 @@ import {
 import { formatBpm } from "../core/timingEdit";
 import { breakHasConflict } from "../core/breakEdit";
 import type { ChartSection } from "../core/sections";
+import type { RemoteCursor } from "../core/collab/presence";
 import {
     isChartNoteUnjudgeable,
     getCachedSmGimmickMarkers,
@@ -150,6 +151,10 @@ export interface FieldView {
     // Indices of chart.breaks that overlap notes (computed once per edit by
     // the caller); breaks are checked here when it is not given
     breakConflicts?: ReadonlySet<number>;
+    // Collab: where the other mappers' mice are, and the notes they have
+    // selected (note id -> their color)
+    remoteCursors?: readonly RemoteCursor[];
+    remoteSelection?: ReadonlyMap<number, string>;
 }
 
 function lowerBoundTime<T extends { time: number }>(
@@ -737,7 +742,12 @@ export function drawField(
             ctx.globalAlpha = sec.locked ? 0.95 : 0.7;
             ctx.fillStyle = sec.color;
             ctx.textBaseline = "bottom";
-            const label = sec.locked ? `[LOCKED] ${sec.name}` : sec.name;
+            const assigned =
+                sec.assignees && sec.assignees.length > 0
+                    ? ` · @${sec.assignees.map((a) => a.name).join(", @")}`
+                    : "";
+            const label =
+                (sec.locked ? `[LOCKED] ${sec.name}` : sec.name) + assigned;
             const labelY = Math.min(
                 botY - 3,
                 Math.max(topY + 12, upscroll ? yStart + 13 : yStart - 3),
@@ -1129,6 +1139,24 @@ export function drawField(
                 fake: isChartNoteUnjudgeable(chart, note),
                 viewportHeight: height,
             });
+
+            // Collab: another mapper has this note selected
+            const remoteColor = view.remoteSelection?.get(note.id);
+            if (remoteColor !== undefined) {
+                const top = upscroll ? minY : minY - view.noteHeight;
+                const bottom = upscroll ? maxY + view.noteHeight : maxY;
+                ctx.save();
+                ctx.strokeStyle = remoteColor;
+                ctx.lineWidth = 2;
+                ctx.globalAlpha = 0.9;
+                ctx.strokeRect(
+                    x0 + note.lane * view.laneWidth + 1.5,
+                    top + 1,
+                    view.laneWidth - 3,
+                    Math.max(2, bottom - top - 2),
+                );
+                ctx.restore();
+            }
         };
 
         // 1. Holds (LNs / Rolls)
@@ -1247,6 +1275,49 @@ export function drawField(
                 ctx.lineWidth = 1;
             }
         }
+    }
+
+    // Collab: the other mappers' cursors (a line at their time, a dot on
+    // their lane, their name at the side)
+    if (view.remoteCursors && view.remoteCursors.length > 0) {
+        const rightEdge = x0 + fieldWidth;
+        ctx.save();
+        ctx.font = "600 10px system-ui, sans-serif";
+        ctx.textBaseline = "middle";
+        for (const cursor of view.remoteCursors) {
+            const y = toY(cursor.time);
+            if (!Number.isFinite(y) || y < -12 || y > height + 12) continue;
+            ctx.strokeStyle = cursor.color;
+            ctx.fillStyle = cursor.color;
+            ctx.globalAlpha = 0.85;
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(x0, y);
+            ctx.lineTo(rightEdge, y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            if (cursor.lane >= 0 && cursor.lane < chart.keyCount) {
+                ctx.beginPath();
+                ctx.arc(
+                    x0 + (cursor.lane + 0.5) * view.laneWidth,
+                    y,
+                    4,
+                    0,
+                    Math.PI * 2,
+                );
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+            if (width - rightEdge >= 60) {
+                ctx.textAlign = "left";
+                ctx.fillText(cursor.label, rightEdge + 6, y);
+            } else {
+                ctx.textAlign = "right";
+                ctx.fillText(cursor.label, x0 - 6, y);
+            }
+        }
+        ctx.restore();
     }
 
     // Keyboard placement hints below the judgment line

@@ -102,6 +102,44 @@ export async function createImagePreview(
     }
 }
 
+// A square JPEG data URL of the center of an image file, `side` px wide,
+// small enough for a collab profile (lower quality until it fits `maxBytes`)
+export async function createAvatarImage(
+    path: string,
+    side: number,
+    maxBytes: number,
+): Promise<string> {
+    const loaded = await loadBackgroundImage(path);
+    try {
+        const { naturalWidth: w, naturalHeight: h } = loaded.image;
+        if (w <= 0 || h <= 0) throw new Error("Empty image");
+        const crop = Math.min(w, h);
+        const canvas = document.createElement("canvas");
+        canvas.width = side;
+        canvas.height = side;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("No canvas");
+        ctx.drawImage(
+            loaded.image,
+            (w - crop) / 2,
+            (h - crop) / 2,
+            crop,
+            crop,
+            0,
+            0,
+            side,
+            side,
+        );
+        for (const quality of [0.85, 0.7, 0.5, 0.3]) {
+            const url = canvas.toDataURL("image/jpeg", quality);
+            if (url.length <= maxBytes) return url;
+        }
+        throw new Error("The picture is too detailed to use as an avatar");
+    } finally {
+        loaded.dispose();
+    }
+}
+
 export function audioMimeType(path: string): string {
     const ext = path.split(".").pop()?.toLowerCase();
     switch (ext) {

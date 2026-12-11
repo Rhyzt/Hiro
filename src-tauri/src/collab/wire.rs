@@ -7,18 +7,24 @@
 // Map files travel on further streams of the same connection (transfer.rs).
 
 use std::fmt;
-use std::str::FromStr;
 
-use iroh_tickets::endpoint::EndpointTicket;
+use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const ALPN: &[u8] = b"hiro/collab/2";
+pub const ALPN: &[u8] = b"hiro/collab/3";
 // The welcome carries the snapshot and every batch so far
 pub const MAX_WELCOME_BYTES: usize = 256 * 1024 * 1024;
-pub const MAX_HELLO_BYTES: usize = 4096;
-const INVITE_PREFIX: &str = "HIRO1";
-const SECRET_BYTES: usize = 16;
+// The hello carries the mapper's profile (avatar included)
+pub const MAX_HELLO_BYTES: usize = 32 * 1024;
+const INVITE_PREFIX: &str = "HIRO2-";
+const SECRET_BYTES: usize = 12;
+const ID_BYTES: usize = 32;
+// Mirrors of src/core/collab/protocol.ts: keep both sides equal
+pub const MAX_PROFILE_NAME_CHARS: usize = 24; // MAX_PROFILE_NAME_CHARS
+pub const MAX_AVATAR_BYTES: usize = 24 * 1024; // MAX_AVATAR_BYTES
+const AVATAR_PREFIX: &str = "data:image/jpeg;base64,";
+const DEFAULT_NAME: &str = "Mapper";
 
 #[derive(Debug)]
 pub enum WireError {
@@ -76,19 +82,65 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
+// What other mappers see of someone: a name and a small picture
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
+// Trims the name to one line of at most MAX_PROFILE_NAME_CHARS (a default
+// when empty) and drops an avatar that is not a small JPEG data URL. Same
+// rules as sanitizeProfile in protocol.ts.
+pub fn clean_profile(profile: Profile) -> Profile {
+    let name: String = profile
+        .name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_PROFILE_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let avatar = profile.avatar.filter(|a| {
+        a.len() <= MAX_AVATAR_BYTES
+            && a.starts_with(AVATAR_PREFIX)
+            && a[AVATAR_PREFIX.len()..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    });
+    Profile {
+        name: if name.is_empty() {
+            DEFAULT_NAME.to_string()
+        } else {
+            name
+        },
+        avatar,
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Hello {
     #[serde(rename = "type")]
     pub kind: String,
     pub protocol: u32,
     pub secret: String,
+    #[serde(default)]
+    pub profile: Profile,
 }
 
-pub fn hello_message(protocol: u32, secret: &str) -> String {
+pub fn hello_message(protocol: u32, secret: &str, profile: &Profile) -> String {
     serde_json::to_string(&Hello {
         kind: "hello".to_string(),
         protocol,
         secret: secret.to_string(),
+        profile: profile.clone(),
     })
     .unwrap_or_default()
 }
@@ -146,26 +198,81 @@ pub fn same_secret(a: &str, b: &str) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-// "HIRO1.<secret>.<iroh endpoint ticket>" (the ticket is base32, no dots)
-pub fn encode_invite(secret: &str, ticket: &EndpointTicket) -> String {
-    format!("{INVITE_PREFIX}.{secret}.{ticket}")
+const BASE58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+fn base58_encode(bytes: &[u8]) -> String {
+    let zeros = bytes.iter().take_while(|&&b| b == 0).count();
+    // Base 58 digits, least significant first
+    let mut digits: Vec<u8> = Vec::with_capacity(bytes.len() * 138 / 100 + 1);
+    for &byte in &bytes[zeros..] {
+        let mut carry = byte as u32;
+        for d in digits.iter_mut() {
+            carry += (*d as u32) << 8;
+            *d = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut out = String::with_capacity(zeros + digits.len());
+    out.extend(std::iter::repeat_n('1', zeros));
+    out.extend(digits.iter().rev().map(|&d| BASE58_ALPHABET[d as usize] as char));
+    out
 }
 
-pub fn parse_invite(text: &str) -> Result<(String, EndpointTicket), String> {
+fn base58_decode(text: &str) -> Option<Vec<u8>> {
+    let zeros = text.bytes().take_while(|&b| b == b'1').count();
+    // Bytes, least significant first
+    let mut bytes: Vec<u8> = Vec::with_capacity(text.len());
+    for c in text.bytes().skip(zeros) {
+        let mut carry = BASE58_ALPHABET.iter().position(|&a| a == c)? as u32;
+        for b in bytes.iter_mut() {
+            carry += (*b as u32) * 58;
+            *b = (carry & 0xff) as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.push((carry & 0xff) as u8);
+            carry >>= 8;
+        }
+    }
+    let mut out = vec![0u8; zeros];
+    out.extend(bytes.iter().rev());
+    Some(out)
+}
+
+fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+// "HIRO2-<base58(host endpoint id + secret)>". The host's address is found
+// through n0's address lookup (the endpoints publish it), so only its id
+// travels in the invite.
+pub fn encode_invite(secret: &str, host: EndpointId) -> String {
+    let mut bytes = host.as_bytes().to_vec();
+    bytes.extend(hex_to_bytes(secret).unwrap_or_default());
+    format!("{INVITE_PREFIX}{}", base58_encode(&bytes))
+}
+
+pub fn parse_invite(text: &str) -> Result<(String, EndpointId), String> {
     let invalid = || "This is not a valid Hiro collab invite".to_string();
-    let mut parts = text.trim().splitn(3, '.');
-    let (Some(prefix), Some(secret), Some(ticket)) = (parts.next(), parts.next(), parts.next())
-    else {
-        return Err(invalid());
-    };
-    if prefix != INVITE_PREFIX
-        || secret.len() != SECRET_BYTES * 2
-        || !secret.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    let body = text.trim().strip_prefix(INVITE_PREFIX).ok_or_else(invalid)?;
+    let bytes = base58_decode(body).ok_or_else(invalid)?;
+    if bytes.len() != ID_BYTES + SECRET_BYTES {
         return Err(invalid());
     }
-    let ticket = EndpointTicket::from_str(ticket).map_err(|_| invalid())?;
-    Ok((secret.to_ascii_lowercase(), ticket))
+    let id_bytes: [u8; ID_BYTES] = bytes[..ID_BYTES].try_into().map_err(|_| invalid())?;
+    let host = EndpointId::from_bytes(&id_bytes).map_err(|_| invalid())?;
+    let secret = bytes[ID_BYTES..].iter().map(|b| format!("{b:02x}")).collect();
+    Ok((secret, host))
 }
 
 #[cfg(test)]
@@ -201,9 +308,17 @@ mod tests {
 
     #[test]
     fn handshake_messages_parse() {
-        let hello = parse_hello(&hello_message(1, "abc")).unwrap();
+        let profile = Profile {
+            name: "Andre".to_string(),
+            avatar: None,
+        };
+        let hello = parse_hello(&hello_message(1, "abc", &profile)).unwrap();
         assert_eq!(hello.protocol, 1);
         assert_eq!(hello.secret, "abc");
+        assert_eq!(hello.profile, profile);
+        // An older hello without a profile still parses
+        let bare = parse_hello(r#"{"type":"hello","protocol":3,"secret":"x"}"#).unwrap();
+        assert_eq!(bare.profile, Profile::default());
         assert!(parse_hello(r#"{"type":"submit","protocol":1,"secret":""}"#).is_none());
         assert_eq!(
             check_host_reply(r#"{"type":"welcome","welcome":{}}"#),
@@ -227,34 +342,64 @@ mod tests {
         assert!(!same_secret("ab", "abc"));
     }
 
+    fn host_id() -> EndpointId {
+        use std::str::FromStr;
+        EndpointId::from_str("ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6")
+            .unwrap()
+    }
+
     #[test]
-    fn invites_round_trip() {
-        let key = iroh::PublicKey::from_str(
-            "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
-        )
-        .unwrap();
-        let addr = iroh::EndpointAddr::from_parts(
-            key,
-            [iroh::TransportAddr::Ip("127.0.0.1:1234".parse().unwrap())],
-        );
-        let ticket = EndpointTicket::new(addr);
+    fn invites_round_trip_and_stay_short() {
         let secret = new_secret().unwrap();
-        let invite = encode_invite(&secret, &ticket);
-        let (parsed_secret, parsed_ticket) = parse_invite(&format!("  {invite}\n")).unwrap();
+        let invite = encode_invite(&secret, host_id());
+        assert!(invite.starts_with("HIRO2-"));
+        assert!(invite.len() <= 70, "invite too long: {invite}");
+        let (parsed_secret, parsed_host) = parse_invite(&format!("  {invite}\n")).unwrap();
         assert_eq!(parsed_secret, secret);
-        assert_eq!(parsed_ticket, ticket);
+        assert_eq!(parsed_host, host_id());
+    }
+
+    #[test]
+    fn base58_round_trips_leading_zeros() {
+        for bytes in [vec![], vec![0], vec![0, 0, 1, 255], vec![255; 44]] {
+            assert_eq!(base58_decode(&base58_encode(&bytes)).unwrap(), bytes);
+        }
+        assert_eq!(base58_encode(b"hello"), "Cn8eVZg");
+        assert!(base58_decode("0OIl").is_none());
     }
 
     #[test]
     fn rejects_malformed_invites() {
-        for bad in [
-            "",
-            "HIRO1",
-            "HIRO1.zz.x",
-            "HIRO2.00000000000000000000000000000000.x",
-        ] {
+        let short = format!("HIRO2-{}", base58_encode(&[1u8; 20]));
+        for bad in ["", "HIRO2-", "HIRO2-0OIl", "HIRO1.abc.def", short.as_str()] {
             assert!(parse_invite(bad).is_err(), "accepted {bad}");
         }
-        assert!(parse_invite("HIRO1.00000000000000000000000000000000.notaticket").is_err());
+    }
+
+    #[test]
+    fn profiles_are_cleaned() {
+        let long = "x".repeat(40);
+        let cleaned = clean_profile(Profile {
+            name: format!("  An\u{7}dre \n {long}"),
+            avatar: Some("data:image/jpeg;base64,AAAA".to_string()),
+        });
+        assert_eq!(cleaned.name.chars().count(), MAX_PROFILE_NAME_CHARS);
+        assert!(cleaned.name.starts_with("An dre x"));
+        assert!(cleaned.avatar.is_some());
+        let fallback = clean_profile(Profile {
+            name: "   ".to_string(),
+            avatar: Some("javascript:alert(1)".to_string()),
+        });
+        assert_eq!(fallback.name, "Mapper");
+        assert!(fallback.avatar.is_none());
+        let huge = format!("data:image/jpeg;base64,{}", "A".repeat(MAX_AVATAR_BYTES));
+        assert!(
+            clean_profile(Profile {
+                name: "a".to_string(),
+                avatar: Some(huge)
+            })
+            .avatar
+            .is_none()
+        );
     }
 }

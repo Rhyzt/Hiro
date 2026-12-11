@@ -70,6 +70,7 @@ import { ExportModal } from "./ui/ExportModal";
 import { ImportTargetModal } from "./ui/ImportTargetModal";
 import { UnsavedChangesModal } from "./ui/UnsavedChangesModal";
 import { CollabOfferModal } from "./ui/CollabOfferModal";
+import { lockForeignSections } from "./core/collab/sectionAccess";
 import { LazerCopyModal } from "./ui/LazerCopyModal";
 import {
     recordRecentCommand,
@@ -179,7 +180,7 @@ import {
 import {
     addNote,
     addRiceGrid,
-    moveNotes,
+    moveNotesFrom,
     noteAt,
     removeNote,
     resizeNote,
@@ -567,6 +568,10 @@ export default function App() {
         canUndo,
         canRedo,
         collabRole,
+        collabMembers,
+        collabSelf,
+        collabPresence,
+        reportCollabPointer,
         toggleCollabLoopbackTest,
         startCollabHost,
         requestJoinCollabSession,
@@ -619,7 +624,26 @@ export default function App() {
         onRequestLazerCopy: (lazerLibrary, info) =>
             promptLazerAction("open", lazerLibrary, info),
         referencedSampleFiles: (c) => clicker.referencedMapSampleFiles(c),
+        setCollabProfileName: (name) => setSetting("collabProfileName", name),
     });
+
+    // Collab: the playfield shows sections assigned to other mappers as
+    // locked (the tools already treat them so)
+    const fieldSections = useMemo(
+        () =>
+            collabSelf === null
+                ? sections
+                : lockForeignSections(sections, collabSelf),
+        [sections, collabSelf],
+    );
+    // Sections panel: who the host can assign sections to
+    const sectionsCollab = useMemo(
+        () =>
+            collabSelf === null
+                ? undefined
+                : { members: collabMembers, self: collabSelf },
+        [collabMembers, collabSelf],
+    );
 
     const activeMapOffsetKey = session
         ? normalizeMapAudioOffsetKey(session.mapPath)
@@ -2492,6 +2516,7 @@ export default function App() {
                 playtestActive={sideMode === "playtest"}
                 menuCommands={menuCommands}
                 workTimer={workTimer}
+                collabMembers={collabMembers}
                 onMenuOpenChange={setMenuBarOpen}
                 onTogglePlaytest={() => {
                     if (sideMode === "playtest") exitPlaytest(clock.getNow());
@@ -2724,7 +2749,17 @@ export default function App() {
                                             extraGhosts={
                                                 notesHidden ? undefined : keyboardGhosts
                                             }
-                                            sections={sections}
+                                            sections={fieldSections}
+                                            presence={
+                                                collabSelf !== null
+                                                    ? collabPresence
+                                                    : undefined
+                                            }
+                                            onPointerMove={
+                                                collabSelf !== null
+                                                    ? reportCollabPointer
+                                                    : undefined
+                                            }
                                             hideNotes={notesHidden}
                                             fieldOpacity={settings.fieldOpacity}
                                             player={player}
@@ -2773,15 +2808,15 @@ export default function App() {
                                                 );
                                             }}
                                             onMoveNotes={(
-                                                ids,
+                                                origins,
                                                 deltaLane,
                                                 deltaTime,
                                             ) => {
                                                 recordActiveSnapIfCustom();
                                                 edit((c) =>
-                                                    moveNotes(
+                                                    moveNotesFrom(
                                                         c,
-                                                        ids,
+                                                        origins,
                                                         deltaLane,
                                                         deltaTime,
                                                         c.sections,
@@ -2829,7 +2864,7 @@ export default function App() {
                                             maxTime={maxTime}
                                             pxPerMs={settings.pxPerMs}
                                             upscroll={settings.upscroll}
-                                            sections={sections}
+                                            sections={fieldSections}
                                             skin={editorSkinCtx}
                                             player={player}
                                             playing={
@@ -3366,6 +3401,7 @@ export default function App() {
                         }}
                         map={{
                             sections,
+                            sectionsCollab,
                             breakConflictIndices: breakConflictsSet,
                             issues: chartIssues,
                             ignoredIssues: ignoredChartIssues,

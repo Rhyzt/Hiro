@@ -28,7 +28,12 @@ import type {
     SVPoint,
     TimingPoint,
 } from "../model";
-import type { ChartSection } from "../sections";
+import { MAX_SECTION_ASSIGNEES, type ChartSection } from "../sections";
+import {
+    canEditSection,
+    isNoteBlockedFor,
+    type SectionSender,
+} from "./sectionAccess";
 
 // --- Types ---
 
@@ -142,6 +147,10 @@ export type ChartOp =
 export interface ApplyContext {
     // The ops come from the session host (host-only fields are accepted)
     fromHost: boolean;
+    // The sender's uid. When given, section locks and assignments are
+    // enforced (sectionAccess.ts): note ops inside a section the sender may
+    // not edit, and changes to assigned sections from a guest, are skipped.
+    uid?: string;
 }
 
 // How each chart key is synced. A Record over keyof Chart: a new chart key
@@ -361,6 +370,20 @@ export function isValidNote(n: unknown, keyCount: number): n is Note {
     return n.release === undefined;
 }
 
+function isValidAssignees(v: unknown): boolean {
+    if (v === undefined) return true;
+    if (!Array.isArray(v) || v.length > MAX_SECTION_ASSIGNEES) return false;
+    return v.every(
+        (a) =>
+            isObject(a) &&
+            typeof a.uid === "string" &&
+            a.uid.length > 0 &&
+            a.uid.length <= 128 &&
+            typeof a.name === "string" &&
+            a.name.length <= 64,
+    );
+}
+
 function isValidSection(s: unknown): s is ChartSection {
     return (
         isObject(s) &&
@@ -373,7 +396,8 @@ function isValidSection(s: unknown): s is ChartSection {
         (s.end as number) >= (s.start as number) &&
         typeof s.locked === "boolean" &&
         typeof s.color === "string" &&
-        s.color.length <= 64
+        s.color.length <= 64 &&
+        isValidAssignees(s.assignees)
     );
 }
 
@@ -583,6 +607,16 @@ export function applyOps(
     ops: readonly ChartOp[],
     ctx: ApplyContext = { fromHost: true },
 ): Chart {
+    return applyOpsWithReport(chart, ops, ctx).chart;
+}
+
+// applyOps, also counting the ops skipped because the sender may not edit
+// that part of the chart (section locks and assignments, see ApplyContext)
+export function applyOpsWithReport(
+    chart: Chart,
+    ops: readonly ChartOp[],
+    ctx: ApplyContext = { fromHost: true },
+): { chart: Chart; refused: number } {
     let draft: Loose | null = null;
     const write = (): Loose => (draft ??= { ...chart });
     const current = (): Chart => (draft ?? chart) as unknown as Chart;
@@ -592,6 +626,35 @@ export function applyOps(
     let sectionsById: Map<string, ChartSection> | null = null;
     let sectionsTouched = false;
     let metadata: Metadata | null = null;
+    let refused = 0;
+
+    const sender: SectionSender | null =
+        ctx.uid === undefined ? null : { uid: ctx.uid, isHost: ctx.fromHost };
+    // The sections as they are at this point of the batch
+    let liveSections: readonly ChartSection[] | undefined = chart.sections;
+    const sectionsChanged = () => {
+        if (sectionsById !== null) liveSections = [...sectionsById.values()];
+    };
+    const blocked = (...notes: Note[]): boolean => {
+        if (sender === null || !liveSections || liveSections.length === 0) {
+            return false;
+        }
+        if (notes.some((n) => isNoteBlockedFor(liveSections, n, sender))) {
+            refused++;
+            return true;
+        }
+        return false;
+    };
+    const sectionRefused = (
+        before: ChartSection | undefined,
+        after: ChartSection | undefined,
+    ): boolean => {
+        if (sender === null || canEditSection(before, after, sender)) {
+            return false;
+        }
+        refused++;
+        return true;
+    };
 
     const notes = (): Map<number, Note> => {
         if (notesById === null) {
@@ -616,6 +679,7 @@ export function applyOps(
                 const note = cleanNote(op.note);
                 if (byId.has(note.id)) break;
                 if (!isValidNote(note, current().keyCount)) break;
+                if (blocked(note)) break;
                 byId.set(note.id, note);
                 notesTouched = true;
                 break;
@@ -627,24 +691,37 @@ export function applyOps(
                 const merged = mergeNote(existing, op.set, op.unset);
                 if (!isValidNote(merged, current().keyCount)) break;
                 if (sameNote(existing, merged)) break;
+                // Both where it was and where it goes must be editable
+                if (blocked(existing, merged)) break;
                 byId.set(op.id, merged);
                 notesTouched = true;
                 break;
             }
             case "noteRemove": {
-                if (notes().delete(op.id)) notesTouched = true;
+                const byId = notes();
+                const existing = byId.get(op.id);
+                if (!existing || blocked(existing)) break;
+                byId.delete(op.id);
+                notesTouched = true;
                 break;
             }
             case "sectionPut": {
                 const byId = sections();
                 const existing = byId.get(op.section.id);
                 if (existing && sameData(existing, op.section)) break;
+                if (sectionRefused(existing, op.section)) break;
                 byId.set(op.section.id, { ...op.section });
                 sectionsTouched = true;
+                sectionsChanged();
                 break;
             }
             case "sectionRemove": {
-                if (sections().delete(op.id)) sectionsTouched = true;
+                const byId = sections();
+                const existing = byId.get(op.id);
+                if (!existing || sectionRefused(existing, undefined)) break;
+                byId.delete(op.id);
+                sectionsTouched = true;
+                sectionsChanged();
                 break;
             }
             case "setList":
@@ -683,7 +760,10 @@ export function applyOps(
         if (list.length === 0) delete write().sections;
         else write().sections = list;
     }
-    return draft === null ? chart : (draft as unknown as Chart);
+    return {
+        chart: draft === null ? chart : (draft as unknown as Chart),
+        refused,
+    };
 }
 
 // --- Diff ---

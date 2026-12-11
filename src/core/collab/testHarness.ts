@@ -12,7 +12,11 @@ import {
     type LocalChangeOptions,
     type LocalChangeResult,
 } from "./clientState";
-import type { LoopbackConnection, LoopbackSequencer } from "./loopback";
+import type {
+    LoopbackConnection,
+    LoopbackMember,
+    LoopbackSequencer,
+} from "./loopback";
 import type { ServerMessage } from "./protocol";
 
 export class VirtualClock {
@@ -65,8 +69,8 @@ export class TestClient {
     selection: ReadonlySet<number> = new Set();
     readonly connection: LoopbackConnection;
 
-    constructor(sequencer: LoopbackSequencer) {
-        this.connection = sequencer.connect((msg) => this.onMessage(msg));
+    constructor(sequencer: LoopbackSequencer, member?: LoopbackMember) {
+        this.connection = sequencer.connect((msg) => this.onMessage(msg), member);
         this.client = createCollabClient(this.connection.welcome);
     }
 

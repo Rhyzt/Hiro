@@ -17,8 +17,19 @@ import {
 import type { ChartOp } from "./chartOps";
 import type { IdBlock } from "./noteIds";
 
-export const COLLAB_PROTOCOL_VERSION = 2;
+export const COLLAB_PROTOCOL_VERSION = 3;
+// Invites start with this (wire.rs INVITE_PREFIX)
+export const COLLAB_INVITE_PREFIX = "HIRO2-";
 export const MAX_COLLAB_PEERS = 10;
+// Profiles (wire.rs): a name and a small JPEG avatar
+export const MAX_PROFILE_NAME_CHARS = 24;
+export const MAX_AVATAR_BYTES = 24 * 1024;
+export const AVATAR_SIDE_PX = 64;
+// Note ids sent with a selection (a larger selection sends none)
+export const MAX_PRESENCE_SELECTION = 2000;
+const MAX_UID_LENGTH = 128;
+const MAX_LANES = 18;
+const MAX_CURSOR_TIME_MS = 24 * 60 * 60 * 1000;
 // Largest encoded message (the welcome snapshot of a dense chart is the
 // biggest one; a plugin run over every note comes next)
 export const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
@@ -30,9 +41,32 @@ export const INITIAL_ID_BLOCKS = 2;
 
 export type ClientId = number;
 
+// What other mappers see of someone
+export interface CollabProfile {
+    name: string;
+    // A small JPEG data URL
+    avatar?: string;
+}
+
+// Someone in the session. `uid` is their Hiro identity (the network proves
+// it): the same person keeps it across sessions and reconnects, while
+// `clientId` is new on every join.
+export interface CollabPeer extends CollabProfile {
+    clientId: ClientId;
+    uid: string;
+}
+
+// Where a mapper's mouse is on the playfield (lane -1: outside the lanes)
+export interface CollabCursor {
+    time: number;
+    lane: number;
+}
+
 export interface SequencedBatch {
     seq: number;
     clientId: ClientId;
+    // The sender's uid: section locks and assignments are checked with it
+    uid: string;
     // Numbered by the sender, so it recognizes its own batch coming back
     batchId: number;
     ops: ChartOp[];
@@ -53,17 +87,29 @@ export interface CollabWelcome {
     audioOffsetMs: number | null;
     // Map files the host shares (see assets.ts)
     assets: AssetEntry[];
+    // Everyone in the session, this client included
+    peers: CollabPeer[];
+}
+
+// Cursor and selection updates: not sequenced, only relayed to the others.
+// An absent field is unchanged; a null cursor left the playfield.
+export interface PresenceUpdate {
+    cursor?: CollabCursor | null;
+    selection?: number[];
 }
 
 export type ClientMessage =
     | { type: "submit"; batchId: number; ops: ChartOp[] }
-    | { type: "requestIdBlock" };
+    | { type: "requestIdBlock" }
+    | ({ type: "presence" } & PresenceUpdate);
 
 export type ServerMessage =
     | { type: "batch"; batch: SequencedBatch }
     | { type: "idBlock"; block: IdBlock }
-    | { type: "peerJoined"; clientId: ClientId }
-    | { type: "peerLeft"; clientId: ClientId }
+    | ({ type: "peerJoined" } & CollabPeer)
+    // `replaced`: the same mapper reconnected (a new peerJoined follows)
+    | { type: "peerLeft"; clientId: ClientId; replaced?: boolean }
+    | ({ type: "presence"; clientId: ClientId } & PresenceUpdate)
     // New or replaced map files (guests only)
     | { type: "assetsChanged"; entries: AssetEntry[] }
     // A guest offers a background or hitsound (host only)
@@ -145,6 +191,102 @@ function parse(text: string): unknown {
     }
 }
 
+const AVATAR_PREFIX = "data:image/jpeg;base64,";
+const DEFAULT_PROFILE_NAME = "Mapper";
+
+export function isValidAvatar(v: unknown): v is string {
+    return (
+        typeof v === "string" &&
+        v.length <= MAX_AVATAR_BYTES &&
+        v.startsWith(AVATAR_PREFIX) &&
+        /^[A-Za-z0-9+/=]*$/.test(v.slice(AVATAR_PREFIX.length))
+    );
+}
+
+// One line of at most MAX_PROFILE_NAME_CHARS characters (surrogate pairs
+// kept whole); "" when nothing is left
+export function cleanProfileName(raw: string): string {
+    const flat = Array.from(raw, (c) => {
+        const code = c.codePointAt(0) ?? 0;
+        return code < 0x20 || (code >= 0x7f && code <= 0x9f) ? " " : c;
+    })
+        .join("")
+        .split(/\s+/)
+        .filter((w) => w !== "")
+        .join(" ");
+    return Array.from(flat).slice(0, MAX_PROFILE_NAME_CHARS).join("").trim();
+}
+
+// Same rules as clean_profile in wire.rs
+export function sanitizeProfile(raw: {
+    name?: unknown;
+    avatar?: unknown;
+}): CollabProfile {
+    const name =
+        typeof raw.name === "string" ? cleanProfileName(raw.name) : "";
+    return {
+        name: name || DEFAULT_PROFILE_NAME,
+        ...(isValidAvatar(raw.avatar) ? { avatar: raw.avatar } : {}),
+    };
+}
+
+function isUid(v: unknown): v is string {
+    return typeof v === "string" && v.length > 0 && v.length <= MAX_UID_LENGTH;
+}
+
+function decodePeer(v: unknown): CollabPeer | null {
+    if (!isObject(v) || !isCount(v.clientId) || !isUid(v.uid)) return null;
+    return {
+        clientId: v.clientId,
+        uid: v.uid,
+        ...sanitizeProfile(v),
+    };
+}
+
+function decodeCursor(v: unknown): CollabCursor | null | undefined {
+    if (v === null) return null;
+    if (
+        !isObject(v) ||
+        typeof v.time !== "number" ||
+        !Number.isFinite(v.time) ||
+        Math.abs(v.time) > MAX_CURSOR_TIME_MS ||
+        !Number.isInteger(v.lane) ||
+        (v.lane as number) < -1 ||
+        (v.lane as number) >= MAX_LANES
+    ) {
+        return undefined;
+    }
+    return { time: v.time, lane: v.lane as number };
+}
+
+function decodeSelection(v: unknown): number[] | undefined {
+    if (
+        !Array.isArray(v) ||
+        v.length > MAX_PRESENCE_SELECTION ||
+        !v.every((id) => Number.isSafeInteger(id) && (id as number) > 0)
+    ) {
+        return undefined;
+    }
+    return v as number[];
+}
+
+// The fields of a presence message; null when one is malformed or both
+// are missing
+function decodePresence(msg: Record<string, unknown>): PresenceUpdate | null {
+    const out: PresenceUpdate = {};
+    if (msg.cursor !== undefined) {
+        const cursor = decodeCursor(msg.cursor);
+        if (cursor === undefined) return null;
+        out.cursor = cursor;
+    }
+    if (msg.selection !== undefined) {
+        const selection = decodeSelection(msg.selection);
+        if (selection === undefined) return null;
+        out.selection = selection;
+    }
+    return out.cursor === undefined && out.selection === undefined ? null : out;
+}
+
 function isOpList(v: unknown): v is ChartOp[] {
     // Each op is validated when it is applied (chartOps.validateOp)
     return (
@@ -162,6 +304,10 @@ export function decodeClientMessage(text: string): ClientMessage | null {
         return { type: "submit", batchId: msg.batchId, ops: msg.ops };
     }
     if (msg.type === "requestIdBlock") return { type: "requestIdBlock" };
+    if (msg.type === "presence") {
+        const presence = decodePresence(msg);
+        return presence === null ? null : { type: "presence", ...presence };
+    }
     return null;
 }
 
@@ -171,6 +317,8 @@ function decodeBatch(b: unknown): SequencedBatch | null {
         !isCount(b.seq) ||
         (b.seq as number) < 1 ||
         !isCount(b.clientId) ||
+        typeof b.uid !== "string" ||
+        b.uid.length > MAX_UID_LENGTH ||
         !isCount(b.batchId) ||
         !isOpList(b.ops)
     ) {
@@ -179,6 +327,7 @@ function decodeBatch(b: unknown): SequencedBatch | null {
     return {
         seq: b.seq as number,
         clientId: b.clientId as number,
+        uid: b.uid,
         batchId: b.batchId as number,
         ops: b.ops,
     };
@@ -196,11 +345,22 @@ export function decodeServerMessage(text: string): ServerMessage | null {
             return isIdBlock(msg.block)
                 ? { type: "idBlock", block: msg.block }
                 : null;
-        case "peerJoined":
+        case "peerJoined": {
+            const peer = decodePeer(msg);
+            return peer === null ? null : { type: "peerJoined", ...peer };
+        }
         case "peerLeft":
-            return isCount(msg.clientId)
-                ? { type: msg.type, clientId: msg.clientId }
-                : null;
+            if (!isCount(msg.clientId)) return null;
+            return msg.replaced === true
+                ? { type: "peerLeft", clientId: msg.clientId, replaced: true }
+                : { type: "peerLeft", clientId: msg.clientId };
+        case "presence": {
+            if (!isCount(msg.clientId)) return null;
+            const presence = decodePresence(msg);
+            return presence === null
+                ? null
+                : { type: "presence", clientId: msg.clientId, ...presence };
+        }
         case "sessionClosed":
             if (typeof msg.reason !== "string") return null;
             return msg.retry === true
@@ -285,7 +445,8 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
         !isObject(snapshot.metadata) ||
         !Array.isArray(w.backlog) ||
         !Array.isArray(w.idBlocks) ||
-        !w.idBlocks.every(isIdBlock)
+        !w.idBlocks.every(isIdBlock) ||
+        !Array.isArray(w.peers)
     ) {
         return null;
     }
@@ -294,6 +455,12 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
         const batch = decodeBatch(item);
         if (batch === null) return null;
         backlog.push(batch);
+    }
+    const peers: CollabPeer[] = [];
+    for (const item of w.peers) {
+        const peer = decodePeer(item);
+        if (peer === null) return null;
+        peers.push(peer);
     }
     const assets = decodeAssetEntries(w.assets ?? []);
     if (assets === null) return null;
@@ -311,5 +478,6 @@ export function decodeWelcomeMessage(text: string): CollabWelcome | null {
                 ? offset
                 : null,
         assets,
+        peers,
     };
 }

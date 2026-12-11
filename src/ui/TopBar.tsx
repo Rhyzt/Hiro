@@ -9,6 +9,8 @@ import { EDITOR_MENUS, resolveMenuItems } from "../core/menuBar";
 import type { ChartWorkTimer } from "../app/chartWorkTimer";
 import { WorkTimerPill } from "./WorkTimerPill";
 import { HiroMark } from "./HiroMark";
+import { CollabPeersChip } from "./CollabPeersChip";
+import type { CollabMember } from "../app/useCollabSession";
 
 interface TopBarProps {
     dirty: boolean;
@@ -29,6 +31,8 @@ interface TopBarProps {
     // Palette commands backing the menu bar (only built while a menu is open)
     menuCommands: readonly PaletteCommand[];
     workTimer?: ChartWorkTimer;
+    // Collab: everyone in the session (empty when not in one)
+    collabMembers?: readonly CollabMember[];
     onMenuOpenChange: (open: boolean) => void;
     onToggleReference: () => void;
     onTogglePlaytest: () => void;
@@ -57,6 +61,7 @@ export function TopBar({
     referenceActive,
     menuCommands,
     workTimer,
+    collabMembers,
     onMenuOpenChange,
     onToggleReference,
     onTogglePlaytest,
@@ -206,6 +211,12 @@ export function TopBar({
             </div>
 
             <div className="topbar-right">
+                {collabMembers && collabMembers.length > 0 && (
+                    <>
+                        <CollabPeersChip members={collabMembers} />
+                        <div className="topbar-sep" />
+                    </>
+                )}
                 <button
                     className="btn-ghost"
                     disabled={!hasSession || !dirty}

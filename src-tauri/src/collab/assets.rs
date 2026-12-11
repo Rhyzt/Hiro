@@ -376,6 +376,8 @@ pub struct CollabDirs {
     pub sessions: PathBuf,
     pub cache: PathBuf,
     pub incoming: PathBuf,
+    // This Hiro's collab identity (identity.rs)
+    pub identity: PathBuf,
 }
 
 pub fn collab_dirs(app_data: &Path) -> CollabDirs {
@@ -384,6 +386,7 @@ pub fn collab_dirs(app_data: &Path) -> CollabDirs {
         sessions: root.join("sessions"),
         cache: root.join("cache"),
         incoming: root.join("incoming"),
+        identity: root.join("identity.key"),
     }
 }
 

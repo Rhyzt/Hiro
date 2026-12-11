@@ -174,9 +174,19 @@ import {
     CollabCancelledError,
     useCollabSession,
     type CollabLeft,
+    type CollabMember,
     type CollabRole,
+    type CollabSelf,
     type JoinResult,
 } from "./useCollabSession";
+import type { PresenceStore } from "../core/collab/presence";
+import {
+    cleanProfileName,
+    COLLAB_INVITE_PREFIX,
+    sanitizeProfile,
+    type CollabCursor,
+    type CollabProfile,
+} from "../core/collab/protocol";
 
 // Minimum gap between two "read-only map" toasts
 const READ_ONLY_TOAST_INTERVAL_MS = 2500;
@@ -356,6 +366,8 @@ export interface UseChartSessionOptions {
     onRequestLazerCopy: (library: LibrarySource, info: LazerActionInfo) => void;
     // Collab host: hitsound files of the map folder the chart plays
     referencedSampleFiles: (chart: Chart) => string[];
+    // Saves the name other mappers see (asked on the first host / join)
+    setCollabProfileName: (name: string) => void;
 }
 
 export interface UseChartSessionResult {
@@ -383,6 +395,13 @@ export interface UseChartSessionResult {
     // runs edits through the op pipeline with an in-memory sequencer; host
     // and join start a network session
     collabRole: CollabRole | null;
+    // Everyone in the session and this mapper's place in it
+    collabMembers: readonly CollabMember[];
+    collabSelf: CollabSelf | null;
+    // The other mappers' cursors and selections (read every frame)
+    collabPresence: PresenceStore;
+    // Where this mapper's mouse is on the playfield (null: outside it)
+    reportCollabPointer: (cursor: CollabCursor | null) => void;
     toggleCollabLoopbackTest: () => void;
     // `sharedAudioOffsetMs`: the offset guests apply to this map (null:
     // they keep their own)
@@ -465,7 +484,42 @@ export function useChartSession(
         showStageToast,
         onRequestLazerCopy,
         referencedSampleFiles,
+        setCollabProfileName,
     } = options;
+
+    // What other mappers see of this one (a name typed at the first host /
+    // join is used at once, before the settings come back)
+    const collabProfileRef = useRef<CollabProfile>(
+        sanitizeProfile({
+            name: settings.collabProfileName,
+            avatar: settings.collabProfileAvatar,
+        }),
+    );
+    collabProfileRef.current = sanitizeProfile({
+        name: settings.collabProfileName || collabProfileRef.current.name,
+        avatar: settings.collabProfileAvatar,
+    });
+    const typedCollabNameRef = useRef("");
+
+    // The profile for a session, asking for a name the first time; null
+    // when the mapper cancels
+    function ensureCollabProfile(): CollabProfile | null {
+        if (settings.collabProfileName === "" && typedCollabNameRef.current === "") {
+            const typed = cleanProfileName(
+                window.prompt(
+                    "Choose the name other mappers will see in collab sessions\n(you can change it and add a picture in Options → General):",
+                ) ?? "",
+            );
+            if (typed === "") return null;
+            typedCollabNameRef.current = typed;
+            setCollabProfileName(typed);
+            collabProfileRef.current = sanitizeProfile({
+                name: typed,
+                avatar: settings.collabProfileAvatar,
+            });
+        }
+        return collabProfileRef.current;
+    }
 
     const [openingPath, setOpeningPath] = useState<string | null>(null);
     const audioDecoderRef = useRef(settings.audioDecoder);
@@ -647,6 +701,7 @@ export function useChartSession(
         onAssetOffer: (offer) => receiveCollabOffer(offer),
         onOfferAnswered: (answer) => handleOfferAnswered(answer),
         onReconnected: (welcome) => handleGuestReconnected(welcome),
+        getProfile: () => collabProfileRef.current,
     });
 
     // --- Collab map files state ---
@@ -789,6 +844,8 @@ export function useChartSession(
             showStageToast("Open an editable map to host a collab session", "warn");
             return;
         }
+        const profile = ensureCollabProfile();
+        if (profile === null) return;
         showStageToast("Starting collab session…", "ok");
         try {
             acceptedUploadsRef.current = new Map();
@@ -802,6 +859,7 @@ export function useChartSession(
                     mapFileName: folderBaseName(active.mapPath),
                     audioOffsetMs: sharedAudioOffsetMs,
                     assets: specs,
+                    profile,
                 },
             );
             hostSharedKeyRef.current = assetSpecsKey(specs);
@@ -844,8 +902,9 @@ export function useChartSession(
             showStageToast("A collab session is already active", "warn");
             return;
         }
+        if (ensureCollabProfile() === null) return;
         let invite = (await readClipboardText())?.trim() ?? "";
-        if (!invite.startsWith("HIRO1.")) {
+        if (!invite.startsWith(COLLAB_INVITE_PREFIX)) {
             invite = window.prompt("Paste the collab invite from the host:")?.trim() ?? "";
         }
         if (!invite) return;
@@ -3064,6 +3123,10 @@ export function useChartSession(
         canUndo: collab.active ? collab.canUndo : history.past.length > 0,
         canRedo: collab.active ? collab.canRedo : history.future.length > 0,
         collabRole: collab.role,
+        collabMembers: collab.members,
+        collabSelf: collab.self,
+        collabPresence: collab.presence,
+        reportCollabPointer: collab.setPointer,
         toggleCollabLoopbackTest,
         startCollabHost,
         requestJoinCollabSession,

@@ -19,6 +19,8 @@ import {
     type SpectrogramRenderState,
 } from "../render/field";
 import type { Player } from "../platform/player";
+import type { PresenceStore } from "../core/collab/presence";
+import type { CollabCursor } from "../core/collab/protocol";
 import {
     DEFAULT_SKIN_RENDER_CONTEXT,
     skinLnTailCapHeight,
@@ -202,11 +204,17 @@ interface FieldProps {
         releaseTime: number,
         holdType?: "ln" | "roll",
     ) => void;
+    // `origins`: the moved notes as they were when the drag started (the
+    // move lands relative to them, see moveNotesFrom)
     onMoveNotes: (
-        ids: ReadonlySet<number>,
+        origins: readonly Note[],
         deltaLane: number,
         deltaTime: number,
     ) => void;
+    // Collab: the other mappers' cursors and selections, drawn every frame
+    presence?: PresenceStore;
+    // Collab: where this mapper's mouse is (null: it left the playfield)
+    onPointerMove?: (cursor: CollabCursor | null) => void;
     onRemove: (lane: number, time: number, halfMs: number) => void;
     onScroll: (direction: 1 | -1) => void;
     onZoom: (direction: 1 | -1) => void;
@@ -280,6 +288,8 @@ export function Field({
     onCompleteAnchorSelect,
     onOpenSelectionToolbar,
     onDraggingChange,
+    presence,
+    onPointerMove,
 }: FieldProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -582,11 +592,14 @@ export function Field({
             boxPreviewRef.current = live.ids;
         }
 
+        const remote = presenceRef.current?.snapshot();
         drawField(
             ctx,
             st.chart,
             {
                 ...st.layout,
+                remoteCursors: remote?.cursors,
+                remoteSelection: remote?.selection,
                 fieldAnchor: st.fieldAnchor,
                 pxPerMs: st.pxPerMs,
                 currentTime: timeMs,
@@ -624,6 +637,47 @@ export function Field({
     function requestCanvasRedraw() {
         if (playing && player) return;
         renderCanvasAt(liveTimeRef.current);
+    }
+
+    // Collab: redraw when another mapper's cursor or selection changes
+    const presenceRef = useRef(presence);
+    presenceRef.current = presence;
+    const redrawRef = useRef(requestCanvasRedraw);
+    redrawRef.current = requestCanvasRedraw;
+    useEffect(() => {
+        if (!presence) return;
+        let frame = 0;
+        const unsubscribe = presence.subscribe(() => {
+            // Many updates in one frame: draw once
+            if (frame !== 0) return;
+            frame = requestAnimationFrame(() => {
+                frame = 0;
+                redrawRef.current();
+            });
+        });
+        return () => {
+            unsubscribe();
+            if (frame !== 0) cancelAnimationFrame(frame);
+        };
+    }, [presence]);
+
+    // Collab: tells the others where this mapper's mouse is
+    function reportPointer(px: { x: number; y: number } | null) {
+        if (!onPointerMove) return;
+        if (px === null) {
+            onPointerMove(null);
+            return;
+        }
+        const x0 = fieldLeft(
+            size.width,
+            chart.keyCount,
+            layout.laneWidth,
+            fieldAnchor,
+        );
+        const rawLane = Math.floor((px.x - x0) / layout.laneWidth);
+        const lane = rawLane >= 0 && rawLane < chart.keyCount ? rawLane : -1;
+        const time = mapYToTime(px.y);
+        onPointerMove(Number.isFinite(time) ? { time, lane } : null);
     }
 
     // Immediate redraw whenever chart or visual settings change
@@ -1216,6 +1270,7 @@ export function Field({
         const rect = e.currentTarget.getBoundingClientRect();
         const px = { x: e.clientX - rect.left, y: e.clientY - rect.top };
         pointerRef.current = px;
+        reportPointer(px);
         if (hideNotes || interactionLocked) return;
         if (selectionAnchor) setPointerPx(px);
 
@@ -1381,7 +1436,7 @@ export function Field({
                     );
                     const deltaLane = targetLane - drag.anchor.lane;
                     const deltaTime = newAnchorTime - drag.anchor.time;
-                    onMoveNotes(drag.ids, deltaLane, deltaTime);
+                    onMoveNotes(drag.notes, deltaLane, deltaTime);
                 }
             } else if (drag.narrowOnClick) {
                 onSelect(new Set([drag.anchor.id]));
@@ -1479,6 +1534,7 @@ export function Field({
                     setCursor("default");
                     pointerRef.current = null;
                     setPointerPx(null);
+                    reportPointer(null);
                 }}
                 onContextMenu={handleContextMenu}
             />

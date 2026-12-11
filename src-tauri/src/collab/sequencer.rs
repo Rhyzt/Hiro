@@ -8,22 +8,37 @@
 // sequences a batch the clients would drop (that would leave a gap that
 // blocks every client).
 
-use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use super::assets::{AssetEntry, AssetKind};
+use super::wire::Profile;
 
 // Mirrors of src/core/collab/protocol.ts: keep both sides equal
-pub const PROTOCOL_VERSION: u32 = 2; // COLLAB_PROTOCOL_VERSION
+pub const PROTOCOL_VERSION: u32 = 3; // COLLAB_PROTOCOL_VERSION
 pub const MAX_PEERS: usize = 10; // MAX_COLLAB_PEERS
 pub const MAX_OPS_PER_BATCH: usize = 200_000; // MAX_OPS_PER_BATCH
 pub const ID_BLOCK_SIZE: u64 = 1 << 20; // ID_BLOCK_SIZE
 pub const INITIAL_ID_BLOCKS: usize = 2; // INITIAL_ID_BLOCKS
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024; // MAX_MESSAGE_BYTES
+pub const MAX_PRESENCE_SELECTION: usize = 2000; // MAX_PRESENCE_SELECTION
+const MAX_CURSOR_TIME_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0; // MAX_TIME_MS
+const MAX_LANES: i64 = 18; // MAX_KEY_COUNT
 // Largest integer a JS number holds exactly (Number.isSafeInteger)
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 pub type ClientId = u32;
+
+// Someone in the session: `uid` is their endpoint id (proven by the
+// connection), the profile is what they chose to show
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub uid: Arc<str>,
+    pub profile: Profile,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct IdBlock {
@@ -34,6 +49,9 @@ pub struct IdBlock {
 struct LoggedBatch {
     seq: u64,
     client_id: ClientId,
+    // The sender's uid: clients check section locks and assignments with it,
+    // also for batches of mappers who already left
+    uid: Arc<str>,
     batch_id: u64,
     ops: Box<RawValue>,
 }
@@ -43,6 +61,7 @@ struct LoggedBatch {
 struct BatchOut<'a> {
     seq: u64,
     client_id: ClientId,
+    uid: &'a str,
     batch_id: u64,
     ops: &'a RawValue,
 }
@@ -52,6 +71,7 @@ impl LoggedBatch {
         BatchOut {
             seq: self.seq,
             client_id: self.client_id,
+            uid: &self.uid,
             batch_id: self.batch_id,
             ops: &self.ops,
         }
@@ -72,12 +92,92 @@ struct IdBlockMessage {
     block: IdBlock,
 }
 
+// A member as the welcome and peerJoined list it
 #[derive(Serialize)]
-struct PeerMessage {
+#[serde(rename_all = "camelCase")]
+struct PeerOut<'a> {
+    client_id: ClientId,
+    uid: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar: Option<&'a str>,
+}
+
+fn peer_out(client_id: ClientId, member: &Member) -> PeerOut<'_> {
+    PeerOut {
+        client_id,
+        uid: &member.uid,
+        name: &member.profile.name,
+        avatar: member.profile.avatar.as_deref(),
+    }
+}
+
+#[derive(Serialize)]
+struct PeerJoinedMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    peer: PeerOut<'a>,
+}
+
+#[derive(Serialize)]
+struct PeerLeftMessage {
     #[serde(rename = "type")]
     kind: &'static str,
     #[serde(rename = "clientId")]
     client_id: ClientId,
+    // The same mapper reconnected: a newer connection took this one's place
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    replaced: bool,
+}
+
+// Where a mapper's mouse is on the playfield: lane -1 is outside the lanes
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub time: f64,
+    pub lane: i64,
+}
+
+// Absent and null differ for the cursor (unchanged / left the playfield)
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+struct PresenceIn {
+    #[serde(default, deserialize_with = "present")]
+    cursor: Option<Option<Cursor>>,
+    #[serde(default)]
+    selection: Option<Vec<u64>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PresenceOut<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    client_id: ClientId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<Option<Cursor>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection: Option<&'a [u64]>,
+}
+
+fn is_valid_presence(p: &PresenceIn) -> bool {
+    let cursor_ok = match p.cursor {
+        Some(Some(c)) => {
+            c.time.is_finite() && c.time.abs() <= MAX_CURSOR_TIME_MS && (-1..MAX_LANES).contains(&c.lane)
+        }
+        _ => true,
+    };
+    let selection_ok = p.selection.as_ref().is_none_or(|ids| {
+        ids.len() <= MAX_PRESENCE_SELECTION && ids.iter().all(|&id| id > 0 && id <= MAX_SAFE_INTEGER)
+    });
+    cursor_ok && selection_ok && (p.cursor.is_some() || p.selection.is_some())
 }
 
 #[derive(Serialize)]
@@ -146,6 +246,8 @@ struct WelcomeOut<'a> {
     map_file_name: &'a str,
     audio_offset_ms: Option<f64>,
     assets: &'a [AssetEntry],
+    // Everyone in the session now, the new client included
+    peers: Vec<PeerOut<'a>>,
 }
 
 #[derive(Serialize)]
@@ -170,17 +272,18 @@ fn encode<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-pub fn peer_joined_message(client_id: ClientId) -> String {
-    encode(&PeerMessage {
+pub fn peer_joined_message(client_id: ClientId, member: &Member) -> String {
+    encode(&PeerJoinedMessage {
         kind: "peerJoined",
-        client_id,
+        peer: peer_out(client_id, member),
     })
 }
 
-pub fn peer_left_message(client_id: ClientId) -> String {
-    encode(&PeerMessage {
+pub fn peer_left_message(client_id: ClientId, replaced: bool) -> String {
+    encode(&PeerLeftMessage {
         kind: "peerLeft",
         client_id,
+        replaced,
     })
 }
 
@@ -260,6 +363,9 @@ pub enum Outcome {
     Broadcast(String),
     // Send only to the sender
     Reply(String),
+    // Send to everyone but the sender; may be dropped for a busy client
+    // (cursor and selection updates)
+    Presence(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -288,7 +394,9 @@ pub struct Sequencer {
     info: SessionInfo,
     log: Vec<LoggedBatch>,
     seq: u64,
+    // Clients in the session now, in join order
     clients: Vec<ClientId>,
+    members: HashMap<ClientId, Member>,
     next_client_id: ClientId,
     next_block_start: u64,
     host_id: ClientId,
@@ -297,13 +405,14 @@ pub struct Sequencer {
 impl Sequencer {
     // The host is the first client. `id_floor` is the first id above every
     // note and section id of the snapshot (idFloorFor in noteIds.ts).
-    pub fn new(snapshot: Box<RawValue>, id_floor: u64, info: SessionInfo) -> Self {
+    pub fn new(snapshot: Box<RawValue>, id_floor: u64, info: SessionInfo, host: Member) -> Self {
         Sequencer {
             snapshot,
             info,
             log: Vec::new(),
             seq: 0,
             clients: vec![1],
+            members: HashMap::from([(1, host)]),
             next_client_id: 2,
             next_block_start: id_floor.max(1),
             host_id: 1,
@@ -312,6 +421,18 @@ impl Sequencer {
 
     pub fn host_id(&self) -> ClientId {
         self.host_id
+    }
+
+    pub fn member(&self, client_id: ClientId) -> Option<&Member> {
+        self.members.get(&client_id)
+    }
+
+    // The client in the session now with this uid
+    pub fn client_with_uid(&self, uid: &str) -> Option<ClientId> {
+        self.clients
+            .iter()
+            .copied()
+            .find(|c| self.members.get(c).is_some_and(|m| &*m.uid == uid))
     }
 
     #[cfg(test)]
@@ -333,15 +454,26 @@ impl Sequencer {
     }
 
     // Adds a guest; returns its id and the welcome message (snapshot +
-    // every batch so far + its id blocks + the map files shared so far)
-    pub fn join(&mut self, assets: &[AssetEntry]) -> Result<(ClientId, String), SequencerError> {
+    // every batch so far + its id blocks + the map files shared so far +
+    // who is in the session)
+    pub fn join(
+        &mut self,
+        assets: &[AssetEntry],
+        member: Member,
+    ) -> Result<(ClientId, String), SequencerError> {
         if self.clients.len() >= MAX_PEERS {
             return Err(SequencerError::RoomFull);
         }
         let client_id = self.next_client_id;
         self.next_client_id += 1;
         self.clients.push(client_id);
+        self.members.insert(client_id, member);
         let id_blocks = self.take_initial_blocks();
+        let peers = self
+            .clients
+            .iter()
+            .filter_map(|c| self.members.get(c).map(|m| peer_out(*c, m)))
+            .collect();
         let welcome = encode(&WelcomeMessage {
             kind: "welcome",
             welcome: WelcomeOut {
@@ -354,15 +486,24 @@ impl Sequencer {
                 map_file_name: &self.info.map_file_name,
                 audio_offset_ms: self.info.audio_offset_ms,
                 assets,
+                peers,
             },
         });
         Ok((client_id, welcome))
     }
 
+    // The member's uid stays known: their batches in the log still need it
     pub fn leave(&mut self, client_id: ClientId) -> bool {
         let before = self.clients.len();
         self.clients.retain(|&c| c != client_id);
         self.clients.len() != before
+    }
+
+    fn uid_of(&self, client_id: ClientId) -> Arc<str> {
+        self.members
+            .get(&client_id)
+            .map(|m| m.uid.clone())
+            .unwrap_or_else(|| Arc::from(""))
     }
 
     pub fn is_client(&self, client_id: ClientId) -> bool {
@@ -401,6 +542,7 @@ impl Sequencer {
                 let batch = LoggedBatch {
                     seq: self.seq + 1,
                     client_id: from,
+                    uid: self.uid_of(from),
                     batch_id,
                     ops,
                 };
@@ -415,6 +557,19 @@ impl Sequencer {
                 self.seq += 1;
                 self.log.push(batch);
                 Ok(Outcome::Broadcast(message))
+            }
+            "presence" => {
+                let presence: PresenceIn = serde_json::from_str(text)
+                    .map_err(|_| SequencerError::Malformed("bad presence"))?;
+                if !is_valid_presence(&presence) {
+                    return Err(SequencerError::Malformed("bad presence"));
+                }
+                Ok(Outcome::Presence(encode(&PresenceOut {
+                    kind: "presence",
+                    client_id: from,
+                    cursor: presence.cursor,
+                    selection: presence.selection.as_deref(),
+                })))
             }
             _ => Err(SequencerError::Malformed("unknown type")),
         }
@@ -433,9 +588,19 @@ mod tests {
         format!(r#"{{"type":"submit","batchId":{batch_id},"ops":{ops}}}"#)
     }
 
+    fn member(uid: &str) -> Member {
+        Member {
+            uid: Arc::from(uid),
+            profile: Profile {
+                name: format!("{uid} name"),
+                avatar: None,
+            },
+        }
+    }
+
     #[test]
     fn numbers_batches_and_keeps_ops_byte_for_byte() {
-        let mut seq = Sequencer::new(snapshot(), 10, SessionInfo::default());
+        let mut seq = Sequencer::new(snapshot(), 10, SessionInfo::default(), member("host"));
         let ops = r#"[{"kind":"noteUpdate","id":1,"set":{"time":1234.50000001}}]"#;
         let out = seq.handle(1, &submit(7, ops)).unwrap();
         let Outcome::Broadcast(text) = out else {
@@ -444,18 +609,79 @@ mod tests {
         assert!(text.contains(ops));
         assert!(text.contains(r#""seq":1"#));
         assert!(text.contains(r#""clientId":1"#));
+        assert!(text.contains(r#""uid":"host""#));
         assert!(text.contains(r#""batchId":7"#));
         assert_eq!(seq.last_seq(), 1);
     }
 
     #[test]
+    fn welcome_lists_the_people_in_the_session() {
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
+        seq.join(&[], member("a")).unwrap();
+        let (b, welcome) = seq.join(&[], member("b")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&welcome).unwrap();
+        let peers = parsed["welcome"]["peers"].as_array().unwrap();
+        let uids: Vec<&str> = peers.iter().map(|p| p["uid"].as_str().unwrap()).collect();
+        assert_eq!(uids, ["host", "a", "b"]);
+        assert_eq!(peers[2]["clientId"], b);
+        assert_eq!(peers[0]["name"], "host name");
+        assert_eq!(seq.client_with_uid("a"), Some(2));
+        seq.leave(2);
+        assert_eq!(seq.client_with_uid("a"), None);
+        // A batch of someone who left keeps their uid in the backlog
+        seq.handle(3, &submit(1, "[]")).unwrap();
+        seq.leave(3);
+        let (_, late) = seq.join(&[], member("c")).unwrap();
+        assert!(late.contains(r#""uid":"b","batchId":1"#));
+    }
+
+    #[test]
+    fn relays_valid_presence_to_the_others() {
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
+        let Outcome::Presence(text) = seq
+            .handle(1, r#"{"type":"presence","cursor":{"time":1500.5,"lane":2}}"#)
+            .unwrap()
+        else {
+            panic!("expected presence");
+        };
+        assert_eq!(
+            text,
+            r#"{"type":"presence","clientId":1,"cursor":{"time":1500.5,"lane":2}}"#
+        );
+        let Outcome::Presence(left) = seq
+            .handle(1, r#"{"type":"presence","cursor":null,"selection":[3,4]}"#)
+            .unwrap()
+        else {
+            panic!("expected presence");
+        };
+        assert_eq!(
+            left,
+            r#"{"type":"presence","clientId":1,"cursor":null,"selection":[3,4]}"#
+        );
+        let too_many = format!(
+            r#"{{"type":"presence","selection":[{}]}}"#,
+            vec!["1"; MAX_PRESENCE_SELECTION + 1].join(",")
+        );
+        for bad in [
+            r#"{"type":"presence"}"#,
+            r#"{"type":"presence","cursor":{"time":1,"lane":18}}"#,
+            r#"{"type":"presence","cursor":{"time":1,"lane":-2}}"#,
+            r#"{"type":"presence","selection":[0]}"#,
+            too_many.as_str(),
+        ] {
+            assert!(seq.handle(1, bad).is_err(), "accepted {bad}");
+        }
+        assert_eq!(seq.last_seq(), 0);
+    }
+
+    #[test]
     fn welcome_has_snapshot_backlog_and_blocks_above_the_floor() {
-        let mut seq = Sequencer::new(snapshot(), 500, SessionInfo::default());
+        let mut seq = Sequencer::new(snapshot(), 500, SessionInfo::default(), member("host"));
         let host_blocks = seq.take_initial_blocks();
         assert_eq!(host_blocks[0].start, 500);
         seq.handle(1, &submit(1, r#"[{"kind":"noteRemove","id":3}]"#))
             .unwrap();
-        let (id, welcome) = seq.join(&[]).unwrap();
+        let (id, welcome) = seq.join(&[], member("guest")).unwrap();
         assert_eq!(id, 2);
         let parsed: serde_json::Value = serde_json::from_str(&welcome).unwrap();
         let w = &parsed["welcome"];
@@ -473,7 +699,7 @@ mod tests {
 
     #[test]
     fn hands_out_id_blocks_that_never_overlap() {
-        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default());
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
         let a = seq.take_initial_blocks();
         let Outcome::Reply(text) = seq.handle(1, r#"{"type":"requestIdBlock"}"#).unwrap() else {
             panic!("expected a reply");
@@ -486,7 +712,7 @@ mod tests {
 
     #[test]
     fn rejects_what_clients_would_drop() {
-        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default());
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
         let bad = [
             submit(1, r#"{"kind":"x"}"#),
             submit(1, r#"[["noteAdd"]]"#),
@@ -505,27 +731,34 @@ mod tests {
 
     #[test]
     fn ignores_unknown_clients_and_caps_the_room() {
-        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default());
+        let mut seq = Sequencer::new(snapshot(), 1, SessionInfo::default(), member("host"));
         assert_eq!(
             seq.handle(5, &submit(1, "[]")),
             Err(SequencerError::UnknownClient)
         );
         for _ in 1..MAX_PEERS {
-            seq.join(&[]).unwrap();
+            seq.join(&[], member("guest")).unwrap();
         }
-        assert_eq!(seq.join(&[]).unwrap_err(), SequencerError::RoomFull);
+        assert_eq!(seq.join(&[], member("guest")).unwrap_err(), SequencerError::RoomFull);
         assert!(seq.leave(2));
         assert!(!seq.leave(2));
-        assert!(seq.join(&[]).is_ok());
+        assert!(seq.join(&[], member("guest")).is_ok());
     }
 
     #[test]
     fn builds_peer_and_closed_messages() {
         assert_eq!(
-            peer_joined_message(3),
-            r#"{"type":"peerJoined","clientId":3}"#
+            peer_joined_message(3, &member("a")),
+            r#"{"type":"peerJoined","clientId":3,"uid":"a","name":"a name"}"#
         );
-        assert_eq!(peer_left_message(3), r#"{"type":"peerLeft","clientId":3}"#);
+        assert_eq!(
+            peer_left_message(3, false),
+            r#"{"type":"peerLeft","clientId":3}"#
+        );
+        assert_eq!(
+            peer_left_message(3, true),
+            r#"{"type":"peerLeft","clientId":3,"replaced":true}"#
+        );
         assert_eq!(
             session_closed_message("bye"),
             r#"{"type":"sessionClosed","reason":"bye"}"#
@@ -542,7 +775,7 @@ mod tests {
             map_file_name: "map.osu".to_string(),
             audio_offset_ms: Some(-12.5),
         };
-        let mut seq = Sequencer::new(snapshot(), 1, info);
+        let mut seq = Sequencer::new(snapshot(), 1, info, member("host"));
         let assets = [AssetEntry {
             id: 4,
             path: "audio.mp3".to_string(),
@@ -550,7 +783,7 @@ mod tests {
             hash: "a".repeat(64),
             kind: AssetKind::Audio,
         }];
-        let (_, welcome) = seq.join(&assets).unwrap();
+        let (_, welcome) = seq.join(&assets, member("guest")).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&welcome).unwrap();
         let w = &parsed["welcome"];
         assert_eq!(w["protocol"], PROTOCOL_VERSION);

@@ -18,8 +18,10 @@ import {
     decodeServerMessage,
     decodeWelcomeMessage,
     encodeMessage,
+    sanitizeProfile,
     type ClientMessage,
     type CollabConnection,
+    type CollabProfile,
     type ServerMessage,
 } from "../core/collab/protocol";
 
@@ -27,6 +29,8 @@ interface HostStartedPayload {
     invite: string;
     clientId: number;
     hostId: number;
+    uid: string;
+    profile: CollabProfile;
     idBlocks: IdBlock[];
     skipped: string[];
 }
@@ -38,6 +42,20 @@ export interface HostCollabOptions {
     // Offset guests apply to this map (null: they keep their own)
     audioOffsetMs: number | null;
     assets: AssetSpec[];
+    // What guests see of the host
+    profile: CollabProfile;
+}
+
+export interface CollabIdentity {
+    // This Hiro's uid (the same in every session)
+    uid: string;
+    // False: another Hiro on this computer holds the identity, so this one
+    // uses a temporary uid until restarted
+    persistent: boolean;
+}
+
+export function getCollabIdentity(): Promise<CollabIdentity> {
+    return invoke<CollabIdentity>("collab_identity");
 }
 
 export interface HostedCollabSession {
@@ -116,6 +134,13 @@ export async function hostCollabSession(
                 audioOffsetMs: options.audioOffsetMs,
                 // The host reads its own files from disk
                 assets: [],
+                peers: [
+                    {
+                        clientId: started.clientId,
+                        uid: started.uid,
+                        ...sanitizeProfile(started.profile),
+                    },
+                ],
             },
             send: createSender(),
             close: createCloser(),
@@ -128,6 +153,7 @@ export async function hostCollabSession(
 // passes its session folder to keep the files it already has.
 export function joinCollabSession(
     invite: string,
+    profile: CollabProfile,
     onMessage: (msg: ServerMessage) => void,
     onAsset: (event: AssetEvent) => void,
     reuseSessionDir?: string,
@@ -170,6 +196,7 @@ export function joinCollabSession(
         };
         invoke<{ sessionDir: string }>("collab_join", {
             invite: invite.trim(),
+            profile,
             reuseSessionDir: reuseSessionDir ?? null,
             onMessage: channel,
             onAsset: assets,

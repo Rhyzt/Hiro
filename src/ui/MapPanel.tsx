@@ -9,7 +9,7 @@ import type {
 } from "../core/model";
 import { BreaksPanel } from "./BreaksPanel";
 import type { ChartSection, SectionPatch } from "../core/sections";
-import { SectionsPanel } from "./SectionsPanel";
+import { SectionsPanel, type SectionsCollab } from "./SectionsPanel";
 import type { ChartIssue } from "../core/checks";
 import { ChecksPanel } from "./ChecksPanel";
 import {
@@ -87,6 +87,8 @@ interface MapPanelProps {
     notes: readonly Note[];
     selectedCount: number;
     sections: readonly ChartSection[];
+    // Collab session: assigning sections to mappers
+    sectionsCollab?: SectionsCollab;
     ignoredIssues: readonly ChartIssue[];
     allowedSnaps: readonly number[];
     autoDetectedSnaps: readonly number[];
@@ -134,6 +136,7 @@ export function MapPanel({
     notes,
     selectedCount,
     sections,
+    sectionsCollab,
     ignoredIssues,
     allowedSnaps,
     autoDetectedSnaps,
@@ -368,6 +371,7 @@ export function MapPanel({
                     notes={notes}
                     selectedCount={selectedCount}
                     maxTime={maxTime}
+                    collab={sectionsCollab}
                     onSeek={onSeek}
                     onSelectNotes={onSelectNotes}
                     onAdd={onAddSection}

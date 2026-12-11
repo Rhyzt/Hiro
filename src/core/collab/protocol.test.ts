@@ -2,9 +2,15 @@ import { describe, expect, it } from "vitest";
 import { demoChart } from "../../demo";
 import { createCollabClient } from "./clientState";
 import {
+    cleanProfileName,
+    decodeClientMessage,
     decodeServerMessage,
     decodeWelcomeMessage,
     encodeMessage,
+    MAX_AVATAR_BYTES,
+    MAX_PRESENCE_SELECTION,
+    MAX_PROFILE_NAME_CHARS,
+    sanitizeProfile,
 } from "./protocol";
 
 // Shaped exactly like the welcome sequencer.rs writes
@@ -12,7 +18,7 @@ function rustWelcome(overrides: Record<string, unknown> = {}): string {
     return JSON.stringify({
         type: "welcome",
         welcome: {
-            protocol: 2,
+            protocol: 3,
             clientId: 2,
             hostId: 1,
             snapshot: demoChart,
@@ -20,8 +26,18 @@ function rustWelcome(overrides: Record<string, unknown> = {}): string {
                 {
                     seq: 1,
                     clientId: 1,
+                    uid: "host-uid",
                     batchId: 1,
                     ops: [{ kind: "noteUpdate", id: 1, set: { lane: 3 } }],
+                },
+            ],
+            peers: [
+                { clientId: 1, uid: "host-uid", name: "Host" },
+                {
+                    clientId: 2,
+                    uid: "guest-uid",
+                    name: "Guest",
+                    avatar: "data:image/jpeg;base64,AAAA",
                 },
             ],
             idBlocks: [{ start: 2_097_161, size: 1_048_576 }],
@@ -51,6 +67,10 @@ describe("decodeWelcomeMessage", () => {
         const client = createCollabClient(welcome!);
         expect(client.state.confirmedSeq).toBe(1);
         expect(client.state.view.notes.find((n) => n.id === 1)?.lane).toBe(3);
+        // Its own uid comes from the peer list
+        expect(client.state.uid).toBe("guest-uid");
+        expect(welcome!.peers.map((p) => p.name)).toEqual(["Host", "Guest"]);
+        expect(welcome!.peers[1].avatar).toBe("data:image/jpeg;base64,AAAA");
     });
 
     it("reads the session info and shared files", () => {
@@ -86,9 +106,20 @@ describe("decodeWelcomeMessage", () => {
     });
 
     it("rejects other protocol versions and malformed welcomes", () => {
-        expect(decodeWelcomeMessage(rustWelcome({ protocol: 1 }))).toBeNull();
-        expect(decodeWelcomeMessage(rustWelcome({ protocol: 3 }))).toBeNull();
+        expect(decodeWelcomeMessage(rustWelcome({ protocol: 2 }))).toBeNull();
+        expect(decodeWelcomeMessage(rustWelcome({ protocol: 4 }))).toBeNull();
         expect(decodeWelcomeMessage(rustWelcome({ assets: "x" }))).toBeNull();
+        expect(decodeWelcomeMessage(rustWelcome({ peers: undefined }))).toBeNull();
+        expect(
+            decodeWelcomeMessage(rustWelcome({ peers: [{ clientId: 1 }] })),
+        ).toBeNull();
+        expect(
+            decodeWelcomeMessage(
+                rustWelcome({
+                    backlog: [{ seq: 1, clientId: 1, batchId: 1, ops: [] }],
+                }),
+            ),
+        ).toBeNull();
         expect(
             decodeWelcomeMessage(rustWelcome({ snapshot: { notes: [] } })),
         ).toBeNull();
@@ -110,17 +141,33 @@ describe("decodeWelcomeMessage", () => {
 describe("decodeServerMessage", () => {
     it("reads peer and session messages", () => {
         expect(
-            decodeServerMessage('{"type":"peerJoined","clientId":3}'),
+            decodeServerMessage(
+                '{"type":"peerJoined","clientId":3,"uid":"abc","name":"Andre"}',
+            ),
         ).toEqual({
             type: "peerJoined",
             clientId: 3,
+            uid: "abc",
+            name: "Andre",
         });
+        // A bad avatar is dropped, the peer is kept
+        expect(
+            decodeServerMessage(
+                '{"type":"peerJoined","clientId":3,"uid":"abc","name":"","avatar":"javascript:x"}',
+            ),
+        ).toEqual({ type: "peerJoined", clientId: 3, uid: "abc", name: "Mapper" });
+        expect(
+            decodeServerMessage('{"type":"peerJoined","clientId":3}'),
+        ).toBeNull();
         expect(decodeServerMessage('{"type":"peerLeft","clientId":3}')).toEqual(
             {
                 type: "peerLeft",
                 clientId: 3,
             },
         );
+        expect(
+            decodeServerMessage('{"type":"peerLeft","clientId":3,"replaced":true}'),
+        ).toEqual({ type: "peerLeft", clientId: 3, replaced: true });
         expect(
             decodeServerMessage(
                 '{"type":"sessionClosed","reason":"The host ended the session"}',
@@ -190,6 +237,7 @@ describe("decodeServerMessage", () => {
             batch: {
                 seq: 4,
                 clientId: 2,
+                uid: "u2",
                 batchId: 9,
                 ops: [{ kind: "noteRemove", id: 5 }],
             },
@@ -199,9 +247,70 @@ describe("decodeServerMessage", () => {
             batch: {
                 seq: 4,
                 clientId: 2,
+                uid: "u2",
                 batchId: 9,
                 ops: [{ kind: "noteRemove", id: 5 }],
             },
         });
+    });
+
+    it("reads the presence Rust relays", () => {
+        expect(
+            decodeServerMessage(
+                '{"type":"presence","clientId":1,"cursor":{"time":1500.5,"lane":2}}',
+            ),
+        ).toEqual({
+            type: "presence",
+            clientId: 1,
+            cursor: { time: 1500.5, lane: 2 },
+        });
+        expect(
+            decodeServerMessage(
+                '{"type":"presence","clientId":1,"cursor":null,"selection":[3,4]}',
+            ),
+        ).toEqual({
+            type: "presence",
+            clientId: 1,
+            cursor: null,
+            selection: [3, 4],
+        });
+        const tooMany = Array.from(
+            { length: MAX_PRESENCE_SELECTION + 1 },
+            (_, i) => i + 1,
+        );
+        for (const bad of [
+            '{"type":"presence","clientId":1}',
+            '{"type":"presence","clientId":1,"cursor":{"time":1,"lane":18}}',
+            '{"type":"presence","clientId":1,"selection":[0]}',
+            JSON.stringify({ type: "presence", clientId: 1, selection: tooMany }),
+        ]) {
+            expect(decodeServerMessage(bad), bad).toBeNull();
+        }
+        expect(
+            decodeClientMessage('{"type":"presence","cursor":{"time":5,"lane":-1}}'),
+        ).toEqual({ type: "presence", cursor: { time: 5, lane: -1 } });
+    });
+});
+
+describe("profiles", () => {
+    it("clean names and avatars like wire.rs", () => {
+        expect(cleanProfileName("  An\u0007dre \n  x ")).toBe("An dre x");
+        expect(cleanProfileName("a".repeat(40))).toHaveLength(
+            MAX_PROFILE_NAME_CHARS,
+        );
+        // Surrogate pairs are kept whole
+        expect(Array.from(cleanProfileName("😀".repeat(30)))).toHaveLength(
+            MAX_PROFILE_NAME_CHARS,
+        );
+        expect(sanitizeProfile({ name: "  " })).toEqual({ name: "Mapper" });
+        expect(
+            sanitizeProfile({
+                name: "A",
+                avatar: `data:image/jpeg;base64,${"A".repeat(MAX_AVATAR_BYTES)}`,
+            }),
+        ).toEqual({ name: "A" });
+        expect(
+            sanitizeProfile({ name: "A", avatar: "data:image/jpeg;base64,AB+/=" }),
+        ).toEqual({ name: "A", avatar: "data:image/jpeg;base64,AB+/=" });
     });
 });

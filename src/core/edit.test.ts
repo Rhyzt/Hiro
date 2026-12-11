@@ -21,6 +21,7 @@ import {
     mirrorNotes,
     moveNote,
     moveNotes,
+    moveNotesFrom,
     noteAt,
     notesInBox,
     pasteNotes,
@@ -359,6 +360,36 @@ describe("selection and batch editing", () => {
         expect(moveNotes(demoChart, new Set([1, 2]), -1, 0)).toBe(demoChart);
         // Collision: note 2 (lane 1, 750) moved by (+1, +250) lands on note 3 (lane 2, 1000)
         expect(moveNotes(demoChart, new Set([1, 2]), 1, 250)).toBe(demoChart);
+    });
+
+    it("moves from the drag-start position even if a note moved meanwhile", () => {
+        const origins = demoChart.notes.filter((n) => n.id === 1 || n.id === 2);
+        // Untouched since the drag started: same as moveNotes
+        expect(moveNotesFrom(demoChart, origins, 1, 2500)).toEqual(
+            moveNotes(demoChart, new Set([1, 2]), 1, 2500),
+        );
+        // Note 1 was moved elsewhere by someone else during the drag
+        const meanwhile = moveNote(demoChart, 1, 3, 4000);
+        const moved = moveNotesFrom(meanwhile, origins, 1, 2500);
+        expect(moved.notes.find((n) => n.id === 1)).toMatchObject({
+            lane: 1,
+            time: 3000,
+        });
+        // A refused move leaves the notes where they are now
+        expect(moveNotesFrom(meanwhile, origins, -1, 0)).toBe(meanwhile);
+        expect(moveNotesFrom(meanwhile, origins, 0, 0)).toBe(meanwhile);
+    });
+
+    it("keeps a resize made meanwhile when moving a hold", () => {
+        // Note 5: LN lane 0, 1500-2000; someone stretched it to 2400
+        const origins = demoChart.notes.filter((n) => n.id === 5);
+        const stretched = resizeNote(demoChart, 5, 2400);
+        const moved = moveNotesFrom(stretched, origins, 0, 3000);
+        expect(moved.notes.find((n) => n.id === 5)).toMatchObject({
+            lane: 0,
+            time: 4500,
+            release: 5400,
+        });
     });
 
     it("mirrors selected notes horizontally and avoids colliding with unselected notes", () => {

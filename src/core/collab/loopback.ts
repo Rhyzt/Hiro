@@ -18,10 +18,17 @@ import {
     MAX_COLLAB_PEERS,
     type ClientId,
     type CollabConnection,
+    type CollabPeer,
+    type CollabProfile,
     type CollabWelcome,
     type SequencedBatch,
     type ServerMessage,
 } from "./protocol";
+
+// Who connects: without one, a client gets "loopback-<clientId>"
+export interface LoopbackMember extends CollabProfile {
+    uid: string;
+}
 
 export type Schedule = (run: () => void, delayMs: number) => void;
 
@@ -34,6 +41,7 @@ export interface LoopbackOptions {
 export type LoopbackConnection = CollabConnection;
 
 interface Peer {
+    info: CollabPeer;
     deliver: (msg: ServerMessage) => void;
     // Messages from this client not yet received, oldest first: a
     // connection keeps them in order whatever each one's latency
@@ -57,6 +65,8 @@ export class LoopbackSequencer {
     private readonly schedule: Schedule;
     private readonly latency: () => number;
     private readonly peers = new Map<ClientId, Peer>();
+    // Uids of everyone who ever joined (batches keep the sender's uid)
+    private readonly uids = new Map<ClientId, string>();
     private readonly log: SequencedBatch[] = [];
     private seq = 0;
     private nextClientId = 1;
@@ -87,7 +97,10 @@ export class LoopbackSequencer {
 
     // The first client to connect is the host. It gets the snapshot object
     // itself (it is its own chart); later clients get a decoded copy.
-    connect(onMessage: (msg: ServerMessage) => void): LoopbackConnection {
+    connect(
+        onMessage: (msg: ServerMessage) => void,
+        member?: LoopbackMember,
+    ): LoopbackConnection {
         if (this.peers.size >= MAX_COLLAB_PEERS)
             throw new CollabRoomFullError();
         const clientId = this.nextClientId++;
@@ -95,7 +108,14 @@ export class LoopbackSequencer {
         const isHost = clientId === this.hostId;
         let open = true;
 
+        const info: CollabPeer = {
+            clientId,
+            uid: member?.uid ?? `loopback-${clientId}`,
+            name: member?.name ?? `Mapper ${clientId}`,
+            ...(member?.avatar !== undefined ? { avatar: member.avatar } : {}),
+        };
         const peer: Peer = {
+            info,
             deliver: (msg) => {
                 if (!open) return;
                 const decoded = decodeServerMessage(encodeMessage(msg));
@@ -103,7 +123,9 @@ export class LoopbackSequencer {
             },
             upstream: [],
         };
+        this.broadcast({ type: "peerJoined", ...info });
         this.peers.set(clientId, peer);
+        this.uids.set(clientId, info.uid);
 
         const idBlocks: IdBlock[] = [];
         for (let i = 0; i < INITIAL_ID_BLOCKS; i++)
@@ -124,6 +146,7 @@ export class LoopbackSequencer {
             mapFileName: "",
             audioOffsetMs: null,
             assets: [],
+            peers: [...this.peers.values()].map((p) => ({ ...p.info })),
         };
 
         return {
@@ -152,8 +175,10 @@ export class LoopbackSequencer {
         this.schedule(() => peer.deliver(msg), this.latency());
     }
 
-    private broadcast(msg: ServerMessage): void {
-        for (const clientId of this.peers.keys()) this.sendTo(clientId, msg);
+    private broadcast(msg: ServerMessage, skip?: ClientId): void {
+        for (const clientId of this.peers.keys()) {
+            if (clientId !== skip) this.sendTo(clientId, msg);
+        }
     }
 
     private receive(clientId: ClientId, text: string): void {
@@ -164,9 +189,15 @@ export class LoopbackSequencer {
             this.sendTo(clientId, { type: "idBlock", block: this.takeBlock() });
             return;
         }
+        if (msg.type === "presence") {
+            const { type: _type, ...update } = msg;
+            this.broadcast({ type: "presence", clientId, ...update }, clientId);
+            return;
+        }
         const batch: SequencedBatch = {
             seq: ++this.seq,
             clientId,
+            uid: this.uids.get(clientId) ?? "",
             batchId: msg.batchId,
             ops: msg.ops,
         };

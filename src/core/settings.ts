@@ -28,6 +28,7 @@ import {
     type SpectrogramScale,
 } from "./spectrogram";
 import type { LibrarySortBy } from "./library";
+import { cleanProfileName, isValidAvatar } from "./collab/protocol";
 import {
     DENSITY_COLOR_MODES,
     type DensityColorMode,
@@ -219,6 +220,10 @@ export interface Settings {
     collabAutoDownloadFiles: boolean;
     // Collab host: take backgrounds and hitsounds from guests without asking
     collabAutoAcceptUploads: boolean;
+    // What other mappers see of you in a collab session ("" = not chosen
+    // yet; the avatar is a small JPEG data URL or "")
+    collabProfileName: string;
+    collabProfileAvatar: string;
 }
 
 export type PluginParamValue = string | number | boolean;
@@ -302,6 +307,8 @@ export const DEFAULT_SETTINGS: Settings = {
     checkUpdatesOnStartup: true,
     collabAutoDownloadFiles: true,
     collabAutoAcceptUploads: false,
+    collabProfileName: "",
+    collabProfileAvatar: "",
 };
 
 // Keeps only JSON-safe primitive values (booleans, finite numbers, strings)
@@ -808,6 +815,13 @@ export function parseSettings(raw: string | null): Settings {
                 "collabAutoAcceptUploads",
                 DEFAULT_SETTINGS.collabAutoAcceptUploads,
             ),
+            collabProfileName:
+                typeof obj.collabProfileName === "string"
+                    ? cleanProfileName(obj.collabProfileName)
+                    : DEFAULT_SETTINGS.collabProfileName,
+            collabProfileAvatar: isValidAvatar(obj.collabProfileAvatar)
+                ? obj.collabProfileAvatar
+                : DEFAULT_SETTINGS.collabProfileAvatar,
             editorSkinId: readString(
                 obj,
                 "editorSkinId",

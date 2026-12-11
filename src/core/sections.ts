@@ -13,6 +13,15 @@ export const SECTION_COLORS = [
     "#ffd166", // gold
 ] as const;
 
+// A collab mapper a section is assigned to (the name is kept so it still
+// shows while they are offline)
+export interface SectionAssignee {
+    uid: string;
+    name: string;
+}
+
+export const MAX_SECTION_ASSIGNEES = 10;
+
 export interface ChartSection {
     id: string;
     name: string;
@@ -20,6 +29,8 @@ export interface ChartSection {
     end: number; // ms
     locked: boolean;
     color: string;
+    // Collab: only these mappers (and the host) edit the notes inside
+    assignees?: SectionAssignee[];
 }
 
 export interface AddSectionInput {
@@ -37,6 +48,53 @@ export interface SectionPatch {
     end?: number;
     locked?: boolean;
     color?: string;
+    // An empty list removes the assignment
+    assignees?: readonly SectionAssignee[];
+}
+
+function sameAssignees(
+    a: readonly SectionAssignee[] | undefined,
+    b: readonly SectionAssignee[] | undefined,
+): boolean {
+    const x = a ?? [];
+    const y = b ?? [];
+    return (
+        x.length === y.length &&
+        x.every((p, i) => p.uid === y[i].uid && p.name === y[i].name)
+    );
+}
+
+// True if the interval [start, end] touches `section` (same tolerance as
+// the lock checks)
+export function sectionOverlapsRange(
+    section: ChartSection,
+    start: number,
+    end: number,
+): boolean {
+    const a = Math.min(start, end);
+    const b = Math.max(start, end);
+    return a <= section.end + SECTION_EPS && b >= section.start - SECTION_EPS;
+}
+
+function sanitizeAssignees(raw: unknown): SectionAssignee[] {
+    if (!Array.isArray(raw)) return [];
+    const out: SectionAssignee[] = [];
+    for (const item of raw) {
+        if (out.length >= MAX_SECTION_ASSIGNEES) break;
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        if (
+            typeof rec.uid !== "string" ||
+            rec.uid === "" ||
+            rec.uid.length > 128 ||
+            typeof rec.name !== "string" ||
+            out.some((p) => p.uid === rec.uid)
+        ) {
+            continue;
+        }
+        out.push({ uid: rec.uid, name: rec.name.slice(0, 64) });
+    }
+    return out;
 }
 
 function sortSections(sections: ChartSection[]): ChartSection[] {
@@ -227,19 +285,32 @@ export function updateSection(
         patch.name !== undefined ? patch.name.trim() || cur.name : cur.name;
     const locked = patch.locked !== undefined ? patch.locked : cur.locked;
     const color = patch.color !== undefined ? patch.color : cur.color;
+    const assignees =
+        patch.assignees !== undefined
+            ? sanitizeAssignees(patch.assignees)
+            : (cur.assignees ?? []);
 
     if (
         name === cur.name &&
         start === cur.start &&
         end === cur.end &&
         locked === cur.locked &&
-        color === cur.color
+        color === cur.color &&
+        sameAssignees(assignees, cur.assignees)
     ) {
         return [...sections];
     }
 
     const next = [...sections];
-    next[idx] = { id: cur.id, name, start, end, locked, color };
+    next[idx] = {
+        id: cur.id,
+        name,
+        start,
+        end,
+        locked,
+        color,
+        ...(assignees.length > 0 ? { assignees } : {}),
+    };
     return sortSections(next);
 }
 
@@ -351,6 +422,7 @@ export function parseSectionStore(
                     rec.start,
                     rec.end,
                 );
+                const assignees = sanitizeAssignees(rec.assignees);
                 valid.push({
                     id: rec.id,
                     name: rec.name.trim() || "Section",
@@ -363,6 +435,7 @@ export function parseSectionStore(
                             : SECTION_COLORS[
                                   valid.length % SECTION_COLORS.length
                               ],
+                    ...(assignees.length > 0 ? { assignees } : {}),
                 });
             }
             if (valid.length > 0) {

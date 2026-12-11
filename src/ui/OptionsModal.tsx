@@ -47,6 +47,8 @@ import {
 import type { ScanProgress } from "../platform/libraryScanner";
 import type { DefaultHitsoundControls } from "../app/useDefaultHitsound";
 import { AudioOutputSection } from "./AudioOutputSection";
+import { COLLAB_COMMANDS_ENABLED } from "../app/collabBuild";
+import { CollabProfileSection } from "./CollabProfileSection";
 import { KeybindsPanel } from "./KeybindsPanel";
 import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
@@ -354,6 +356,13 @@ export function OptionsModal({
                                 </select>
                             </label>
                         </section>
+
+                        {COLLAB_COMMANDS_ENABLED && (
+                            <CollabProfileSection
+                                settings={settings}
+                                onChange={onChange}
+                            />
+                        )}
 
                         <section className="options-section">
                             <h4 className="section-title">Discord</h4>

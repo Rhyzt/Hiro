@@ -41,7 +41,6 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "=2.5.0"
 # Collaborative mapping: P2P QUIC connections (relay fallback via n0)
 iroh = "1.6"
-iroh-tickets = "1"
 tokio = { version = "1", features = ["sync", "time", "macros", "io-util", "rt", "fs"] }
 getrandom = "0.4"
 # Collab map files: content hashes for the manifest and the download cache

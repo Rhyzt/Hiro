@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { demoChart } from "../../demo";
-import { addNote, moveNote, removeNote } from "../edit";
+import { addNote, moveNote, moveNotesFrom, removeNote } from "../edit";
 import type { Chart } from "../model";
 import { createClientState, localEdit, receive } from "./clientState";
 import { sameData, type ChartOp } from "./chartOps";
@@ -48,6 +48,24 @@ describe("client state", () => {
         clock.flush();
         expect(note(a.view, 1)?.lane).toBe(2);
         expect(note(b.view, 1)?.lane).toBe(2);
+    });
+
+    it("lands a drag where its mapper dropped it, even after a remote move", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        // B starts dragging note 1 (lane 0, 500 ms) ...
+        const origins = b.view.notes.filter((n) => n.id === 1);
+        // ... while A moves it, and B sees that before dropping
+        a.edit((c) => moveNote(c, 1, 2, 3000));
+        clock.flush();
+        expect(note(b.view, 1)).toMatchObject({ lane: 2, time: 3000 });
+        // B drops it one lane right and 1000 ms later than where it grabbed it
+        b.edit((c) => moveNotesFrom(c, origins, 1, 1000));
+        clock.flush();
+        for (const client of [a, b]) {
+            expect(note(client.view, 1)).toMatchObject({ lane: 1, time: 1500 });
+        }
     });
 
     it("keeps changes to different fields of the same note", () => {
@@ -117,6 +135,7 @@ describe("client state", () => {
             mapFileName: "",
             audioOffsetMs: null,
             assets: [],
+            peers: [],
         };
         let state = createClientState(welcome);
         const lane = (l: number): ChartOp[] => [
@@ -125,6 +144,7 @@ describe("client state", () => {
         state = receive(state, {
             seq: 2,
             clientId: 1,
+            uid: "u1",
             batchId: 2,
             ops: lane(3),
         }).state;
@@ -132,6 +152,7 @@ describe("client state", () => {
         state = receive(state, {
             seq: 1,
             clientId: 2,
+            uid: "u2",
             batchId: 1,
             ops: lane(1),
         }).state;
@@ -141,6 +162,7 @@ describe("client state", () => {
         const again = receive(state, {
             seq: 1,
             clientId: 2,
+            uid: "u2",
             batchId: 1,
             ops: lane(1),
         });
@@ -158,6 +180,7 @@ describe("client state", () => {
             mapFileName: "",
             audioOffsetMs: null,
             assets: [],
+            peers: [],
         };
         let state = createClientState(welcome);
         state = localEdit(state, [
@@ -166,6 +189,7 @@ describe("client state", () => {
         state = receive(state, {
             seq: 1,
             clientId: 1,
+            uid: "u1",
             batchId: 1,
             ops: [{ kind: "noteUpdate", id: 1, set: { lane: 3, hitSound: 2 } }],
         }).state;

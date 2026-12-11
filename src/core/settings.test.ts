@@ -69,6 +69,8 @@ describe("settings", () => {
         const custom: Settings = {
             collabAutoDownloadFiles: false,
             collabAutoAcceptUploads: true,
+            collabProfileName: "Andre",
+            collabProfileAvatar: "data:image/jpeg;base64,AAAA",
             musicVolume: 0.45,
             clickVolume: 0.8,
             clicksOn: false,

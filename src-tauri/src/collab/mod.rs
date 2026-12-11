@@ -11,6 +11,7 @@
 // are kept after leaving, for "Save a copy", until the next join or start.
 
 mod assets;
+mod identity;
 mod net;
 mod sequencer;
 mod transfer;
@@ -81,6 +82,31 @@ fn dirs<R: Runtime>(app: &AppHandle<R>) -> Result<assets::CollabDirs, String> {
     Ok(assets::collab_dirs(&app_data_root(app)?))
 }
 
+fn load_identity<R: Runtime>(app: &AppHandle<R>) -> Result<identity::Identity, String> {
+    identity::identity(&dirs(app)?.identity)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityInfo {
+    // The mapper's uid (endpoint id, hex)
+    uid: String,
+    // False: another Hiro holds the identity file; this one is temporary
+    persistent: bool,
+}
+
+// This Hiro's collab uid (created on first use)
+#[tauri::command]
+pub async fn collab_identity(app: AppHandle) -> Result<IdentityInfo, String> {
+    let identity = tauri::async_runtime::spawn_blocking(move || load_identity(&app))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(IdentityInfo {
+        uid: identity.key.public().to_string(),
+        persistent: identity.persistent,
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostOptions {
@@ -90,6 +116,8 @@ pub struct HostOptions {
     // Offset guests apply to this map (None: they keep their own)
     audio_offset_ms: Option<f64>,
     assets: Vec<AssetSpec>,
+    // What other mappers see of the host
+    profile: wire::Profile,
 }
 
 #[derive(Serialize)]
@@ -98,6 +126,9 @@ pub struct HostStarted {
     invite: String,
     client_id: u32,
     host_id: u32,
+    uid: String,
+    // The host's profile as guests see it (cleaned)
+    profile: wire::Profile,
     id_blocks: Vec<sequencer::IdBlock>,
     skipped: Vec<String>,
 }
@@ -120,6 +151,11 @@ pub async fn collab_host(
     let snapshot = RawValue::from_string(snapshot)
         .map_err(|_| "The chart could not be shared (invalid JSON)".to_string())?;
     let dirs = dirs(&app)?;
+    let identity_app = app.clone();
+    let identity = tauri::async_runtime::spawn_blocking(move || load_identity(&identity_app))
+        .await
+        .map_err(|e| e.to_string())??;
+    let profile = wire::clean_profile(options.profile);
     let config = net::HostConfig {
         snapshot,
         id_floor,
@@ -127,6 +163,8 @@ pub async fn collab_host(
             map_file_name: assets::clean_file_name(&options.map_file_name).unwrap_or_default(),
             audio_offset_ms: options.audio_offset_ms.filter(|v| v.is_finite()),
         },
+        key: identity.key,
+        profile: profile.clone(),
         map_dir,
         assets: options.assets,
         incoming_dir: dirs.incoming,
@@ -136,6 +174,8 @@ pub async fn collab_host(
         invite: started.invite,
         client_id: started.host_id,
         host_id: started.host_id,
+        uid: started.uid,
+        profile,
         id_blocks: started.id_blocks,
         skipped: started.skipped,
     };
@@ -209,6 +249,7 @@ fn prepare_session_dir(sessions_root: &Path, reuse: Option<&str>) -> Result<Path
 pub async fn collab_join(
     app: AppHandle,
     invite: String,
+    profile: wire::Profile,
     reuse_session_dir: Option<String>,
     on_message: Channel<String>,
     on_asset: Channel<String>,
@@ -218,8 +259,12 @@ pub async fn collab_join(
     }
     let dirs = dirs(&app)?;
     let sessions = dirs.sessions.clone();
-    let session_dir = tauri::async_runtime::spawn_blocking(move || {
-        prepare_session_dir(&sessions, reuse_session_dir.as_deref())
+    let identity_app = app.clone();
+    let (session_dir, identity) = tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, String>((
+            prepare_session_dir(&sessions, reuse_session_dir.as_deref())?,
+            load_identity(&identity_app)?,
+        ))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -227,6 +272,8 @@ pub async fn collab_join(
         session_dir,
         cache_dir: dirs.cache,
         asset_events: on_asset,
+        key: identity.key,
+        profile,
     };
     let session = net::join(&invite, on_message, config).await?;
     let reply = JoinStarted {
@@ -258,7 +305,7 @@ pub async fn collab_offer_asset(
     joined()?.offer_asset(path, kind, preview).await
 }
 
-// One encoded client message (submit / requestIdBlock)
+// One encoded client message (submit / requestIdBlock / presence)
 #[tauri::command]
 pub fn collab_send(message: String) -> Result<(), String> {
     match &*active() {

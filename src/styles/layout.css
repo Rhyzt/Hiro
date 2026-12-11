@@ -73,6 +73,134 @@
     margin: 0 2px;
 }
 
+/* Collab: who is in the session */
+.collab-avatar {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 2px solid;
+    object-fit: cover;
+    box-sizing: border-box;
+    background: var(--bg-control);
+}
+
+.collab-avatar-letter {
+    color: #111;
+    font-weight: 700;
+    line-height: 1;
+}
+
+.collab-chip-anchor {
+    position: relative;
+}
+
+.collab-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px;
+    background: transparent;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+}
+
+.collab-chip:hover:not(:disabled) {
+    background: var(--bg-elevated);
+}
+
+.collab-chip-stack {
+    display: inline-flex;
+}
+
+.collab-chip-stack .collab-avatar + .collab-avatar {
+    margin-left: -6px;
+}
+
+.collab-chip-extra {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.collab-chip-list {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 50;
+    min-width: 220px;
+    padding: 6px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.collab-chip-title {
+    padding: 2px 4px 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.collab-chip-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px;
+    border-radius: 6px;
+}
+
+.collab-chip-name {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+}
+
+.collab-chip-name > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.collab-profile-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.collab-profile-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+}
+
+.section-edit-fields {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+}
+
+.section-edit-fields:disabled {
+    opacity: 0.55;
+}
+
+.section-assign {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-bottom: 8px;
+}
+
+.collab-chip-uid {
+    font-size: 10px;
+    color: var(--text-muted);
+    font-family: ui-monospace, Consolas, monospace;
+}
+
 .dirty-dot {
     width: 7px;
     height: 7px;

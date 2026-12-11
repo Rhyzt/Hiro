@@ -19,8 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
-use iroh::{Endpoint, EndpointAddr};
-use iroh_tickets::endpoint::EndpointTicket;
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tauri::ipc::Channel;
@@ -31,11 +30,11 @@ use super::assets::{
     self, AssetEntry, AssetKind, AssetSpec, HostManifest, MAX_PREVIEW_BYTES,
 };
 use super::sequencer::{
-    self, ClientId, IdBlock, MAX_MESSAGE_BYTES, Outcome, PROTOCOL_VERSION, Sequencer,
+    self, ClientId, IdBlock, MAX_MESSAGE_BYTES, Member, Outcome, PROTOCOL_VERSION, Sequencer,
     SessionInfo,
 };
 use super::transfer::{self, FileRequest};
-use super::wire::{self, ALPN, MAX_HELLO_BYTES, MAX_WELCOME_BYTES};
+use super::wire::{self, ALPN, MAX_HELLO_BYTES, MAX_WELCOME_BYTES, Profile};
 
 // Waiting for the home relay before writing the invite (without it the
 // invite still works for direct addresses only)
@@ -53,6 +52,9 @@ const FILE_STREAMS_PER_PEER: usize = 2;
 const MESSAGE_STREAM_PRIORITY: i32 = 10;
 // Offers a guest may have waiting for the host's answer
 const MAX_OPEN_OFFERS_PER_GUEST: usize = 8;
+// Cursor updates are skipped for a guest with fewer free queue slots than
+// this, so they never make the host drop it as too slow
+const PRESENCE_MIN_FREE_SLOTS: usize = GUEST_QUEUE / 2;
 
 const HOST_ENDED: &str = "The host ended the session";
 
@@ -106,6 +108,7 @@ enum HostEvent {
     Join {
         protocol: u32,
         secret: String,
+        member: Member,
         reply: oneshot::Sender<Result<Joined, String>>,
     },
     FromGuest {
@@ -162,6 +165,9 @@ pub struct HostConfig {
     pub snapshot: Box<RawValue>,
     pub id_floor: u64,
     pub info: SessionInfo,
+    // This Hiro's identity (identity.rs) and the profile it shows
+    pub key: SecretKey,
+    pub profile: Profile,
     pub map_dir: PathBuf,
     pub assets: Vec<AssetSpec>,
     // Where files offered by guests are downloaded before the host takes them
@@ -172,6 +178,8 @@ pub struct HostStart {
     pub session: HostSession,
     pub invite: String,
     pub host_id: ClientId,
+    // The host's uid (its endpoint id)
+    pub uid: String,
     pub id_blocks: Vec<IdBlock>,
     // Files that could not be shared, with the reason
     pub skipped: Vec<String>,
@@ -201,14 +209,24 @@ pub async fn start_host(config: HostConfig, frontend: Channel<String>) -> Result
     let (_, skipped) = scan_and_merge(&shared, config.assets).await;
 
     let endpoint = Endpoint::builder(presets::N0)
+        .secret_key(config.key)
         .alpns(vec![ALPN.to_vec()])
         .bind()
         .await
         .map_err(|e| format!("Could not open the network endpoint: {e}"))?;
     let _ = timeout(ONLINE_TIMEOUT, endpoint.online()).await;
-    let invite = wire::encode_invite(&secret, &EndpointTicket::new(endpoint.addr()));
+    let invite = wire::encode_invite(&secret, endpoint.id());
+    let uid = endpoint.id().to_string();
 
-    let mut sequencer = Sequencer::new(config.snapshot, config.id_floor, config.info);
+    let mut sequencer = Sequencer::new(
+        config.snapshot,
+        config.id_floor,
+        config.info,
+        Member {
+            uid: Arc::from(uid.as_str()),
+            profile: wire::clean_profile(config.profile),
+        },
+    );
     let host_id = sequencer.host_id();
     let id_blocks = sequencer.take_initial_blocks();
 
@@ -234,6 +252,7 @@ pub async fn start_host(config: HostConfig, frontend: Channel<String>) -> Result
         },
         invite,
         host_id,
+        uid,
         id_blocks,
         skipped,
     })
@@ -349,6 +368,19 @@ impl HostState {
         }
     }
 
+    // Everyone but `from`; a guest with a busy queue just misses the update
+    fn broadcast_presence(&mut self, text: &str, from: ClientId) {
+        let shared: Arc<str> = Arc::from(text);
+        for (&id, tx) in &self.guests {
+            if id != from && tx.capacity() >= PRESENCE_MIN_FREE_SLOTS {
+                let _ = tx.try_send(shared.clone());
+            }
+        }
+        if from != self.sequencer.host_id() {
+            let _ = self.frontend.send(text.to_string());
+        }
+    }
+
     // Every guest, not the host frontend
     fn broadcast_guests(&mut self, text: &str) {
         let shared: Arc<str> = Arc::from(text);
@@ -377,16 +409,32 @@ impl HostState {
         }
     }
 
-    // Dropping the sender ends that guest's writer, which closes the stream
     fn drop_guest(&mut self, client_id: ClientId) {
+        self.drop_guest_as(client_id, false);
+    }
+
+    // Dropping the sender ends that guest's writer, which closes the stream.
+    // `replaced`: the same mapper is back on a new connection.
+    fn drop_guest_as(&mut self, client_id: ClientId, replaced: bool) {
         if self.guests.remove(&client_id).is_some() {
             self.sequencer.leave(client_id);
             lock(&self.shared.offers).retain(|(c, _), _| *c != client_id);
-            self.broadcast(&sequencer::peer_left_message(client_id), None);
+            if replaced {
+                // The old connection may still look alive: close it now
+                if let Some(conn) = lock(&self.shared.conns).remove(&client_id) {
+                    conn.close(0u32.into(), b"replaced");
+                }
+            }
+            self.broadcast(&sequencer::peer_left_message(client_id, replaced), None);
         }
     }
 
-    fn join(&mut self, protocol: u32, secret: &str) -> Result<(ClientId, String), String> {
+    fn join(
+        &mut self,
+        protocol: u32,
+        secret: &str,
+        member: Member,
+    ) -> Result<(ClientId, String), String> {
         if protocol != PROTOCOL_VERSION {
             return Err(format!(
                 "This session needs another Hiro version (collab protocol {PROTOCOL_VERSION}, yours is {protocol})"
@@ -395,8 +443,23 @@ impl HostState {
         if !wire::same_secret(secret, &self.secret) {
             return Err("This invite is not valid for the session".to_string());
         }
+        let host_uid = self
+            .sequencer
+            .member(self.sequencer.host_id())
+            .map(|m| m.uid.clone());
+        if host_uid.as_deref() == Some(&*member.uid) {
+            return Err("This Hiro is the host of the session".to_string());
+        }
+        // A mapper reconnecting: its old connection is usually dead but not
+        // timed out yet. The new one takes its place.
+        if let Some(old) = self.sequencer.client_with_uid(&member.uid) {
+            self.drop_guest_as(old, true);
+        }
         let assets = lock(&self.shared.manifest).entries().to_vec();
-        let (client_id, welcome) = self.sequencer.join(&assets).map_err(|e| e.to_string())?;
+        let (client_id, welcome) = self
+            .sequencer
+            .join(&assets, member)
+            .map_err(|e| e.to_string())?;
         if welcome.len() > MAX_WELCOME_BYTES {
             self.sequencer.leave(client_id);
             return Err("The session is too large to join".to_string());
@@ -414,6 +477,7 @@ impl HostState {
         match self.sequencer.handle(from, text) {
             Ok(Outcome::Broadcast(message)) => self.broadcast(&message, None),
             Ok(Outcome::Reply(message)) => self.send_to(from, message),
+            Ok(Outcome::Presence(message)) => self.broadcast_presence(&message, from),
             Err(e) => eprintln!("[collab] dropped a message from client {from}: {e}"),
         }
     }
@@ -467,8 +531,9 @@ async fn run_host(mut state: HostState, mut rx: mpsc::UnboundedReceiver<HostEven
             HostEvent::Join {
                 protocol,
                 secret,
+                member,
                 reply,
-            } => match state.join(protocol, &secret) {
+            } => match state.join(protocol, &secret, member) {
                 Ok((client_id, welcome)) => {
                     let (tx, outbound) = mpsc::channel(GUEST_QUEUE);
                     let joined = Joined {
@@ -478,8 +543,13 @@ async fn run_host(mut state: HostState, mut rx: mpsc::UnboundedReceiver<HostEven
                     };
                     if reply.send(Ok(joined)).is_ok() {
                         state.guests.insert(client_id, tx);
-                        state
-                            .broadcast(&sequencer::peer_joined_message(client_id), Some(client_id));
+                        let message = state
+                            .sequencer
+                            .member(client_id)
+                            .map(|m| sequencer::peer_joined_message(client_id, m));
+                        if let Some(message) = message {
+                            state.broadcast(&message, Some(client_id));
+                        }
                     } else {
                         state.sequencer.leave(client_id);
                     }
@@ -555,12 +625,19 @@ async fn serve_guest(
     .map_err(|e| e.to_string())?
     .ok_or_else(|| "closed before saying hello".to_string())?;
     let hello = wire::parse_hello(&hello_text).ok_or_else(|| "invalid hello".to_string())?;
+    // The uid comes from the connection (the handshake proved it), never
+    // from what the guest says
+    let member = Member {
+        uid: Arc::from(conn.remote_id().to_string().as_str()),
+        profile: wire::clean_profile(hello.profile),
+    };
 
     let (reply, answer) = oneshot::channel();
     events
         .send(HostEvent::Join {
             protocol: hello.protocol,
             secret: hello.secret,
+            member,
             reply,
         })
         .map_err(|_| HOST_ENDED.to_string())?;
@@ -723,6 +800,9 @@ pub struct GuestConfig {
     pub session_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub asset_events: Channel<String>,
+    // This Hiro's identity (identity.rs) and the profile it shows
+    pub key: SecretKey,
+    pub profile: Profile,
 }
 
 #[derive(Serialize)]
@@ -739,11 +819,13 @@ pub async fn join(
     frontend: Channel<String>,
     config: GuestConfig,
 ) -> Result<GuestSession, String> {
-    let (secret, ticket) = wire::parse_invite(invite)?;
-    let endpoint = Endpoint::bind(presets::N0)
+    let (secret, host) = wire::parse_invite(invite)?;
+    let endpoint = Endpoint::builder(presets::N0)
+        .secret_key(config.key.clone())
+        .bind()
         .await
         .map_err(|e| format!("Could not open the network endpoint: {e}"))?;
-    match connect_and_greet(&endpoint, ticket, &secret, &frontend, config).await {
+    match connect_and_greet(&endpoint, host, &secret, &frontend, config).await {
         Ok(session) => Ok(session),
         Err(e) => {
             let _ = timeout(CLOSE_TIMEOUT, endpoint.close()).await;
@@ -770,21 +852,26 @@ struct AssetsChanged {
 
 async fn connect_and_greet(
     endpoint: &Endpoint,
-    ticket: EndpointTicket,
+    host: EndpointId,
     secret: &str,
     frontend: &Channel<String>,
     config: GuestConfig,
 ) -> Result<GuestSession, String> {
-    let addr: EndpointAddr = ticket.into();
+    // Only the id: n0's address lookup finds where the host is
+    let addr = EndpointAddr::new(host);
     let conn = timeout(CONNECT_TIMEOUT, endpoint.connect(addr, ALPN))
         .await
         .map_err(|_| "Could not reach the host (timed out)".to_string())?
         .map_err(|e| format!("Could not reach the host: {e}"))?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
     let _ = send.set_priority(MESSAGE_STREAM_PRIORITY);
-    wire::write_frame(&mut send, &wire::hello_message(PROTOCOL_VERSION, secret))
-        .await
-        .map_err(|e| e.to_string())?;
+    let profile = wire::clean_profile(config.profile);
+    wire::write_frame(
+        &mut send,
+        &wire::hello_message(PROTOCOL_VERSION, secret, &profile),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let first = timeout(
         WELCOME_TIMEOUT,
         wire::read_frame(&mut recv, MAX_WELCOME_BYTES),
@@ -1195,11 +1282,20 @@ mod tests {
         dir
     }
 
+    fn profile(name: &str) -> Profile {
+        Profile {
+            name: name.to_string(),
+            avatar: None,
+        }
+    }
+
     fn host_config(root: &Path, assets: Vec<AssetSpec>) -> HostConfig {
         HostConfig {
             snapshot: snapshot(),
             id_floor: 1,
             info: SessionInfo::default(),
+            key: SecretKey::generate(),
+            profile: profile("Host"),
             map_dir: root.join("map"),
             assets,
             incoming_dir: root.join("incoming"),
@@ -1207,10 +1303,16 @@ mod tests {
     }
 
     fn guest_config(root: &Path, events: Channel<String>) -> GuestConfig {
+        guest_config_with(root, events, SecretKey::generate())
+    }
+
+    fn guest_config_with(root: &Path, events: Channel<String>, key: SecretKey) -> GuestConfig {
         GuestConfig {
             session_dir: root.join("session"),
             cache_dir: root.join("cache"),
             asset_events: events,
+            key,
+            profile: profile("Guest"),
         }
     }
 
@@ -1243,9 +1345,18 @@ mod tests {
         .await
         .unwrap();
 
+        assert!(started.invite.len() <= 70, "invite: {}", started.invite);
         assert!(guest_inbox.lock().unwrap()[0].starts_with(r#"{"type":"welcome""#));
         assert!(guest_inbox.lock().unwrap()[0].contains(r#""path":"audio.mp3""#));
+        assert!(guest_inbox.lock().unwrap()[0].contains(r#""name":"Host""#));
         assert!(wait_for(&host_inbox, r#""type":"peerJoined""#).await);
+        assert!(wait_for(&host_inbox, r#""name":"Guest""#).await);
+
+        // Presence goes to the others, not back to the sender
+        guest
+            .send(r#"{"type":"presence","cursor":{"time":10,"lane":1}}"#.to_string())
+            .unwrap();
+        assert!(wait_for(&host_inbox, r#""type":"presence""#).await);
 
         let ops = r#"[{"kind":"noteRemove","id":3}]"#;
         guest
@@ -1302,9 +1413,9 @@ mod tests {
         let started = start_host(host_config(&root, Vec::new()), host_channel)
             .await
             .unwrap();
-        // HIRO1.<32 hex>.<ticket>: swap the secret
-        let mut invite = started.invite.clone();
-        invite.replace_range(6..38, &"0".repeat(32));
+        // Same host, another secret
+        let (_, host) = wire::parse_invite(&started.invite).unwrap();
+        let invite = wire::encode_invite(&"0".repeat(24), host);
         let (guest_channel, _guest_inbox) = collector();
         let (asset_channel, _asset_inbox) = collector();
         let err = join(&invite, guest_channel, guest_config(&root, asset_channel))
@@ -1312,6 +1423,46 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.contains("not valid"), "unexpected error: {err}");
+        started.session.close().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn a_rejoining_mapper_replaces_its_old_connection() {
+        let root = temp_dir("rejoin");
+        std::fs::create_dir_all(root.join("map")).unwrap();
+        let (host_channel, host_inbox) = collector();
+        let started = start_host(host_config(&root, Vec::new()), host_channel)
+            .await
+            .unwrap();
+        let key = SecretKey::generate();
+        let (first_channel, _first_inbox) = collector();
+        let (first_assets, _) = collector();
+        let first = join(
+            &started.invite,
+            first_channel,
+            guest_config_with(&root, first_assets, key.clone()),
+        )
+        .await
+        .unwrap();
+        assert!(wait_for(&host_inbox, r#""type":"peerJoined""#).await);
+        // Same identity again while the first connection is still open
+        let (second_channel, second_inbox) = collector();
+        let (second_assets, _) = collector();
+        let second = join(
+            &started.invite,
+            second_channel,
+            guest_config_with(&root, second_assets, key),
+        )
+        .await
+        .unwrap();
+        assert!(wait_for(&host_inbox, r#""replaced":true"#).await);
+        // Only the host and the new connection are listed
+        let welcome = second_inbox.lock().unwrap()[0].clone();
+        assert_eq!(welcome.matches(r#""uid""#).count(), 2, "{welcome}");
+        first.close().await;
+        second.close().await;
         started.session.close().await;
         let _ = std::fs::remove_dir_all(&root);
     }

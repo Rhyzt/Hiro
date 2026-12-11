@@ -18,11 +18,27 @@ import type {
 } from "../core/collab/assets";
 import { LoopbackSequencer } from "../core/collab/loopback";
 import { ensureUniqueNoteIds } from "../core/collab/noteIds";
+import { PresenceOutbox, PresenceStore } from "../core/collab/presence";
 import type {
+    ClientId,
     CollabConnection,
+    CollabCursor,
+    CollabPeer,
+    CollabProfile,
     CollabWelcome,
     ServerMessage,
 } from "../core/collab/protocol";
+import {
+    createRoster,
+    peerColor,
+    peerLabel,
+    rosterJoin,
+    rosterLeave,
+    rosterPeers,
+    type Roster,
+    type RosterEvent,
+} from "../core/collab/roster";
+import { withForeignSectionsLocked } from "../core/collab/sectionAccess";
 import { breakUndoMerge } from "../core/collab/undo";
 import type { Chart } from "../core/model";
 import {
@@ -41,6 +57,22 @@ export const LOOPBACK_TEST_LATENCY_MS = 100;
 // these waits (about 30 s in total), then gives up
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 const RECONNECT_TOAST_INTERVAL_MS = 2500;
+const REFUSED_TOAST_INTERVAL_MS = 2500;
+
+// Someone in the session as the editor shows them
+export interface CollabMember extends CollabPeer {
+    // The name, plus "#abcd" when another mapper online has the same name
+    label: string;
+    color: string;
+    isHost: boolean;
+    isSelf: boolean;
+}
+
+export interface CollabSelf {
+    clientId: ClientId;
+    uid: string;
+    isHost: boolean;
+}
 
 // loopback: test mode with an in-memory sequencer; host: this Hiro runs the
 // sequencer and owns the map file; guest: joined someone else's session
@@ -92,6 +124,8 @@ export interface UseCollabSessionOptions {
     }) => void;
     // A guest got back into the session after its connection dropped
     onReconnected: (welcome: CollabWelcome) => void;
+    // What the others see of this mapper (read when joining or rejoining)
+    getProfile: () => CollabProfile;
 }
 
 export interface HostStartResult {
@@ -113,6 +147,14 @@ export interface CollabSession {
     canRedo: boolean;
     // A guest is getting back into the session (edits are paused)
     reconnecting: boolean;
+    // Everyone online, the host first (this mapper included)
+    members: readonly CollabMember[];
+    // This mapper in the session (null when not in one)
+    self: CollabSelf | null;
+    // The other mappers' cursors and selections (read every frame)
+    presence: PresenceStore;
+    // Where this mapper's mouse is on the playfield (null: outside it)
+    setPointer: (cursor: CollabCursor | null) => void;
     // For event handlers and async code (does not wait for a render)
     isActive: () => boolean;
     isGuest: () => boolean;
@@ -146,14 +188,41 @@ interface CollabStatus {
     canUndo: boolean;
     canRedo: boolean;
     reconnecting: boolean;
+    members: readonly CollabMember[];
+    self: CollabSelf | null;
 }
+
+const NO_MEMBERS: readonly CollabMember[] = [];
 
 const INACTIVE: CollabStatus = {
     role: null,
     canUndo: false,
     canRedo: false,
     reconnecting: false,
+    members: NO_MEMBERS,
+    self: null,
 };
+
+function membersOf(roster: Roster): CollabMember[] {
+    return rosterPeers(roster).map((peer) => ({
+        ...peer,
+        label: peerLabel(roster, peer),
+        color: peerColor(peer.uid),
+        isHost: peer.clientId === roster.hostClientId,
+        isSelf: peer.clientId === roster.selfClientId,
+    }));
+}
+
+function eventText(event: NonNullable<RosterEvent>, label: string): string {
+    switch (event.kind) {
+        case "joined":
+            return `${label} joined the session`;
+        case "rejoined":
+            return `${label} rejoined the session`;
+        case "left":
+            return `${label} left the session`;
+    }
+}
 
 // One session, from the moment it starts connecting. Messages for a session
 // that is no longer current are dropped; messages that arrive before its
@@ -206,7 +275,19 @@ export function useCollabSession(
     const connectionRef = useRef<CollabConnection | null>(null);
     const selectionRef = useRef<ReadonlySet<number>>(new Set());
     const pausedToastAtRef = useRef(0);
+    const refusedToastAtRef = useRef(0);
+    const rosterRef = useRef<Roster | null>(null);
+    const membersRef = useRef<readonly CollabMember[]>(NO_MEMBERS);
+    const outboxRef = useRef<PresenceOutbox | null>(null);
+    const presenceRef = useRef<PresenceStore | null>(null);
+    presenceRef.current ??= new PresenceStore();
+    const presence = presenceRef.current;
     const [status, setStatus] = useState<CollabStatus>(INACTIVE);
+
+    function selfOf(client: CollabClient): CollabSelf {
+        const { clientId, hostId, uid } = client.state;
+        return { clientId, uid, isHost: clientId === hostId };
+    }
 
     function syncStatus(client: CollabClient | null) {
         const live = liveRef.current;
@@ -219,14 +300,58 @@ export function useCollabSession(
                       canUndo: canUndo(client),
                       canRedo: canRedo(client),
                       reconnecting: live?.reconnecting === true,
+                      members: membersRef.current,
+                      self: selfOf(client),
                   };
         setStatus((prev) =>
             prev.role === next.role &&
             prev.canUndo === next.canUndo &&
             prev.canRedo === next.canRedo &&
-            prev.reconnecting === next.reconnecting
+            prev.reconnecting === next.reconnecting &&
+            prev.members === next.members &&
+            prev.self?.clientId === next.self?.clientId &&
+            prev.self?.uid === next.self?.uid &&
+            prev.self?.isHost === next.self?.isHost
                 ? prev
                 : next,
+        );
+    }
+
+    // The roster changed: members for the UI, peers for the presence store
+    function setRoster(roster: Roster | null) {
+        rosterRef.current = roster;
+        if (roster === null) {
+            membersRef.current = NO_MEMBERS;
+            presence.clear();
+            return;
+        }
+        const members = membersOf(roster);
+        membersRef.current = members;
+        presence.setPeers(
+            members
+                .filter((m) => !m.isSelf)
+                .map((m) => ({
+                    clientId: m.clientId,
+                    color: m.color,
+                    label: m.label,
+                })),
+        );
+    }
+
+    function rosterEvent(roster: Roster, event: RosterEvent) {
+        if (event === null) return;
+        const label = peerLabel(roster, event.peer);
+        toastRef.current(eventText(event, label), "ok");
+    }
+
+    // Parts of an edit fell inside sections this mapper may not edit
+    function toastRefused() {
+        const now = performance.now();
+        if (now - refusedToastAtRef.current < REFUSED_TOAST_INTERVAL_MS) return;
+        refusedToastAtRef.current = now;
+        toastRef.current(
+            "Not applied inside locked sections or sections assigned to other mappers",
+            "warn",
         );
     }
 
@@ -248,6 +373,7 @@ export function useCollabSession(
         const view = client.state.view;
         const pruned = pruneSelectedIds(view, selection);
         selectionRef.current = pruned;
+        outboxRef.current?.setSelection(pruned);
         publishRef.current(view, pruned);
     }
 
@@ -268,18 +394,32 @@ export function useCollabSession(
                 syncStatus(next);
                 return;
             }
-            case "peerJoined":
-                toastRef.current(
-                    `Mapper #${msg.clientId} joined the session`,
-                    "ok",
-                );
+            case "peerJoined": {
+                const roster = rosterRef.current;
+                if (roster === null) return;
+                const { type: _type, ...peer } = msg;
+                const joined = rosterJoin(roster, peer);
+                setRoster(joined.roster);
+                rosterEvent(joined.roster, joined.event);
+                // The newcomer has not seen this mapper's cursor yet
+                outboxRef.current?.resendAll();
+                syncStatus(client);
                 return;
-            case "peerLeft":
-                toastRef.current(
-                    `Mapper #${msg.clientId} left the session`,
-                    "ok",
-                );
+            }
+            case "peerLeft": {
+                const roster = rosterRef.current;
+                if (roster === null) return;
+                const left = rosterLeave(roster, msg.clientId, msg.replaced);
+                setRoster(left.roster);
+                rosterEvent(roster, left.event);
+                syncStatus(client);
                 return;
+            }
+            case "presence": {
+                const { type: _type, clientId, ...update } = msg;
+                presence.apply(clientId, update);
+                return;
+            }
             case "assetsChanged":
                 optionsRef.current.onAssetsChanged(msg.entries);
                 return;
@@ -351,6 +491,7 @@ export function useCollabSession(
             try {
                 const joined = await joinCollabSession(
                     live.invite,
+                    optionsRef.current.getProfile(),
                     deliverTo(live),
                     deliverAssetTo(live),
                     live.sessionDir,
@@ -390,9 +531,25 @@ export function useCollabSession(
         connection: CollabConnection,
         selectedIds: ReadonlySet<number>,
     ) {
-        const client = createCollabClient(connection.welcome);
+        const welcome = connection.welcome;
+        const client = createCollabClient(welcome);
         connectionRef.current = connection;
         clientRef.current = client;
+        setRoster(createRoster(welcome.peers, welcome.clientId, welcome.hostId));
+        outboxRef.current?.stop();
+        outboxRef.current = new PresenceOutbox(
+            (update) => {
+                if (connectionRef.current === connection) {
+                    connection.send({ type: "presence", ...update });
+                }
+            },
+            {
+                now: () => performance.now(),
+                schedule: (run, delayMs) => {
+                    window.setTimeout(run, delayMs);
+                },
+            },
+        );
         show(client, selectedIds);
         syncStatus(client);
         const early = live.early.splice(0);
@@ -425,6 +582,7 @@ export function useCollabSession(
                 "warn",
             );
         }
+        if ((result.refused ?? 0) > 0) toastRefused();
         if (
             result.client.state.view !== previous?.state.view ||
             !sameIds(result.selection, selectionRef.current)
@@ -441,7 +599,12 @@ export function useCollabSession(
         const sequencer = new LoopbackSequencer(ensureUniqueNoteIds(chart), {
             latencyMs: LOOPBACK_TEST_LATENCY_MS,
         });
-        begin(live, sequencer.connect(deliverTo(live)), selectedIds);
+        const profile = optionsRef.current.getProfile();
+        begin(
+            live,
+            sequencer.connect(deliverTo(live), { uid: "loopback", ...profile }),
+            selectedIds,
+        );
     }
 
     async function startHost(
@@ -486,6 +649,7 @@ export function useCollabSession(
         try {
             const joined = await joinCollabSession(
                 invite,
+                optionsRef.current.getProfile(),
                 deliverTo(live),
                 deliverAssetTo(live),
             );
@@ -512,6 +676,9 @@ export function useCollabSession(
         connectionRef.current?.close();
         connectionRef.current = null;
         clientRef.current = null;
+        outboxRef.current?.stop();
+        outboxRef.current = null;
+        setRoster(null);
         syncStatus(null);
         if (live === null || client === null) return null;
         return {
@@ -534,8 +701,10 @@ export function useCollabSession(
                       if (view === base) return next;
                       return applyOps(view, diffChart(base, next));
                   };
+        // The tools see sections assigned to other mappers as locked
+        const guarded = withForeignSectionsLocked(rebased, selfOf(client));
         handle(
-            applyLocalChange(client, rebased, selectionRef.current, {
+            applyLocalChange(client, guarded, selectionRef.current, {
                 skipUnchanged: opts.skipUnchanged,
                 ...(opts.mergeKey !== undefined
                     ? { mergeKey: opts.mergeKey }
@@ -566,8 +735,14 @@ export function useCollabSession(
         clientRef.current = { ...client, undo: breakUndoMerge(client.undo) };
     }
 
+    function setPointer(cursor: CollabCursor | null) {
+        if (liveRef.current?.reconnecting === true) return;
+        outboxRef.current?.setCursor(cursor);
+    }
+
     useEffect(
         () => () => {
+            outboxRef.current?.stop();
             connectionRef.current?.close();
             connectionRef.current = null;
         },
@@ -576,6 +751,8 @@ export function useCollabSession(
 
     return {
         ...status,
+        presence,
+        setPointer,
         active: status.role !== null,
         isActive: () => clientRef.current !== null,
         isGuest: () =>

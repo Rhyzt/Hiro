@@ -1,0 +1,205 @@
+// Live cursors and selections of the other mappers.
+//
+// Presence is not part of the chart: it is relayed, never sequenced, and an
+// update may be dropped. PresenceStore keeps what the others last sent, for
+// the playfield to draw on every frame without React renders. PresenceOutbox
+// sends this client's own cursor and selection at a limited rate.
+
+import {
+    MAX_PRESENCE_SELECTION,
+    type ClientId,
+    type CollabCursor,
+    type PresenceUpdate,
+} from "./protocol";
+
+// At most one update per this many ms (about 20 per second)
+export const PRESENCE_INTERVAL_MS = 50;
+
+export interface PresencePeer {
+    clientId: ClientId;
+    color: string;
+    label: string;
+}
+
+export interface RemoteCursor extends CollabCursor {
+    clientId: ClientId;
+    color: string;
+    label: string;
+}
+
+export interface PresenceSnapshot {
+    cursors: readonly RemoteCursor[];
+    // Note id -> color of the mapper who has it selected
+    selection: ReadonlyMap<number, string>;
+}
+
+const EMPTY_SNAPSHOT: PresenceSnapshot = {
+    cursors: [],
+    selection: new Map(),
+};
+
+interface Entry {
+    cursor: CollabCursor | null;
+    selection: readonly number[];
+}
+
+export class PresenceStore {
+    private readonly entries = new Map<ClientId, Entry>();
+    private peers = new Map<ClientId, PresencePeer>();
+    private readonly listeners = new Set<() => void>();
+    private cache: PresenceSnapshot | null = EMPTY_SNAPSHOT;
+
+    // The other mappers online (entries of anyone else are dropped)
+    setPeers(peers: readonly PresencePeer[]): void {
+        this.peers = new Map(peers.map((p) => [p.clientId, p]));
+        for (const id of [...this.entries.keys()]) {
+            if (!this.peers.has(id)) this.entries.delete(id);
+        }
+        this.changed();
+    }
+
+    apply(clientId: ClientId, update: PresenceUpdate): void {
+        if (!this.peers.has(clientId)) return;
+        const prev = this.entries.get(clientId) ?? {
+            cursor: null,
+            selection: [],
+        };
+        this.entries.set(clientId, {
+            cursor: update.cursor !== undefined ? update.cursor : prev.cursor,
+            selection: update.selection ?? prev.selection,
+        });
+        this.changed();
+    }
+
+    clear(): void {
+        this.entries.clear();
+        this.peers.clear();
+        this.changed();
+    }
+
+    snapshot(): PresenceSnapshot {
+        if (this.cache !== null) return this.cache;
+        const cursors: RemoteCursor[] = [];
+        const selection = new Map<number, string>();
+        for (const [clientId, entry] of this.entries) {
+            const peer = this.peers.get(clientId);
+            if (peer === undefined) continue;
+            if (entry.cursor !== null) {
+                cursors.push({
+                    ...entry.cursor,
+                    clientId,
+                    color: peer.color,
+                    label: peer.label,
+                });
+            }
+            for (const id of entry.selection) selection.set(id, peer.color);
+        }
+        this.cache = { cursors, selection };
+        return this.cache;
+    }
+
+    subscribe(listener: () => void): () => void {
+        this.listeners.add(listener);
+        return () => this.listeners.delete(listener);
+    }
+
+    private changed(): void {
+        this.cache = null;
+        for (const listener of this.listeners) listener();
+    }
+}
+
+function sameCursor(a: CollabCursor | null, b: CollabCursor | null): boolean {
+    if (a === null || b === null) return a === b;
+    return a.lane === b.lane && Math.round(a.time) === Math.round(b.time);
+}
+
+// The ids a selection is sent as: sorted, none when it is too large
+export function selectionForPresence(ids: ReadonlySet<number>): number[] {
+    if (ids.size > MAX_PRESENCE_SELECTION) return [];
+    return [...ids].sort((a, b) => a - b);
+}
+
+export interface OutboxClock {
+    now: () => number;
+    schedule: (run: () => void, delayMs: number) => void;
+}
+
+// Sends this client's cursor and selection, at most one update per
+// PRESENCE_INTERVAL_MS, always ending with the latest values
+export class PresenceOutbox {
+    private sentCursor: CollabCursor | null = null;
+    private sentSelection = "";
+    private pending: PresenceUpdate = {};
+    private lastSentAt = -Infinity;
+    private timerArmed = false;
+    private stopped = false;
+
+    constructor(
+        private readonly send: (update: PresenceUpdate) => void,
+        private readonly clock: OutboxClock,
+    ) {}
+
+    setCursor(cursor: CollabCursor | null): void {
+        const rounded =
+            cursor === null
+                ? null
+                : { time: Math.round(cursor.time), lane: cursor.lane };
+        const current =
+            this.pending.cursor !== undefined
+                ? this.pending.cursor
+                : this.sentCursor;
+        if (sameCursor(rounded, current)) return;
+        this.pending.cursor = rounded;
+        this.flush();
+    }
+
+    setSelection(ids: ReadonlySet<number>): void {
+        const selection = selectionForPresence(ids);
+        const key = selection.join(",");
+        if (this.pending.selection === undefined && key === this.sentSelection) {
+            return;
+        }
+        this.pending.selection = selection;
+        this.flush();
+    }
+
+    // Someone joined: send everything again so they see it
+    resendAll(): void {
+        this.pending = {
+            cursor: this.sentCursor,
+            selection: this.sentSelection
+                ? this.sentSelection.split(",").map(Number)
+                : [],
+        };
+        this.flush();
+    }
+
+    stop(): void {
+        this.stopped = true;
+    }
+
+    private flush(): void {
+        if (this.stopped || this.timerArmed) return;
+        const wait = this.lastSentAt + PRESENCE_INTERVAL_MS - this.clock.now();
+        if (wait > 0) {
+            this.timerArmed = true;
+            this.clock.schedule(() => {
+                this.timerArmed = false;
+                this.flush();
+            }, wait);
+            return;
+        }
+        const update = this.pending;
+        this.pending = {};
+        if (update.cursor === undefined && update.selection === undefined) {
+            return;
+        }
+        if (update.cursor !== undefined) this.sentCursor = update.cursor;
+        if (update.selection !== undefined) {
+            this.sentSelection = update.selection.join(",");
+        }
+        this.lastSentAt = this.clock.now();
+        this.send(update);
+    }
+}
