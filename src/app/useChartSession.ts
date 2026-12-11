@@ -136,7 +136,11 @@ import {
     unblockCollabMember as unblockCollabMemberInRust,
     type CollabAdmission,
 } from "../platform/collabTransport";
-import type { CollabSessionUi } from "./collabUi";
+import type {
+    CollabCopyResult,
+    CollabEndedInfo,
+    CollabSessionUi,
+} from "./collabUi";
 import {
     abortOpenTrace,
     beginOpenTrace,
@@ -428,7 +432,7 @@ export interface UseChartSessionResult {
     // they keep their own)
     startCollabHost: (sharedAudioOffsetMs: number | null) => Promise<void>;
     // Without an invite it is read from the clipboard (or asked for)
-    requestJoinCollabSession: (invite?: string) => void;
+    requestJoinCollabSession: (invite?: string, name?: string) => void;
     leaveCollabSession: () => void;
     // Collab guest: map files and uploads
     collabMediaVersion: number;
@@ -440,7 +444,7 @@ export interface UseChartSessionResult {
     ) => Promise<void>;
     // A guest session (open or just ended) can be saved to the Workspace
     canSaveCollabCopy: boolean;
-    saveCollabGuestCopy: () => Promise<void>;
+    saveCollabGuestCopy: () => Promise<CollabCopyResult>;
     // The collab panel's view of the session (without `host`, see CollabUi)
     collabUi: CollabSessionUi;
     collabOfferModalProps: ComponentProps<typeof CollabOfferModal> | null;
@@ -528,23 +532,46 @@ export function useChartSession(
     });
     const typedCollabNameRef = useRef("");
 
+    // The in-app "choose your name" dialog (CollabNameModal); its answer
+    // resolves the promise askCollabName returned
+    const [collabNamePrompt, setCollabNamePrompt] = useState(false);
+    const nameAnswerRef = useRef<((name: string | null) => void) | null>(null);
+
+    function askCollabName(): Promise<string | null> {
+        nameAnswerRef.current?.(null);
+        setCollabNamePrompt(true);
+        return new Promise((resolve) => {
+            nameAnswerRef.current = resolve;
+        });
+    }
+
+    function answerCollabNamePrompt(name: string | null) {
+        const answer = nameAnswerRef.current;
+        nameAnswerRef.current = null;
+        setCollabNamePrompt(false);
+        answer?.(name);
+    }
+
+    // Keeps a name typed at the first host / join; false when it is empty
+    function adoptCollabName(name: string): boolean {
+        const typed = cleanProfileName(name);
+        if (typed === "") return false;
+        typedCollabNameRef.current = typed;
+        setCollabProfileName(typed);
+        collabProfileRef.current = sanitizeProfile({
+            name: typed,
+            avatar: settings.collabProfileAvatar,
+            color: settings.collabProfileColor,
+        });
+        return true;
+    }
+
     // The profile for a session, asking for a name the first time; null
     // when the mapper cancels
-    function ensureCollabProfile(): CollabProfile | null {
+    async function ensureCollabProfile(): Promise<CollabProfile | null> {
         if (settings.collabProfileName === "" && typedCollabNameRef.current === "") {
-            const typed = cleanProfileName(
-                window.prompt(
-                    "Choose the name other mappers will see in collab sessions\n(you can change it and add a picture in Options → General):",
-                ) ?? "",
-            );
-            if (typed === "") return null;
-            typedCollabNameRef.current = typed;
-            setCollabProfileName(typed);
-            collabProfileRef.current = sanitizeProfile({
-                name: typed,
-                avatar: settings.collabProfileAvatar,
-                color: settings.collabProfileColor,
-            });
+            const typed = await askCollabName();
+            if (typed === null || !adoptCollabName(typed)) return null;
         }
         return collabProfileRef.current;
     }
@@ -728,7 +755,10 @@ export function useChartSession(
             }),
         showStageToast,
         onSessionEnded: (left) => {
-            returnToSolo(left, `Collab session ended — ${left.reason}`, "warn");
+            returnToSolo(left, `Collab session ended — ${left.reason}`, "warn", {
+                left: false,
+                reason: left.reason,
+            });
         },
         onAssetsChanged: (entries) => handleGuestAssetsChanged(entries),
         onAssetEvent: (event) => handleGuestAssetEvent(event),
@@ -762,6 +792,21 @@ export function useChartSession(
     const [collabRoomLocked, setCollabRoomLocked] = useState(false);
     const [collabBlocked, setCollabBlocked] = useState<CollabWhitelistEntry[]>([]);
     const [collabConnecting, setCollabConnecting] = useState(false);
+    // What is connecting (the cancel toast tells a host from a join)
+    const collabStartingAsRef = useRef<"host" | "guest">("guest");
+    // The Join Session dialog and why the last join failed
+    const [collabJoinDialogOpen, setCollabJoinDialogOpen] = useState(false);
+    const [collabJoinError, setCollabJoinError] = useState<string | null>(null);
+    // A guest session that ended (shown in a dialog, see returnToSolo)
+    const [collabEnded, setCollabEnded] = useState<CollabEndedInfo | null>(null);
+
+    // Joined: the dialog is done
+    useEffect(() => {
+        if (collab.role === null) return;
+        setCollabJoinDialogOpen(false);
+        setCollabJoinError(null);
+        setCollabEnded(null);
+    }, [collab.role]);
 
     function collabAdmission(locked: boolean): CollabAdmission {
         return {
@@ -893,16 +938,19 @@ export function useChartSession(
 
     // After a session: the host and the loopback test keep the chart as
     // edited (Undo history starts over). A guest's editor closes, since the
-    // map lives on the host's disk; it can still save a copy.
-    function returnToSolo(left: CollabLeft, text: string, kind: "ok" | "warn") {
+    // map lives on the host's disk; a dialog says why (`ended`, or `text`)
+    // and offers to save a copy.
+    function returnToSolo(
+        left: CollabLeft,
+        text: string,
+        kind: "ok" | "warn",
+        ended?: CollabEndedInfo,
+    ) {
         clearCollabHostState();
         if (left.role === "guest") {
             rememberGuestCopy(left.chart);
             closeActiveMap(true);
-            showStageToast(text, kind, {
-                label: "Save a copy",
-                run: () => void saveCollabGuestCopy(),
-            });
+            setCollabEnded(ended ?? { left: false, reason: text });
             return;
         }
         setHistory(createEditorHistory(left.chart, left.selectedIds));
@@ -918,6 +966,7 @@ export function useChartSession(
                 ? "Left the collab session"
                 : "Collab session ended — Undo history was reset",
             "ok",
+            { left: true, reason: "You left the collab session." },
         );
     }
 
@@ -939,9 +988,14 @@ export function useChartSession(
             showStageToast("Open an editable map to host a collab session", "warn");
             return;
         }
-        const profile = ensureCollabProfile();
+        const profile = await ensureCollabProfile();
         if (profile === null) return;
+        // The map or the session may have changed while the name was asked
+        if (collab.isActive() || collab.isStarting() || sessionRef.current !== active) {
+            return;
+        }
         showStageToast("Starting collab session…", "ok");
+        collabStartingAsRef.current = "host";
         setCollabConnecting(true);
         try {
             acceptedUploadsRef.current = new Map();
@@ -991,47 +1045,77 @@ export function useChartSession(
         }
     }
 
-    // Unsaved changes are offered a save first: the host's map replaces
-    // what the editor shows. Without `invite` it is read from the clipboard
-    // (or asked for).
-    function requestJoinCollabSession(invite?: string) {
-        if (collab.isActive() || collab.isStarting()) {
-            showStageToast("A collab session is already active", "warn");
-            return;
-        }
-        guardUnsaved(() => void joinCollab(invite), "joining a collab session");
+    function openCollabJoinDialog() {
+        setCollabJoinDialogOpen(true);
     }
 
-    async function joinCollab(given?: string) {
+    function closeCollabJoinDialog() {
+        setCollabJoinDialogOpen(false);
+        setCollabJoinError(null);
+    }
+
+    // A join that failed: the Join dialog shows why (opened when the
+    // editor, where toasts are seen, is not shown)
+    function failCollabJoin(text: string) {
+        setCollabJoinError(text);
+        if (viewRef.current === "editor") showStageToast(text, "warn");
+        else setCollabJoinDialogOpen(true);
+    }
+
+    // Unsaved changes are offered a save first: the host's map replaces
+    // what the editor shows. Without `invite` it is read from the clipboard
+    // (or the Join dialog asks for it). `name`: typed in the Join dialog.
+    function requestJoinCollabSession(invite?: string, name?: string) {
         if (collab.isActive() || collab.isStarting()) {
             showStageToast("A collab session is already active", "warn");
             return;
         }
-        if (ensureCollabProfile() === null) return;
-        let invite = given?.trim() ?? "";
-        if (invite === "") {
-            invite = (await readClipboardText())?.trim() ?? "";
-            if (!invite.startsWith(COLLAB_INVITE_PREFIX)) {
-                invite =
-                    window.prompt("Paste the collab invite from the host:")?.trim() ?? "";
-            }
-        }
-        if (!invite) return;
-        if (!invite.startsWith(COLLAB_INVITE_PREFIX)) {
-            showStageToast("That is not a Hiro collab invite", "warn");
+        if (invite === undefined) {
+            void readClipboardText().then((text) => {
+                const found = text?.trim() ?? "";
+                if (found.startsWith(COLLAB_INVITE_PREFIX)) {
+                    requestJoinCollabSession(found);
+                } else {
+                    openCollabJoinDialog();
+                }
+            });
             return;
         }
+        setCollabJoinError(null);
+        guardUnsaved(
+            () => void joinCollab(invite.trim(), name),
+            "joining a collab session",
+        );
+    }
+
+    async function joinCollab(invite: string, name?: string) {
+        if (collab.isActive() || collab.isStarting()) {
+            showStageToast("A collab session is already active", "warn");
+            return;
+        }
+        if (!invite.startsWith(COLLAB_INVITE_PREFIX)) {
+            failCollabJoin("That is not a Hiro collab invite");
+            return;
+        }
+        if (name !== undefined) adoptCollabName(name);
+        if ((await ensureCollabProfile()) === null) return;
+        if (collab.isActive() || collab.isStarting()) return;
         // Joining replaces the files of the last guest session
         lastGuestCopyRef.current = null;
         setHasLastGuestCopy(false);
+        setCollabEnded(null);
+        setCollabJoinError(null);
         showStageToast("Joining collab session…", "ok");
+        // Outside the editor the dialog shows the progress (and Cancel)
+        if (viewRef.current !== "editor") setCollabJoinDialogOpen(true);
+        collabStartingAsRef.current = "guest";
         setCollabConnecting(true);
         try {
             const joined = await collab.join(invite);
             openCollabGuestMap(joined);
         } catch (e) {
             if (e instanceof CollabCancelledError) return;
-            showStageToast(`Could not join the collab session — ${errorText(e)}`, "warn");
+            failCollabJoin(`Could not join the collab session — ${errorText(e)}`);
         } finally {
             setCollabConnecting(false);
         }
@@ -1059,7 +1143,12 @@ export function useChartSession(
         if (!collab.isStarting() || collab.role !== null) return;
         collab.stop();
         setCollabConnecting(false);
-        showStageToast("Stopped joining the collab session", "ok");
+        showStageToast(
+            collabStartingAsRef.current === "host"
+                ? "Stopped starting the collab session"
+                : "Stopped joining the collab session",
+            "ok",
+        );
     }
 
     // --- Collab host: invite, members and join requests ---
@@ -1626,7 +1715,9 @@ export function useChartSession(
 
     // --- Save a copy (guest) ---
 
-    async function saveCollabGuestCopy() {
+    // Toasts what happened; the result is for the ended dialog, shown
+    // where toasts are not
+    async function saveCollabGuestCopy(): Promise<CollabCopyResult> {
         const active = sessionRef.current;
         const info = guestInfoRef.current;
         const source: GuestCopySource | null =
@@ -1639,15 +1730,17 @@ export function useChartSession(
                   }
                 : lastGuestCopyRef.current;
         if (source === null) {
-            showStageToast("There is no collab session to save a copy of", "warn");
-            return;
+            const error = "There is no collab session to save a copy of";
+            showStageToast(error, "warn");
+            return { ok: false, error };
         }
         const library = libraryAccess
             .getLibraries()
             .find((l) => l.id === HIRO_LIBRARY_ID);
         if (!library) {
-            showStageToast("The Hiro Workspace library is not available", "warn");
-            return;
+            const error = "The Hiro Workspace library is not available";
+            showStageToast(error, "warn");
+            return { ok: false, error };
         }
         try {
             const format = chartFormat(source.chart);
@@ -1690,21 +1783,25 @@ export function useChartSession(
                 original && (original.format === "sm" || original.format === "ssc")
                     ? original.chartIndex
                     : undefined;
+            const open = () =>
+                guardUnsaved(
+                    () =>
+                        void openMapByPath(
+                            library,
+                            saved.mapPath,
+                            chartIndex !== undefined ? { chartIndex } : undefined,
+                        ),
+                    "opening the copy",
+                );
             showStageToast(`Saved a copy to Hiro Workspace — ${saved.folderName}`, "ok", {
                 label: "Open",
-                run: () =>
-                    guardUnsaved(
-                        () =>
-                            void openMapByPath(
-                                library,
-                                saved.mapPath,
-                                chartIndex !== undefined ? { chartIndex } : undefined,
-                            ),
-                        "opening the copy",
-                    ),
+                run: open,
             });
+            return { ok: true, folderName: saved.folderName, open };
         } catch (e) {
-            showStageToast(`Could not save a copy — ${errorText(e)}`, "warn");
+            const error = `Could not save a copy — ${errorText(e)}`;
+            showStageToast(error, "warn");
+            return { ok: false, error };
         }
     }
 
@@ -3488,7 +3585,16 @@ export function useChartSession(
             !session.readOnly &&
             !isCollabGuestSession(session),
         canSaveCopy: canSaveCollabCopy,
-        join: (invite) => requestJoinCollabSession(invite),
+        joinDialogOpen: collabJoinDialogOpen,
+        joinError: collabJoinError,
+        openJoinDialog: openCollabJoinDialog,
+        closeJoinDialog: closeCollabJoinDialog,
+        namePrompt: collabNamePrompt,
+        answerNamePrompt: answerCollabNamePrompt,
+        ended: collabEnded,
+        dismissEnded: () => setCollabEnded(null),
+        saveEndedCopy: saveCollabGuestCopy,
+        join: (invite, name) => requestJoinCollabSession(invite, name),
         cancelJoin: cancelCollabJoin,
         leave: () => void endOrLeaveCollab(),
         copyInvite: copyCollabInvite,

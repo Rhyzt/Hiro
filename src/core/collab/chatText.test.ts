@@ -9,6 +9,7 @@ describe("splitChatText", () => {
             {
                 kind: "timestamp",
                 text: "01:24:500 (84500|2,84750|3)",
+                label: "01:24:500",
                 stamp: {
                     timeMs: 84500,
                     notes: [
@@ -35,6 +36,19 @@ describe("splitChatText", () => {
         const parts = splitChatText(`${copied}fix this`);
         expect(parts[0].kind).toBe("timestamp");
         expect(parts[0].kind === "timestamp" && parts[0].stamp.notes).toHaveLength(2);
+    });
+
+    it("labels a timestamp with only its time, keeping every note", () => {
+        const parts = splitChatText("00:01:500 (1500|0,1750|1,2000|2) - here");
+        const stamp = parts[0];
+        expect(stamp.kind).toBe("timestamp");
+        if (stamp.kind !== "timestamp") return;
+        expect(stamp.label).toBe("00:01:500");
+        expect(stamp.text).toBe("00:01:500 (1500|0,1750|1,2000|2)");
+        expect(stamp.stamp.notes).toHaveLength(3);
+        // Without a note list the label is the whole timestamp
+        const plain = splitChatText("02:00:250")[0];
+        expect(plain.kind === "timestamp" && plain.label).toBe("02:00:250");
     });
 
     it("leaves out what only looks like a timestamp", () => {

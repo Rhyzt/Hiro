@@ -14,6 +14,8 @@ import type { CollabMember } from "./app/useCollabSession";
 import type { CollabUi } from "./app/collabUi";
 import { CollabPanel, type CollabPanelTab } from "./ui/CollabPanel";
 import { JoinSessionModal } from "./ui/JoinSessionModal";
+import { CollabNameModal } from "./ui/CollabNameModal";
+import { CollabEndedModal } from "./ui/CollabEndedModal";
 import {
     MAX_COLLAB_PEERS,
     type CollabCursor,
@@ -2075,7 +2077,6 @@ export default function App() {
 
     // --- Collab: the Collab block, unread chat, join requests, pings ---
     const [collabTab, setCollabTab] = useState<CollabPanelTab>("session");
-    const [joinModalOpen, setJoinModalOpen] = useState(false);
     const collabInSession = collabUi.role !== null;
     const collabChatVisible =
         view === "editor" &&
@@ -2168,11 +2169,6 @@ export default function App() {
             });
         }
     }, [collabUi.joinRequests]);
-
-    // Joined from Home: the dialog is done
-    useEffect(() => {
-        if (collabInSession) setJoinModalOpen(false);
-    }, [collabInSession]);
 
     // Where this mapper's mouse is on the playfield (for "ping at mouse")
     const collabPointerRef = useRef<CollabCursor | null>(null);
@@ -2602,6 +2598,34 @@ export default function App() {
     const collabOfferModal = collabOfferModalProps !== null && (
         <CollabOfferModal {...collabOfferModalProps} />
     );
+    // Join Session, the first-time name and a guest's ended session: shown
+    // on every screen (a join may start or end outside the editor)
+    const collabModals = (
+        <>
+            {collabUi.joinDialogOpen && (
+                <JoinSessionModal
+                    connecting={collabUi.connecting}
+                    waitingForHost={collabUi.waitingForHost}
+                    needsName={settings.collabProfileName === ""}
+                    error={collabUi.joinError}
+                    onJoin={collabUi.join}
+                    onCancelJoin={collabUi.cancelJoin}
+                    onClose={collabUi.closeJoinDialog}
+                />
+            )}
+            {collabUi.namePrompt && (
+                <CollabNameModal onAnswer={collabUi.answerNamePrompt} />
+            )}
+            {collabUi.ended !== null && (
+                <CollabEndedModal
+                    ended={collabUi.ended}
+                    canSaveCopy={collabUi.canSaveCopy}
+                    onSaveCopy={collabUi.saveEndedCopy}
+                    onClose={collabUi.dismissEnded}
+                />
+            )}
+        </>
+    );
 
     const exportModal = exportModalProps !== null && (
         <ExportModal {...exportModalProps} />
@@ -2652,18 +2676,10 @@ export default function App() {
                             openCollabPanel("session");
                             return;
                         }
-                        setJoinModalOpen(true);
+                        collabUi.openJoinDialog();
                     }}
                 />
-                {joinModalOpen && (
-                    <JoinSessionModal
-                        connecting={collabUi.connecting}
-                        waitingForHost={collabUi.waitingForHost}
-                        onJoin={collabUi.join}
-                        onCancelJoin={collabUi.cancelJoin}
-                        onClose={() => setJoinModalOpen(false)}
-                    />
-                )}
+                {collabModals}
                 {volumeOverlay}
                 {updateNotice}
                 {unsavedModal}
@@ -2696,6 +2712,7 @@ export default function App() {
                     onGoHome={() => navigateTo("home")}
                     onResumeEditor={() => setView("editor")}
                 />
+                {collabModals}
                 {volumeOverlay}
                 {updateNotice}
                 {unsavedModal}
@@ -3965,6 +3982,7 @@ export default function App() {
             {versionHistoryModal}
             {convertEncodingModal}
             {collabOfferModal}
+            {collabModals}
             {pluginsModal}
             {layoutPresetsModal}
             {missingAudioModal}

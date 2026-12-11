@@ -45,6 +45,12 @@ function stampTime(ms: number): string {
     )}:${pad(safe % 1000, 3)}`;
 }
 
+// The tooltip of a chat timestamp (the link only shows its time)
+function stampTitle(label: string, notes: number): string {
+    if (notes === 0) return `Go to ${label}`;
+    return `Go to ${label} and select ${notes} ${notes === 1 ? "note" : "notes"}`;
+}
+
 const POLICY_LABELS: Record<CollabJoinPolicy, string> = {
     open: "Anyone with the invite",
     ask: "Ask me first",
@@ -147,6 +153,9 @@ function SessionTab({ ui, settings, onChangeSetting }: CollabPanelProps) {
                             Join
                         </button>
                     </form>
+                    {ui.joinError !== null && (
+                        <div className="collab-join-error">{ui.joinError}</div>
+                    )}
                     {ui.canSaveCopy && (
                         <button className="full-btn" onClick={ui.saveCopy}>
                             Save a copy of the last session
@@ -642,10 +651,10 @@ function ChatLineView({ line, ui, onOpenTimestamp }: ChatLineViewProps) {
                             <button
                                 key={i}
                                 className="collab-chat-stamp"
-                                title="Go there and select the notes"
+                                title={stampTitle(part.label, part.stamp.notes.length)}
                                 onClick={() => onOpenTimestamp(part.stamp)}
                             >
-                                {part.text}
+                                {part.label}
                             </button>
                         ),
                     )}

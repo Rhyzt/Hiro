@@ -54,6 +54,18 @@
     color: var(--text-muted);
 }
 
+/* Collab: why a join failed (Join dialog and the Collab panel) */
+.collab-join-error {
+    margin: 8px 0;
+    padding: 6px 8px;
+    font-size: 12px;
+    color: #ff8585;
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+}
+
 /* Layout Presets Modal */
 .layout-presets-modal {
     width: min(480px, 92vw);

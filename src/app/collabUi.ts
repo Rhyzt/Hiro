@@ -18,6 +18,18 @@ import type {
     CollabSelf,
 } from "./useCollabSession";
 
+// A guest session that is over, shown in a dialog (the editor closes, so
+// a toast would not be seen). `left`: the mapper left on purpose.
+export interface CollabEndedInfo {
+    left: boolean;
+    reason: string;
+}
+
+// What "Save a copy" did (the ended dialog shows it)
+export type CollabCopyResult =
+    | { ok: true; folderName: string; open: () => void }
+    | { ok: false; error: string };
+
 export interface CollabSessionUi {
     role: CollabRole | null;
     self: CollabSelf | null;
@@ -40,7 +52,21 @@ export interface CollabSessionUi {
     // An editable map is open and no session is running
     canHost: boolean;
     canSaveCopy: boolean;
-    join: (invite: string) => void;
+    // The Join Session dialog, and why the last join failed (null: it did
+    // not, or a new one started)
+    joinDialogOpen: boolean;
+    joinError: string | null;
+    openJoinDialog: () => void;
+    closeJoinDialog: () => void;
+    // The first host / join asks for the name other mappers will see
+    namePrompt: boolean;
+    // null: cancelled
+    answerNamePrompt: (name: string | null) => void;
+    ended: CollabEndedInfo | null;
+    dismissEnded: () => void;
+    saveEndedCopy: () => Promise<CollabCopyResult>;
+    // `name`: typed in the Join dialog by a mapper without one yet
+    join: (invite: string, name?: string) => void;
     // Gives up a join that is connecting or waiting for the host
     cancelJoin: () => void;
     leave: () => void;

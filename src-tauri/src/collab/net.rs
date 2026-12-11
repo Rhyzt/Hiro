@@ -59,6 +59,9 @@ const PRESENCE_MIN_FREE_SLOTS: usize = GUEST_QUEUE / 2;
 
 const HOST_ENDED: &str = "The host ended the session";
 const REMOVED: &str = "The host removed you from the session";
+const REMOVED_AND_BLOCKED: &str =
+    "The host removed you and blocked you from rejoining this session";
+const BLOCKED: &str = "The host blocked you from this session";
 const LOCKED: &str = "The host is not letting new mappers in right now";
 const NOT_WHITELISTED: &str = "Only mappers on the host's whitelist can join this session";
 const DECLINED: &str = "The host declined your request to join";
@@ -361,6 +364,7 @@ pub async fn start_host(config: HostConfig, frontend: Channel<String>) -> Result
         admission: Admission::default(),
         whitelist: HashSet::new(),
         admitted: HashMap::new(),
+        kicked: HashSet::new(),
         blocked: HashSet::new(),
         pending: HashMap::new(),
     };
@@ -529,6 +533,9 @@ struct HostState {
     whitelist: HashSet<String>,
     // Mappers let in during this session, with their role
     admitted: HashMap<String, Role>,
+    // Mappers the host removed: they must ask to get back in, whatever the
+    // policy or the whitelist says (rest of the session)
+    kicked: HashSet<String>,
     // Mappers the host removed for the rest of the session
     blocked: HashSet<String>,
     pending: HashMap<u64, PendingJoin>,
@@ -548,7 +555,8 @@ impl HostState {
     // Who gets in, in order: the host's own identity and blocked mappers
     // never; the invite must be the current one (or a replaced one, for
     // mappers already let in, who always get back in); then the room must
-    // be open and the policy decides.
+    // be open and the policy decides. Kicked mappers always ask (the
+    // whitelist-only policy still refuses those not listed).
     fn admit(&self, protocol: u32, secret: &str, member: &Member) -> Admit {
         if protocol != PROTOCOL_VERSION {
             return Admit::Refuse(format!(
@@ -563,7 +571,7 @@ impl HostState {
             return Admit::Refuse(SAME_ID_AS_HOST.to_string());
         }
         if self.blocked.contains(&*member.uid) {
-            return Admit::Refuse(REMOVED.to_string());
+            return Admit::Refuse(BLOCKED.to_string());
         }
         let known = self.admitted.contains_key(&*member.uid);
         let valid = wire::same_secret(secret, &self.secret)
@@ -578,9 +586,11 @@ impl HostState {
             return Admit::Refuse(LOCKED.to_string());
         }
         let listed = self.whitelist.contains(&*member.uid);
+        let kicked = self.kicked.contains(&*member.uid);
         match self.admission.policy {
-            JoinPolicy::Open => Admit::Now,
             JoinPolicy::WhitelistOnly if !listed => Admit::Refuse(NOT_WHITELISTED.to_string()),
+            _ if kicked => Admit::Ask,
+            JoinPolicy::Open => Admit::Now,
             JoinPolicy::Ask if !listed => Admit::Ask,
             _ => Admit::Now,
         }
@@ -693,10 +703,12 @@ impl HostState {
             return;
         };
         // Queued before the guest's writer is dropped, so it is read first
+        let reason = if block { REMOVED_AND_BLOCKED } else { REMOVED };
         if let Some(tx) = self.guests.get(&client_id) {
-            let _ = tx.try_send(Arc::from(sequencer::session_closed_message(REMOVED)));
+            let _ = tx.try_send(Arc::from(sequencer::session_closed_message(reason)));
         }
         self.admitted.remove(&uid);
+        self.kicked.insert(uid.clone());
         if block {
             self.blocked.insert(uid);
         }
@@ -1704,7 +1716,9 @@ mod tests {
 
     // A host without a network endpoint, to check its admission rules
     fn admission_state(admission: Admission) -> HostState {
-        let root = temp_dir("admission");
+        // One folder per state: tests run in parallel
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = temp_dir(&format!("admission_{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         let (frontend, _) = collector();
         let mut state = HostState {
             sequencer: Sequencer::new(snapshot(), 1, SessionInfo::default(), mapper("host")),
@@ -1722,6 +1736,7 @@ mod tests {
             admission: Admission::default(),
             whitelist: HashSet::new(),
             admitted: HashMap::new(),
+            kicked: HashSet::new(),
             blocked: HashSet::new(),
             pending: HashMap::new(),
         };
@@ -1819,6 +1834,52 @@ mod tests {
         assert!(!state.guests.contains_key(&joined.client_id));
         assert!(state.blocked.contains("v"));
         assert!(!state.admitted.contains_key("v"));
+        assert_eq!(
+            state.admit(PROTOCOL_VERSION, "current", &mapper("v")),
+            Admit::Refuse(BLOCKED.to_string())
+        );
+    }
+
+    #[test]
+    fn kicked_mappers_must_ask_to_get_back_in() {
+        let mut state = admission_state(Admission {
+            policy: JoinPolicy::Open,
+            whitelist: vec!["k".to_string()],
+            ..Admission::default()
+        });
+        let p = PROTOCOL_VERSION;
+        let (asked_tx, _asked) = oneshot::channel();
+        let (reply, mut answer) = oneshot::channel();
+        state.handle_join(p, "current", mapper("k"), 1, asked_tx, reply);
+        let joined = answer.try_recv().unwrap().unwrap();
+        state.kick(joined.client_id, false);
+        assert!(!state.blocked.contains("k"));
+        // Open and whitelisted, but kicked: the host is asked
+        assert_eq!(state.admit(p, "current", &mapper("k")), Admit::Ask);
+        // Whitelist only still lets a listed mapper ask
+        state.set_admission(Admission {
+            policy: JoinPolicy::WhitelistOnly,
+            whitelist: vec!["k".to_string()],
+            ..Admission::default()
+        });
+        assert_eq!(state.admit(p, "current", &mapper("k")), Admit::Ask);
+        // Let back in: rejoins go straight in again
+        let (asked_tx, _asked) = oneshot::channel();
+        let (reply, mut answer) = oneshot::channel();
+        state.handle_join(p, "current", mapper("k"), 2, asked_tx, reply);
+        state.answer_join(2, true, false);
+        assert!(answer.try_recv().unwrap().is_ok());
+        assert_eq!(state.admit(p, "current", &mapper("k")), Admit::Now);
+        // Unblocking a kicked & blocked mapper still makes them ask
+        state.kicked.clear();
+        state.blocked.insert("b".to_string());
+        state.kicked.insert("b".to_string());
+        state.blocked.remove("b");
+        state.set_admission(Admission {
+            policy: JoinPolicy::Open,
+            ..Admission::default()
+        });
+        assert_eq!(state.admit(p, "current", &mapper("b")), Admit::Ask);
     }
 
     fn temp_dir(name: &str) -> PathBuf {
