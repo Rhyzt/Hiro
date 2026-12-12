@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { demoChart } from "../../demo";
 import { addNote, moveNote, removeNote } from "../edit";
+import { parseOsu } from "../formats/osu";
+import { parseSmCharts } from "../formats/sm";
 import type { Chart, Note } from "../model";
 import {
     applyOps,
@@ -202,6 +204,142 @@ describe("validation", () => {
     it("ignores updates to notes that no longer exist", () => {
         const op: ChartOp = { kind: "noteUpdate", id: 12345, set: { lane: 1 } };
         expect(applyOps(demoChart, [op])).toBe(demoChart);
+    });
+
+    it("keeps timing values to the rules of the parsers", () => {
+        const sound = { sampleSet: 1, sampleIndex: 0, volume: 100, effects: 1 };
+        const red = (extra: Record<string, unknown>) => ({
+            kind: "setList",
+            key: "timingPoints",
+            value: [{ time: 0, bpm: 120, meter: 4, sound, ...extra }],
+        });
+        // Negative BPMs are kept on purpose (gimmicks), hidden lines too
+        expect(validateOp(red({ bpm: -120 }), guest)).toBe(true);
+        expect(validateOp(red({ hidden: true }), guest)).toBe(true);
+        for (const bad of [
+            { bpm: 0 },
+            { meter: 0 },
+            { meter: -4 },
+            { sound: { ...sound, volume: Number.NaN } },
+            { sound: "loud" },
+            { hidden: "yes" },
+        ]) {
+            expect(validateOp(red(bad), guest)).toBe(false);
+        }
+        expect(
+            validateOp(
+                {
+                    kind: "setList",
+                    key: "svPoints",
+                    value: [{ time: 0, multiplier: -2, sound: { volume: 1 } }],
+                },
+                guest,
+            ),
+        ).toBe(false);
+        expect(
+            validateOp(
+                {
+                    kind: "setList",
+                    key: "breaks",
+                    value: [{ start: 2000, end: 1000 }],
+                },
+                guest,
+            ),
+        ).toBe(false);
+    });
+
+    it("checks every list of a StepMania timing", () => {
+        const timing = {
+            offsetSec: -0.05,
+            bpms: [{ beat: 0, value: 120 }, { beat: 8, value: -60 }],
+            stops: [{ beat: 4, value: 0.5 }],
+            delays: [],
+            warps: [],
+            scrolls: [{ beat: 2, value: -1 }],
+            speeds: [{ beat: 0, ratio: 1, duration: 0, unit: "beats" }],
+            fakes: [],
+            tickcounts: [{ beat: 0, value: 4 }],
+            combos: [{ beat: 0, hit: 1, miss: 1 }],
+            timeSignatures: [{ beat: 0, numerator: 4, denominator: 4 }],
+            splitTiming: true,
+        };
+        const put = (value: unknown) => ({
+            kind: "setField",
+            key: "smTiming",
+            value,
+        });
+        expect(validateOp(put(timing), guest)).toBe(true);
+        const { stops: _stops, ...noStops } = timing;
+        for (const bad of [
+            noStops,
+            { ...timing, bpms: [{ beat: 0 }] },
+            { ...timing, warps: "none" },
+            { ...timing, speeds: [{ ...timing.speeds[0], unit: "rows" }] },
+            { ...timing, combos: [{ beat: 0, hit: 1 }] },
+            { ...timing, splitTiming: 1 },
+        ]) {
+            expect(validateOp(put(bad), guest)).toBe(false);
+        }
+    });
+
+    it("accepts the timing of parsed maps", () => {
+        const ssc = parseSmCharts(`#VERSION:0.83;
+#TITLE:Gimmicks;
+#MUSIC:a.ogg;
+#OFFSET:-0.050;
+#BPMS:0.000=120.000,8.000=-60.000,9.000=150.000;
+#STOPS:4.000=0.500;
+#DELAYS:5.000=0.250;
+#WARPS:6.000=1.000;
+#SCROLLS:0.000=1.000,2.000=-1.000;
+#SPEEDS:0.000=1.000=0.000=0;
+#FAKES:3.000=1.000;
+#TICKCOUNTS:0.000=4;
+#COMBOS:0.000=1;
+#TIMESIGNATURES:0.000=4=4;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Hard;
+#METER:9;
+#NOTES:
+1000
+0100
+0010
+0001
+;
+`)[0].chart;
+        const osu = parseOsu(
+            [
+                "osu file format v14",
+                "[General]",
+                "AudioFilename: a.mp3",
+                "Mode: 3",
+                "[Difficulty]",
+                "CircleSize:4",
+                "[TimingPoints]",
+                "0,500,4,2,1,60,1,1",
+                "1000,-500,7,1,0,100,1,0",
+                "2000,-50,4,1,0,100,0,0",
+                "[HitObjects]",
+                "64,192,1000,1,0,0:0:0:0:",
+            ].join("\r\n"),
+        );
+        // A negative BPM on a red line (flag 1)
+        expect(osu.timingPoints.some((tp) => tp.bpm < 0)).toBe(true);
+        for (const chart of [ssc, osu]) {
+            const bare: Chart = {
+                ...chart,
+                timingPoints: [],
+                svPoints: [],
+                smTiming: undefined,
+            };
+            const ops = diffChart(bare, chart);
+            expect(ops.length).toBeGreaterThan(0);
+            for (const op of ops) {
+                expect(validateOp(roundTrip(op), guest)).toBe(true);
+            }
+        }
     });
 
     it("rejects inherited keys as metadata or note fields", () => {

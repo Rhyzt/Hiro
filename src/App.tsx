@@ -3020,6 +3020,7 @@ export default function App() {
                             judgmentMode={settings.playtestJudgmentMode}
                             customWindows={settings.playtestCustomWindows}
                             mapOd={chart.difficulty?.od ?? 8}
+                            mapFormat={activeFormat}
                             startTimeMs={playtestRun.startTimeMs}
                             hitsoundsOn={settings.playtestHitsoundsOn}
                             autoOn={playtestAuto}

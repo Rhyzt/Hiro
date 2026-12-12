@@ -1,4 +1,4 @@
-import { isHoldNote, type Chart, type Note } from "./model";
+import { isHoldNote, type Chart, type ChartFormat, type Note } from "./model";
 import { isChartNoteUnjudgeable } from "./smTiming";
 
 const MIN_PLAYTEST_SPEED = 0.2;
@@ -147,12 +147,59 @@ export function sanitizeJudgmentWindows(raw: unknown): JudgmentWindows {
     return { max, w300, w200, w100, w50, miss };
 }
 
+// Quaver's judgment windows (ms): MARV, PERF, GREAT, GOOD, OKAY, MISS
+export const QUAVER_PLAYTEST_WINDOWS: JudgmentWindows = {
+    max: 18,
+    w300: 43,
+    w200: 76,
+    w100: 106,
+    w50: 127,
+    miss: 164,
+};
+
+// Etterna Judge 5 (ms): Marvelous, Perfect, Great, Good, Bad, then a press
+// up to 180 ms away counts as a miss
+export const ETTERNA_J5_PLAYTEST_WINDOWS: JudgmentWindows = {
+    max: 18,
+    w300: 38,
+    w200: 76,
+    w100: 113,
+    w50: 151,
+    miss: 180,
+};
+
+export interface MapJudgmentPreset {
+    label: string;
+    windows: JudgmentWindows;
+}
+
+// Windows of the map's own game (the "mapOd" judgment mode): the chart's OD
+// in .osu (only .osu stores one), Quaver's in .qua, Etterna J5 in .sm / .ssc
+export function mapJudgmentPreset(
+    format: ChartFormat,
+    mapOd: number,
+): MapJudgmentPreset {
+    switch (format) {
+        case "qua":
+            return { label: "Quaver", windows: { ...QUAVER_PLAYTEST_WINDOWS } };
+        case "sm":
+        case "ssc":
+            return {
+                label: "Etterna J5",
+                windows: { ...ETTERNA_J5_PLAYTEST_WINDOWS },
+            };
+        default:
+            return { label: `Map OD${mapOd}`, windows: maniaWindows(mapOd) };
+    }
+}
+
 export function resolvePlaytestWindows(
     mode: PlaytestJudgmentMode,
     customWindows: JudgmentWindows,
     mapOd: number,
+    format: ChartFormat = "osu",
 ): JudgmentWindows {
-    if (mode === "mapOd") return maniaWindows(mapOd);
+    if (mode === "mapOd") return mapJudgmentPreset(format, mapOd).windows;
     if (mode === "custom") return sanitizeJudgmentWindows(customWindows);
     return { ...DEFAULT_PLAYTEST_WINDOWS };
 }

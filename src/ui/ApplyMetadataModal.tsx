@@ -61,10 +61,15 @@ export function ApplyMetadataModal({
     const [selectedFields, setSelectedFields] = useState<
         Set<SharedMetadataField>
     >(
+        // Only the fields every format has start ticked: copying an optional
+        // one (subtitle, Unicode, transliterated) also clears it in the
+        // targets when the open chart leaves it empty
         () =>
             new Set(
-                ALL_SHARED_METADATA_FIELDS.filter((f) =>
-                    formatSupportsField(chartFormat, f),
+                ALL_SHARED_METADATA_FIELDS.filter(
+                    (f) =>
+                        BASE_FIELDS.has(f) &&
+                        formatSupportsField(chartFormat, f),
                 ),
             ),
     );

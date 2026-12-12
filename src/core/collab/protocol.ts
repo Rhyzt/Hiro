@@ -18,7 +18,9 @@ import type { ChartOp } from "./chartOps";
 import type { IdBlock } from "./noteIds";
 
 // v7: Unicode / subtitle / transliterated metadata fields
-export const COLLAB_PROTOCOL_VERSION = 7;
+// v8: stricter op validation (BPM not 0, meter > 0, line sounds, breaks,
+// whole smTiming)
+export const COLLAB_PROTOCOL_VERSION = 8;
 // Invites start with this (wire.rs INVITE_PREFIX)
 export const COLLAB_INVITE_PREFIX = "HIRO2-";
 export const MAX_COLLAB_PEERS = 10;

@@ -10,6 +10,7 @@ import {
     maniaWindows,
     pressPlaytestLane,
     releasePlaytestLane,
+    mapJudgmentPreset,
     resolvePlaytestWindows,
     sanitizeJudgmentWindows,
     syncPlaytestChart,
@@ -117,6 +118,23 @@ describe("playtest engine", () => {
         expect(
             resolvePlaytestWindows("mapOd", DEFAULT_PLAYTEST_WINDOWS, 8).w300,
         ).toBe(40);
+        // Maps without an OD use their own game's windows
+        expect(
+            resolvePlaytestWindows("mapOd", DEFAULT_PLAYTEST_WINDOWS, 8, "qua"),
+        ).toEqual({ max: 18, w300: 43, w200: 76, w100: 106, w50: 127, miss: 164 });
+        for (const format of ["sm", "ssc"] as const) {
+            expect(
+                resolvePlaytestWindows(
+                    "mapOd",
+                    DEFAULT_PLAYTEST_WINDOWS,
+                    8,
+                    format,
+                ),
+            ).toEqual({ max: 18, w300: 38, w200: 76, w100: 113, w50: 151, miss: 180 });
+        }
+        expect(mapJudgmentPreset("osu", 7).label).toBe("Map OD7");
+        expect(mapJudgmentPreset("qua", 7).label).toBe("Quaver");
+        expect(mapJudgmentPreset("ssc", 7).label).toBe("Etterna J5");
 
         const state = createPlaytestState(demoChart, 0);
         const withExtra = {

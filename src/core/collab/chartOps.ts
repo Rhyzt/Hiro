@@ -428,6 +428,20 @@ function isValidSection(s: unknown): s is ChartSection {
     );
 }
 
+// Sound data of a timing point or SV line (optional)
+function isValidLineSound(v: unknown): boolean {
+    if (v === undefined) return true;
+    return (
+        isObject(v) &&
+        isFiniteNumber(v.sampleSet) &&
+        isFiniteNumber(v.sampleIndex) &&
+        isFiniteNumber(v.volume) &&
+        isFiniteNumber(v.effects)
+    );
+}
+
+// The same rules the parsers apply: any BPM but 0 (negative ones are kept
+// on purpose, see sanitizeBpm), a positive meter
 function isValidListItem(key: ListKey, item: unknown): boolean {
     switch (key) {
         case "timingPoints":
@@ -435,16 +449,26 @@ function isValidListItem(key: ListKey, item: unknown): boolean {
                 isObject(item) &&
                 isTime(item.time) &&
                 isFiniteNumber(item.bpm) &&
-                isFiniteNumber(item.meter)
+                item.bpm !== 0 &&
+                isFiniteNumber(item.meter) &&
+                item.meter > 0 &&
+                isValidLineSound(item.sound) &&
+                (item.hidden === undefined || typeof item.hidden === "boolean")
             );
         case "svPoints":
             return (
                 isObject(item) &&
                 isTime(item.time) &&
-                isFiniteNumber(item.multiplier)
+                isFiniteNumber(item.multiplier) &&
+                isValidLineSound(item.sound)
             );
         case "breaks":
-            return isObject(item) && isTime(item.start) && isTime(item.end);
+            return (
+                isObject(item) &&
+                isTime(item.start) &&
+                isTime(item.end) &&
+                item.end >= item.start
+            );
         case "bookmarks":
             return isTime(item);
     }
@@ -472,13 +496,60 @@ function isValidMetaValue(key: MetaKey, v: unknown): boolean {
     return isText(v);
 }
 
+// A list of StepMania timing items: every one an object whose `fields` are
+// finite numbers (BPMs, stops and scrolls may be negative, as in the files)
+function isValidSmList(v: unknown, fields: readonly string[]): boolean {
+    return (
+        Array.isArray(v) &&
+        v.length <= MAX_LIST_ITEMS &&
+        v.every(
+            (item) =>
+                isObject(item) && fields.every((f) => isFiniteNumber(item[f])),
+        )
+    );
+}
+
+const SM_BEAT_VALUE_LISTS = [
+    "bpms",
+    "stops",
+    "delays",
+    "warps",
+    "scrolls",
+    "fakes",
+    "tickcounts",
+] as const;
+
+// Every list a parsed SmTimingData has (cloneSmTiming relies on them)
+function isValidSmTiming(v: unknown): boolean {
+    if (!isObject(v) || !isFiniteNumber(v.offsetSec)) return false;
+    for (const key of SM_BEAT_VALUE_LISTS) {
+        if (!isValidSmList(v[key], ["beat", "value"])) return false;
+    }
+    if (!isValidSmList(v.combos, ["beat", "hit", "miss"])) return false;
+    if (!isValidSmList(v.timeSignatures, ["beat", "numerator", "denominator"])) {
+        return false;
+    }
+    if (
+        !isValidSmList(v.speeds, ["beat", "ratio", "duration"]) ||
+        !(v.speeds as Loose[]).every(
+            (s) => s.unit === "beats" || s.unit === "seconds",
+        )
+    ) {
+        return false;
+    }
+    return (
+        (v.splitTiming === undefined || typeof v.splitTiming === "boolean") &&
+        (v.displayBpm === undefined || isText(v.displayBpm))
+    );
+}
+
 function isValidFieldValue(key: FieldKey, v: unknown): boolean {
     if (v === undefined) return true;
     switch (key) {
         case "difficulty":
             return isObject(v) && isFiniteNumber(v.hp) && isFiniteNumber(v.od);
         case "smTiming":
-            return isObject(v) && isFiniteNumber(v.offsetSec);
+            return isValidSmTiming(v);
         case "backgroundFile":
         case "videoFile":
             return isMapFileName(v);

@@ -81,6 +81,24 @@ describe("client state", () => {
         }
     });
 
+    it("keeps a remote move when a drag is dropped where it started", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        // B grabs note 1 (lane 0, 500 ms) ...
+        const origins = b.view.notes.filter((n) => n.id === 1);
+        // ... A moves it meanwhile ...
+        a.edit((c) => moveNote(c, 1, 2, 3000));
+        clock.flush();
+        // ... and B lets go without moving it: A's move stays
+        const result = b.edit((c) => moveNotesFrom(c, origins, 0, 0));
+        expect(result).toBeNull();
+        clock.flush();
+        for (const client of [a, b]) {
+            expect(note(client.view, 1)).toMatchObject({ lane: 2, time: 3000 });
+        }
+    });
+
     it("keeps changes to different fields of the same note", () => {
         const { clock, sequencer } = room();
         const a = new TestClient(sequencer);

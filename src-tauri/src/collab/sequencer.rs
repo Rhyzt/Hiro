@@ -19,7 +19,7 @@ use super::assets::{AssetEntry, AssetKind};
 use super::wire::{Profile, clean_profile};
 
 // Mirrors of src/core/collab/protocol.ts: keep both sides equal
-pub const PROTOCOL_VERSION: u32 = 7; // COLLAB_PROTOCOL_VERSION
+pub const PROTOCOL_VERSION: u32 = 8; // COLLAB_PROTOCOL_VERSION
 pub const MAX_PEERS: usize = 10; // MAX_COLLAB_PEERS
 pub const MAX_OPS_PER_BATCH: usize = 200_000; // MAX_OPS_PER_BATCH
 pub const ID_BLOCK_SIZE: u64 = 1 << 20; // ID_BLOCK_SIZE

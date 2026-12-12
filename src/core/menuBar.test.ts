@@ -288,6 +288,17 @@ describe("palette commands for minimap, playback and settings", () => {
         expect(byId(playtest, "play.playtest-judgment.mapOd").title).toBe(
             "Playtest Judgment: Map OD8",
         );
+        // Without an OD, the map's own game windows
+        for (const [format, label] of [
+            ["qua", "Quaver"],
+            ["sm", "Etterna J5"],
+            ["ssc", "Etterna J5"],
+        ] as const) {
+            const commands = editorCommands(format, { sideMode: "playtest" });
+            expect(byId(commands, "play.playtest-judgment.mapOd").title).toBe(
+                `Playtest Judgment: ${label}`,
+            );
+        }
         expect(ids.has("ref.sv")).toBe(false);
     });
 

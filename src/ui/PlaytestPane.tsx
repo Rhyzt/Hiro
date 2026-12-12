@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { Chart, Note } from "../core/model";
+import { chartFormat, type Chart, type ChartFormat, type Note } from "../core/model";
 import type { PlaytestPauseHandle } from "../app/usePlayback";
 
 import {
@@ -26,6 +26,7 @@ import {
     clampPlaytestSpeed,
     createPlaytestState,
     DEFAULT_PLAYTEST_WINDOWS,
+    mapJudgmentPreset,
     pressPlaytestLane,
     releasePlaytestLane,
     resolvePlaytestWindows,
@@ -63,6 +64,8 @@ export interface PlaytestBarProps {
     judgmentMode: PlaytestJudgmentMode;
     customWindows: JudgmentWindows;
     mapOd: number;
+    // Format of the open map: picks the windows of the "mapOd" mode
+    mapFormat: ChartFormat;
     startTimeMs: number;
     hitsoundsOn: boolean;
     autoOn: boolean;
@@ -83,6 +86,7 @@ export function PlaytestBar({
     judgmentMode,
     customWindows,
     mapOd,
+    mapFormat,
     startTimeMs,
     hitsoundsOn,
     autoOn,
@@ -99,9 +103,16 @@ export function PlaytestBar({
     const [judgeOpen, setJudgeOpen] = useState(false);
 
     const activeWindows = useMemo(
-        () => resolvePlaytestWindows(judgmentMode, customWindows, mapOd),
-        [judgmentMode, customWindows, mapOd],
+        () =>
+            resolvePlaytestWindows(
+                judgmentMode,
+                customWindows,
+                mapOd,
+                mapFormat,
+            ),
+        [judgmentMode, customWindows, mapOd, mapFormat],
     );
+    const mapPresetLabel = mapJudgmentPreset(mapFormat, mapOd).label;
 
     useEffect(() => {
         if (!judgeOpen) return;
@@ -127,7 +138,7 @@ export function PlaytestBar({
         judgmentMode === "default"
             ? "OD8"
             : judgmentMode === "mapOd"
-              ? `Map OD${mapOd}`
+              ? mapPresetLabel
               : "Custom";
 
     return (
@@ -222,7 +233,7 @@ export function PlaytestBar({
                                         onChangeJudgmentMode("mapOd")
                                     }
                                 >
-                                    Map OD{mapOd}
+                                    {mapPresetLabel}
                                 </button>
                                 <button
                                     className={`sub-tab accent${
@@ -464,17 +475,26 @@ export function PlaytestPane({
     const [size, setSize] = useState({ width: 420, height: 500 });
 
     const mapOd = chart.difficulty?.od ?? 8;
+    const mapFormat = chartFormat(chart);
     const activeWindows = useMemo(() => {
         const windows = resolvePlaytestWindows(
             judgmentMode,
             customWindows,
             mapOd,
+            mapFormat,
         );
         // Rate-independent scroll: judged as at 1.00x in real time
         return rateIndependent
             ? scaleWindowsForRate(windows, playbackRate)
             : windows;
-    }, [judgmentMode, customWindows, mapOd, rateIndependent, playbackRate]);
+    }, [
+        judgmentMode,
+        customWindows,
+        mapOd,
+        mapFormat,
+        rateIndependent,
+        playbackRate,
+    ]);
 
     const svTrack = useMemo(
         () => (svOn ? buildChartSvTrack(chart, maxTime) : undefined),

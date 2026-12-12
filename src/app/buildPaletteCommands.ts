@@ -7,6 +7,7 @@ import {
 import type { LibrarySource } from "../core/library";
 import { LAYOUT_PRESET_ID_PREFIX } from "../core/menuBar";
 import type { Chart, ChartFormat, NoteType } from "../core/model";
+import { mapJudgmentPreset } from "../core/playtest";
 import type { PluginCatalogEntry } from "../core/plugins/types";
 import type { LoadedReferenceMap, ReferenceSyncState } from "../core/reference";
 import type { Settings } from "../core/settings";
@@ -1912,7 +1913,7 @@ function buildEditorCommands(
                   ...(
                       [
                           ["default", "OD8 (Default)"],
-                          ["mapOd", `Map OD${mapOd}`],
+                          ["mapOd", mapJudgmentPreset(activeFormat, mapOd).label],
                           ["custom", "Custom"],
                       ] as const
                   ).map(
