@@ -58,6 +58,8 @@ const MAX_OPEN_OFFERS_PER_GUEST: usize = 8;
 const PRESENCE_MIN_FREE_SLOTS: usize = GUEST_QUEUE / 2;
 
 const HOST_ENDED: &str = "The host ended the session";
+// Close reason for a guest dropped because its queue filled up
+const TOO_SLOW: &[u8] = b"the connection was too slow to keep up";
 const REMOVED: &str = "The host removed you from the session";
 const REMOVED_AND_BLOCKED: &str =
     "The host removed you and blocked you from rejoining this session";
@@ -741,7 +743,7 @@ impl HostState {
         }
         let _ = self.frontend.send(text.to_string());
         for id in slow {
-            self.drop_guest(id);
+            self.drop_slow_guest(id);
         }
     }
 
@@ -768,7 +770,7 @@ impl HostState {
             .map(|(&id, _)| id)
             .collect();
         for id in slow {
-            self.drop_guest(id);
+            self.drop_slow_guest(id);
         }
     }
 
@@ -782,12 +784,27 @@ impl HostState {
             .get(&client_id)
             .is_some_and(|tx| tx.try_send(Arc::from(text)).is_err());
         if full {
-            self.drop_guest(client_id);
+            self.drop_slow_guest(client_id);
         }
     }
 
     fn drop_guest(&mut self, client_id: ClientId) {
         self.drop_guest_as(client_id, false);
+    }
+
+    // A guest whose queue is full has no room left for a closing message:
+    // the connection is closed with an error instead of finishing the
+    // stream, so the guest reads a lost connection (not "host ended") and
+    // rejoins on its own. What was queued is dropped; the rejoin welcome
+    // brings it again.
+    fn drop_slow_guest(&mut self, client_id: ClientId) {
+        if !self.guests.contains_key(&client_id) {
+            return;
+        }
+        if let Some(conn) = lock(&self.shared.conns).remove(&client_id) {
+            conn.close(0u32.into(), TOO_SLOW);
+        }
+        self.drop_guest(client_id);
     }
 
     // Dropping the sender ends that guest's writer, which closes the stream.

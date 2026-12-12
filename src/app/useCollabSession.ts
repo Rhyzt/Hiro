@@ -883,6 +883,12 @@ export function useCollabSession(
                 "warn",
             );
         }
+        if (result.tooLarge) {
+            toastRef.current(
+                "Edit not applied — too large to share in the collab session. Try it on fewer notes at a time.",
+                "warn",
+            );
+        }
         if ((result.refused ?? 0) > 0) toastRefused();
         if (
             result.client.state.view !== previous?.state.view ||

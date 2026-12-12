@@ -3,6 +3,7 @@ import { demoChart } from "../../demo";
 import { addNote, moveNote, moveNotesFrom, removeNote } from "../edit";
 import type { Chart } from "../model";
 import {
+    canUndo,
     createClientState,
     createCollabClient,
     localEdit,
@@ -11,7 +12,13 @@ import {
 } from "./clientState";
 import { sameData, type ChartOp } from "./chartOps";
 import { CollabRoomFullError, LoopbackSequencer } from "./loopback";
-import { MAX_COLLAB_PEERS, type CollabWelcome } from "./protocol";
+import {
+    MAX_COLLAB_PEERS,
+    MAX_MESSAGE_BYTES,
+    MAX_OPS_PER_BATCH,
+    batchFits,
+    type CollabWelcome,
+} from "./protocol";
 import { TestClient, VirtualClock } from "./testHarness";
 
 function room(latencyMs = 50) {
@@ -264,6 +271,47 @@ describe("client state", () => {
         const rejoined = rejoinCollabClient(old, welcome);
         expect(rejoined).not.toBeNull();
         expect(rejoined?.client.state.confirmedSeq).toBe(2);
+    });
+
+    it("tells which batches fit in one message", () => {
+        const remove = (id: number): ChartOp => ({ kind: "noteRemove", id });
+        expect(batchFits([remove(1)])).toBe(true);
+        const many = Array.from({ length: MAX_OPS_PER_BATCH + 1 }, (_, i) =>
+            remove(i + 1),
+        );
+        expect(batchFits(many)).toBe(false);
+        expect(batchFits(many.slice(1))).toBe(true);
+        const big: ChartOp = {
+            kind: "setMeta",
+            key: "title",
+            value: "x".repeat(MAX_MESSAGE_BYTES),
+        };
+        expect(batchFits([big])).toBe(false);
+    });
+
+    it("refuses an edit too large to send instead of keeping it pending", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        const viewBefore = a.view;
+        const huge = "x".repeat(MAX_MESSAGE_BYTES);
+        const result = a.edit((c) => ({
+            ...c,
+            metadata: { ...c.metadata, title: huge },
+        }));
+        expect(result?.tooLarge).toBe(true);
+        expect(result?.batch).toBeNull();
+        // Nothing applied, queued or recorded for Undo
+        expect(a.view).toBe(viewBefore);
+        expect(a.client.state.pending).toHaveLength(0);
+        expect(canUndo(a.client)).toBe(false);
+        clock.flush();
+        expect(sameData(a.view, b.view)).toBe(true);
+
+        // A normal edit right after still goes through
+        a.edit((c) => moveNote(c, 1, 2, 520));
+        clock.flush();
+        expect(note(b.view, 1)?.lane).toBe(2);
     });
 
     it("lets a late joiner catch up from the backlog", () => {

@@ -29,6 +29,7 @@ import {
 } from "./noteIds";
 import {
     ID_BLOCK_SIZE,
+    batchFits,
     type ClientId,
     type CollabWelcome,
     type SequencedBatch,
@@ -114,12 +115,22 @@ export function createClientState(welcome: CollabWelcome): ClientState {
 // Applies a local edit to the view and queues it. Returns no batch when the
 // ops changed nothing (all of them were no-ops, invalid or refused).
 // `refused`: ops skipped because they touch sections this client may not
-// edit (locked, or assigned to others).
+// edit (locked, or assigned to others). `tooLarge`: the ops do not fit in
+// one batch (batchFits); nothing was applied, since the sequencer would
+// never confirm them and this view would differ from everyone else's.
 export function localEdit(
     state: ClientState,
     ops: readonly ChartOp[],
-): { state: ClientState; batch: PendingBatch | null; refused: number } {
+): {
+    state: ClientState;
+    batch: PendingBatch | null;
+    refused: number;
+    tooLarge?: boolean;
+} {
     if (ops.length === 0) return { state, batch: null, refused: 0 };
+    if (!batchFits(ops)) {
+        return { state, batch: null, refused: 0, tooLarge: true };
+    }
     const { chart: view, refused } = applyOpsWithReport(
         state.view,
         ops,
@@ -340,6 +351,8 @@ export interface LocalChangeResult {
     requestIdBlock: boolean;
     // The edit was refused: not enough reserved ids for its new notes
     outOfIds?: boolean;
+    // The edit was refused: too large to send as one batch
+    tooLarge?: boolean;
     // Parts of the edit skipped: they touch sections this client may not
     // edit (locked, or assigned to other mappers)
     refused?: number;
@@ -404,6 +417,15 @@ export function applyLocalChange(
 
     const ops = diffChart(prev, sections.chart);
     const edited = localEdit(client.state, ops);
+    if (edited.tooLarge) {
+        return {
+            client,
+            batch: null,
+            selection,
+            requestIdBlock: false,
+            tooLarge: true,
+        };
+    }
     if (edited.batch === null) {
         if (edited.refused === 0) return selectionOnly();
         return {
@@ -462,6 +484,16 @@ export function applyLocalUndo(
         ownContext(client.state),
     );
     const edited = localEdit(client.state, diffChart(prev, target));
+    // Too large to send: the step stays where it was
+    if (edited.tooLarge) {
+        return {
+            client,
+            batch: null,
+            selection,
+            requestIdBlock: false,
+            tooLarge: true,
+        };
+    }
     // Reverting this step goes to the other side (nothing if it was a no-op)
     const inverse =
         edited.batch === null ? [] : diffChart(edited.state.view, prev);

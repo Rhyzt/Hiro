@@ -258,6 +258,21 @@ export class CollabMessageTooLargeError extends Error {
     }
 }
 
+// Room kept in a sequenced batch message for everything but its ops (seq,
+// client id, uid, batch id and the JSON around them)
+const BATCH_ENVELOPE_BYTES = 1024;
+
+// Whether these ops fit in one batch. The sequencer never sequences a batch
+// with more than MAX_OPS_PER_BATCH ops or whose message is above
+// MAX_MESSAGE_BYTES, so a bigger edit must not be applied locally.
+export function batchFits(ops: readonly unknown[]): boolean {
+    if (ops.length > MAX_OPS_PER_BATCH) return false;
+    return (
+        utf8Length(JSON.stringify(ops)) <=
+        MAX_MESSAGE_BYTES - BATCH_ENVELOPE_BYTES
+    );
+}
+
 export function encodeMessage(msg: ClientMessage | ServerMessage): string {
     const text = JSON.stringify(msg);
     const bytes = utf8Length(text);
