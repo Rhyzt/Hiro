@@ -214,7 +214,7 @@ function PolicyControls({ settings, onChangeSetting }: PolicyControlsProps) {
             </label>
             <span className="panel-hint">
                 Whitelisted mappers ({settings.collabWhitelist.length}) join without
-                asking. Manage the list in Options → General → Collab.
+                asking. Manage the list in Options → Collab.
             </span>
         </>
     );

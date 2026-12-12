@@ -24,6 +24,13 @@ import type { PlaybackClock } from "./playbackClock";
 import type { EditorSideMode, Session } from "./storage";
 import type { UseChartSessionResult } from "./useChartSession";
 
+// Pause / resume of the running playtest (set by PlaytestPane)
+export interface PlaytestPauseHandle {
+    // Pauses a running playtest or resumes a paused one; false when there
+    // is nothing to toggle (e.g. the song ended)
+    togglePause: () => boolean;
+}
+
 export interface UsePlaybackOptions {
     player: Player;
     clicker: ClickScheduler;
@@ -59,6 +66,7 @@ export interface UsePlaybackOptions {
         mapHitsoundsOnRef: RefObject<boolean>;
         metronomeOnRef: RefObject<boolean>;
         clickOffsetRef: RefObject<number>;
+        playtestPauseRef: RefObject<PlaytestPauseHandle | null>;
     };
 }
 
@@ -108,13 +116,16 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         mapHitsoundsOnRef,
         metronomeOnRef,
         clickOffsetRef,
+        playtestPauseRef,
     } = options.refs;
 
     function togglePlay() {
         if (session === null || audioLoading) return; // no audio (yet)
         if (sideModeRef.current === "playtest") {
-            if (player.playing) player.pause();
-            else startPlaytest(clock.getNow());
+            // Same pause as the playtest's own key, so the run keeps its
+            // score and stops judging while paused
+            if (playtestPauseRef.current?.togglePause()) return;
+            startPlaytest(clock.getNow());
             return;
         }
         if (playing) {

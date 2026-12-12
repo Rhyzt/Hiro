@@ -107,25 +107,57 @@ export function setHudElement<Id extends string>(
     return { ...layout, [id]: next };
 }
 
-// Center (px) of an element: its stored position or its default spot
+// An element's unscaled box and scale, to keep all of it inside the pane
+export interface HudExtent extends HudSize {
+    scale: number;
+}
+
+function clampAxis(center: number, half: number, size: number): number {
+    // Larger than the pane: centered (both edges overflow the same)
+    if (half * 2 >= size) return size / 2;
+    return Math.min(size - half, Math.max(half, center));
+}
+
+// Moves a center (px) so the whole scaled box stays inside the pane
+export function clampHudCenter(
+    center: HudPoint,
+    extent: HudExtent,
+    width: number,
+    height: number,
+): HudPoint {
+    const scale = Number.isFinite(extent.scale) ? extent.scale : 1;
+    return {
+        x: clampAxis(center.x, (extent.w * scale) / 2, width),
+        y: clampAxis(center.y, (extent.h * scale) / 2, height),
+    };
+}
+
+// Center (px) of an element: its stored position or its default spot.
+// With `extent`, a stored position is moved so the box is not cut by the
+// pane edges (a smaller pane or a larger scale than when it was placed).
 export function resolveHudCenter(
     el: HudElementLayout,
     defaultCenter: HudPoint,
     width: number,
     height: number,
+    extent?: HudExtent,
 ): HudPoint {
     if (el.x === null || el.y === null) return defaultCenter;
-    return { x: el.x * width, y: el.y * height };
+    const center = { x: el.x * width, y: el.y * height };
+    return extent ? clampHudCenter(center, extent, width, height) : center;
 }
 
-// Stored position for a center dragged to (px), kept inside the pane
+// Stored position for a center dragged to (px), kept inside the pane (the
+// whole box when `extent` is given)
 export function hudFractionFromPoint(
     point: HudPoint,
     width: number,
     height: number,
+    extent?: HudExtent,
 ): { x: number; y: number } {
+    const p = extent ? clampHudCenter(point, extent, width, height) : point;
     return {
-        x: round3(Math.min(1, Math.max(0, width > 0 ? point.x / width : 0.5))),
-        y: round3(Math.min(1, Math.max(0, height > 0 ? point.y / height : 0.5))),
+        x: round3(Math.min(1, Math.max(0, width > 0 ? p.x / width : 0.5))),
+        y: round3(Math.min(1, Math.max(0, height > 0 ? p.y / height : 0.5))),
     };
 }

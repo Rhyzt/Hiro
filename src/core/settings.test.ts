@@ -116,6 +116,7 @@ describe("settings", () => {
             metronomeOn: true,
             masterVolume: 0.75,
             showTimingLines: false,
+            rateIndependentScroll: true,
             densityColorMode: "type",
             snapColors: {
                 measure: "#ffffff",

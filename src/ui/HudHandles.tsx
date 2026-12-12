@@ -150,6 +150,8 @@ function HudHandle({
                 },
                 paneWidth,
                 paneHeight,
+                // The whole element stays inside the pane, not only its center
+                { w: box.w, h: box.h, scale: box.scale },
             );
             onChange(pos);
         } else {

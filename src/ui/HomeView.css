@@ -480,6 +480,22 @@
     outline: none;
 }
 
+/* Feedback sits next to Exit, without its red hover */
+.home-exit-btn.home-feedback-btn {
+    margin-left: auto;
+}
+
+.home-exit-btn.home-feedback-btn + .home-exit-btn {
+    margin-left: -8px;
+}
+
+.home-exit-btn.home-feedback-btn:hover,
+.home-exit-btn.home-feedback-btn:focus-visible {
+    border-color: var(--border-subtle);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+}
+
 /* Recent maps */
 .home-recents {
     min-height: 0;

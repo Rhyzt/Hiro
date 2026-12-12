@@ -208,6 +208,9 @@ export interface Settings {
     customDefaultHitsound: boolean;
     showFpsCounter: boolean;
     showTimingLines: boolean;
+    // Scroll speed and playtest judgment windows stay as at 1.00x in real
+    // time when the playback rate changes (as when playing a rate in game)
+    rateIndependentScroll: boolean;
     // Timeline density bars: NPS intensity tiers or rice / LN split
     densityColorMode: DensityColorMode;
     fieldOpacity: number; // 0 to 1
@@ -351,6 +354,7 @@ export const DEFAULT_SETTINGS: Settings = {
     fastScrollOnPlay: true,
     showFpsCounter: false,
     showTimingLines: true,
+    rateIndependentScroll: false,
     densityColorMode: "nps",
     audioVisualMode: "waveform",
     spectrogramOpacity: DEFAULT_SPEC_OPACITY,
@@ -972,6 +976,11 @@ export function parseSettings(raw: string | null): Settings {
                 obj,
                 "showTimingLines",
                 DEFAULT_SETTINGS.showTimingLines,
+            ),
+            rateIndependentScroll: readBoolean(
+                obj,
+                "rateIndependentScroll",
+                DEFAULT_SETTINGS.rateIndependentScroll,
             ),
             densityColorMode: DENSITY_COLOR_MODES.includes(
                 obj.densityColorMode as DensityColorMode,

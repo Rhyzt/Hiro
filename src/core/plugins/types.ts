@@ -249,6 +249,11 @@ export interface PluginDifficultyOverTimeOptions
     extends PluginDifficultyOptions {
     // Length of each block, 1000-30000 ms of the chart (default 4000)
     blockMs?: number;
+    // Sliding windows: a block of `blockMs` starts on every 1/stepSnap beat
+    // line (1-64), or every `stepMs` of the chart (50-30000); each result
+    // lasts until the next start. Neither: back-to-back blocks.
+    stepSnap?: number;
+    stepMs?: number;
 }
 
 // Hiro's difficulty calculators, always on the open chart. Both reject with

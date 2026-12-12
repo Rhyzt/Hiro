@@ -20,6 +20,18 @@ export function clampZoom(pxPerMs: number): number {
     return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pxPerMs));
 }
 
+// Scroll speed (px per chart ms) drawn at a playback rate. Rate-independent:
+// notes move as fast on screen as at 1.00x (closer together at faster
+// rates), as when playing a rate in game. The stored speed is unchanged.
+export function rateScrollSpeed(
+    pxPerMs: number,
+    playbackRate: number,
+    rateIndependent: boolean,
+): number {
+    if (!rateIndependent || !(playbackRate > 0)) return pxPerMs;
+    return pxPerMs / playbackRate;
+}
+
 // Computes lane width, note height and judgment line position so any keymode
 // (1K to 18K) fits comfortably inside the current canvas size.
 export function computeFieldLayout(

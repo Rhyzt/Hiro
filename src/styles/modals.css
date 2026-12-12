@@ -974,6 +974,93 @@
     padding-right: 2px;
 }
 
+/* Report a bug / Suggest a feature */
+.feedback-modal {
+    width: min(520px, 94vw);
+    max-height: 88vh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* Same look as the shared text inputs (tokens.css) */
+.feedback-modal textarea {
+    width: 100%;
+    padding: 5px 7px;
+    background: var(--bg-control);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.4;
+    resize: vertical;
+    user-select: text;
+}
+
+.feedback-modal textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.feedback-modal textarea::placeholder {
+    color: var(--text-muted);
+}
+
+.feedback-system-info {
+    margin: 0;
+    padding: 6px 8px;
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--bg-app);
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    white-space: pre-wrap;
+}
+
+/* Same look as the Library Explorer search */
+.options-search-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    max-width: 260px;
+    margin-left: auto;
+}
+
+input[type="text"].options-search {
+    width: 100%;
+    padding: 6px 28px 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-app);
+    color: var(--text-primary);
+    font-size: 12px;
+}
+
+input[type="text"].options-search:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+button.options-search-clear {
+    position: absolute;
+    right: 5px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 13px;
+    padding: 2px 5px;
+}
+
+button.options-search-clear:hover:not(:disabled) {
+    background: transparent;
+    color: var(--text-primary);
+}
+
 .options-section {
     display: flex;
     flex-direction: column;

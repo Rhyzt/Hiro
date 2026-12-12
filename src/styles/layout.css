@@ -667,6 +667,12 @@ button.collab-chip-row:hover {
     background: transparent;
 }
 
+/* Playtest / reference pane on the left of the mapping field (reordered
+   with CSS so neither pane remounts) */
+.stage-columns.stage-columns-swapped {
+    flex-direction: row-reverse;
+}
+
 .stage-pane {
     position: relative;
     flex: 1;
@@ -1085,32 +1091,17 @@ button.collab-chip-row:hover {
     align-items: center;
     justify-content: center;
     background: rgba(0, 0, 0, 0.55);
-}
-
-.playtest-pause-card {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    min-width: 180px;
-    padding: 16px 18px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-subtle);
-    border-radius: 8px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-}
-
-.playtest-pause-title {
-    font-size: 16px;
-    font-weight: 700;
-    text-align: center;
-    letter-spacing: 0.04em;
+    /* Hint only: clicks reach the pane below */
+    pointer-events: none;
 }
 
 .playtest-pause-hint {
-    font-size: 10px;
-    color: var(--text-muted);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--text-primary);
     text-align: center;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
 }
 
 .side-pane-meta {

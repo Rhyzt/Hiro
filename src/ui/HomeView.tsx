@@ -92,6 +92,8 @@ interface HomeViewProps {
     homeMusicEnabled: boolean;
     onToggleHomeMusic: () => void;
     onOpenOptions: () => void;
+    // Report a bug / Suggest a feature
+    onOpenFeedback?: () => void;
     onNewChart: () => void;
     // Opens the collab join dialog
     onJoinSession: () => void;
@@ -245,6 +247,7 @@ export function HomeView({
     homeMusicEnabled,
     onToggleHomeMusic,
     onOpenOptions,
+    onOpenFeedback,
     onNewChart,
     onJoinSession,
     onOpenExplorer,
@@ -710,6 +713,16 @@ export function HomeView({
                     {usageSource && <UsageTotalsLine source={usageSource} />}
                     <footer className="home-footer">
                         <span>Hiro{appVersion ? ` v${appVersion}` : ""}</span>
+                        {onOpenFeedback && (
+                            <button
+                                className="home-exit-btn home-feedback-btn"
+                                data-home-nav
+                                title="Report a bug or suggest a feature on GitHub"
+                                onClick={onOpenFeedback}
+                            >
+                                Feedback
+                            </button>
+                        )}
                         <button
                             className="home-exit-btn"
                             data-home-nav

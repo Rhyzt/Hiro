@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    clampHudCenter,
     clampHudScale,
     defaultHudElement,
     hudFractionFromPoint,
@@ -116,4 +117,37 @@ describe("playtest HUD", () => {
             defaultPlaytestHud(),
         );
     });
+
+    it("keeps a moved element whole inside the pane", () => {
+        // Combo is 120 x 40: at 1.5x its center stays 90 / 30 px from the edges
+        const hud = sanitizePlaytestHud({
+            combo: { x: 0, y: 1, scale: 1.5, visible: true },
+        });
+        expect(playtestHudBoxes(geom, hud).combo).toMatchObject({
+            x: 90,
+            y: 600 - 30,
+        });
+    });
 });
+
+describe("hud clamp", () => {
+    it("keeps the whole box inside while dragging", () => {
+        const extent = { w: 100, h: 20, scale: 2 };
+        expect(
+            hudFractionFromPoint({ x: -50, y: 900 }, 400, 600, extent),
+        ).toEqual({ x: 0.25, y: round3((600 - 20) / 600) });
+        expect(
+            clampHudCenter({ x: 390, y: 5 }, { w: 40, h: 10, scale: 1 }, 400, 600),
+        ).toEqual({ x: 380, y: 5 });
+    });
+
+    it("centers a box larger than the pane", () => {
+        expect(
+            clampHudCenter({ x: 10, y: 10 }, { w: 500, h: 10, scale: 1 }, 400, 600),
+        ).toEqual({ x: 200, y: 10 });
+    });
+});
+
+function round3(n: number): number {
+    return Math.round(n * 1000) / 1000;
+}

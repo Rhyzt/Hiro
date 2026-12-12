@@ -43,6 +43,7 @@ import {
     setFieldAnchor,
     setFpsPosition,
     setMinimapLayout,
+    setSidePaneSide,
     setZoneWidth,
     snapFieldAnchor,
     stripDropIndex,
@@ -541,6 +542,30 @@ describe("playfield position", () => {
         expect(dockDropSide(40, 1600)).toBe("left");
         expect(dockDropSide(1590, 1600)).toBe("right");
         expect(dockDropSide(800, 1600)).toBeNull();
+    });
+});
+
+describe("side pane order", () => {
+    it("opens the playtest / reference pane on the right by default", () => {
+        expect(defaultUiLayout().sidePaneSide).toBe("right");
+        // Layouts saved before the swap existed, and bad values
+        const legacy = JSON.parse(JSON.stringify(defaultUiLayout()));
+        delete legacy.sidePaneSide;
+        expect(sanitizeUiLayout(legacy).sidePaneSide).toBe("right");
+        expect(
+            sanitizeUiLayout({ ...legacy, sidePaneSide: "top" }).sidePaneSide,
+        ).toBe("right");
+    });
+
+    it("swaps sides, survives presets and keeps identity when unchanged", () => {
+        const layout = defaultUiLayout();
+        expect(setSidePaneSide(layout, "right")).toBe(layout);
+        const swapped = setSidePaneSide(layout, "left");
+        expect(swapped.sidePaneSide).toBe("left");
+        expect(sameUiLayout(swapped, layout)).toBe(false);
+        expect(
+            sanitizeUiLayout(JSON.parse(JSON.stringify(swapped))).sidePaneSide,
+        ).toBe("left");
     });
 });
 

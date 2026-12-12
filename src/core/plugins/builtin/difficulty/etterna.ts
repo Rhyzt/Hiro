@@ -221,6 +221,61 @@ export async function calculateEtternaBlocks(
     return out;
 }
 
+// MSD of a window of `windowMs` starting at every start (sorted), each rated
+// on its own like calculateEtternaBlocks. Each result lasts until the next
+// start; windows without notes are left out.
+export async function calculateEtternaWindows(
+    chart: Chart,
+    rate: number,
+    starts: readonly number[],
+    windowMs: number,
+): Promise<DifficultyTimelineBin[]> {
+    const reason = unsupportedReason(chart.keyCount, rate);
+    if (reason) throw new Error(reason);
+    if (!blocksBackend) throw new Error(NO_BACKEND_REASON);
+
+    const rows = buildMinaCalcRows(chart.notes, chart.keyCount);
+    const windowSec = windowMs / 1000;
+    const rated: number[] = [];
+    const windows: MinaCalcRow[][] = [];
+    let first = 0;
+    for (let i = 0; i < starts.length; i++) {
+        const startSec = starts[i] / 1000;
+        const endSec = startSec + windowSec;
+        // Starts only grow: rows before this window are never needed again
+        while (first < rows.length && rows[first].time < startSec - 1e-9) {
+            first++;
+        }
+        const local: MinaCalcRow[] = [];
+        for (let r = first; r < rows.length; r++) {
+            const row = rows[r];
+            if (row.time >= endSec - 1e-9) break;
+            local.push({
+                notes: row.notes,
+                time: Math.max(0, row.time - startSec),
+            });
+        }
+        if (local.length === 0) continue;
+        rated.push(i);
+        windows.push(local);
+    }
+    if (windows.length === 0) return [];
+    const scores = await blocksBackend(windows, chart.keyCount, rate);
+    const out: DifficultyTimelineBin[] = [];
+    rated.forEach((index, i) => {
+        const overall = scores[i]?.overall;
+        if (overall === undefined || !(overall > 0)) return;
+        const start = starts[index];
+        out.push({
+            startMs: start,
+            endMs:
+                index + 1 < starts.length ? starts[index + 1] : start + windowMs,
+            value: overall,
+        });
+    });
+    return out;
+}
+
 export async function calculateEtternaDifficulty(
     chart: Chart,
     options: DifficultyCalcOptions,

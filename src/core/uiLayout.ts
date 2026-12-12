@@ -88,7 +88,14 @@ export interface UiLayout {
     playtestHud: PlaytestHudLayout;
     // Showcase mode (recording): elements, background, map info, stickers
     showcase: ShowcaseLayout;
+    // Side of the stage the playtest / reference pane takes (the mapping
+    // field takes the other one)
+    sidePaneSide: SidePaneSide;
 }
+
+export type SidePaneSide = "left" | "right";
+
+export const DEFAULT_SIDE_PANE_SIDE: SidePaneSide = "right";
 
 export interface FpsPosition {
     x: number;
@@ -207,6 +214,7 @@ export function defaultUiLayout(): UiLayout {
         },
         playtestHud: defaultPlaytestHud(),
         showcase: defaultShowcaseLayout(),
+        sidePaneSide: DEFAULT_SIDE_PANE_SIDE,
     };
 }
 
@@ -665,6 +673,9 @@ export function sanitizeUiLayout(
         // Layouts saved before the HUD was editable keep the default HUD
         playtestHud: sanitizePlaytestHud(raw.playtestHud),
         showcase: sanitizeShowcaseLayout(raw.showcase),
+        // Layouts saved before the panes could swap keep the side pane right
+        sidePaneSide:
+            raw.sidePaneSide === "left" ? "left" : DEFAULT_SIDE_PANE_SIDE,
     });
 }
 
@@ -1102,6 +1113,16 @@ export function setFieldAnchor(
     const next = clampFieldAnchor(anchor);
     if (layout.fieldAnchor[pane] === next) return layout;
     return { ...layout, fieldAnchor: { ...layout.fieldAnchor, [pane]: next } };
+}
+
+// --- Mapping field / side pane order ---
+
+export function setSidePaneSide(
+    layout: UiLayout,
+    side: SidePaneSide,
+): UiLayout {
+    if (layout.sidePaneSide === side) return layout;
+    return { ...layout, sidePaneSide: side };
 }
 
 // --- Live windows <-> layout ---

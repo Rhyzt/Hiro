@@ -307,7 +307,8 @@ export function PluginsModal({
     // Editable chart fields: notes, timingPoints, svPoints, breaks, bookmarks, sections, metadata, difficulty
     // difficulty (open chart; use "await" in an async run). calculator: "auto" | "osu-mania" | "quaver" | "sunny" | "etterna"
     //   await ctx.difficulty.rating({ calculator, rate })            -> { rating, unit, rate, calculator }
-    //   await ctx.difficulty.overTime({ calculator, rate, blockMs }) -> { blocks: [{ startMs, endMs, value }], unit, ... }
+    //   await ctx.difficulty.overTime({ calculator, rate, blockMs, stepSnap?, stepMs? }) -> { blocks: [{ startMs, endMs, value }], unit, ... }
+    //     (stepSnap / stepMs: a window of blockMs starts at every 1/stepSnap beat or every stepMs)
     //     (overTime does not support "sunny")
     // kind "showcase" returns a timeline instead; Hiro runs it once and draws it in sync:
     //   { type: "showcase", frames: [{ startMs, endMs, text, label?, color?: "#rrggbb" }] }

@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in Hiro does not work as it should
+title: "[Bug] "
+labels: ["bug"]
+body:
+    - type: markdown
+      attributes:
+          value: |
+              Thanks for reporting! Screenshots or a short video help a lot (drag them into any field below).
+              Please do not paste private data (passwords, tokens, personal info).
+    - type: textarea
+      id: what-happened
+      attributes:
+          label: What happened?
+          description: Describe the problem.
+      validations:
+          required: true
+    - type: textarea
+      id: steps
+      attributes:
+          label: Steps to reproduce
+          description: What did you do right before it happened?
+          placeholder: |
+              1. Open a 7K .osu map
+              2. Press Shift+P in playtest
+              3. ...
+    - type: textarea
+      id: expected
+      attributes:
+          label: What did you expect?
+    - type: textarea
+      id: system
+      attributes:
+          label: System info
+          description: Filled in by Hiro (Report a bug… in the Settings menu). Version, OS and map format, no file names.
+          render: text

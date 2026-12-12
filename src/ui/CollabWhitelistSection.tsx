@@ -5,7 +5,7 @@ interface CollabWhitelistSectionProps {
     onChange: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
 }
 
-// Options → General: mappers who join your sessions without asking. They
+// Options → Collab: mappers who join your sessions without asking. They
 // are added from the Collab block ("Whitelist", "Always allow").
 export function CollabWhitelistSection({
     settings,

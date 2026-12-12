@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Chart, Note } from "../core/model";
+import type { PlaytestPauseHandle } from "../app/usePlayback";
 
 import {
     formatShortcut,
@@ -17,7 +18,7 @@ import {
     type PlaytestHudElementId,
     type PlaytestHudLayout,
 } from "../core/playtestHud";
-import { computeFieldLayout, fieldLeft } from "../core/view";
+import { computeFieldLayout, fieldLeft, rateScrollSpeed } from "../core/view";
 import { HudHandles, type HudHandleBox } from "./HudHandles";
 import type { SkinRenderContext } from "../render/skinDraw";
 import {
@@ -29,6 +30,7 @@ import {
     releasePlaytestLane,
     resolvePlaytestWindows,
     sanitizeJudgmentWindows,
+    scaleWindowsForRate,
     syncPlaytestChart,
     type JudgmentWindows,
     type PlaytestJudgmentMode,
@@ -38,7 +40,7 @@ import {
 import { buildChartSvTrack } from "../core/smTiming";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { MAX_EVENT_AGE_MS, type Player } from "../platform/player";
-import { drawPlaytestField } from "../render/playtest";
+import { drawPlaytestField, playtestAccuracyWidth } from "../render/playtest";
 import { FieldAnchorHandle } from "./FieldAnchorHandle";
 import { NumberField } from "./NumberField";
 
@@ -382,6 +384,8 @@ interface PlaytestPaneProps {
     runId: number;
     // Sets the run up at startTimeMs without playing (Play resumes)
     startPaused?: boolean;
+    // Receives this pane's pause toggle (Play / Space while in playtest)
+    pauseRef?: RefObject<PlaytestPauseHandle | null>;
     maxTime: number;
     pxPerMs: number;
     svOn: boolean;
@@ -389,6 +393,9 @@ interface PlaytestPaneProps {
     customWindows: JudgmentWindows;
     upscroll: boolean;
     playbackRate: number;
+    // Scroll speed and judgment windows stay as at 1.00x in real time
+    // (pxPerMs is the stored speed; the rate is applied when drawing)
+    rateIndependent?: boolean;
     hitsoundsOn: boolean;
     preferredLaneWidth?: number;
     // Field center as a fraction of the pane width (0.5 = centered)
@@ -423,6 +430,7 @@ export function PlaytestPane({
     startTimeMs,
     runId,
     startPaused = false,
+    pauseRef,
     maxTime,
     pxPerMs,
     svOn,
@@ -430,6 +438,7 @@ export function PlaytestPane({
     customWindows,
     upscroll,
     playbackRate,
+    rateIndependent = false,
     hitsoundsOn,
     keybinds,
     shortcuts,
@@ -455,10 +464,17 @@ export function PlaytestPane({
     const [size, setSize] = useState({ width: 420, height: 500 });
 
     const mapOd = chart.difficulty?.od ?? 8;
-    const activeWindows = useMemo(
-        () => resolvePlaytestWindows(judgmentMode, customWindows, mapOd),
-        [judgmentMode, customWindows, mapOd],
-    );
+    const activeWindows = useMemo(() => {
+        const windows = resolvePlaytestWindows(
+            judgmentMode,
+            customWindows,
+            mapOd,
+        );
+        // Rate-independent scroll: judged as at 1.00x in real time
+        return rateIndependent
+            ? scaleWindowsForRate(windows, playbackRate)
+            : windows;
+    }, [judgmentMode, customWindows, mapOd, rateIndependent, playbackRate]);
 
     const svTrack = useMemo(
         () => (svOn ? buildChartSvTrack(chart, maxTime) : undefined),
@@ -470,6 +486,7 @@ export function PlaytestPane({
     const liveRef = useRef({
         chart,
         pxPerMs,
+        rateIndependent,
         upscroll,
         playbackRate,
         hitsoundsOn,
@@ -496,6 +513,7 @@ export function PlaytestPane({
     liveRef.current = {
         chart,
         pxPerMs,
+        rateIndependent,
         upscroll,
         playbackRate,
         hitsoundsOn,
@@ -525,6 +543,12 @@ export function PlaytestPane({
 
     const pauseKey = formatShortcut(shortcuts.playtestPause);
 
+    const heldLanesRef = useRef<Set<number>>(new Set());
+    const autoPulseRef = useRef(new Map<number, number>());
+    const stateRef = useRef(
+        createPlaytestState(chart, startTimeMs, activeWindows),
+    );
+
     // Same boxes the renderer uses, for the customize handles
     const hudHandleBoxes = useMemo(() => {
         const layout = computeFieldLayout(
@@ -541,6 +565,8 @@ export function PlaytestPane({
             layout.laneWidth,
             fieldAnchor,
         );
+        // The accuracy pill as drawn now (it grows with the counters)
+        const measureCtx = canvasRef.current?.getContext("2d");
         const boxes = playtestHudBoxes(
             {
                 width: size.width,
@@ -548,6 +574,9 @@ export function PlaytestPane({
                 fieldCenterX: x0 + fieldWidth / 2,
                 fieldWidth,
                 upscroll,
+                accuracyWidth: measureCtx
+                    ? playtestAccuracyWidth(measureCtx, stateRef.current)
+                    : undefined,
             },
             hud,
         );
@@ -566,11 +595,6 @@ export function PlaytestPane({
         hud,
     ]);
 
-    const heldLanesRef = useRef<Set<number>>(new Set());
-    const autoPulseRef = useRef(new Map<number, number>());
-    const stateRef = useRef(
-        createPlaytestState(chart, startTimeMs, activeWindows),
-    );
     const currentSongMsRef = useRef(startTimeMs);
     const demoClockRef = useRef({
         anchorPerf: performance.now(),
@@ -580,10 +604,6 @@ export function PlaytestPane({
     // keeps the combo and the score (pausedRef is read by the frame loop)
     const [paused, setPaused] = useState(false);
     const pausedRef = useRef(false);
-    const pauseControlsRef = useRef<{
-        pause: () => void;
-        resume: () => void;
-    }>({ pause: () => {}, resume: () => {} });
 
     // Measure available right-side pane size
     useEffect(() => {
@@ -633,8 +653,10 @@ export function PlaytestPane({
             anchorPerf: performance.now(),
             anchorSong: safeStart,
         };
-        pausedRef.current = false;
-        setPaused(false);
+        // A run set up without playing starts paused: the pause key (or
+        // Play) resumes it instead of pausing it again
+        pausedRef.current = startPaused;
+        setPaused(startPaused);
         if (hasAudio) {
             if (startPaused) {
                 player.pause();
@@ -694,7 +716,20 @@ export function PlaytestPane({
             if (hasAudio) player.play(songMs);
         }
 
-        pauseControlsRef.current = { pause, resume };
+        if (pauseRef) {
+            pauseRef.current = {
+                togglePause: () => {
+                    if (pausedRef.current) {
+                        resume();
+                        return true;
+                    }
+                    // The song ended: nothing to pause (Play starts over)
+                    if (hasAudio && !player.playing) return false;
+                    pause();
+                    return true;
+                },
+            };
+        }
 
         function frame(nowPerf: number) {
             const live = liveRef.current;
@@ -748,7 +783,11 @@ export function PlaytestPane({
                     stateRef.current,
                     {
                         currentTime: songMs,
-                        pxPerMs: live.pxPerMs,
+                        pxPerMs: rateScrollSpeed(
+                            live.pxPerMs,
+                            live.playbackRate,
+                            live.rateIndependent,
+                        ),
                         upscroll: live.upscroll,
                         svTrack: live.svTrack,
                         heldLanes: renderHeldLanes,
@@ -929,9 +968,10 @@ export function PlaytestPane({
             window.removeEventListener("blur", onBlur);
             heldLanesRef.current.clear();
             autoPulseRef.current.clear();
+            if (pauseRef) pauseRef.current = null;
             if (hasAudio) player.pause();
         };
-    }, [player, hasAudio]);
+    }, [player, hasAudio, pauseRef]);
 
     return (
         <section
@@ -978,47 +1018,17 @@ export function PlaytestPane({
                 />
             )}
             {paused && (
-                <div className="playtest-pause-overlay">
-                    <div
-                        className="playtest-pause-card"
-                        role="dialog"
-                        aria-label="Playtest paused"
-                    >
-                        <span className="playtest-pause-title">Paused</span>
-                        <button
-                            type="button"
-                            className="btn-primary"
-                            onClick={(e) => {
-                                e.currentTarget.blur();
-                                pauseControlsRef.current.resume();
-                            }}
-                        >
-                            Continue
-                        </button>
-                        <button
-                            type="button"
-                            onClick={(e) => {
-                                e.currentTarget.blur();
-                                onRestart(startTimeMs);
-                            }}
-                        >
-                            Retry
-                        </button>
-                        <button
-                            type="button"
-                            className="danger-text"
-                            onClick={() =>
-                                onExit(Math.max(0, currentSongMsRef.current))
-                            }
-                        >
-                            Exit
-                        </button>
-                        {pauseKey && (
-                            <span className="playtest-pause-hint">
-                                {pauseKey} to continue · Esc to exit
-                            </span>
-                        )}
-                    </div>
+                // Only a hint: the run is resumed from the keyboard
+                <div
+                    className="playtest-pause-overlay"
+                    role="status"
+                    aria-label="Playtest paused"
+                >
+                    <span className="playtest-pause-hint">
+                        {pauseKey
+                            ? `${pauseKey} to continue`
+                            : "Paused (set a pause key in Keybinds to continue)"}
+                    </span>
                 </div>
             )}
         </section>

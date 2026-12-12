@@ -29,7 +29,7 @@ import {
     type ChartSessionEditorBridge,
 } from "./app/useChartSession";
 import { useEditorActions } from "./app/useEditorActions";
-import { usePlayback } from "./app/usePlayback";
+import { usePlayback, type PlaytestPauseHandle } from "./app/usePlayback";
 import { useEditorShortcuts } from "./app/useEditorShortcuts";
 import { useHitsoundEditing } from "./app/useHitsoundEditing";
 import { useDefaultHitsound } from "./app/useDefaultHitsound";
@@ -71,6 +71,7 @@ import {
 import { buildPaletteCommands } from "./app/buildPaletteCommands";
 import { NewDifficultyModal } from "./ui/NewDifficultyModal";
 import { OptionsModal, type OptionsTab } from "./ui/OptionsModal";
+import { FeedbackModal } from "./ui/FeedbackModal";
 import { StageBackdrop } from "./ui/StageBackdrop";
 import { FpsOverlay } from "./ui/FpsOverlay";
 import { ApplyMetadataModal } from "./ui/ApplyMetadataModal";
@@ -121,7 +122,7 @@ import {
     MIN_STAGE_WIDTH,
     type DockSlot,
 } from "./core/uiLayout";
-import { DEFAULT_FIELD_ANCHOR } from "./core/view";
+import { DEFAULT_FIELD_ANCHOR, rateScrollSpeed } from "./core/view";
 import { useUiLayout } from "./app/useUiLayout";
 import { DockStrip, type DockBadgeTone } from "./ui/DockStrip";
 import { DockZone, type DockZoneStack } from "./ui/DockZone";
@@ -397,6 +398,9 @@ export default function App() {
     useEffect(() => {
         if (!optionsOpen) setOptionsInitialTab("general");
     }, [optionsOpen]);
+
+    // Report a bug / Suggest a feature (opens a GitHub issue form)
+    const [feedbackOpen, setFeedbackOpen] = useState(false);
 
     const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
     const commandPaletteOpenRef = useRef(commandPaletteOpen);
@@ -1472,6 +1476,15 @@ export default function App() {
         uploadCollabAsset,
         refs: { sessionRef, chartRef },
     });
+    // Pause / resume of the mounted PlaytestPane (Play / Space in playtest)
+    const playtestPauseRef = useRef<PlaytestPauseHandle | null>(null);
+    // Scroll speed the editor and reference panes draw with (the stored
+    // zoom, divided by the rate when the scroll is rate-independent)
+    const editorScrollSpeed = rateScrollSpeed(
+        settings.pxPerMs,
+        settings.playbackRate,
+        settings.rateIndependentScroll,
+    );
     const {
         togglePlay,
         seek,
@@ -1511,6 +1524,7 @@ export default function App() {
             mapHitsoundsOnRef,
             metronomeOnRef,
             clickOffsetRef,
+            playtestPauseRef,
         },
     });
     const selectionRangeMs = useMemo(() => {
@@ -1807,6 +1821,7 @@ export default function App() {
             referenceMinimapHidden:
                 uiLayoutState.uiLayout.minimap.reference.hidden,
             fpsPositionCustom: uiLayoutState.uiLayout.fpsPosition !== null,
+            sidePaneSide: uiLayoutState.uiLayout.sidePaneSide,
             actions: {
                 navigateTo,
                 resumeEditor: () => setView("editor"),
@@ -1820,6 +1835,7 @@ export default function App() {
                 openSkins: () => setSkinsOpen(true),
                 openKeybinds: () => openOptions("controls"),
                 checkForUpdates: updater.checkNow,
+                openFeedback: () => setFeedbackOpen(true),
                 exitApp: requestAppExit,
                 showVolumeHud: () => showVolumeHud("master"),
                 setSetting,
@@ -1977,6 +1993,7 @@ export default function App() {
                         ? uiLayoutState.exitCustomize()
                         : uiLayoutState.enterCustomize(),
                 resetLayout: uiLayoutState.resetLayout,
+                swapSidePane: uiLayoutState.swapSidePane,
                 openLayoutPresets: () =>
                     uiLayoutState.setPresetsModalOpen(true),
                 applyLayoutPreset: uiLayoutState.applyPresetById,
@@ -2639,6 +2656,31 @@ export default function App() {
         />
     );
 
+    const feedbackModal = feedbackOpen && (
+        <FeedbackModal
+            screen={
+                showcaseOpen
+                    ? "Showcase"
+                    : view === "home"
+                      ? "Home"
+                      : view === "library"
+                        ? "Library Explorer"
+                        : sideMode === "playtest"
+                          ? "Editor (playtest)"
+                          : sideMode === "reference"
+                            ? "Editor (reference)"
+                            : "Editor"
+            }
+            chartFormat={
+                view === "editor" && session !== null ? activeFormat : null
+            }
+            keyCount={
+                view === "editor" && session !== null ? chart.keyCount : null
+            }
+            onClose={() => setFeedbackOpen(false)}
+        />
+    );
+
     const updateNotice = (
         <UpdateNotice
             state={updater.state}
@@ -2745,6 +2787,7 @@ export default function App() {
                         )
                     }
                     onOpenOptions={() => openOptions()}
+                    onOpenFeedback={() => setFeedbackOpen(true)}
                     onExit={requestAppExit}
                     onResumeEditor={() => setView("editor")}
                     onJoinSession={() => {
@@ -2766,6 +2809,7 @@ export default function App() {
                 {addLibraryModal}
                 {lazerOpenModal}
                 {optionsModal}
+                {feedbackModal}
                 {skinsModal}
                 {fpsOverlayFor("home")}
                 {commandPaletteModal}
@@ -2800,6 +2844,7 @@ export default function App() {
                 {exportModal}
                 {lazerOpenModal}
                 {optionsModal}
+                {feedbackModal}
                 {skinsModal}
                 {fpsOverlayFor("library")}
                 {batchLibraryModal}
@@ -2843,6 +2888,7 @@ export default function App() {
                 {unsavedModal}
                 {collabModals}
                 {optionsModal}
+                {feedbackModal}
                 {commandPaletteModal}
             </>,
         );
@@ -2940,6 +2986,8 @@ export default function App() {
                             onOpenPresets={() =>
                                 uiLayoutState.setPresetsModalOpen(true)
                             }
+                            sidePaneSide={uiLayoutState.uiLayout.sidePaneSide}
+                            onSwapSidePane={uiLayoutState.swapSidePane}
                             onDone={uiLayoutState.exitCustomize}
                         />
                     )}
@@ -3089,7 +3137,13 @@ export default function App() {
                     )}
 
                     {!playfieldHidden && (
-                        <div className="stage-columns">
+                        <div
+                            className={`stage-columns${
+                                uiLayoutState.uiLayout.sidePaneSide === "left"
+                                    ? " stage-columns-swapped"
+                                    : ""
+                            }`}
+                        >
                             <div
                                 className="stage-pane"
                                 onMouseDownCapture={() => {
@@ -3101,7 +3155,7 @@ export default function App() {
                                         <Field
                                             chart={chart}
                                             currentTime={time}
-                                            pxPerMs={settings.pxPerMs}
+                                            pxPerMs={editorScrollSpeed}
                                             snapDivisor={divisor}
                                             waveform={waveformState}
                                             mode={mode}
@@ -3248,7 +3302,7 @@ export default function App() {
                                             chart={chart}
                                             currentTime={time}
                                             maxTime={maxTime}
-                                            pxPerMs={settings.pxPerMs}
+                                            pxPerMs={editorScrollSpeed}
                                             upscroll={settings.upscroll}
                                             sections={fieldSections}
                                             pings={
@@ -3409,6 +3463,7 @@ export default function App() {
                                     startTimeMs={playtestRun.startTimeMs}
                                     runId={playtestRun.runId}
                                     startPaused={playtestRun.startPaused}
+                                    pauseRef={playtestPauseRef}
                                     maxTime={maxTime}
                                     skin={playtestSkinCtx}
                                     pxPerMs={settings.playtestPxPerMs}
@@ -3419,6 +3474,9 @@ export default function App() {
                                     }
                                     upscroll={settings.playtestUpscroll}
                                     playbackRate={settings.playbackRate}
+                                    rateIndependent={
+                                        settings.rateIndependentScroll
+                                    }
                                     hitsoundsOn={settings.playtestHitsoundsOn}
                                     keybinds={keybinds}
                                     shortcuts={shortcuts}
@@ -3476,7 +3534,7 @@ export default function App() {
                                                 time,
                                                 refAutoOffset,
                                             )}
-                                            pxPerMs={settings.pxPerMs}
+                                            pxPerMs={editorScrollSpeed}
                                             snapDivisor={divisor}
                                             upscroll={settings.upscroll}
                                             invertScroll={settings.invertScroll}
@@ -4115,6 +4173,7 @@ export default function App() {
             {exportModal}
             {lazerOpenModal}
             {optionsModal}
+            {feedbackModal}
             {applyMetadataModal}
             {newDifficultyModal}
             {rateCreatorModal}

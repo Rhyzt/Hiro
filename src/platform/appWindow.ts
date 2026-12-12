@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { formatDisplayVersion } from "../core/appVersion";
@@ -29,6 +30,13 @@ export async function setAppFullscreen(on: boolean): Promise<boolean> {
 // (onCloseRequested) can still intercept it.
 export function requestAppExit(): void {
     void getCurrentWindow().close();
+}
+
+// Opens a web page in the default browser. Only the URLs allowed by the
+// opener scope in src-tauri/capabilities/default.json open (Hiro's GitHub
+// issue forms).
+export async function openExternalUrl(url: string): Promise<void> {
+    await openUrl(url);
 }
 
 // The version as shown to the user (A.BC, see core/appVersion.ts)

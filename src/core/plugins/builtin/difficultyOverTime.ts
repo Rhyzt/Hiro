@@ -1,5 +1,28 @@
-import type { HiroPlugin } from "../types";
-import { DEFAULT_BLOCK_MS, MAX_BLOCK_MS, MIN_BLOCK_MS } from "./difficulty/overTime";
+import type { HiroPlugin, ShowcaseFrame } from "../types";
+import {
+    DEFAULT_BLOCK_MS,
+    DEFAULT_STEP_MS,
+    MAX_BLOCK_MS,
+    MIN_BLOCK_MS,
+    MIN_STEP_MS,
+} from "./difficulty/overTime";
+
+// Neighbouring frames that show the same text become one (sliding windows
+// often repeat a value, and the showcase keeps a limited number of frames)
+export function mergeEqualFrames(
+    frames: readonly ShowcaseFrame[],
+): ShowcaseFrame[] {
+    const out: ShowcaseFrame[] = [];
+    for (const frame of frames) {
+        const prev = out[out.length - 1];
+        if (prev && prev.text === frame.text && prev.endMs >= frame.startMs) {
+            prev.endMs = Math.max(prev.endMs, frame.endMs);
+        } else {
+            out.push({ ...frame });
+        }
+    }
+    return out;
+}
 
 // Showcase element: difficulty of the part of the map playing now, in the
 // map's own unit (osu!mania SR, Quaver QSR, Etterna MSD)
@@ -31,32 +54,69 @@ export const difficultyOverTimePlugin: HiroPlugin = {
             },
             {
                 key: "blockSec",
-                label: "Block length",
+                label: "Window length",
                 type: "number",
                 default: DEFAULT_BLOCK_MS / 1000,
                 min: MIN_BLOCK_MS / 1000,
                 max: MAX_BLOCK_MS / 1000,
                 step: 1,
                 unit: "s",
+                description:
+                    "Length of the part of the map each value rates, starting at the update point.",
+            },
+            {
+                key: "stepMode",
+                label: "Update",
+                type: "select",
+                default: "block",
+                options: [
+                    { value: "block", label: "Every window (blocks)" },
+                    { value: "snap", label: "Every beat snap" },
+                    { value: "ms", label: "Every N ms" },
+                ],
+                description:
+                    "How often the value changes. Snap / ms: a window starts at every step. osu!mania works in 400 ms sections and Quaver in 1 s bins, so very short steps repeat values.",
+            },
+            {
+                key: "stepSnap",
+                label: "Snap",
+                type: "snap",
+                default: 4,
+                visibleWhen: { key: "stepMode", equals: "snap" },
+            },
+            {
+                key: "stepMs",
+                label: "Interval",
+                type: "number",
+                default: DEFAULT_STEP_MS,
+                min: MIN_STEP_MS,
+                max: MAX_BLOCK_MS,
+                step: 50,
+                unit: "ms",
+                visibleWhen: { key: "stepMode", equals: "ms" },
             },
         ],
     },
     async run(ctx, params) {
+        const mode = String(params.stepMode ?? "block");
         const { unit, blocks } = await ctx.difficulty.overTime({
             calculator: String(params.calculator),
             blockMs: Number(params.blockSec) * 1000,
+            ...(mode === "snap" ? { stepSnap: Number(params.stepSnap) } : {}),
+            ...(mode === "ms" ? { stepMs: Number(params.stepMs) } : {}),
         });
+        const frames = blocks.map((b) => ({
+            startMs: b.startMs,
+            endMs: b.endMs,
+            text:
+                unit === "★"
+                    ? `${b.value.toFixed(2)}★`
+                    : `${b.value.toFixed(2)} ${unit}`,
+        }));
         return {
             type: "showcase",
-            summary: `${blocks.length} blocks.`,
-            frames: blocks.map((b) => ({
-                startMs: b.startMs,
-                endMs: b.endMs,
-                text:
-                    unit === "★"
-                        ? `${b.value.toFixed(2)}★`
-                        : `${b.value.toFixed(2)} ${unit}`,
-            })),
+            summary: `${blocks.length} ${mode === "block" ? "blocks" : "windows"}.`,
+            frames: mode === "block" ? frames : mergeEqualFrames(frames),
         };
     },
 };

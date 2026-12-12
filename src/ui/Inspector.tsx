@@ -726,6 +726,40 @@ export function Inspector({
                         />
                     </div>
 
+                    <label
+                        className="check-row"
+                        title="Show BPM red lines, SV green lines, and SM/SSC gimmick markers on the playfield"
+                    >
+                        <input
+                            type="checkbox"
+                            checked={view.settings.showTimingLines}
+                            onChange={(e) =>
+                                view.onChangeSetting(
+                                    "showTimingLines",
+                                    e.target.checked,
+                                )
+                            }
+                        />
+                        <span>Show timing lines</span>
+                    </label>
+
+                    <label
+                        className="check-row"
+                        title="At rates other than 1.00x, the mapping field, reference and playtest scroll as fast on screen as at 1.00x, and the playtest judges with the 1.00x windows in real time (as when playing a rate in game)"
+                    >
+                        <input
+                            type="checkbox"
+                            checked={view.settings.rateIndependentScroll}
+                            onChange={(e) =>
+                                view.onChangeSetting(
+                                    "rateIndependentScroll",
+                                    e.target.checked,
+                                )
+                            }
+                        />
+                        <span>Keep scroll speed at any rate</span>
+                    </label>
+
                     <div className="field-row">
                         <div className="field-header">
                             <span>

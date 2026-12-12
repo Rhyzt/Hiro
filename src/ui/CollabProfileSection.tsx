@@ -24,7 +24,7 @@ interface CollabProfileSectionProps {
     onChange: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
 }
 
-// Options → General: what other mappers see of you in collab sessions
+// Options → Collab: what other mappers see of you in collab sessions
 export function CollabProfileSection({
     settings,
     collabActive,

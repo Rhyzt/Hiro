@@ -264,6 +264,19 @@ export function playtestCountersText(state: PlaytestState): string {
     return `M:${c.MAX} 300:${c["300"]} 200:${c["200"]} 100:${c["100"]} 50:${c["50"]} X:${c.MISS}`;
 }
 
+// Width of the accuracy pill (it grows with the counters); the customize
+// handle uses it too, so it matches what is drawn
+export function playtestAccuracyWidth(
+    ctx: CanvasRenderingContext2D,
+    state: PlaytestState,
+): number {
+    ctx.save();
+    ctx.font = `600 10px ${HUD_FONT}`;
+    const width = ctx.measureText(playtestCountersText(state)).width;
+    ctx.restore();
+    return Math.max(110, width + 16);
+}
+
 // Combo, judgment, accuracy, timing bar and AUTO badge, each at its own spot
 // (see core/playtestHud.ts)
 export function drawPlaytestHud(
@@ -275,8 +288,7 @@ export function drawPlaytestHud(
     autoOn: boolean,
 ): void {
     const countersText = playtestCountersText(state);
-    ctx.font = `600 10px ${HUD_FONT}`;
-    const pillW = Math.max(110, ctx.measureText(countersText).width + 16);
+    const pillW = playtestAccuracyWidth(ctx, state);
     const boxes = playtestHudBoxes({ ...geom, accuracyWidth: pillW }, hud);
 
     if (autoOn) {

@@ -37,7 +37,7 @@ export function CollabNameModal({ onAnswer }: CollabNameModalProps) {
             </label>
             <p className="collab-offer-note">
                 Other mappers see it in collab sessions. You can change it and add a
-                picture in Options → General → Collab Profile.
+                picture in Options → Collab → Collab Profile.
             </p>
             <div className="modal-actions">
                 <button type="button" onClick={() => onAnswer(null)}>

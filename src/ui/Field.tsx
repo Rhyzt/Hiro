@@ -835,10 +835,20 @@ export function Field({
         player,
     ]);
 
+    // The hover ghost under a still mouse follows the map as it moves (the
+    // latest closure: the loops below only restart when playback toggles)
+    const hoverAtRef = useRef(updateHoverAt);
+    hoverAtRef.current = updateHoverAt;
+    function refreshHover() {
+        const px = pointerRef.current;
+        if (px !== null && dragRef.current === null) hoverAtRef.current(px);
+    }
+
     // Redraw on currentTime changes only while paused (during playback the loop below drives the canvas)
     useEffect(() => {
         if (playing && player) return;
         liveTimeRef.current = currentTime;
+        refreshHover();
         renderCanvasAt(currentTime);
     }, [currentTime, playing, player]);
 
@@ -849,6 +859,7 @@ export function Field({
         const step = () => {
             const nowMs = player.visualTimeMs();
             liveTimeRef.current = nowMs;
+            refreshHover();
             renderCanvasAt(nowMs);
             rafId = window.requestAnimationFrame(step);
         };
@@ -1142,16 +1153,29 @@ export function Field({
     }
 
     function updateHover(e: MouseEv) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        updateHoverAt({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    }
+
+    // Hover ghost and cursor for a canvas-local pointer position. Also run
+    // on every playback frame (and paused scrolls), since the time under a
+    // still mouse changes as the map moves.
+    function updateHoverAt(px: { x: number; y: number }) {
         if (hideNotes || interactionLocked) return;
-        const lane = laneAt(e);
+        const lane = xToLane(
+            px.x,
+            fieldLeft(size.width, chart.keyCount, layout.laneWidth, fieldAnchor),
+            layout.laneWidth,
+            chart.keyCount,
+        );
         if (lane === -1) {
             setGhosts([]);
             setCursor("default");
             return;
         }
 
-        const rawTime = timeAt(e);
-        const mouseY = mouseYAt(e);
+        const rawTime = mapYToTime(px.y);
+        const mouseY = px.y;
         const existing = hitTestNote(lane, mouseY);
 
         if (mode === "edit") {

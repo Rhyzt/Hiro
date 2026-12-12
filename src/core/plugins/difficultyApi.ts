@@ -6,8 +6,11 @@ import {
 } from "./builtin/difficulty";
 import {
     clampBlockMs,
+    clampStepMs,
     computeDifficultyOverTime,
     DEFAULT_BLOCK_MS,
+    MAX_STEP_SNAP,
+    type OverTimeStep,
 } from "./builtin/difficulty/overTime";
 import type { DifficultyCalculator } from "./builtin/difficulty/types";
 import type { PluginDifficultyApi } from "./types";
@@ -16,11 +19,33 @@ import type { PluginDifficultyApi } from "./types";
 // the open chart, so a plugin only sends a few options (checked here) and
 // never a chart of its own.
 
+// Window step of overTime: a snap divisor wins over ms; neither (or invalid
+// values) keeps back-to-back blocks
+function readStep(opts: Record<string, unknown>): OverTimeStep {
+    const snap = opts.stepSnap;
+    if (typeof snap === "number" && Number.isFinite(snap)) {
+        const divisor = Math.round(snap);
+        if (divisor >= 1 && divisor <= MAX_STEP_SNAP) {
+            return { stepSnap: divisor };
+        }
+    }
+    const ms = opts.stepMs;
+    if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
+        return { stepMs: clampStepMs(ms) };
+    }
+    return {};
+}
+
 function readOptions(
     chart: Chart,
     editorRate: number,
     raw: unknown,
-): { calc: DifficultyCalculator; rate: number; blockMs: number } {
+): {
+    calc: DifficultyCalculator;
+    rate: number;
+    blockMs: number;
+    step: OverTimeStep;
+} {
     const opts =
         raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const wanted =
@@ -37,6 +62,7 @@ function readOptions(
         blockMs: clampBlockMs(
             typeof opts.blockMs === "number" ? opts.blockMs : DEFAULT_BLOCK_MS,
         ),
+        step: readStep(opts),
     };
 }
 
@@ -61,7 +87,7 @@ export function createPluginDifficultyApi(
             };
         },
         async overTime(options) {
-            const { calc, rate, blockMs } = readOptions(
+            const { calc, rate, blockMs, step } = readOptions(
                 chart,
                 editorRate,
                 options,
@@ -76,6 +102,7 @@ export function createPluginDifficultyApi(
                     chart,
                     { ...format, rate },
                     blockMs,
+                    step,
                 ),
             };
         },

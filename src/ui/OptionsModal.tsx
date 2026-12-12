@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import {
     BACKUP_AGE_OPTIONS,
     backupCleanupCutoff,
@@ -66,10 +73,17 @@ import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
 
 export type OptionsTab =
-    "general" | "library" | "audio" | "editor" | "appearance" | "controls";
+    | "general"
+    | "collab"
+    | "library"
+    | "audio"
+    | "editor"
+    | "appearance"
+    | "controls";
 
 const OPTIONS_TABS: readonly { id: OptionsTab; label: string }[] = [
     { id: "general", label: "General" },
+    { id: "collab", label: "Collab" },
     { id: "library", label: "Library" },
     { id: "audio", label: "Audio" },
     { id: "editor", label: "Editor" },
@@ -141,6 +155,38 @@ export function OptionsModal({
     onClose,
 }: OptionsModalProps) {
     const [tab, setTab] = useState<OptionsTab>(initialTab);
+    // Search: every tab but Controls is shown, only the sections that match
+    const [query, setQuery] = useState("");
+    const searchText = query.trim().toLowerCase();
+    const searching = searchText !== "";
+    const show = (id: OptionsTab) =>
+        searching ? id !== "controls" : tab === id;
+    const bodyRef = useRef<HTMLDivElement>(null);
+    const [noMatches, setNoMatches] = useState(false);
+    // A section matches by its text, its select options and its tooltips
+    useLayoutEffect(() => {
+        const body = bodyRef.current;
+        if (!body) return;
+        let shown = 0;
+        for (const el of body.querySelectorAll<HTMLElement>(
+            ".options-section",
+        )) {
+            if (!searching) {
+                el.style.display = "";
+                continue;
+            }
+            const titles = [...el.querySelectorAll("[title]")]
+                .map((t) => t.getAttribute("title") ?? "")
+                .join(" ");
+            const text = `${el.textContent ?? ""} ${titles}`.toLowerCase();
+            const match = searchText
+                .split(/\s+/)
+                .every((word) => text.includes(word));
+            el.style.display = match ? "" : "none";
+            if (match) shown++;
+        }
+        setNoMatches(searching && shown === 0);
+    });
     // True while Controls is capturing a key, so Escape cancels the capture instead
     const keyCapturingRef = useRef(false);
     const handleKeyCapturingChange = useCallback((capturing: boolean) => {
@@ -191,12 +237,14 @@ export function OptionsModal({
         }
     }
 
+    // The Backups section is shown in its tab and while searching
+    const libraryShown = show("library");
     useEffect(() => {
-        if (tab !== "library") return;
+        if (!libraryShown) return;
         setConfirmingPurge(false);
         void refreshBackupScan(backupAge);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [tab, backupAge]);
+    }, [libraryShown, backupAge]);
 
     async function handleConfirmPurgeBackups() {
         setBackupPurging(true);
@@ -256,30 +304,65 @@ export function OptionsModal({
             ariaLabel="Hiro Options"
             onClose={() => {
                 // Esc while a key is being captured only cancels the capture
-                if (!keyCapturingRef.current) onClose();
+                if (keyCapturingRef.current) return;
+                // Esc clears the search first, then closes
+                if (query !== "") {
+                    setQuery("");
+                    return;
+                }
+                onClose();
             }}
         >
             <div className="section-header-row">
                 <h3 className="batch-modal-title">Options</h3>
+                <div className="options-search-wrap">
+                    <input
+                        type="text"
+                        className="options-search"
+                        placeholder="Search options…"
+                        aria-label="Search options"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                    />
+                    {query !== "" && (
+                        <button
+                            type="button"
+                            className="options-search-clear"
+                            title="Clear search"
+                            onClick={() => setQuery("")}
+                        >
+                            ×
+                        </button>
+                    )}
+                </div>
                 <button className="btn-compact" onClick={onClose}>
                     Close
                 </button>
             </div>
 
-            <div className="sub-tabs six">
+            <div className="sub-tabs seven">
                 {OPTIONS_TABS.map((t) => (
                     <button
                         key={t.id}
-                        className={`sub-tab accent${tab === t.id ? " active" : ""}`}
-                        onClick={() => setTab(t.id)}
+                        className={`sub-tab accent${!searching && tab === t.id ? " active" : ""}`}
+                        onClick={() => {
+                            setQuery("");
+                            setTab(t.id);
+                        }}
                     >
                         {t.label}
                     </button>
                 ))}
             </div>
 
-            <div className="options-body">
-                {tab === "general" && (
+            <div className="options-body" ref={bodyRef}>
+                {noMatches && (
+                    <p className="batch-modal-sub">
+                        No options match “{query.trim()}”. Keybinds are
+                        searched in the Controls tab.
+                    </p>
+                )}
+                {show("general") && (
                     <>
                         <section className="options-section">
                             <h4 className="section-title">
@@ -378,6 +461,36 @@ export function OptionsModal({
                             </label>
                         </section>
 
+                        <section className="options-section">
+                            <h4 className="section-title">Updates</h4>
+                            <label
+                                className="check-row"
+                                title="A few seconds after Hiro starts, look for a new version on GitHub"
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.checkUpdatesOnStartup}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "checkUpdatesOnStartup",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Check for updates on startup</span>
+                            </label>
+                            <button
+                                className="btn-compact"
+                                onClick={onCheckForUpdates}
+                            >
+                                Check now
+                            </button>
+                        </section>
+                    </>
+                )}
+
+                {show("collab") && (
+                    <>
                         <CollabProfileSection
                             settings={settings}
                             collabActive={collabActive}
@@ -448,36 +561,10 @@ export function OptionsModal({
                                 <span>Show who is mapping with you (collab)</span>
                             </label>
                         </section>
-
-                        <section className="options-section">
-                            <h4 className="section-title">Updates</h4>
-                            <label
-                                className="check-row"
-                                title="A few seconds after Hiro starts, look for a new version on GitHub"
-                            >
-                                <input
-                                    type="checkbox"
-                                    checked={settings.checkUpdatesOnStartup}
-                                    onChange={(e) =>
-                                        onChange(
-                                            "checkUpdatesOnStartup",
-                                            e.target.checked,
-                                        )
-                                    }
-                                />
-                                <span>Check for updates on startup</span>
-                            </label>
-                            <button
-                                className="btn-compact"
-                                onClick={onCheckForUpdates}
-                            >
-                                Check now
-                            </button>
-                        </section>
                     </>
                 )}
 
-                {tab === "library" && (
+                {show("library") && (
                     <>
                         <section className="options-section">
                             <h4 className="section-title">
@@ -845,12 +932,10 @@ export function OptionsModal({
                     </>
                 )}
 
-                {tab === "audio" && (
+                {show("audio") && (
                     <>
                         <section className="options-section">
-                            <h4 className="section-title">
-                                Playback &amp; Hitsounds
-                            </h4>
+                            <h4 className="section-title">Volume</h4>
                             <div className="field-row">
                                 <div className="field-header">
                                     <span>Master volume</span>
@@ -994,30 +1079,12 @@ export function OptionsModal({
                                         }
                                     />
                                 </div>
+                            </div>
+                        </section>
 
-                                <div
-                                    className="inline-row"
-                                    title="Positive values make note clicks sound earlier"
-                                >
-                                    <span>Click offset</span>
-                                    <div className="unit-input">
-                                        <NumberField
-                                            value={settings.clickOffsetMs}
-                                            min={MIN_CLICK_OFFSET}
-                                            max={MAX_CLICK_OFFSET}
-                                            step={1}
-                                            width={68}
-                                            onChange={(v) =>
-                                                onChange(
-                                                    "clickOffsetMs",
-                                                    clampClickOffset(v),
-                                                )
-                                            }
-                                        />
-                                        <span className="unit">ms</span>
-                                    </div>
-                                </div>
-
+                        <section className="options-section">
+                            <h4 className="section-title">Playback</h4>
+                            <div className="options-grid-2">
                                 <div
                                     className="inline-row"
                                     title="How much the Increase / Decrease rate shortcuts change the playback rate"
@@ -1057,8 +1124,81 @@ export function OptionsModal({
                                         </button>
                                     </div>
                                 </div>
+
+                                <div
+                                    className="inline-row"
+                                    title="Positive values make note clicks sound earlier"
+                                >
+                                    <span>Click offset</span>
+                                    <div className="unit-input">
+                                        <NumberField
+                                            value={settings.clickOffsetMs}
+                                            min={MIN_CLICK_OFFSET}
+                                            max={MAX_CLICK_OFFSET}
+                                            step={1}
+                                            width={68}
+                                            onChange={(v) =>
+                                                onChange(
+                                                    "clickOffsetMs",
+                                                    clampClickOffset(v),
+                                                )
+                                            }
+                                        />
+                                        <span className="unit">ms</span>
+                                    </div>
+                                </div>
                             </div>
 
+                            <div className="options-checks-row">
+                                <label
+                                    className="check-row"
+                                    title="Keep the original musical pitch when the playback rate changes (WSOLA). Off: pitch follows the speed."
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.preservePitch}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "preservePitch",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Keep pitch on rate change</span>
+                                </label>
+                                <label className="check-row">
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.metronomeOn}
+                                        onChange={(e) =>
+                                            onToggleMetronome(
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Metronome</span>
+                                </label>
+                                <label
+                                    className="check-row"
+                                    title="Play random songs from your libraries on Home while no map is open"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.homeMusicEnabled}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "homeMusicEnabled",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Home background music</span>
+                                </label>
+                            </div>
+                        </section>
+
+                        <section className="options-section">
+                            <h4 className="section-title">Hitsounds</h4>
                             <div className="options-checks-row">
                                 <label className="check-row">
                                     <input
@@ -1116,50 +1256,6 @@ export function OptionsModal({
                                         }
                                     />
                                     <span>Timing line volume on default hitsounds</span>
-                                </label>
-                                <label className="check-row">
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.metronomeOn}
-                                        onChange={(e) =>
-                                            onToggleMetronome(
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Metronome</span>
-                                </label>
-                                <label
-                                    className="check-row"
-                                    title="Keep the original musical pitch when the playback rate changes (WSOLA). Off: pitch follows the speed."
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.preservePitch}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "preservePitch",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Keep pitch on rate change</span>
-                                </label>
-                                <label
-                                    className="check-row"
-                                    title="Play random songs from your libraries on Home while no map is open"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.homeMusicEnabled}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "homeMusicEnabled",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Home background music</span>
                                 </label>
                             </div>
 
@@ -1296,62 +1392,10 @@ export function OptionsModal({
                     </>
                 )}
 
-                {tab === "editor" && (
+                {show("editor") && (
                     <>
                         <section className="options-section">
-                            <h4 className="section-title">
-                                Playfield View
-                            </h4>
-                            <div className="field-row">
-                                <div className="field-header">
-                                    <span>Background dim</span>
-                                    <span className="field-value">
-                                        {Math.round(
-                                            settings.backgroundDim * 100,
-                                        )}
-                                        %
-                                    </span>
-                                </div>
-                                <input
-                                    type="range"
-                                    min={0}
-                                    max={1}
-                                    step={0.05}
-                                    value={settings.backgroundDim}
-                                    onChange={(e) =>
-                                        onChange(
-                                            "backgroundDim",
-                                            Number(e.target.value),
-                                        )
-                                    }
-                                />
-                            </div>
-
-                            <div className="field-row">
-                                <div className="field-header">
-                                    <span>Field opacity</span>
-                                    <span className="field-value">
-                                        {Math.round(
-                                            settings.fieldOpacity * 100,
-                                        )}
-                                        %
-                                    </span>
-                                </div>
-                                <input
-                                    type="range"
-                                    min={0}
-                                    max={1}
-                                    step={0.01}
-                                    value={settings.fieldOpacity}
-                                    onChange={(e) =>
-                                        onChange(
-                                            "fieldOpacity",
-                                            Number(e.target.value),
-                                        )
-                                    }
-                                />
-                            </div>
-
+                            <h4 className="section-title">Mapping Field</h4>
                             <div className="field-row">
                                 <div className="field-header">
                                     <span>Section label size</span>
@@ -1393,23 +1437,6 @@ export function OptionsModal({
 
                                 <label
                                     className="check-row"
-                                    title="Scroll direction of the playtest, independent of the mapping field"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.playtestUpscroll}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "playtestUpscroll",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Playtest upscroll</span>
-                                </label>
-
-                                <label
-                                    className="check-row"
                                     title="Show BPM red lines, SV green lines, and SM/SSC gimmick markers on the playfield"
                                 >
                                     <input
@@ -1425,23 +1452,6 @@ export function OptionsModal({
                                     <span>Show timing lines</span>
                                 </label>
 
-                                <label
-                                    className="check-row"
-                                    title="Play beatmap background videos (.mp4 / .webm) when available"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.videoEnabled}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "videoEnabled",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Background videos</span>
-                                </label>
-
                                 <label className="check-row">
                                     <input
                                         type="checkbox"
@@ -1455,29 +1465,6 @@ export function OptionsModal({
                                     />
                                     <span>Invert wheel scroll</span>
                                 </label>
-                            </div>
-
-                            <div
-                                className="inline-row"
-                                title="How the density graph in the bottom bar is colored"
-                            >
-                                <span>Timeline density colors</span>
-                                <select
-                                    value={settings.densityColorMode}
-                                    onChange={(e) =>
-                                        onChange(
-                                            "densityColorMode",
-                                            e.target.value === "type"
-                                                ? "type"
-                                                : "nps",
-                                        )
-                                    }
-                                >
-                                    <option value="nps">By intensity</option>
-                                    <option value="type">
-                                        By note type (rice / LN)
-                                    </option>
-                                </select>
                             </div>
 
                             <div className="inline-row">
@@ -1547,7 +1534,58 @@ export function OptionsModal({
                                     </div>
                                 )}
                             </div>
+                        </section>
 
+                        <section className="options-section">
+                            <h4 className="section-title">Playtest</h4>
+                            <div className="options-checks-row">
+                                <label
+                                    className="check-row"
+                                    title="Scroll direction of the playtest, independent of the mapping field"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.playtestUpscroll}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "playtestUpscroll",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Playtest upscroll</span>
+                                </label>
+                            </div>
+                        </section>
+
+                        <section className="options-section">
+                            <h4 className="section-title">Timeline</h4>
+                            <div
+                                className="inline-row"
+                                title="How the density graph in the bottom bar is colored"
+                            >
+                                <span>Timeline density colors</span>
+                                <select
+                                    value={settings.densityColorMode}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "densityColorMode",
+                                            e.target.value === "type"
+                                                ? "type"
+                                                : "nps",
+                                        )
+                                    }
+                                >
+                                    <option value="nps">By intensity</option>
+                                    <option value="type">
+                                        By note type (rice / LN)
+                                    </option>
+                                </select>
+                            </div>
+                        </section>
+
+                        <section className="options-section">
+                            <h4 className="section-title">StepMania</h4>
                             <div className="inline-row">
                                 <label
                                     className="check-row"
@@ -1728,7 +1766,7 @@ export function OptionsModal({
                     </>
                 )}
 
-                {tab === "appearance" && (
+                {show("appearance") && (
                     <>
                         <section className="options-section">
                             <h4 className="section-title">Interface Size</h4>
@@ -1777,25 +1815,75 @@ export function OptionsModal({
                         </section>
 
                         <section className="options-section">
-                            <h4 className="section-title">
-                                Performance &amp; FPS
-                            </h4>
-                            <label
-                                className="check-row"
-                                title="Display live FPS, average frame time (ms), and 1% low across all screens"
-                            >
+                            <h4 className="section-title">Background &amp; Video</h4>
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Background dim</span>
+                                    <span className="field-value">
+                                        {Math.round(
+                                            settings.backgroundDim * 100,
+                                        )}
+                                        %
+                                    </span>
+                                </div>
                                 <input
-                                    type="checkbox"
-                                    checked={settings.showFpsCounter}
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    value={settings.backgroundDim}
                                     onChange={(e) =>
                                         onChange(
-                                            "showFpsCounter",
-                                            e.target.checked,
+                                            "backgroundDim",
+                                            Number(e.target.value),
                                         )
                                     }
                                 />
-                                <span>Show FPS counter</span>
-                            </label>
+                            </div>
+
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Field opacity</span>
+                                    <span className="field-value">
+                                        {Math.round(
+                                            settings.fieldOpacity * 100,
+                                        )}
+                                        %
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.01}
+                                    value={settings.fieldOpacity}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "fieldOpacity",
+                                            Number(e.target.value),
+                                        )
+                                    }
+                                />
+                            </div>
+
+                            <div className="options-checks-row">
+                                <label
+                                    className="check-row"
+                                    title="Play beatmap background videos (.mp4 / .webm) when available"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.videoEnabled}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "videoEnabled",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Background videos</span>
+                                </label>
+                            </div>
                         </section>
 
                         <section className="options-section">
@@ -1883,10 +1971,32 @@ export function OptionsModal({
                                 </label>
                             </div>
                         </section>
+
+                        <section className="options-section">
+                            <h4 className="section-title">
+                                Performance &amp; FPS
+                            </h4>
+                            <label
+                                className="check-row"
+                                title="Display live FPS, average frame time (ms), and 1% low across all screens"
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.showFpsCounter}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "showFpsCounter",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Show FPS counter</span>
+                            </label>
+                        </section>
                     </>
                 )}
 
-                {tab === "controls" && (
+                {show("controls") && (
                     <KeybindsPanel
                         initialKeyCount={activeKeyCount}
                         laneKeybinds={settings.laneKeybinds}

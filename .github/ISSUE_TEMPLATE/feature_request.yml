@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a new feature or an improvement for Hiro
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+    - type: markdown
+      attributes:
+          value: |
+              Thanks for the idea! Mockups or examples from other editors are welcome (drag images into any field below).
+    - type: textarea
+      id: problem
+      attributes:
+          label: What would it help with?
+          description: The problem or the workflow it would make easier.
+      validations:
+          required: true
+    - type: textarea
+      id: proposal
+      attributes:
+          label: Your idea
+          description: How you imagine it working.
+    - type: textarea
+      id: system
+      attributes:
+          label: System info
+          description: Filled in by Hiro (optional).
+          render: text

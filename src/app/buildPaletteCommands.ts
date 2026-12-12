@@ -28,6 +28,8 @@ export interface PaletteCommandActions {
     openSkins: () => void;
     openKeybinds: () => void;
     checkForUpdates: () => void;
+    // Report a bug / Suggest a feature (absent hides the command)
+    openFeedback?: () => void;
     exitApp: () => void;
     showVolumeHud: () => void;
     setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
@@ -112,6 +114,9 @@ export interface PaletteCommandActions {
     stepSnap: (direction: 1 | -1) => void;
     stepPlaybackRate: (direction: 1 | -1) => void;
     resetFpsPosition: () => void;
+    // Swaps the mapping field and the playtest / reference pane (absent
+    // hides the command)
+    swapSidePane?: () => void;
     // Full-screen recording mode of the open map
     enterShowcase: () => void;
     // Collab commands; absent hides them (the loopback test is dev only)
@@ -169,6 +174,8 @@ export interface BuildPaletteCommandsContext {
     referenceMinimapHidden: boolean;
     // The FPS counter was moved away from its default spot
     fpsPositionCustom: boolean;
+    // Side of the stage the playtest / reference pane takes
+    sidePaneSide?: "left" | "right";
     actions: PaletteCommandActions;
 }
 
@@ -179,6 +186,11 @@ const OPTIONS_TAB_COMMANDS: readonly {
     label: string;
     keywords: string[];
 }[] = [
+    {
+        tab: "collab",
+        label: "Collab",
+        keywords: ["profile", "name", "avatar", "whitelist", "discord"],
+    },
     {
         tab: "library",
         label: "Library",
@@ -192,12 +204,18 @@ const OPTIONS_TAB_COMMANDS: readonly {
     {
         tab: "editor",
         label: "Editor",
-        keywords: ["scroll", "density", "timing lines", "upscroll"],
+        keywords: [
+            "scroll",
+            "density",
+            "timing lines",
+            "upscroll",
+            "snap colors",
+        ],
     },
     {
         tab: "appearance",
         label: "Appearance",
-        keywords: ["skin", "colors", "snap colors"],
+        keywords: ["skin", "background", "dim", "video", "fps", "scale"],
     },
 ];
 
@@ -286,6 +304,25 @@ function updateCommands(actions: PaletteCommandActions): PaletteCommand[] {
             keywords: ["update", "upgrade", "new version", "release"],
             run: actions.checkForUpdates,
         },
+        ...(actions.openFeedback
+            ? [
+                  {
+                      id: "app.feedback",
+                      title: "Report a Bug / Suggest a Feature…",
+                      category: "View" as const,
+                      keywords: [
+                          "bug",
+                          "issue",
+                          "feedback",
+                          "feature",
+                          "request",
+                          "github",
+                          "report",
+                      ],
+                      run: actions.openFeedback,
+                  },
+              ]
+            : []),
     ];
 }
 
@@ -817,6 +854,7 @@ function buildEditorCommands(
         editorMinimapHidden,
         referenceMinimapHidden,
         fpsPositionCustom,
+        sidePaneSide,
     } = ctx;
 
     const hasEditableSession = session !== null && !session.readOnly;
@@ -1568,6 +1606,43 @@ function buildEditorCommands(
                     !settings.showTimingLines,
                 ),
         },
+        {
+            id: "view.rate-scroll",
+            title: "Toggle Scroll Speed Kept at Any Rate",
+            category: "View",
+            keywords: [
+                "rate",
+                "speed",
+                "scroll",
+                "dt",
+                "playtest",
+                "judgment",
+                "windows",
+            ],
+            badge: settings.rateIndependentScroll ? "ON" : "OFF",
+            badgeTone: settings.rateIndependentScroll ? "ok" : "default",
+            run: () =>
+                actions.setSetting(
+                    "rateIndependentScroll",
+                    !settings.rateIndependentScroll,
+                ),
+        },
+        ...(actions.swapSidePane
+            ? [
+                  {
+                      id: "view.swap-panes",
+                      title: "Swap Mapping Field and Playtest / Reference Pane",
+                      category: "View" as const,
+                      keywords: ["swap", "side", "left", "right", "split"],
+                      badge:
+                          sidePaneSide === "left"
+                              ? "Pane left"
+                              : "Pane right",
+                      badgeTone: "accent" as const,
+                      run: actions.swapSidePane,
+                  },
+              ]
+            : []),
         {
             id: "view.density-colors",
             title: "Toggle Timeline Density Colors (NPS / Note type)",

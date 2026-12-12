@@ -102,7 +102,7 @@ export function JoinSessionModal({
                         The host's map opens in the editor; its files are downloaded
                         to a session folder. Save a copy to keep it after the session.
                         {needsName &&
-                            " You can change your name and add a picture in Options → General."}
+                            " You can change your name and add a picture in Options → Collab."}
                     </p>
                 </form>
             )}

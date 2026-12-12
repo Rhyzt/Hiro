@@ -39,6 +39,7 @@ import {
     sameUiLayout,
     savePreset,
     setFieldAnchor,
+    setSidePaneSide,
     setFpsPosition,
     setMinimapLayout,
     setPlaytestHudElement,
@@ -121,6 +122,8 @@ export interface UseUiLayoutResult {
     resizeZoneSplit: (side: DockSide, split: number) => void;
     swapZoneGroups: (side: DockSide) => void;
     setFieldAnchorFor: (pane: FieldPane, anchor: number) => void;
+    // Swaps the mapping field and the playtest / reference pane
+    swapSidePane: () => void;
     setMinimapLayoutFor: (
         pane: MinimapPane,
         patch: Partial<MinimapLayout>,
@@ -305,6 +308,15 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         update((prev) => setFieldAnchor(prev, pane, anchor));
     }
 
+    function swapSidePane() {
+        update((prev) =>
+            setSidePaneSide(
+                prev,
+                prev.sidePaneSide === "left" ? "right" : "left",
+            ),
+        );
+    }
+
     function setMinimapLayoutFor(
         pane: MinimapPane,
         patch: Partial<MinimapLayout>,
@@ -471,6 +483,7 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         resizeZoneSplit,
         swapZoneGroups,
         setFieldAnchorFor,
+        swapSidePane,
         setMinimapLayoutFor,
         toggleMinimapHidden,
         setFpsPositionInLayout,

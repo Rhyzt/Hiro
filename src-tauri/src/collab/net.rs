@@ -138,9 +138,9 @@ struct JoinRequestClosedMessage {
     request_id: u64,
 }
 // A guest whose identity is a copy of the host's (a copied data folder)
-const SAME_ID_AS_HOST: &str = "Your collab ID is the same as the host's (was a Hiro data folder copied?). Reset it in Options → General → Collab Profile, then join again.";
+const SAME_ID_AS_HOST: &str = "Your collab ID is the same as the host's (was a Hiro data folder copied?). Reset it in Options → Collab → Collab Profile, then join again.";
 // Another Hiro with this guest's identity is in the session
-const SAME_ID_IN_SESSION: &str = "Someone with your collab ID is already in this session. If you just restarted Hiro, try again in a few seconds; otherwise reset your collab ID in Options → General → Collab Profile.";
+const SAME_ID_IN_SESSION: &str = "Someone with your collab ID is already in this session. If you just restarted Hiro, try again in a few seconds; otherwise reset your collab ID in Options → Collab → Collab Profile.";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())

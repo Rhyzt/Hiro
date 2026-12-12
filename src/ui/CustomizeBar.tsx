@@ -1,3 +1,5 @@
+import type { SidePaneSide } from "../core/uiLayout";
+
 interface CustomizeBarProps {
     // Name of the active preset (null when none is applied)
     presetName: string | null;
@@ -5,6 +7,9 @@ interface CustomizeBarProps {
     onUpdatePreset: () => void;
     onReset: () => void;
     onOpenPresets: () => void;
+    // Side of the stage the playtest / reference pane takes
+    sidePaneSide: SidePaneSide;
+    onSwapSidePane: () => void;
     onDone: () => void;
 }
 
@@ -15,6 +20,8 @@ export function CustomizeBar({
     onUpdatePreset,
     onReset,
     onOpenPresets,
+    sidePaneSide,
+    onSwapSidePane,
     onDone,
 }: CustomizeBarProps) {
     return (
@@ -44,6 +51,16 @@ export function CustomizeBar({
                         Update preset
                     </button>
                 )}
+                <button
+                    className="btn-compact"
+                    title={`Swap the mapping field and the playtest / reference pane (that pane is now on the ${sidePaneSide}; the side is kept for the next time one opens)`}
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onSwapSidePane();
+                    }}
+                >
+                    Swap panes
+                </button>
                 <button
                     className="btn-compact"
                     title="Restore the default layout"

@@ -95,6 +95,7 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "view.zoom-in", label: "Zoom in" },
             { id: "view.zoom-out", label: "Zoom out" },
             { id: "view.timing-lines", label: "Timing lines" },
+            { id: "view.rate-scroll", label: "Keep scroll speed at any rate" },
             { id: "view.upscroll", label: "Upscroll" },
             { id: "view.video", label: "Background video" },
             "sep",
@@ -108,6 +109,7 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "view.fps", label: "FPS counter" },
             "sep",
             { id: "layout.customize", label: "Customize layout" },
+            { id: "view.swap-panes", label: "Swap panes" },
             { id: "layout.reset", label: "Reset layout" },
             { id: "layout.presets", label: "Layout presets…" },
             { prefix: LAYOUT_PRESET_ID_PREFIX },
@@ -168,6 +170,7 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "app.skins", label: "Skins…" },
             "sep",
             { id: "app.check-updates", label: "Check for updates…" },
+            { id: "app.feedback", label: "Report a bug / Suggest a feature…" },
         ],
     },
 ];

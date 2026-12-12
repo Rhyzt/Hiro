@@ -157,6 +157,23 @@ export function resolvePlaytestWindows(
     return { ...DEFAULT_PLAYTEST_WINDOWS };
 }
 
+// Windows in chart ms that last as long in real time at `playbackRate` as
+// `windows` do at 1.00x (judging is done in chart time)
+export function scaleWindowsForRate(
+    windows: JudgmentWindows,
+    playbackRate: number,
+): JudgmentWindows {
+    if (!(playbackRate > 0) || playbackRate === 1) return windows;
+    return {
+        max: windows.max * playbackRate,
+        w300: windows.w300 * playbackRate,
+        w200: windows.w200 * playbackRate,
+        w100: windows.w100 * playbackRate,
+        w50: windows.w50 * playbackRate,
+        miss: windows.miss * playbackRate,
+    };
+}
+
 function judgeDelta(
     absDeltaMs: number,
     windows: JudgmentWindows,

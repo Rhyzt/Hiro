@@ -108,6 +108,15 @@
     white-space: nowrap;
 }
 
+.sub-tabs.seven {
+    grid-template-columns: repeat(7, 1fr);
+}
+
+.sub-tabs.seven .sub-tab {
+    padding: 5px 2px;
+    white-space: nowrap;
+}
+
 /* History block: the Undo / Redo steps */
 .history-list {
     display: flex;

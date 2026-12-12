@@ -381,6 +381,7 @@ export function showcaseBoxes(
             defaults[id],
             geom.width,
             geom.height,
+            { ...sizes[id], scale: el.scale },
         );
         out[id] = {
             ...center,
