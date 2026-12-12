@@ -309,7 +309,7 @@ export function TimingPanel({
                                     className={`timing-item${
                                         isSelected ? " selected" : ""
                                     }${isActive ? " active" : ""}`}
-                                    title="Click: jump Â· Ctrl+Click: jump and pause"
+                                    title="Click: jump · Ctrl+Click: jump and pause"
                                     onClick={(e) => {
                                         setSelectedIndex(i);
                                         if (tp.time < 0) return;
@@ -326,7 +326,7 @@ export function TimingPanel({
 
                                     <span className="timing-bpm">
                                         {isKiaiEffect(tp.sound?.effects)
-                                            ? "â˜… "
+                                            ? "★ "
                                             : ""}
                                         {formatBpm(tp.bpm)} BPM
                                     </span>
@@ -405,7 +405,7 @@ export function TimingPanel({
                                         })
                                     }
                                 >
-                                    Ã·2
+                                    ÷2
                                 </button>
                                 <button
                                     className="btn-compact"
@@ -416,7 +416,7 @@ export function TimingPanel({
                                         })
                                     }
                                 >
-                                    Ã—2
+                                    ×2
                                 </button>
                             </div>
                         </div>

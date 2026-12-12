@@ -203,6 +203,21 @@ describe("validation", () => {
         const op: ChartOp = { kind: "noteUpdate", id: 12345, set: { lane: 1 } };
         expect(applyOps(demoChart, [op])).toBe(demoChart);
     });
+
+    it("rejects inherited keys as metadata or note fields", () => {
+        const bad = [
+            { kind: "setMeta", key: "toString", value: "x" },
+            { kind: "setMeta", key: "hasOwnProperty", value: "x" },
+            { kind: "noteUpdate", id: 1, unset: ["constructor"] },
+            { kind: "noteUpdate", id: 1, set: { constructor: 1 } },
+            {
+                kind: "noteAdd",
+                note: { id: 999, type: "rice", time: 0, lane: 0, toString: "x" },
+            },
+        ];
+        for (const op of bad) expect(validateOp(op, guest)).toBe(false);
+        expect(applyOps(demoChart, bad as ChartOp[], guest)).toBe(demoChart);
+    });
 });
 
 describe("opEntityKey", () => {

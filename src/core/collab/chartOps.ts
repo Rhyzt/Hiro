@@ -49,6 +49,13 @@ type AnyNoteKey = Exclude<
 
 export type NoteField = AnyNoteKey;
 
+// Own-key check for the key sets below: `in` would also accept inherited
+// keys such as "constructor" or "toString" sent in another client's op
+// (Object.hasOwn needs ES2022, the project targets ES2020)
+function hasOwnKey(obj: object, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 // A Record over every note key: adding a field to the note types without
 // listing it here is a compile error, so no field is silently left unsynced
 const NOTE_FIELD_SET: Record<NoteField, true> = {
@@ -368,7 +375,11 @@ export function isValidNote(n: unknown, keyCount: number): n is Note {
     if (!isObject(n)) return false;
     if (!Number.isSafeInteger(n.id) || (n.id as number) <= 0) return false;
     for (const key of Object.keys(n)) {
-        if (key !== "id" && !(key in NOTE_FIELD_SET) && n[key] !== undefined) {
+        if (
+            key !== "id" &&
+            !hasOwnKey(NOTE_FIELD_SET, key) &&
+            n[key] !== undefined
+        ) {
             return false;
         }
     }
@@ -502,7 +513,7 @@ function isValidNotePatch(op: Loose): boolean {
     if (set !== undefined) {
         if (!isObject(set)) return false;
         for (const key of Object.keys(set)) {
-            if (!(key in NOTE_FIELD_SET)) return false;
+            if (!hasOwnKey(NOTE_FIELD_SET, key)) return false;
             const v = set[key];
             if (
                 v !== undefined &&
@@ -515,7 +526,7 @@ function isValidNotePatch(op: Loose): boolean {
     if (unset !== undefined) {
         if (!Array.isArray(unset)) return false;
         for (const key of unset) {
-            if (typeof key !== "string" || !(key in NOTE_FIELD_SET))
+            if (typeof key !== "string" || !hasOwnKey(NOTE_FIELD_SET, key))
                 return false;
             if (REQUIRED_NOTE_FIELDS.has(key as NoteField)) return false;
         }
@@ -551,7 +562,7 @@ export function validateOp(op: unknown, ctx: ApplyContext): op is ChartOp {
         case "setMeta":
             return (
                 typeof op.key === "string" &&
-                op.key in META_KEY_SET &&
+                hasOwnKey(META_KEY_SET, op.key) &&
                 isValidMetaValue(op.key as MetaKey, op.value)
             );
         case "setField":

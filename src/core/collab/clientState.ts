@@ -14,6 +14,7 @@ import {
     applyOpsWithReport,
     diffChart,
     opEntityKey,
+    validateOp,
     type ApplyContext,
     type ChartOp,
 } from "./chartOps";
@@ -72,6 +73,19 @@ function contextFor(
 
 function ownContext(state: ClientState): ApplyContext {
     return contextFor(state, state.clientId, state.uid);
+}
+
+// Adds the entity keys of another client's ops to `out`. Ops that fail
+// validation are skipped, as applyOps skips them: a malformed op (e.g. a
+// noteAdd without its note) must not throw and stall every client.
+function pushRemoteKeys(
+    out: string[],
+    ops: readonly ChartOp[],
+    ctx: ApplyContext,
+): void {
+    for (const op of ops) {
+        if (validateOp(op, ctx)) out.push(opEntityKey(op));
+    }
 }
 
 // This client's uid as the welcome lists it
@@ -179,7 +193,11 @@ export function receive(
             mustReplay = true;
             continue;
         }
-        for (const op of next.ops) remoteKeys.push(opEntityKey(op));
+        pushRemoteKeys(
+            remoteKeys,
+            next.ops,
+            contextFor(state, next.clientId, next.uid),
+        );
         if (confirmed !== before) mustReplay = true;
     }
 
@@ -270,7 +288,10 @@ export function rejoinCollabClient(
         if (b.clientId === prev.clientId) {
             sequenced.add(b.batchId);
         } else {
-            for (const op of b.ops) remoteKeys.push(opEntityKey(op));
+            pushRemoteKeys(remoteKeys, b.ops, {
+                fromHost: b.clientId === welcome.hostId,
+                uid: b.uid,
+            });
         }
     }
 

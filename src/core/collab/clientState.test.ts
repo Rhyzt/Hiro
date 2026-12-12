@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import { demoChart } from "../../demo";
 import { addNote, moveNote, moveNotesFrom, removeNote } from "../edit";
 import type { Chart } from "../model";
-import { createClientState, localEdit, receive } from "./clientState";
+import {
+    createClientState,
+    createCollabClient,
+    localEdit,
+    receive,
+    rejoinCollabClient,
+} from "./clientState";
 import { sameData, type ChartOp } from "./chartOps";
 import { CollabRoomFullError, LoopbackSequencer } from "./loopback";
 import { MAX_COLLAB_PEERS, type CollabWelcome } from "./protocol";
@@ -203,6 +209,61 @@ describe("client state", () => {
         expect(note(state.view, 1)?.lane).toBe(2);
         expect(note(state.view, 1)?.hitSound).toBe(2);
         expect(note(state.confirmed, 1)?.lane).toBe(3);
+    });
+
+    it("skips malformed remote ops instead of stalling", () => {
+        // Ops that pass the sequencer's envelope check but lack their body
+        const noBody = [
+            { kind: "noteAdd" },
+            { kind: "sectionPut" },
+        ] as unknown as ChartOp[];
+        const welcome: CollabWelcome = {
+            protocol: 1,
+            clientId: 9,
+            hostId: 1,
+            snapshot: demoChart,
+            backlog: [
+                { seq: 1, clientId: 2, uid: "u2", batchId: 1, ops: noBody },
+                {
+                    seq: 2,
+                    clientId: 2,
+                    uid: "u2",
+                    batchId: 2,
+                    ops: [{ kind: "noteUpdate", id: 1, set: { lane: 2 } }],
+                },
+            ],
+            idBlocks: [],
+            mapFileName: "",
+            audioOffsetMs: null,
+            assets: [],
+            peers: [],
+            baseSeq: 0,
+            hostSaveState: null,
+            chat: [],
+        };
+        // Joining over a backlog that holds them works
+        let state = createClientState(welcome);
+        expect(state.confirmedSeq).toBe(2);
+        expect(note(state.view, 1)?.lane).toBe(2);
+
+        // A live batch mixing them with a valid op still moves the sequence on
+        const result = receive(state, {
+            seq: 3,
+            clientId: 2,
+            uid: "u2",
+            batchId: 3,
+            ops: [...noBody, { kind: "noteUpdate", id: 1, set: { lane: 3 } }],
+        });
+        state = result.state;
+        expect(state.confirmedSeq).toBe(3);
+        expect(note(state.view, 1)?.lane).toBe(3);
+        expect(result.remoteKeys).toEqual(["note:1"]);
+
+        // A rejoin over the same backlog does not throw either
+        const old = createCollabClient({ ...welcome, backlog: [] });
+        const rejoined = rejoinCollabClient(old, welcome);
+        expect(rejoined).not.toBeNull();
+        expect(rejoined?.client.state.confirmedSeq).toBe(2);
     });
 
     it("lets a late joiner catch up from the backlog", () => {
