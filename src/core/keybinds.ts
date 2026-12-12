@@ -904,5 +904,17 @@ export function sanitizeShortcutOverrides(raw: unknown): ShortcutOverrides {
             out[def.action] = normalized;
         }
     }
+    // An action that kept its default key loses it when the user already gave
+    // that key to another action (e.g. a default added in a later version
+    // that an older custom binding already uses), as setShortcut would
+    for (const def of SHORTCUT_DEFINITIONS) {
+        if (def.action in out || def.defaultCombo === null) continue;
+        const taken = SHORTCUT_DEFINITIONS.some(
+            (other) =>
+                other.action !== def.action &&
+                sameCombo(out[other.action], def.defaultCombo),
+        );
+        if (taken) out[def.action] = null;
+    }
     return out;
 }

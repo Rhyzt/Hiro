@@ -2076,6 +2076,7 @@ export default function App() {
         playtestAuto,
         uiLayoutState.uiLayout.minimap,
         uiLayoutState.uiLayout.fpsPosition,
+        uiLayoutState.uiLayout.sidePaneSide,
         commandPaletteOpen,
         menuBarOpen,
         hasPinnedQuickActions,

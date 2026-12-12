@@ -110,14 +110,17 @@ export function getDifficultyCalculator(
     return DIFFICULTY_CALCULATORS.find((c) => c.id === id);
 }
 
-// Calculator of the map's own game
+// Calculator of the map's own game. MinaCalc only rates some keymodes: other
+// .sm / .ssc charts use the osu!mania one (it rates every keymode).
 export function defaultCalculatorId(chart: Chart): string {
     switch (chartFormat(chart)) {
         case "qua":
             return "quaver";
         case "sm":
         case "ssc":
-            return "etterna";
+            return etternaCalculator.supports?.(chart) === false
+                ? "osu-mania"
+                : "etterna";
         default:
             return "osu-mania";
     }

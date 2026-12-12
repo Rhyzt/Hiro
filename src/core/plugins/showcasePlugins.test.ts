@@ -230,6 +230,9 @@ describe("difficulty over time", () => {
             "sm",
         );
         expect(defaultCalculatorId(chart)).toBe("etterna");
+        // Keymodes MinaCalc cannot rate fall back to the osu!mania calculator
+        expect(defaultCalculatorId({ ...chart, keyCount: 5 })).toBe("osu-mania");
+        expect(defaultCalculatorId({ ...chart, keyCount: 7 })).toBe("etterna");
         expect(await calculateEtternaBlocks(chart, 1, 4000)).toEqual([
             { startMs: 0, endMs: 4000, value: 2 },
             { startMs: 12000, endMs: 16000, value: 3 },

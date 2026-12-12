@@ -109,6 +109,30 @@ describe("difficulty over time: update interval", () => {
         ]);
     });
 
+    it("refuses overlapping Etterna windows with too many rows before sending them", async () => {
+        let calls = 0;
+        setMinaCalcBlocksBackend(async (blocks, _keys, rate) => {
+            calls++;
+            return blocks.map(
+                (rows) => ({ rate, overall: rows.length }) as MinaCalcScores,
+            );
+        });
+        // 2000 rows in 20 s, each of 300 windows of 30 s holds about all of
+        // them: ~600k rows in total
+        const chart = makeChart(
+            notesAt(Array.from({ length: 2000 }, (_, i) => i * 10)),
+            "sm",
+        );
+        const starts = Array.from({ length: 300 }, (_, i) => i);
+        await expect(
+            calculateEtternaWindows(chart, 1, starts, 30000),
+        ).rejects.toThrow(/too long to rate in blocks/);
+        expect(calls).toBe(0);
+        // Fewer windows still go through
+        await calculateEtternaWindows(chart, 1, starts.slice(0, 100), 30000);
+        expect(calls).toBe(1);
+    });
+
     it("joins neighbouring frames with the same text", () => {
         expect(
             mergeEqualFrames([

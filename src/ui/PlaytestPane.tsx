@@ -698,8 +698,9 @@ export function PlaytestPane({
             currentSongMsRef.current = songMs;
             pausedRef.current = true;
             setPaused(true);
-            // Keys held while pausing are let go (pressed again on resume)
-            heldLanesRef.current.clear();
+            // Keys held while pausing stay held: a long note still held on
+            // resume goes on. One let go while paused is released at the
+            // paused time (onKeyUp).
             autoPulseRef.current.clear();
             if (hasAudio) player.pause();
         }
@@ -833,12 +834,23 @@ export function PlaytestPane({
                 return;
             }
 
-            if (matchesShortcut(e, live.shortcuts.playtestPause)) {
+            // A lane key wins over a pause shortcut bound to the same key
+            const isLaneKey =
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !e.altKey &&
+                !e.shiftKey &&
+                laneForKey(live.keybinds, e.code) !== -1;
+            if (
+                !isLaneKey &&
+                matchesShortcut(e, live.shortcuts.playtestPause)
+            ) {
                 e.preventDefault();
                 e.stopPropagation();
                 if (e.repeat) return;
                 if (pausedRef.current) resume();
-                else pause();
+                // The song ended: nothing to pause (as togglePause)
+                else if (!hasAudio || player.playing) pause();
                 return;
             }
 
@@ -932,9 +944,19 @@ export function PlaytestPane({
             if (lane === -1) return;
             e.preventDefault();
             e.stopPropagation();
-            if (liveRef.current.autoOn || pausedRef.current) return;
+            if (liveRef.current.autoOn) return;
             if (!heldLanesRef.current.has(lane)) return;
             heldLanesRef.current.delete(lane);
+            if (pausedRef.current) {
+                // Let go while paused: released at the paused time, without
+                // a hitsound (the song is not playing)
+                releasePlaytestLane(
+                    stateRef.current,
+                    lane,
+                    currentSongMsRef.current,
+                );
+                return;
+            }
             const relMs = sampleEventClock(e);
             currentSongMsRef.current = relMs;
             const liftNote = findPlaytestLiftNote(

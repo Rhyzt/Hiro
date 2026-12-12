@@ -108,7 +108,10 @@ fn do_list_stickers(dir: &Path) -> Vec<String> {
 #[tauri::command]
 pub async fn import_showcase_sticker(app: AppHandle, source_path: String) -> Result<String, String> {
     let dir = stickers_dir(&app)?;
+    let gate = path_guard::PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        // Only images picked through the file dialog (or inside app data)
+        gate.check(Path::new(&source_path))?;
         do_import_sticker(&dir, Path::new(&source_path)).map(|p| p.to_string_lossy().to_string())
     })
     .await

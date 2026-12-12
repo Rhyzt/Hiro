@@ -166,6 +166,11 @@ export function buildEtternaReport(
 const NO_BACKEND_REASON =
     "Etterna MinaCalc runs in Hiro's desktop backend, which is not available here.";
 
+// Rows one blocks request may hold in total (MAX_ROWS in minacalc.rs, which
+// refuses bigger requests with the same message)
+const MAX_BLOCK_ROWS = 500_000;
+const TOO_LONG_FOR_BLOCKS = "The chart is too long to rate in blocks.";
+
 // Why MinaCalc cannot rate this chart at this rate (null when it can)
 function unsupportedReason(keyCount: number, rate: number): string | null {
     if (!MINACALC_KEYMODES.includes(keyCount)) {
@@ -238,6 +243,9 @@ export async function calculateEtternaWindows(
     const windowSec = windowMs / 1000;
     const rated: number[] = [];
     const windows: MinaCalcRow[][] = [];
+    // Overlapping windows copy the same rows: stop before building a
+    // request the backend would refuse anyway
+    let totalRows = 0;
     let first = 0;
     for (let i = 0; i < starts.length; i++) {
         const startSec = starts[i] / 1000;
@@ -256,6 +264,8 @@ export async function calculateEtternaWindows(
             });
         }
         if (local.length === 0) continue;
+        totalRows += local.length;
+        if (totalRows > MAX_BLOCK_ROWS) throw new Error(TOO_LONG_FOR_BLOCKS);
         rated.push(i);
         windows.push(local);
     }

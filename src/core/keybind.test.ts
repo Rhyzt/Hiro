@@ -187,4 +187,20 @@ describe("configurable editor shortcuts", () => {
             mirror: null,
         });
     });
+
+    it("unbinds a default key that a custom binding already uses", () => {
+        // A binding saved before Shift+P became the playtest pause default
+        const loaded = sanitizeShortcutOverrides({
+            save: { code: "KeyP", shift: true },
+        });
+        expect(loaded).toEqual({
+            save: { code: "KeyP", shift: true },
+            playtestPause: null,
+        });
+        const resolved = resolveShortcuts(loaded);
+        expect(resolved.save).toEqual({ code: "KeyP", shift: true });
+        expect(resolved.playtestPause).toBeNull();
+        // Loading it again changes nothing
+        expect(sanitizeShortcutOverrides(loaded)).toEqual(loaded);
+    });
 });
