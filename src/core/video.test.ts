@@ -104,6 +104,39 @@ describe("Background video parsing and resolution", () => {
         expect(parseOsu(added).videoFile).toBe("mv.mp4");
     });
 
+    it("keeps a quoted video name with commas as one field", () => {
+        const chart = parseOsu(
+            [
+                "osu file format v14",
+                "[General]",
+                "AudioFilename: audio.mp3",
+                "Mode: 3",
+                "[Difficulty]",
+                "CircleSize:4",
+                "[Events]",
+                'Video,-1250,"a,b.mp4",0,0',
+                "[TimingPoints]",
+                "0,500,4,1,0,100,1,0",
+                "[HitObjects]",
+            ].join("\r\n"),
+        );
+        expect(chart.videoFile).toBe("a,b.mp4");
+        expect(chart.videoOffsetMs).toBe(-1250);
+
+        // Unchanged: the line stays exactly as it was
+        expect(writeOsu(chart)).toContain('Video,-1250,"a,b.mp4",0,0');
+
+        // New file: only the name field is replaced, extra fields are kept
+        const swapped = writeOsu(setChartVideo(chart, "mv.mp4"));
+        expect(swapped).toContain('Video,-1250,"mv.mp4",0,0');
+        expect(swapped).not.toContain("b.mp4");
+
+        // New offset keeps the name with its commas
+        const shifted = writeOsu(setChartVideoOffset(chart, 300));
+        expect(shifted).toContain('Video,300,"a,b.mp4",0,0');
+        expect(parseOsu(shifted).videoFile).toBe("a,b.mp4");
+    });
+
     it("setChartVideoOffset rounds, clamps and skips no-ops", () => {
         const base = parseOsu(
             [

@@ -418,12 +418,31 @@ function mergeEventBackground(
     return out;
 }
 
+// Splits an [Events] line on the commas outside double quotes, so a quoted
+// file name with commas stays one field (quotes are kept: joining the
+// fields with "," gives the line back)
+function splitEventFields(line: string): string[] {
+    const fields: string[] = [];
+    let start = 0;
+    let quoted = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') quoted = !quoted;
+        else if (ch === "," && !quoted) {
+            fields.push(line.slice(start, i));
+            start = i + 1;
+        }
+    }
+    fields.push(line.slice(start));
+    return fields;
+}
+
 // In [Events], a video is a line like: Video,-1000,"mv.mp4" or 1,0,"mv.mp4"
 function parseVideo(
     lines: string[],
 ): { file: string; offsetMs: number } | undefined {
     for (const line of lines) {
-        const parts = line.split(",");
+        const parts = splitEventFields(line);
         const kind = parts[0]?.trim();
         if (kind !== "1" && kind !== "Video") continue;
         const name = parts[2]?.trim().replace(/^"|"$/g, "");
@@ -479,7 +498,7 @@ function mergeEventVideo(
         out.splice(bgIndex + 1, 0, `Video,${offsetText},"${nextFile}"`);
         return out;
     }
-    const parts = origEvents[index].split(",");
+    const parts = splitEventFields(origEvents[index]);
     parts[1] = offsetText;
     if (prev?.file !== nextFile) parts[2] = `"${nextFile}"`;
     out[index] = parts.join(",");

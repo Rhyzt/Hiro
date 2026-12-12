@@ -114,6 +114,39 @@ describe("exportChart", () => {
         });
     });
 
+    it("drops the .sm / .ssc subtitle from .osu / .qua exports", () => {
+        const noAssets = {
+            includeAudio: false,
+            includeBackground: false,
+            includeHitsounds: false,
+        };
+        const withSubtitle = GIMMICK_SSC.replace(
+            "#ARTIST:Hiro;",
+            "#SUBTITLE:(Short Ver.);\n#ARTIST:Hiro;",
+        );
+        const ssc = parseSmCharts(withSubtitle)[0].chart;
+        expect(ssc.metadata.title).toBe("Export Lab");
+
+        // .osu and .qua have no subtitle: only #TITLE is exported
+        const osz = buildExportPlan([ssc], { target: "osz", ...noAssets });
+        const osu = osz.chartFiles[0].content;
+        expect(parseOsu(osu).metadata.title).toBe("Export Lab");
+        expect(osu).not.toContain("Short Ver.");
+        expect(osz.suggestedFileName).not.toContain("Short Ver.");
+
+        const qua = buildExportPlan([ssc], { target: "qua", ...noAssets });
+        expect(parseQua(qua.chartFiles[0].content).metadata.title).toBe(
+            "Export Lab",
+        );
+        expect(qua.chartFiles[0].content).not.toContain("Short Ver.");
+
+        // .sm / .ssc targets keep #TITLE and #SUBTITLE apart
+        const sscOut = buildExportPlan([ssc], { target: "ssc", ...noAssets });
+        const reparsed = parseSmCharts(sscOut.chartFiles[0].content)[0].chart;
+        expect(reparsed.metadata.title).toBe("Export Lab");
+        expect(reparsed.metadata.subtitle).toBe("(Short Ver.)");
+    });
+
     it("keeps asset names with consecutive dots but drops '..' traversal segments", () => {
         const chart: Chart = {
             ...makeOsuSample("Dots", 120),
