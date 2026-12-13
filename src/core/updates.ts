@@ -6,6 +6,7 @@ export type UpdateState =
     | { status: "checking" }
     // Manual check found nothing newer (version null if unknown)
     | { status: "upToDate"; version: string | null }
+    // `notes`: the whole release notes (Markdown), shown in What's new
     | { status: "available"; version: string; notes: string | null }
     // percent is null while the download size is unknown
     | { status: "downloading"; version: string; percent: number | null }
@@ -17,8 +18,16 @@ export const STARTUP_UPDATE_CHECK_DELAY_MS = 5000;
 // The "up to date" notice closes by itself after this long
 export const UP_TO_DATE_NOTICE_MS = 4000;
 
-// Longest release notes excerpt shown in the notice
+// Longest release notes excerpt the update notice of Hiro 1.0.x shows (1.1
+// and later open the whole notes in What's new instead): the notes start
+// with a summary shorter than this (src/releaseNotes.md)
 export const MAX_UPDATE_NOTES_CHARS = 280;
+
+// The release notes of an update, or null when it has none
+export function updateNotes(body: string | null | undefined): string | null {
+    const text = body?.trim() ?? "";
+    return text === "" ? null : text;
+}
 
 // Whole percent downloaded (0-100), or null when the total size is unknown
 export function downloadPercent(
@@ -31,7 +40,8 @@ export function downloadPercent(
 }
 
 // Short plain-text excerpt of the release notes (markdown headings and
-// bullets stripped, blank lines collapsed), or null when there are none
+// bullets stripped, blank lines collapsed), or null when there are none:
+// what the update notice of Hiro 1.0.x shows
 export function summarizeReleaseNotes(
     body: string | null | undefined,
     maxChars: number = MAX_UPDATE_NOTES_CHARS,

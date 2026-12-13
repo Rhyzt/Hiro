@@ -3,8 +3,8 @@ import { formatDisplayVersion } from "../core/appVersion";
 import {
     downloadPercent,
     STARTUP_UPDATE_CHECK_DELAY_MS,
-    summarizeReleaseNotes,
     UP_TO_DATE_NOTICE_MS,
+    updateNotes,
     type UpdateState,
 } from "../core/updates";
 import { loadAppVersion } from "../platform/appWindow";
@@ -65,7 +65,7 @@ export function useUpdater({
                 setState({
                     status: "available",
                     version: formatDisplayVersion(update.version),
-                    notes: summarizeReleaseNotes(update.body),
+                    notes: updateNotes(update.body),
                 });
                 return;
             }

@@ -974,6 +974,50 @@
     padding-right: 2px;
 }
 
+/* What's new (ui/ReleaseNotesModal.tsx): sized like Options */
+.release-notes-body {
+    gap: 8px;
+    line-height: 1.5;
+    user-select: text;
+}
+
+.release-notes-heading {
+    margin: 8px 0 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+h3.release-notes-heading {
+    font-size: 14px;
+}
+
+.release-notes-paragraph {
+    margin: 0;
+    color: var(--text-primary);
+}
+
+.release-notes-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--text-muted);
+}
+
+.release-notes-list strong,
+.release-notes-paragraph strong {
+    color: var(--text-primary);
+}
+
+.release-notes-body code {
+    padding: 0 4px;
+    border-radius: 3px;
+    background: var(--bg-control);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 /* Report a bug / Suggest a feature */
 .feedback-modal {
     width: min(520px, 94vw);

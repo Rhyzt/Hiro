@@ -1932,6 +1932,11 @@ button.collab-chip-row:hover {
     gap: 6px;
 }
 
+/* What's new sits apart, on the left */
+.update-notice-notes-btn {
+    margin-right: auto;
+}
+
 .update-notice-progress {
     height: 5px;
     border-radius: 3px;

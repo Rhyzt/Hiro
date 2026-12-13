@@ -3,9 +3,10 @@
 //   npm run build:collab
 //
 // It installs beside the stable Hiro (own name, identifier and data folder),
-// shows the collaborative mapping commands (VITE_HIRO_COLLAB=1) and never
-// checks for updates on startup. No updater key is needed: this build is
-// shared by hand, never published as a release.
+// so two Hiros can map together on one computer, and never checks for
+// updates on startup (VITE_HIRO_COLLAB=1, see src/app/collabBuild.ts; collab
+// itself is in every build). No updater key is needed: this build is shared
+// by hand, never published as a release.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";

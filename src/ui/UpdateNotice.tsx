@@ -4,11 +4,18 @@ interface UpdateNoticeProps {
     state: UpdateState;
     onInstall: () => void;
     onDismiss: () => void;
+    // Opens the update's release notes (What's new window)
+    onShowNotes: (version: string, notes: string) => void;
 }
 
 // Corner card for the in-app updater, shown on every screen (Home, Library
 // and Editor) while there is something to report
-export function UpdateNotice({ state, onInstall, onDismiss }: UpdateNoticeProps) {
+export function UpdateNotice({
+    state,
+    onInstall,
+    onDismiss,
+    onShowNotes,
+}: UpdateNoticeProps) {
     if (state.status === "idle") return null;
 
     return (
@@ -40,14 +47,21 @@ export function UpdateNotice({ state, onInstall, onDismiss }: UpdateNoticeProps)
                     <div className="update-notice-title">
                         Hiro v{state.version} is available
                     </div>
-                    {state.notes && (
-                        <div className="update-notice-notes">{state.notes}</div>
-                    )}
                     <div className="update-notice-hint">
                         Hiro will close to install it and open again when it
                         finishes.
                     </div>
                     <div className="update-notice-actions">
+                        {state.notes !== null && (
+                            <button
+                                className="btn-compact update-notice-notes-btn"
+                                onClick={() =>
+                                    onShowNotes(state.version, state.notes ?? "")
+                                }
+                            >
+                                What's new
+                            </button>
+                        )}
                         <button className="btn-compact" onClick={onDismiss}>
                             Later
                         </button>
