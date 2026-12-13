@@ -12,18 +12,20 @@
 // frontend asks for into its session folder, and serves the files it offered
 // to the host.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
+use iroh::endpoint::{
+    Connection, ConnectionError, Incoming, RecvStream, SendStream, presets,
+};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tauri::ipc::Channel;
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::time::timeout;
 
 use super::assets::{
@@ -47,6 +49,20 @@ const WELCOME_TIMEOUT: Duration = Duration::from_secs(120);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 // Messages queued for one guest before it counts as too slow
 const GUEST_QUEUE: usize = 4096;
+// Replaced invites kept so mappers already in the session can rejoin with
+// them ("New invite" adds one each time)
+const MAX_OLD_SECRETS: usize = 32;
+// A mapper who lost the connection may come back this long after (the
+// guest's reconnect delays plus its connect attempts)
+const AWAY_GRACE: Duration = Duration::from_secs(180);
+// A dropped connection is noticed after QUIC's idle timeout (30 s): a
+// checkpoint only covers batches older than this, so a guest who dropped
+// unnoticed still had them all
+const MIN_CHECKPOINT_AGE_MS: u64 = 45_000;
+// Past this many logged bytes a held checkpoint applies anyway, so welcomes
+// stay below MAX_WELCOME_BYTES
+const MAX_HELD_LOG_BYTES: usize = MAX_WELCOME_BYTES / 4;
+const HELD_CHECKPOINT_TICK: Duration = Duration::from_secs(5);
 // File transfers running at once per connection (each direction)
 const FILE_STREAMS_PER_PEER: usize = 2;
 // Edits go before file bytes when both wait to be sent
@@ -229,6 +245,9 @@ enum HostEvent {
     FromGuest {
         client_id: ClientId,
         text: String,
+        // Bytes of this guest's budget (serve_guest), given back once the
+        // host loop is done with the message
+        _budget: Option<OwnedSemaphorePermit>,
     },
     FromHost {
         text: String,
@@ -248,6 +267,9 @@ enum HostEvent {
     },
     Left {
         client_id: ClientId,
+        // The guest left (Leave, or a clean end of its stream), rather than
+        // losing its connection: it is not expected back
+        on_purpose: bool,
     },
     Shutdown {
         ack: oneshot::Sender<()>,
@@ -369,6 +391,8 @@ pub async fn start_host(config: HostConfig, frontend: Channel<String>) -> Result
         kicked: HashSet::new(),
         blocked: HashSet::new(),
         pending: HashMap::new(),
+        away: HashMap::new(),
+        held: None,
     };
     state.set_admission(config.admission);
     tauri::async_runtime::spawn(run_host(state, rx));
@@ -541,6 +565,12 @@ struct HostState {
     // Mappers the host removed for the rest of the session
     blocked: HashSet<String>,
     pending: HashMap<u64, PendingJoin>,
+    // Admitted mappers whose connection was lost, since when: they may come
+    // back with edits the host never got (rejoinCollabClient), which a newer
+    // checkpoint would make impossible to tell apart
+    away: HashMap<Arc<str>, Instant>,
+    // The newest checkpoint the host sent, waiting until it is safe to apply
+    held: Option<(u64, Box<RawValue>)>,
 }
 
 impl HostState {
@@ -804,7 +834,62 @@ impl HostState {
         if let Some(conn) = lock(&self.shared.conns).remove(&client_id) {
             conn.close(0u32.into(), TOO_SLOW);
         }
+        // It rejoins on its own
+        self.mark_away(client_id);
         self.drop_guest(client_id);
+    }
+
+    // A guest's connection ended. One that lost it may come back.
+    fn guest_left(&mut self, client_id: ClientId, on_purpose: bool) {
+        if !on_purpose && self.guests.contains_key(&client_id) {
+            self.mark_away(client_id);
+        }
+        self.drop_guest(client_id);
+    }
+
+    fn mark_away(&mut self, client_id: ClientId) {
+        if let Some(uid) = self.sequencer.member(client_id).map(|m| m.uid.clone()) {
+            self.away.insert(uid, Instant::now());
+        }
+    }
+
+    // The host's chart after batch `seq`: kept until it is safe to trim the
+    // log with it (the last one sent replaces a held one; the host sends
+    // them in sequence order)
+    fn checkpoint(&mut self, seq: u64, snapshot: Box<RawValue>) {
+        self.held = Some((seq, snapshot));
+        self.apply_held_checkpoint();
+    }
+
+    // Applies the held checkpoint once no admitted mapper who lost the
+    // connection may still come back (or AWAY_GRACE passed), and its batch is
+    // older than a dropped connection takes to be noticed. A log grown too
+    // large applies it anyway, so the session stays joinable.
+    fn apply_held_checkpoint(&mut self) {
+        let Some(seq) = self.held.as_ref().map(|(seq, _)| *seq) else {
+            return;
+        };
+        let now = Instant::now();
+        self.away
+            .retain(|_, since| now.duration_since(*since) < AWAY_GRACE);
+        let log_too_large = self.sequencer.log_bytes() > MAX_HELD_LOG_BYTES;
+        if !log_too_large {
+            if !self.away.is_empty() {
+                return;
+            }
+            let young = self
+                .sequencer
+                .batch_time_ms(seq)
+                .is_some_and(|at| sequencer::now_ms().saturating_sub(at) < MIN_CHECKPOINT_AGE_MS);
+            if young {
+                return;
+            }
+        }
+        if let Some((seq, snapshot)) = self.held.take() {
+            if let Err(e) = self.sequencer.checkpoint(seq, snapshot) {
+                eprintln!("[collab] checkpoint at {seq} dropped: {e}");
+            }
+        }
     }
 
     // Dropping the sender ends that guest's writer, which closes the stream.
@@ -844,6 +929,7 @@ impl HostState {
             self.drop_guest_as(old, true);
         }
         let assets = lock(&self.shared.manifest).entries().to_vec();
+        let uid = member.uid.clone();
         let (client_id, welcome) = self
             .sequencer
             .join(&assets, member)
@@ -851,6 +937,10 @@ impl HostState {
         if welcome.len() > MAX_WELCOME_BYTES {
             self.sequencer.leave(client_id);
             return Err("The session is too large to join".to_string());
+        }
+        // Back: a held checkpoint may apply now
+        if self.away.remove(&uid).is_some() {
+            self.apply_held_checkpoint();
         }
         Ok((client_id, welcome))
     }
@@ -922,7 +1012,20 @@ impl HostState {
 }
 
 async fn run_host(mut state: HostState, mut rx: mpsc::UnboundedReceiver<HostEvent>) {
-    while let Some(event) = rx.recv().await {
+    // A held checkpoint also applies when nothing happens in the session
+    let mut tick = tokio::time::interval(HELD_CHECKPOINT_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let event = tokio::select! {
+            event = rx.recv() => match event {
+                Some(event) => event,
+                None => return,
+            },
+            _ = tick.tick() => {
+                state.apply_held_checkpoint();
+                continue;
+            }
+        };
         match event {
             HostEvent::Join {
                 protocol,
@@ -942,12 +1045,17 @@ async fn run_host(mut state: HostState, mut rx: mpsc::UnboundedReceiver<HostEven
             HostEvent::NewSecret { secret } => {
                 let old = std::mem::replace(&mut state.secret, secret);
                 state.old_secrets.push(old);
+                // Only the newest replaced invites still let mappers back in
+                if state.old_secrets.len() > MAX_OLD_SECRETS {
+                    let extra = state.old_secrets.len() - MAX_OLD_SECRETS;
+                    state.old_secrets.drain(..extra);
+                }
             }
             HostEvent::Kick { client_id, block } => state.kick(client_id, block),
             HostEvent::Unblock { uid } => {
                 state.blocked.remove(&uid);
             }
-            HostEvent::FromGuest { client_id, text } => {
+            HostEvent::FromGuest { client_id, text, .. } => {
                 if state.guests.contains_key(&client_id) {
                     state.handle(client_id, &text);
                 }
@@ -956,11 +1064,7 @@ async fn run_host(mut state: HostState, mut rx: mpsc::UnboundedReceiver<HostEven
                 let host_id = state.sequencer.host_id();
                 state.handle(host_id, &text);
             }
-            HostEvent::Checkpoint { seq, snapshot } => {
-                if let Err(e) = state.sequencer.checkpoint(seq, snapshot) {
-                    eprintln!("[collab] checkpoint at {seq} dropped: {e}");
-                }
-            }
+            HostEvent::Checkpoint { seq, snapshot } => state.checkpoint(seq, snapshot),
             HostEvent::AssetsChanged { entries } => {
                 state.broadcast_guests(&sequencer::assets_changed_message(&entries));
             }
@@ -969,7 +1073,10 @@ async fn run_host(mut state: HostState, mut rx: mpsc::UnboundedReceiver<HostEven
                     state.send_to(client_id, text);
                 }
             }
-            HostEvent::Left { client_id } => state.drop_guest(client_id),
+            HostEvent::Left {
+                client_id,
+                on_purpose,
+            } => state.guest_left(client_id, on_purpose),
             HostEvent::Shutdown { ack } => {
                 let closed: Arc<str> = Arc::from(sequencer::session_closed_message(HOST_ENDED));
                 for tx in state.guests.values() {
@@ -1083,20 +1190,32 @@ async fn serve_guest(
 
     let client_id = joined.client_id;
     let _ = send.set_priority(MESSAGE_STREAM_PRIORITY);
-    if let Err(e) = wire::write_frame(&mut send, &joined.welcome).await {
-        let _ = events.send(HostEvent::Left { client_id });
-        return Err(e.to_string());
-    }
-    drop(joined.welcome);
     lock(&shared.conns).insert(client_id, conn.clone());
-    tauri::async_runtime::spawn(write_guest(send, joined.outbound, conn.clone()));
+    // The writer sends the welcome first and keeps taking what is broadcast
+    // meanwhile, so a slow welcome never fills the guest's queue. A welcome
+    // that fails closes the connection: the read loop below then ends.
+    tauri::async_runtime::spawn(write_guest(
+        send,
+        joined.welcome,
+        joined.outbound,
+        conn.clone(),
+    ));
     tauri::async_runtime::spawn(serve_asset_requests(conn.clone(), shared.clone()));
 
+    // At most about one message's worth of this guest's frames waits for the
+    // host loop: past that, reading stops and QUIC slows the guest down
+    let budget = Arc::new(Semaphore::new(MAX_MESSAGE_BYTES));
     let result = loop {
         match wire::read_frame(&mut recv, MAX_MESSAGE_BYTES).await {
             Ok(Some(text)) => {
+                let bytes = text.len().clamp(1, MAX_MESSAGE_BYTES) as u32;
+                let permit = budget.clone().acquire_many_owned(bytes).await.ok();
                 if events
-                    .send(HostEvent::FromGuest { client_id, text })
+                    .send(HostEvent::FromGuest {
+                        client_id,
+                        text,
+                        _budget: permit,
+                    })
                     .is_err()
                 {
                     break Ok(());
@@ -1107,7 +1226,17 @@ async fn serve_guest(
         }
     };
     lock(&shared.conns).remove(&client_id);
-    let _ = events.send(HostEvent::Left { client_id });
+    // Leave finishes the guest's stream and closes with "left"; anything
+    // else is a lost connection the guest may come back from
+    let on_purpose = matches!(result, Ok(()))
+        || matches!(
+            conn.close_reason(),
+            Some(ConnectionError::ApplicationClosed(ref close)) if &close.reason[..] == b"left"
+        );
+    let _ = events.send(HostEvent::Left {
+        client_id,
+        on_purpose,
+    });
     conn.close(0u32.into(), b"left");
     result
 }
@@ -1143,11 +1272,59 @@ async fn serve_asset_requests(conn: Connection, shared: Arc<HostShared>) {
     }
 }
 
+// Messages kept aside while the welcome is written; a guest with more than
+// this waiting counts as too slow
+const WELCOME_BACKLOG_MAX: usize = 4 * GUEST_QUEUE;
+
+fn is_presence_message(text: &str) -> bool {
+    text.starts_with(r#"{"type":"presence""#)
+}
+
 async fn write_guest(
     mut send: SendStream,
+    welcome: String,
     mut outbound: mpsc::Receiver<Arc<str>>,
     conn: Connection,
 ) {
+    // The welcome goes first. What is broadcast meanwhile is taken off the
+    // queue (cursor updates are dropped) and sent right after it, in order.
+    let mut held: VecDeque<Arc<str>> = VecDeque::new();
+    let mut dropped_meanwhile = false;
+    {
+        let write = timeout(WELCOME_TIMEOUT, wire::write_frame(&mut send, &welcome));
+        tokio::pin!(write);
+        loop {
+            tokio::select! {
+                result = &mut write => {
+                    if !matches!(result, Ok(Ok(()))) {
+                        conn.close(0u32.into(), TOO_SLOW);
+                        return;
+                    }
+                    break;
+                }
+                message = outbound.recv(), if !dropped_meanwhile => match message {
+                    Some(text) => {
+                        if is_presence_message(&text) {
+                            continue;
+                        }
+                        held.push_back(text);
+                        if held.len() > WELCOME_BACKLOG_MAX {
+                            conn.close(0u32.into(), TOO_SLOW);
+                            return;
+                        }
+                    }
+                    // The host dropped this guest meanwhile: finish below
+                    None => dropped_meanwhile = true,
+                },
+            }
+        }
+    }
+    drop(welcome);
+    for text in held {
+        if wire::write_frame(&mut send, &text).await.is_err() {
+            return;
+        }
+    }
     while let Some(text) = outbound.recv().await {
         if wire::write_frame(&mut send, &text).await.is_err() {
             return;
@@ -1756,9 +1933,63 @@ mod tests {
             kicked: HashSet::new(),
             blocked: HashSet::new(),
             pending: HashMap::new(),
+            away: HashMap::new(),
+            held: None,
         };
         state.set_admission(admission);
         state
+    }
+
+    // Submits one batch from the host, sequenced `age_ms` ago
+    fn host_batch(state: &mut HostState, batch_id: u64, age_ms: u64) {
+        let host = state.sequencer.host_id();
+        let text = format!(r#"{{"type":"submit","batchId":{batch_id},"ops":[]}}"#);
+        let now = sequencer::now_ms().saturating_sub(age_ms);
+        state.sequencer.handle_at(host, &text, now).unwrap();
+    }
+
+    #[test]
+    fn checkpoints_wait_for_mappers_who_lost_the_connection() {
+        let mut state = admission_state(Admission::default());
+        host_batch(&mut state, 1, 60_000);
+        host_batch(&mut state, 2, 60_000);
+
+        // Someone admitted lost the connection: the checkpoint waits
+        state.away.insert(Arc::from("bo"), Instant::now());
+        state.checkpoint(2, snapshot());
+        assert!(state.held.is_some());
+        assert_eq!(state.sequencer.log_len(), 2);
+
+        // Back (or the grace time passed): it applies
+        state.away.clear();
+        state.apply_held_checkpoint();
+        assert!(state.held.is_none());
+        assert_eq!(state.sequencer.log_len(), 0);
+
+        // A grace time that ran out frees it too
+        host_batch(&mut state, 3, 60_000);
+        let long_ago = Instant::now()
+            .checked_sub(AWAY_GRACE + Duration::from_secs(1))
+            .unwrap();
+        state.away.insert(Arc::from("bo"), long_ago);
+        state.checkpoint(3, snapshot());
+        assert!(state.held.is_none());
+        assert!(state.away.is_empty());
+    }
+
+    #[test]
+    fn checkpoints_wait_until_a_dropped_connection_would_be_noticed() {
+        let mut state = admission_state(Admission::default());
+        host_batch(&mut state, 1, 60_000);
+        host_batch(&mut state, 2, 1_000);
+        // Batch 2 is too recent: someone may have dropped unnoticed before it
+        state.checkpoint(2, snapshot());
+        assert!(state.held.is_some());
+        assert_eq!(state.sequencer.log_len(), 2);
+        // A newer one replaces it, an older one applies at once
+        state.checkpoint(1, snapshot());
+        assert!(state.held.is_none());
+        assert_eq!(state.sequencer.log_len(), 1);
     }
 
     #[test]

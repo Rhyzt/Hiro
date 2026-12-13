@@ -8,6 +8,7 @@ import {
     type Chart,
     type ChartFormat,
     type Difficulty,
+    type Metadata,
     type Note,
 } from "./model";
 import { buildChartFileName, buildSetFolderName } from "./newChart";
@@ -146,6 +147,8 @@ export interface ExportAssetOptions {
     includeAudio: boolean;
     includeBackground: boolean;
     includeHitsounds: boolean;
+    // The background video, when the exported chart file references it
+    includeVideo?: boolean;
 }
 
 export interface ExportFileEntry {
@@ -306,7 +309,9 @@ export function analyzeExportCompatibility(
     };
 }
 
-// Shifts every timestamp in a chart by `offsetMs` (non-mutating).
+// Shifts every timestamp in a chart by `offsetMs` (non-mutating). The video
+// offset is left alone on purpose: the offset moves the chart against an
+// audio file that is not changed, and the video follows the audio.
 export function shiftChartTiming(chart: Chart, offsetMs: number): Chart {
     if (!Number.isFinite(offsetMs) || Math.abs(offsetMs) < 1e-6) {
         return chart;
@@ -368,6 +373,37 @@ export function shiftChartTiming(chart: Chart, offsetMs: number): Chart {
     };
 }
 
+// .sm / .ssc keep the romanised title and artist in #TITLETRANSLIT /
+// #ARTISTTRANSLIT. .osu shows the romanised ones as Title / Artist and keeps
+// the originals as TitleUnicode / ArtistUnicode; .qua has no Unicode field,
+// so it gets the romanised ones only. The subtitle is not exported.
+function romanisedMetadata(meta: Metadata, target: "osu" | "qua"): Metadata {
+    const pick = (
+        raw: string,
+        translit: string | undefined,
+    ): { shown: string; unicode?: string } => {
+        const roman = translit?.trim() ?? "";
+        if (roman === "" || roman === raw) return { shown: raw };
+        return { shown: roman, unicode: raw };
+    };
+    const title = pick(meta.title, meta.titleTranslit);
+    const artist = pick(meta.artist, meta.artistTranslit);
+    if (title.unicode === undefined && artist.unicode === undefined) {
+        return meta;
+    }
+    return {
+        ...meta,
+        title: title.shown,
+        artist: artist.shown,
+        ...(target === "osu"
+            ? {
+                  titleUnicode: title.unicode ?? meta.title,
+                  artistUnicode: artist.unicode ?? meta.artist,
+              }
+            : {}),
+    };
+}
+
 function adaptChartForFormat(
     chart: Chart,
     targetFormat: ChartFormat,
@@ -412,9 +448,37 @@ function adaptChartForFormat(
         sourceFormat === targetFormat &&
         (targetFormat === "osu" || targetFormat === "qua");
 
-    const { original: _droppedOrig, ...withoutOrig } = shifted;
+    const romanise =
+        (sourceFormat === "sm" || sourceFormat === "ssc") &&
+        (targetFormat === "osu" || targetFormat === "qua");
+
+    // The video goes out only where the written file references it: .sm /
+    // .ssc (#BGCHANGES) and .osu read from a .osu (writeOsu leaves converted
+    // charts without a video line); .qua has no video
+    const writesVideo =
+        targetFormat === "sm" ||
+        targetFormat === "ssc" ||
+        (targetFormat === "osu" && keepOriginal);
+
+    const {
+        original: _droppedOrig,
+        videoFile: _videoFile,
+        videoOffsetMs: _videoOffsetMs,
+        ...withoutOrig
+    } = shifted;
     return {
         ...withoutOrig,
+        ...(writesVideo && shifted.videoFile !== undefined
+            ? {
+                  videoFile: shifted.videoFile,
+                  ...(shifted.videoOffsetMs !== undefined
+                      ? { videoOffsetMs: shifted.videoOffsetMs }
+                      : {}),
+              }
+            : {}),
+        ...(romanise
+            ? { metadata: romanisedMetadata(shifted.metadata, targetFormat) }
+            : {}),
         ...(keepOriginal && shifted.original
             ? { original: shifted.original }
             : {}),
@@ -450,6 +514,7 @@ export function collectExportAssets(
     for (const chart of charts) {
         if (options.includeAudio) add(chart.audioFile);
         if (options.includeBackground) add(chart.backgroundFile);
+        if (options.includeVideo) add(chart.videoFile);
         if (options.includeHitsounds) {
             for (const note of chart.notes) {
                 if (!note.sound) continue;

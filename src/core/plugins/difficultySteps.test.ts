@@ -172,4 +172,36 @@ describe("difficulty over time: update interval", () => {
         );
         expect(res.type).toBe("showcase");
     });
+
+    it("sends the run's cancel key with its MinaCalc requests", async () => {
+        const keys: (string | undefined)[] = [];
+        setMinaCalcBlocksBackend(async (blocks, _keys, rate, cancelKey) => {
+            keys.push(cancelKey);
+            return blocks.map(
+                (rows) => ({ rate, overall: rows.length }) as MinaCalcScores,
+            );
+        });
+        const chart = makeChart(notesAt([0, 500, 1000, 4000]), "sm");
+        await createPluginDifficultyApi(chart, 1, "showcase-box:a").overTime({
+            calculator: "etterna",
+        });
+        // The Difficulty Calculator panel and other runs send none
+        await createPluginDifficultyApi(chart, 1).overTime({
+            calculator: "etterna",
+        });
+        await runBuiltinPlugin(
+            difficultyOverTimePlugin,
+            {
+                chart,
+                selectedIds: [],
+                currentTime: 0,
+                snapDivisor: 4,
+                maxTime: 20000,
+                playbackRate: 1,
+            },
+            { calculator: "etterna" },
+            "showcase-box:b",
+        );
+        expect(keys).toEqual(["showcase-box:a", undefined, "showcase-box:b"]);
+    });
 });

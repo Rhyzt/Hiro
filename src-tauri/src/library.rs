@@ -241,6 +241,19 @@ fn relative_folder_name(path: &Path, root: &Path) -> String {
         .unwrap_or_else(|| "(root)".to_string())
 }
 
+// File name of an [Events] line from its third field on (`"a,b.jpg",0,0`):
+// a quoted name ends at its closing quote, so it may hold commas
+pub(crate) fn event_file_field(rest: &str) -> &str {
+    let rest = rest.trim_start();
+    if let Some(quoted) = rest.strip_prefix('"') {
+        return match quoted.find('"') {
+            Some(end) => &quoted[..end],
+            None => quoted.split(',').next().unwrap_or(""),
+        };
+    }
+    rest.split(',').next().unwrap_or("").trim()
+}
+
 fn resolve_sibling_file(map_path: &Path, rel: &str, gate: &PathGate) -> Option<PathBuf> {
     let cleaned = rel.trim().trim_matches('"').trim();
     if cleaned.is_empty() {
@@ -391,13 +404,13 @@ pub(crate) fn parse_osu_header(path: &Path, folder_name: &str) -> Option<Scanned
             }
             Section::Events => {
                 if background_file.is_none() {
-                    let mut parts = line.splitn(4, ',');
+                    let mut parts = line.splitn(3, ',');
                     let p0 = parts.next().map(str::trim);
                     let p1 = parts.next().map(str::trim);
-                    let p2 = parts.next().map(str::trim);
+                    let p2 = parts.next().map(event_file_field);
                     if p0 == Some("0") && p1 == Some("0") {
                         if let Some(raw_bg) = p2 {
-                            let cleaned = raw_bg.trim_matches('"').trim();
+                            let cleaned = raw_bg.trim();
                             if !cleaned.is_empty() {
                                 background_file = Some(cleaned.to_string());
                             }
@@ -2098,10 +2111,10 @@ fn find_bg_in_osu(map_path: &Path, gate: &PathGate) -> Option<String> {
             continue;
         }
         if in_events {
-            let mut parts = line.splitn(4, ',');
+            let mut parts = line.splitn(3, ',');
             let p0 = parts.next().map(str::trim);
             let p1 = parts.next().map(str::trim);
-            let p2 = parts.next().map(str::trim);
+            let p2 = parts.next().map(event_file_field);
             if p0 == Some("0") && p1 == Some("0") {
                 if let Some(raw_bg) = p2 {
                     return resolve_sibling_file(map_path, raw_bg, gate)
@@ -2378,6 +2391,16 @@ pub async fn resolve_map_audio_preview(app: AppHandle, map_path: String) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_file_field_keeps_quoted_commas() {
+        assert_eq!(event_file_field("\"a,b.jpg\",0,0"), "a,b.jpg");
+        assert_eq!(event_file_field(" \"bg.png\",0,0"), "bg.png");
+        assert_eq!(event_file_field("bg.png,0,0"), "bg.png");
+        assert_eq!(event_file_field("bg.png"), "bg.png");
+        // An unclosed quote stops at the next comma, as before
+        assert_eq!(event_file_field("\"bg.png,0,0"), "bg.png");
+    }
 
     #[test]
     fn qua_mode_with_multibyte_chars_does_not_panic() {

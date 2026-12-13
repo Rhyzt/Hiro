@@ -34,10 +34,13 @@ export interface MinaCalcScores {
     technical: number;
 }
 
+// `cancelKey`: see DifficultyCalcOptions (a newer request with the same key
+// supersedes this one, which then rejects)
 export type MinaCalcBackend = (
     rows: MinaCalcRow[],
     keyCount: number,
     rates: number[],
+    cancelKey?: string,
 ) => Promise<MinaCalcScores[]>;
 
 // Rates each block of a chart on its own (null: nothing to rate in it)
@@ -45,6 +48,7 @@ export type MinaCalcBlocksBackend = (
     blocks: MinaCalcRow[][],
     keyCount: number,
     rate: number,
+    cancelKey?: string,
 ) => Promise<(MinaCalcScores | null)[]>;
 
 let backend: MinaCalcBackend | null = null;
@@ -189,6 +193,7 @@ export async function calculateEtternaBlocks(
     chart: Chart,
     rate: number,
     blockMs: number,
+    cancelKey?: string,
 ): Promise<DifficultyTimelineBin[]> {
     const reason = unsupportedReason(chart.keyCount, rate);
     if (reason) throw new Error(reason);
@@ -212,6 +217,7 @@ export async function calculateEtternaBlocks(
         [...byBlock.values()],
         chart.keyCount,
         rate,
+        cancelKey,
     );
     const out: DifficultyTimelineBin[] = [];
     blocks.forEach((block, i) => {
@@ -234,6 +240,7 @@ export async function calculateEtternaWindows(
     rate: number,
     starts: readonly number[],
     windowMs: number,
+    cancelKey?: string,
 ): Promise<DifficultyTimelineBin[]> {
     const reason = unsupportedReason(chart.keyCount, rate);
     if (reason) throw new Error(reason);
@@ -270,7 +277,12 @@ export async function calculateEtternaWindows(
         windows.push(local);
     }
     if (windows.length === 0) return [];
-    const scores = await blocksBackend(windows, chart.keyCount, rate);
+    const scores = await blocksBackend(
+        windows,
+        chart.keyCount,
+        rate,
+        cancelKey,
+    );
     const out: DifficultyTimelineBin[] = [];
     rated.forEach((index, i) => {
         const overall = scores[i]?.overall;
@@ -314,7 +326,7 @@ export async function calculateEtternaDifficulty(
         );
     }
 
-    const [scores] = await backend(rows, keyCount, [rate]);
+    const [scores] = await backend(rows, keyCount, [rate], options.cancelKey);
     if (!scores) {
         throw new Error("MinaCalc returned no result.");
     }

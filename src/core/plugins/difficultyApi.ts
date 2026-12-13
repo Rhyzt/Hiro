@@ -66,11 +66,17 @@ function readOptions(
     };
 }
 
+// `cancelKey`: the run's MinaCalc requests share it (a newer run of the same
+// Showcase element supersedes them, see DifficultyCalcOptions)
 export function createPluginDifficultyApi(
     chart: Chart,
     editorRate: number,
+    cancelKey?: string,
 ): PluginDifficultyApi {
-    const format = chart.original ? { format: chart.original.format } : {};
+    const format = {
+        ...(chart.original ? { format: chart.original.format } : {}),
+        ...(cancelKey !== undefined ? { cancelKey } : {}),
+    };
     return {
         async rating(options) {
             const { calc, rate } = readOptions(chart, editorRate, options);

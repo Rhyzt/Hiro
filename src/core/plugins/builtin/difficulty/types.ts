@@ -7,6 +7,9 @@ export interface DifficultyCalcOptions {
     odOverride?: number;
     // Format of the source chart (set when the chart is sent without `original`)
     format?: ChartFormat;
+    // Requests of one caller (a Showcase element) share this key: a newer
+    // one makes MinaCalc skip or stop the older ones still running
+    cancelKey?: string;
 }
 
 export interface DifficultyBreakdownItem {

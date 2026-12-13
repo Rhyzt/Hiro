@@ -2128,20 +2128,20 @@ fn read_osu_media_tags(osu_path: &Path) -> (Option<String>, Option<String>, Opti
                 }
             }
         } else if section == "Events" {
-            let mut parts = line.splitn(4, ',');
+            let mut parts = line.splitn(3, ',');
             let p0 = parts.next().map(str::trim);
             let p1 = parts.next().map(str::trim);
-            let p2 = parts.next().map(str::trim);
+            let p2 = parts.next().map(crate::library::event_file_field);
             if bg_file.is_none() && matches!(p0, Some("0") | Some("Background")) && p1 == Some("0") {
                 if let Some(raw_bg) = p2 {
-                    let cleaned = raw_bg.trim_matches('"').trim();
+                    let cleaned = raw_bg.trim();
                     if !cleaned.is_empty() {
                         bg_file = Some(cleaned.to_string());
                     }
                 }
             } else if video_file.is_none() && matches!(p0, Some("1") | Some("Video")) {
                 if let Some(raw_vid) = p2 {
-                    let cleaned = raw_vid.trim_matches('"').trim();
+                    let cleaned = raw_vid.trim();
                     if !cleaned.is_empty() {
                         video_file = Some(cleaned.to_string());
                     }

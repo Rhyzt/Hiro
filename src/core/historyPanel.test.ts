@@ -7,8 +7,11 @@ import {
     createEditorHistory,
     historySteps,
     jumpHistory,
+    mapHistorySteps,
+    MAX_UNDO_STEPS,
     redo,
     stepLabel,
+    stepLabelAt,
     undo,
 } from "./history";
 import { describeChartChange, describeOps } from "./historyLabels";
@@ -75,6 +78,88 @@ describe("history step labels", () => {
         expect(stepLabel(h.present)).toBe("Add");
         h = redo(undo(h));
         expect(stepLabel(h.present)).toBe("Add");
+    });
+
+    it("names unlabelled steps from their change, only when shown", () => {
+        const c0 = base();
+        const c1 = addNote(c0, 0, 9000, 9000);
+        const first = c1.notes.find((n) => n.time === 9000)!;
+        const describe = vi.fn(describeChartChange);
+        const name = (h: ReturnType<typeof createEditorHistory<Chart>>, i: number) =>
+            stepLabelAt(historySteps(h), i, (o, n) => describe(o.chart, n.chart));
+        let h = createEditorHistory(c0);
+        h = commitChart(h, c1, { describeChart: describe });
+        expect(describe).not.toHaveBeenCalled();
+        expect(name(h, 1)).toBe("Add 1 note");
+        expect(name(h, 1)).toBe("Add 1 note");
+        // Described once (memoized), the opened map has no name
+        expect(describe).toHaveBeenCalledTimes(1);
+        expect(name(h, 0)).toBeUndefined();
+        // An explicit label still wins
+        h = commitChart(h, moveNote(c1, first.id, 2, 9000), {
+            label: "Nudge",
+            describeChart: describe,
+        });
+        expect(name(h, 2)).toBe("Nudge");
+        // Kept through selection changes, undo and redo
+        h = commitSelection(h, new Set([first.id]));
+        expect(name(h, 2)).toBe("Nudge");
+        h = redo(undo(undo(h)));
+        expect(name(h, 1)).toBe("Add 1 note");
+    });
+
+    it("names a merged unlabelled step after its first edit", () => {
+        const c0 = base();
+        const c1 = addNote(c0, 0, 9000, 9000);
+        const id = c1.notes.find((n) => n.time === 9000)!.id;
+        const c2 = moveNote(c1, id, 1, 9000);
+        const opts = { mergeKey: "k", describeChart: describeChartChange };
+        let h = createEditorHistory(c0);
+        h = commitChart(h, c1, { ...opts, nowMs: 0 });
+        h = commitChart(h, c2, { ...opts, nowMs: 100 });
+        expect(h.past).toHaveLength(1);
+        // The first edit added the note (the whole step would read the same
+        // here, but the name is fixed at the merge, not described later)
+        expect(stepLabel(h.present)).toBe("Add 1 note");
+        expect(
+            stepLabelAt(historySteps(h), 1, (o, n) =>
+                describeChartChange(o.chart, n.chart),
+            ),
+        ).toBe("Add 1 note");
+    });
+
+    it("names the oldest step before the one before it is dropped", () => {
+        let chart = base();
+        let h = createEditorHistory(chart);
+        for (let i = 0; i <= MAX_UNDO_STEPS; i++) {
+            chart = { ...chart, metadata: { ...chart.metadata, title: `T${i}` } };
+            h = commitChart(h, chart, { describeChart: describeChartChange });
+        }
+        expect(h.past).toHaveLength(MAX_UNDO_STEPS);
+        // Fixed as a name: its predecessor is gone
+        expect(stepLabel(h.past[0])).toBe("Edit metadata");
+        // The others are still described on demand
+        expect(stepLabel(h.past[1])).toBeUndefined();
+    });
+
+    it("keeps names and memory costs when every version is rebuilt", () => {
+        const c0 = base();
+        const c1 = addNote(c0, 0, 9000, 9000);
+        let h = createEditorHistory(c0);
+        h = commitChart(h, c1, { label: "Add" });
+        const c2 = addNote(c1, 1, 9500, 9500);
+        h = commitChart(h, c2, { describeChart: describeChartChange });
+        const rebuilt = mapHistorySteps(h, (snap) => ({
+            ...snap,
+            chart: { ...snap.chart },
+        }));
+        expect(rebuilt.present).not.toBe(h.present);
+        expect(stepLabel(rebuilt.past[1])).toBe("Add");
+        expect(
+            stepLabelAt(historySteps(rebuilt), 2, (o, n) =>
+                describeChartChange(o.chart, n.chart),
+            ),
+        ).toBe("Add 1 note");
     });
 
     it("jumps to any step", () => {

@@ -2866,7 +2866,12 @@ export default function App() {
                     maxTime={maxTime}
                     background={background}
                     skin={playtestSkinCtx}
-                    pxPerMs={settings.playtestPxPerMs}
+                    // Rate-independent scroll: same on-screen speed as playtest
+                    pxPerMs={rateScrollSpeed(
+                        settings.playtestPxPerMs,
+                        settings.playbackRate,
+                        settings.rateIndependentScroll,
+                    )}
                     upscroll={settings.playtestUpscroll}
                     svOn={settings.playtestSvOn}
                     laneWidth={playtestLaneWidth}

@@ -48,8 +48,9 @@ import {
     createEditorHistory,
     historySteps,
     jumpHistory,
+    mapHistorySteps,
     redo,
-    stepLabel,
+    stepLabelAt,
     undo,
     type EditorSnapshot,
     type History,
@@ -1945,24 +1946,17 @@ export function useChartSession(
         setExternalChange(null);
         commitKnown(mapPath, { text: updatedText });
         setSavedChart(patchedSaved);
-        setHistory((h) => ({
-            ...h,
-            past: h.past.map((snap) => ({
+        // Every version gets the new file text; steps keep their names and
+        // memory costs
+        setHistory((h) =>
+            mapHistorySteps(h, (snap) => ({
                 ...snap,
-                chart: patchSmRawText(snap.chart, updatedText),
-            })),
-            present: {
-                ...h.present,
                 chart:
-                    h.present.chart === chartRef.current
+                    snap === h.present && snap.chart === chartRef.current
                         ? patchedPresent
-                        : patchSmRawText(h.present.chart, updatedText),
-            },
-            future: h.future.map((snap) => ({
-                ...snap,
-                chart: patchSmRawText(snap.chart, updatedText),
+                        : patchSmRawText(snap.chart, updatedText),
             })),
-        }));
+        );
     }
 
     // The same during a collab session: the new file text reaches every
@@ -2045,10 +2039,10 @@ export function useChartSession(
             const next = commitChart(h, nextChart, {
                 ...(opts.mergeKey !== undefined ? { mergeKey: opts.mergeKey } : {}),
                 ...(resolvedIds !== undefined ? { selectedIds: resolvedIds } : {}),
-                // Described only when the History panel shows it
-                label:
-                    opts.label ??
-                    (() => describeChartChange(prevChart, nextChart)),
+                ...(opts.label !== undefined ? { label: opts.label } : {}),
+                // Without a label: described from the step before it, only
+                // when the History panel shows it
+                describeChart: describeChartChange,
             });
             return opts.breakMerge ? breakMerge(next) : next;
         });
@@ -3513,7 +3507,9 @@ export function useChartSession(
             current: history.past.length,
             entry: (i) => ({
                 label:
-                    stepLabel(steps[i]) ?? (i === 0 ? "Opened map" : "Edit"),
+                    stepLabelAt(steps, i, (older, newer) =>
+                        describeChartChange(older.chart, newer.chart),
+                    ) ?? (i === 0 ? "Opened map" : "Edit"),
             }),
         };
     }

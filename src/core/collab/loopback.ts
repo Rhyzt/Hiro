@@ -219,7 +219,10 @@ export class LoopbackSequencer {
             close: () => {
                 if (!open) return;
                 open = false;
+                // Forgotten, as Sequencer::leave does: a mapper who comes
+                // back joins as a new client
                 this.peers.delete(clientId);
+                this.uids.delete(clientId);
                 this.broadcast({ type: "peerLeft", clientId });
             },
         };

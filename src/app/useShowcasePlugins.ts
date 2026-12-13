@@ -7,6 +7,12 @@ import type {
     ShowcaseFrame,
 } from "../core/plugins/types";
 import type { ShowcasePluginBox } from "../core/showcase";
+import { cancelMinaCalc } from "../platform/difficultyBackends";
+
+// MinaCalc channel of one Showcase element
+function minaCalcChannel(boxId: string): string {
+    return `showcase-box:${boxId}`;
+}
 
 export interface ShowcasePluginRun {
     // Last timeline it returned (kept while a new one is on its way)
@@ -32,6 +38,7 @@ export function useShowcasePlugins(
     runPlugin: (
         entry: PluginCatalogEntry,
         params: Record<string, unknown>,
+        cancelKey?: string,
     ) => Promise<PluginResult>,
 ): Readonly<Record<string, ShowcasePluginRun>> {
     const [runs, setRuns] = useState<Record<string, ShowcasePluginRun>>({});
@@ -44,6 +51,8 @@ export function useShowcasePlugins(
         for (const id of [...keys.keys()]) {
             if (boxes.some((b) => b.id === id)) continue;
             keys.delete(id);
+            // Removed: MinaCalc stops what it was still rating for it
+            cancelMinaCalc(minaCalcChannel(id));
             setRuns((prev) => {
                 const next = { ...prev };
                 delete next[id];
@@ -92,11 +101,17 @@ export function useShowcasePlugins(
                     loading: true,
                 },
             }));
+            // A newer run of this element supersedes the MinaCalc requests of
+            // the older one
             runPluginRef
-                .current(entry, {
-                    ...defaultParamValues(entry.meta.params, chart.keyCount),
-                    ...box.params,
-                })
+                .current(
+                    entry,
+                    {
+                        ...defaultParamValues(entry.meta.params, chart.keyCount),
+                        ...box.params,
+                    },
+                    minaCalcChannel(box.id),
+                )
                 .then(
                     (result) => {
                         if (result.type === "showcase") {
@@ -115,10 +130,14 @@ export function useShowcasePlugins(
         }
     }, [boxes, catalog, chart, playbackRate]);
 
-    // Leaving the showcase: results still on their way are dropped
+    // Leaving the showcase: results still on their way are dropped, and
+    // MinaCalc stops rating for them
     useEffect(() => {
         const keys = keysRef.current;
-        return () => keys.clear();
+        return () => {
+            for (const id of keys.keys()) cancelMinaCalc(minaCalcChannel(id));
+            keys.clear();
+        };
     }, []);
 
     return runs;

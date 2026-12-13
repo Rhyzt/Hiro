@@ -124,6 +124,33 @@ describe("[Events]", () => {
         expect(parseBackground([])).toBeUndefined();
     });
 
+    it("keeps a quoted background name with commas as one field", () => {
+        expect(parseBackground(['0,0,"a,b.jpg",0,0'])).toBe("a,b.jpg");
+        const text = [
+            "osu file format v14",
+            "[General]",
+            "AudioFilename: audio.mp3",
+            "Mode: 3",
+            "[Difficulty]",
+            "CircleSize:4",
+            "[Events]",
+            '0,0,"a,b.jpg",0,0',
+            'Video,0,"mv.mp4"',
+            "[TimingPoints]",
+            "0,500,4,1,0,100,1,0",
+            "[HitObjects]",
+        ].join("\r\n");
+        const chart = parseOsu(text);
+        expect(chart.backgroundFile).toBe("a,b.jpg");
+        // Unchanged: the line stays as it was
+        expect(writeOsu(chart)).toContain('0,0,"a,b.jpg",0,0');
+        // Replaced: a whole new line, the video untouched
+        const swapped = writeOsu({ ...chart, backgroundFile: "new.png" });
+        expect(swapped).toContain('0,0,"new.png",0,0');
+        expect(swapped).not.toContain("a,b.jpg");
+        expect(swapped).toContain('Video,0,"mv.mp4"');
+    });
+
     it("reads breaks and skips invalid ones", () => {
         const lines = [
             "2,100,500",

@@ -2311,6 +2311,22 @@ function resolveExportSmMeta(
     };
 }
 
+// #BGCHANGES for the chart's background video, starting at the beat of its
+// offset (read back by parseSmBgVideo). A name with "," or "=" cannot be
+// written in that list, and is left out.
+function smVideoLines(
+    chart: Chart,
+    msToBeat: (ms: number) => number,
+): string[] {
+    const file = chart.videoFile?.trim();
+    if (!file || /[,=]/.test(file)) return [];
+    const beat = msToBeat(chart.videoOffsetMs ?? 0);
+    if (!Number.isFinite(beat)) return [];
+    return [
+        `#BGCHANGES:${beat.toFixed(3)}=${escapeSmValue(file)}=1.000=0=0=1;`,
+    ];
+}
+
 // Exports one or more Hiro Charts into a single standalone StepMania .sm file.
 export function exportSmCharts(charts: readonly Chart[]): string {
     if (charts.length === 0) {
@@ -2330,6 +2346,7 @@ export function exportSmCharts(charts: readonly Chart[]): string {
         ...(first.backgroundFile
             ? [`#BACKGROUND:${escapeSmValue(first.backgroundFile)};`]
             : []),
+        ...smVideoLines(first, headerClock.msToBeat),
         `#OFFSET:${formatSmOffset(headerTiming.offsetSec)};`,
         `#BPMS:${formatSmBpms(headerTiming.bpms)};`,
         ...formatSmDisplayBpmLines(headerTiming),
@@ -2394,6 +2411,7 @@ export function exportSscCharts(charts: readonly Chart[]): string {
         ...(first.backgroundFile
             ? [`#BACKGROUND:${escapeSmValue(first.backgroundFile)};`]
             : []),
+        ...smVideoLines(first, buildSmBeatClock(headerTiming, 0).msToBeat),
         ...headerTimingLines,
         "",
     ];

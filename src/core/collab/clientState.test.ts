@@ -17,6 +17,7 @@ import {
     MAX_MESSAGE_BYTES,
     MAX_OPS_PER_BATCH,
     batchFits,
+    jsonBytesUpperBound,
     type CollabWelcome,
 } from "./protocol";
 import { TestClient, VirtualClock } from "./testHarness";
@@ -305,6 +306,31 @@ describe("client state", () => {
             value: "x".repeat(MAX_MESSAGE_BYTES),
         };
         expect(batchFits([big])).toBe(false);
+        // Just under the limit: the bound is passed, the exact count decides
+        const near: ChartOp = {
+            kind: "setMeta",
+            key: "title",
+            value: "x".repeat(MAX_MESSAGE_BYTES / 2),
+        };
+        expect(batchFits([near])).toBe(true);
+    });
+
+    it("bounds the JSON size of any value from above", () => {
+        const samples: unknown[] = [
+            [],
+            { a: 1, b: [true, null, "x"], c: { d: -1.2345678901234567e-308 } },
+            ["é漢😀\n\"\\", 0.1, -0, 1e21, Number.MAX_VALUE],
+            [{ kind: "noteAdd", note: { id: 1, type: "rice", time: 0, lane: 0 } }],
+            { skip: undefined, keep: "k" },
+        ];
+        for (const value of samples) {
+            const exact = new TextEncoder().encode(JSON.stringify(value)).length;
+            expect(jsonBytesUpperBound(value, Infinity)).toBeGreaterThanOrEqual(
+                exact,
+            );
+        }
+        // Stops early once past the budget
+        expect(jsonBytesUpperBound(["x".repeat(100), "y"], 10)).toBeGreaterThan(10);
     });
 
     it("refuses an edit too large to send instead of keeping it pending", () => {

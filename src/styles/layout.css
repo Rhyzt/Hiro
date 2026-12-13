@@ -804,6 +804,21 @@ button.collab-chip-row:hover {
     pointer-events: none;
 }
 
+/* A placed sticker whose image is not in the library (customize only) */
+.showcase-sticker-missing {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 4px;
+    border: 1px dashed var(--text-muted, #888);
+    color: var(--text-muted, #888);
+    font-size: 11px;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    text-align: center;
+}
+
 .showcase-snap {
     position: absolute;
     display: flex;

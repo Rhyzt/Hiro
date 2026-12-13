@@ -264,15 +264,54 @@ export class CollabMessageTooLargeError extends Error {
 // client id, uid, batch id and the JSON around them)
 const BATCH_ENVELOPE_BYTES = 1024;
 
+// Bytes of a number in JSON at most ("-1.2345678901234567e-308")
+const MAX_JSON_NUMBER_BYTES = 24;
+
+// An upper bound of utf8Length(JSON.stringify(v)), without building the
+// string: every UTF-16 unit of a string as at most 6 bytes (\uXXXX), every
+// number as at most 24. Stops counting once past `budget`.
+export function jsonBytesUpperBound(v: unknown, budget: number): number {
+    let total = 0;
+    const walk = (value: unknown): void => {
+        if (total > budget) return;
+        if (typeof value === "string") {
+            total += 2 + 6 * value.length;
+        } else if (typeof value === "number") {
+            total += MAX_JSON_NUMBER_BYTES;
+        } else if (typeof value === "boolean" || value === null) {
+            total += 5;
+        } else if (Array.isArray(value)) {
+            total += 2;
+            for (const item of value) {
+                total += 1;
+                walk(item);
+                if (total > budget) return;
+            }
+        } else if (typeof value === "object") {
+            total += 2;
+            for (const [key, item] of Object.entries(value)) {
+                total += 2 + 6 * key.length + 2;
+                walk(item);
+                if (total > budget) return;
+            }
+        } else {
+            // undefined / functions: "null" in an array, left out elsewhere
+            total += 4;
+        }
+    };
+    walk(v);
+    return total;
+}
+
 // Whether these ops fit in one batch. The sequencer never sequences a batch
 // with more than MAX_OPS_PER_BATCH ops or whose message is above
-// MAX_MESSAGE_BYTES, so a bigger edit must not be applied locally.
+// MAX_MESSAGE_BYTES, so a bigger edit must not be applied locally. Usual
+// edits are far below the limit: the bound answers without serializing.
 export function batchFits(ops: readonly unknown[]): boolean {
     if (ops.length > MAX_OPS_PER_BATCH) return false;
-    return (
-        utf8Length(JSON.stringify(ops)) <=
-        MAX_MESSAGE_BYTES - BATCH_ENVELOPE_BYTES
-    );
+    const limit = MAX_MESSAGE_BYTES - BATCH_ENVELOPE_BYTES;
+    if (jsonBytesUpperBound(ops, limit) <= limit) return true;
+    return utf8Length(JSON.stringify(ops)) <= limit;
 }
 
 export function encodeMessage(msg: ClientMessage | ServerMessage): string {

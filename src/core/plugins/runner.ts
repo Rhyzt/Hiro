@@ -1067,10 +1067,13 @@ export function validatePluginResult(
     };
 }
 
+// `cancelKey`: shared by the MinaCalc requests of this run (ctx.difficulty),
+// so a newer run of the same Showcase element supersedes them
 export async function runBuiltinPlugin(
     plugin: HiroPlugin,
     input: PluginRunInput,
     rawParams: Record<string, unknown>,
+    cancelKey?: string,
 ): Promise<PluginResult> {
     if (plugin.meta.requiresSelection && input.selectedIds.length === 0) {
         return {
@@ -1094,7 +1097,11 @@ export async function runBuiltinPlugin(
     const ctx: PluginContext = {
         ...input,
         helpers: createPluginHelpers(),
-        difficulty: createPluginDifficultyApi(input.chart, input.playbackRate),
+        difficulty: createPluginDifficultyApi(
+            input.chart,
+            input.playbackRate,
+            cancelKey,
+        ),
     };
 
     try {

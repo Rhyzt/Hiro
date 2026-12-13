@@ -2,8 +2,9 @@
 // calculator is not thread-safe (`Calc` is neither Send nor Sync), so one
 // dedicated thread owns the only instance and the async command sends it jobs.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 
 use minacalc_rs::{Calc, CalcMode, Note, SkillsetScores};
@@ -57,12 +58,54 @@ impl MinaCalcScores {
     }
 }
 
+// Requests of one caller (a Showcase element) share a channel; a newer
+// generation on it (a newer request, or cancel_minacalc) makes the older
+// ones stale: skipped if still queued, stopped between blocks if running
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MinaCalcCancel {
+    channel: String,
+    generation: u64,
+}
+
+// Newest generation seen on each channel
+static LATEST: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+// Past this many channels the list starts over (an old request then just
+// runs to its end)
+const MAX_CANCEL_CHANNELS: usize = 1024;
+const SUPERSEDED: &str = "Superseded by a newer MinaCalc request.";
+
+fn latest_generations() -> MutexGuard<'static, HashMap<String, u64>> {
+    LATEST
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn note_generation(channel: &str, generation: u64) {
+    let mut latest = latest_generations();
+    if latest.len() >= MAX_CANCEL_CHANNELS && !latest.contains_key(channel) {
+        latest.clear();
+    }
+    let seen = latest.entry(channel.to_string()).or_insert(0);
+    *seen = (*seen).max(generation);
+}
+
+fn is_stale(cancel: &Option<MinaCalcCancel>) -> bool {
+    cancel.as_ref().is_some_and(|c| {
+        latest_generations()
+            .get(&c.channel)
+            .is_some_and(|&newest| newest > c.generation)
+    })
+}
+
 enum Job {
     // One chart at several rates
     Rates {
         rows: Vec<Note>,
         rates: Vec<f32>,
         keys: u32,
+        cancel: Option<MinaCalcCancel>,
         reply: Sender<Result<Vec<SkillsetScores>, String>>,
     },
     // Many short excerpts at one rate (None: MinaCalc could not rate it)
@@ -70,6 +113,7 @@ enum Job {
         blocks: Vec<Vec<Note>>,
         rate: f32,
         keys: u32,
+        cancel: Option<MinaCalcCancel>,
         reply: Sender<Result<Vec<Option<SkillsetScores>>, String>>,
     },
 }
@@ -78,28 +122,34 @@ const CALC_UNAVAILABLE: &str = "Could not start the MinaCalc calculator.";
 
 // MSD of each excerpt on its own. MinaCalc scales short files down (to 10%
 // at worst) so they cannot be farmed; an excerpt is short by design, so that
-// scaling is off here and back on afterwards.
+// scaling is off here and back on afterwards (also when stopped). None:
+// `stale` said to stop before the last block.
 fn rate_blocks(
     calc: &mut Calc,
     blocks: &[Vec<Note>],
     rate: f32,
     keys: u32,
-) -> Vec<Option<SkillsetScores>> {
+    stale: &dyn Fn() -> bool,
+) -> Option<Vec<Option<SkillsetScores>>> {
     calc.set_grind_scaling_enabled(false);
-    let scores = blocks
-        .iter()
-        .map(|rows| {
-            // MinaCalc rates nothing with a single row
-            if rows.len() < 2 {
-                return None;
-            }
+    let mut scores = Vec::with_capacity(blocks.len());
+    let mut stopped = false;
+    for rows in blocks {
+        if stale() {
+            stopped = true;
+            break;
+        }
+        // MinaCalc rates nothing with a single row
+        scores.push(if rows.len() < 2 {
+            None
+        } else {
             calc.calc_rates(rows, &[rate], keys, CalcMode::Msd)
                 .ok()
                 .and_then(|s| s.into_iter().next())
-        })
-        .collect();
+        });
+    }
     calc.set_grind_scaling_enabled(true);
-    scores
+    if stopped { None } else { Some(scores) }
 }
 
 static SENDER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
@@ -122,13 +172,18 @@ fn sender() -> Option<&'static Sender<Job>> {
                                 rows,
                                 rates,
                                 keys,
+                                cancel,
                                 reply,
                             } => {
-                                let result = match calc.as_ref() {
-                                    Some(c) => c
-                                        .calc_rates(&rows, &rates, keys, CalcMode::Msd)
-                                        .map_err(|e| e.to_string()),
-                                    None => Err(CALC_UNAVAILABLE.to_string()),
+                                let result = if is_stale(&cancel) {
+                                    Err(SUPERSEDED.to_string())
+                                } else {
+                                    match calc.as_ref() {
+                                        Some(c) => c
+                                            .calc_rates(&rows, &rates, keys, CalcMode::Msd)
+                                            .map_err(|e| e.to_string()),
+                                        None => Err(CALC_UNAVAILABLE.to_string()),
+                                    }
                                 };
                                 let _ = reply.send(result);
                             }
@@ -136,10 +191,14 @@ fn sender() -> Option<&'static Sender<Job>> {
                                 blocks,
                                 rate,
                                 keys,
+                                cancel,
                                 reply,
                             } => {
                                 let result = match calc.as_mut() {
-                                    Some(c) => Ok(rate_blocks(c, &blocks, rate, keys)),
+                                    Some(c) => {
+                                        rate_blocks(c, &blocks, rate, keys, &|| is_stale(&cancel))
+                                            .ok_or_else(|| SUPERSEDED.to_string())
+                                    }
                                     None => Err(CALC_UNAVAILABLE.to_string()),
                                 };
                                 let _ = reply.send(result);
@@ -218,14 +277,19 @@ pub async fn compute_minacalc(
     rows: Vec<MinaCalcRow>,
     key_count: u32,
     rates: Vec<f32>,
+    cancel: Option<MinaCalcCancel>,
 ) -> Result<Vec<MinaCalcScores>, String> {
     validate_request(&rows, key_count, &rates)?;
     let tx = sender().ok_or("The MinaCalc calculator is unavailable.")?;
+    if let Some(c) = &cancel {
+        note_generation(&c.channel, c.generation);
+    }
     let (reply_tx, reply_rx) = mpsc::channel();
     let job = Job::Rates {
         rows: to_notes(&rows),
         rates: rates.clone(),
         keys: key_count,
+        cancel,
         reply: reply_tx,
     };
     tx.send(job)
@@ -248,14 +312,19 @@ pub async fn compute_minacalc_blocks(
     blocks: Vec<Vec<MinaCalcRow>>,
     key_count: u32,
     rate: f32,
+    cancel: Option<MinaCalcCancel>,
 ) -> Result<Vec<Option<MinaCalcScores>>, String> {
     validate_blocks(&blocks, key_count, rate)?;
     let tx = sender().ok_or("The MinaCalc calculator is unavailable.")?;
+    if let Some(c) = &cancel {
+        note_generation(&c.channel, c.generation);
+    }
     let (reply_tx, reply_rx) = mpsc::channel();
     let job = Job::Blocks {
         blocks: blocks.iter().map(|rows| to_notes(rows)).collect(),
         rate,
         keys: key_count,
+        cancel,
         reply: reply_tx,
     };
     tx.send(job)
@@ -268,6 +337,13 @@ pub async fn compute_minacalc_blocks(
         .into_iter()
         .map(|s| s.map(|s| MinaCalcScores::new(rate, s)))
         .collect())
+}
+
+// The queued and running requests of `channel` older than `generation`
+// stop (they reject with SUPERSEDED)
+#[tauri::command]
+pub fn cancel_minacalc(channel: String, generation: u64) {
+    note_generation(&channel, generation);
 }
 
 #[cfg(test)]
@@ -354,7 +430,7 @@ mod tests {
             to_notes(&stream(180.0, 0.05)),
             vec![],
         ];
-        let scores = rate_blocks(&mut calc, &blocks, 1.0, 4);
+        let scores = rate_blocks(&mut calc, &blocks, 1.0, 4, &|| false).unwrap();
         let slow = scores[0].unwrap().overall;
         let fast = scores[1].unwrap().overall;
         println!("whole {before:.2} slow block {slow:.2} fast block {fast:.2}");
@@ -372,8 +448,41 @@ mod tests {
         let mut calc = Calc::new().unwrap();
         let blocks: Vec<Vec<Note>> = (0..150).map(|_| to_notes(&stream(200.0, 4.0))).collect();
         let start = std::time::Instant::now();
-        let scores = rate_blocks(&mut calc, &blocks, 1.0, 4);
+        let scores = rate_blocks(&mut calc, &blocks, 1.0, 4, &|| false).unwrap();
         println!("150 blocks in {:?}", start.elapsed());
         assert!(scores.iter().all(|s| s.is_some()));
+    }
+
+    #[test]
+    fn newer_generations_make_older_requests_stale() {
+        let channel = "test-stale".to_string();
+        let at = |generation| Some(MinaCalcCancel { channel: channel.clone(), generation });
+        note_generation(&channel, 2);
+        assert!(is_stale(&at(1)));
+        assert!(!is_stale(&at(2)));
+        assert!(!is_stale(&None));
+        // A cancel (or a request) seen late never moves it back
+        note_generation(&channel, 1);
+        assert!(!is_stale(&at(2)));
+        cancel_minacalc(channel.clone(), 3);
+        assert!(is_stale(&at(2)));
+    }
+
+    #[test]
+    fn stops_between_blocks_and_restores_the_scaling() {
+        let mut calc = Calc::new().unwrap();
+        let full = to_notes(&stream(180.0, 60.0));
+        let whole = |c: &Calc| c.calc_rates(&full, &[1.0], 4, CalcMode::Msd).unwrap()[0].overall;
+        let before = whole(&calc);
+        let blocks: Vec<Vec<Note>> = (0..10).map(|_| to_notes(&stream(200.0, 4.0))).collect();
+        let checks = std::cell::Cell::new(0);
+        let stale = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 3
+        };
+        assert!(rate_blocks(&mut calc, &blocks, 1.0, 4, &stale).is_none());
+        assert_eq!(checks.get(), 4);
+        // Grind scaling is back on: the normal rating is untouched
+        assert_eq!(whole(&calc), before);
     }
 }

@@ -46,10 +46,11 @@ export const SHOWCASE_INFO_LABELS: Record<ShowcaseInfoField, string> = {
 };
 
 // An image of the sticker library placed on the showcase: center as pane
-// fractions, scale of its base width (STICKER_BASE_WIDTH)
+// fractions, scale of its base width (STICKER_BASE_WIDTH). `file` is its
+// name in the library folder (never a full path: presets are shared).
 export interface ShowcaseSticker {
     id: string;
-    path: string;
+    file: string;
     x: number;
     y: number;
     scale: number;
@@ -124,16 +125,46 @@ function sanitizeSnapMinRows(raw: unknown): number {
         : SNAP_RUN_MIN_ROWS;
 }
 
+const STICKER_EXTENSIONS: readonly string[] = [
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp",
+];
+
+// The file name at the end of a path (stickers used to be stored with the
+// full path of the library folder)
+export function stickerBaseName(raw: string): string {
+    return raw.slice(Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\")) + 1);
+}
+
+// Only names the library gives (showcase.rs valid_sticker_name): slug, '_',
+// digits, '.', image extension
+export function isValidStickerName(name: string): boolean {
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0) return false;
+    return (
+        /^[a-z0-9_-]+$/.test(name.slice(0, dot)) &&
+        STICKER_EXTENSIONS.includes(name.slice(dot + 1))
+    );
+}
+
 function sanitizeSticker(raw: unknown): ShowcaseSticker | null {
     if (!isRecord(raw)) return null;
-    const { id, path, x, y, scale } = raw;
+    const { id, x, y, scale } = raw;
     if (typeof id !== "string" || !id || id.length > 64) return null;
-    if (typeof path !== "string" || !path || path.length > 1024) return null;
+    // `path`: layouts saved before stickers kept only their name
+    const stored = typeof raw.file === "string" ? raw.file : raw.path;
+    if (typeof stored !== "string" || stored.length > 1024) return null;
+    const file = stickerBaseName(stored);
+    if (!isValidStickerName(file)) return null;
     if (typeof x !== "number" || typeof y !== "number") return null;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     return {
         id,
-        path,
+        file,
         x: round3(Math.min(1, Math.max(0, x))),
         y: round3(Math.min(1, Math.max(0, y))),
         scale: clampHudScale(typeof scale === "number" ? scale : 1),
@@ -245,7 +276,7 @@ export function setShowcaseElement(
 
 export function addShowcaseSticker(
     layout: ShowcaseLayout,
-    path: string,
+    file: string,
     id: string,
     at?: HudPoint,
 ): ShowcaseLayout {
@@ -254,7 +285,7 @@ export function addShowcaseSticker(
     const n = layout.stickers.length % 6;
     const sticker = sanitizeSticker({
         id,
-        path,
+        file,
         x: at?.x ?? 0.3 + n * 0.04,
         y: at?.y ?? 0.3 + n * 0.04,
         scale: 1,

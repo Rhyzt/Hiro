@@ -139,6 +139,7 @@ pub fn run() {
             discord::set_discord_presence,
             minacalc::compute_minacalc,
             minacalc::compute_minacalc_blocks,
+            minacalc::cancel_minacalc,
             collab::collab_identity,
             collab::collab_host,
             collab::collab_join,

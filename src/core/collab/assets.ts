@@ -64,8 +64,19 @@ export function maxBytesFor(kind: AssetKind): number {
     }
 }
 
+// Windows device names (CON, NUL, COM1, ...), in any case and with any
+// extension (is_windows_reserved_name in path_guard.rs)
+export function isWindowsReservedName(segment: string): boolean {
+    const stem = (segment.split(".")[0] ?? "").replace(/ +$/, "").toUpperCase();
+    return (
+        /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$)$/.test(stem) ||
+        /^(COM|LPT)[0-9¹²³]$/.test(stem)
+    );
+}
+
 // Same rules as clean_rel_path in assets.rs: forward slashes, no absolute
-// paths, no "..", no drive letters, no trailing dots or spaces
+// paths, no "..", no drive letters, no trailing dots or spaces, no Windows
+// device names
 export function cleanAssetPath(raw: string): string | null {
     if (raw.includes("\0") || [...raw].length > MAX_ASSET_PATH_CHARS) {
         return null;
@@ -80,7 +91,8 @@ export function cleanAssetPath(raw: string): string | null {
             seg.includes(":") ||
             seg.trim() === "" ||
             seg.endsWith(".") ||
-            seg.endsWith(" ")
+            seg.endsWith(" ") ||
+            isWindowsReservedName(seg)
         ) {
             return null;
         }

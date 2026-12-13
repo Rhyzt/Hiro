@@ -29,6 +29,7 @@ import type {
     TimingPoint,
 } from "../model";
 import { MAX_SECTION_ASSIGNEES, type ChartSection } from "../sections";
+import { isWindowsReservedName } from "./assets";
 import {
     canEditSection,
     isNoteBlockedFor,
@@ -256,11 +257,14 @@ function isText(v: unknown): v is string {
     return typeof v === "string" && v.length <= MAX_TEXT_LENGTH;
 }
 
-// A file name inside the map folder: relative, no "..", no NUL
+// A file name inside the map folder: relative, no "..", no NUL, no Windows
+// device names
 function isMapFileName(v: unknown): v is string {
     if (!isText(v) || v.includes("\0")) return false;
     if (/^([a-zA-Z]:|[\\/])/.test(v)) return false;
-    return !v.split(/[\\/]/).some((part) => part === "..");
+    return !v
+        .split(/[\\/]/)
+        .some((part) => part === ".." || isWindowsReservedName(part));
 }
 
 // Structural equality of plain JSON-like data. A key holding undefined is the

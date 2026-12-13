@@ -5,6 +5,7 @@ import {
     assetSpecsKey,
     autoDownloadIds,
     cleanAssetPath,
+    isWindowsReservedName,
     collectSessionAssets,
     decodeAssetEntries,
     decodeAssetEvent,
@@ -45,6 +46,26 @@ describe("cleanAssetPath", () => {
         }
         expect(sameAssetPath("SFX\\Clap.wav", "sfx/clap.wav")).toBe(true);
         expect(sameAssetPath("a.wav", "b.wav")).toBe(false);
+    });
+
+    it("refuses Windows device names", () => {
+        for (const bad of [
+            "CON",
+            "nul.txt",
+            "Aux .png",
+            "com1.wav",
+            "LPT¹.mp3",
+            "a/CON/b.wav",
+            "conin$.ogg",
+        ]) {
+            expect(cleanAssetPath(bad), bad).toBeNull();
+            expect(isWindowsReservedName(bad.split("/").pop()!), bad).toBe(
+                !bad.includes("/"),
+            );
+        }
+        for (const ok of ["CONSOLE.mp3", "com10.wav", "icon.png", "lpt.wav"]) {
+            expect(cleanAssetPath(ok), ok).toBe(ok);
+        }
     });
 });
 

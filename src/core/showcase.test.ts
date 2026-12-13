@@ -9,6 +9,7 @@ import {
     gapSnapDivisor,
     INTRO_SKIP_LEAD_MS,
     introSkipTarget,
+    isValidStickerName,
     MAX_SHOWCASE_PLUGINS,
     removeShowcasePlugin,
     removeShowcaseSticker,
@@ -19,7 +20,14 @@ import {
     updateShowcasePlugin,
     updateShowcaseSticker,
 } from "./showcase";
-import { defaultUiLayout, sanitizeUiLayout } from "./uiLayout";
+import {
+    defaultUiLayout,
+    exportLayoutPreset,
+    parseSharedLayout,
+    sameUiLayout,
+    sanitizeUiLayout,
+    type LayoutPreset,
+} from "./uiLayout";
 
 // 120 BPM: 500 ms per beat, 125 ms per 1/4
 function chartWith(times: number[]): Chart {
@@ -167,10 +175,43 @@ describe("showcase layout", () => {
     it("adds, moves, resizes and removes stickers", () => {
         let layout = addShowcaseSticker(defaultShowcaseLayout(), "C:/s/a.png", "s1");
         expect(layout.stickers).toHaveLength(1);
+        expect(layout.stickers[0].file).toBe("a.png");
         layout = updateShowcaseSticker(layout, "s1", { x: 2, scale: 9 });
         expect(layout.stickers[0]).toMatchObject({ x: 1, scale: 4 });
         expect(updateShowcaseSticker(layout, "s1", { x: 1 })).toBe(layout);
         expect(removeShowcaseSticker(layout, "s1").stickers).toEqual([]);
+    });
+
+    it("stores stickers by file name only, migrating full paths", () => {
+        const legacy = sanitizeShowcaseLayout({
+            stickers: [
+                {
+                    id: "a",
+                    path: "C:\\Users\\someone\\AppData\\Roaming\\com.rhyzt.hiro\\showcase\\stickers\\cat_1700.png",
+                    x: 0.5,
+                    y: 0.5,
+                },
+                { id: "b", path: "/home/x/stickers/dog-2_99.webp", x: 0.1, y: 0.1 },
+                { id: "c", file: "../evil.png", x: 0.5, y: 0.5 },
+                { id: "d", file: "Cat.PNG", x: 0.5, y: 0.5 },
+                { id: "e", file: "x.exe", x: 0.5, y: 0.5 },
+                { id: "f", file: "noext", x: 0.5, y: 0.5 },
+            ],
+        });
+        // "../evil.png" keeps only "evil.png" (inside the library folder)
+        expect(legacy.stickers.map((s) => [s.id, s.file])).toEqual([
+            ["a", "cat_1700.png"],
+            ["b", "dog-2_99.webp"],
+            ["c", "evil.png"],
+        ]);
+        const json = JSON.stringify(legacy);
+        expect(json).not.toContain(":\\\\");
+        expect(json).not.toContain("/home/");
+        expect(json).not.toContain('"path"');
+        // Loading it again changes nothing
+        expect(sanitizeShowcaseLayout(legacy)).toEqual(legacy);
+        expect(isValidStickerName("cat_1700.png")).toBe(true);
+        expect(isValidStickerName("a.b.png")).toBe(false);
     });
 
     it("places a sticker where it was asked for", () => {
@@ -229,7 +270,10 @@ describe("showcase layout", () => {
         const layout = sanitizeShowcaseLayout({
             backgroundOpacity: 5,
             info: { sr: false, title: "x" },
-            stickers: [{ id: "a" }, { id: "b", path: "p", x: 0.5, y: 0.5 }],
+            stickers: [
+                { id: "a" },
+                { id: "b", file: "b_1.png", x: 0.5, y: 0.5 },
+            ],
         });
         expect(layout.backgroundOpacity).toBe(1);
         expect(layout.info.sr).toBe(false);
@@ -250,5 +294,35 @@ describe("showcase layout", () => {
         expect(sanitizeUiLayout(legacy).showcase).toEqual(
             defaultShowcaseLayout(),
         );
+    });
+
+    it("shares presets without the sticker folder's full path", () => {
+        // A layout saved before: the sticker with its full path
+        const saved = JSON.parse(JSON.stringify(defaultUiLayout()));
+        saved.showcase.stickers = [
+            {
+                id: "s",
+                path: "C:\\Users\\someone\\AppData\\Roaming\\com.rhyzt.hiro\\showcase\\stickers\\cat_1700.png",
+                x: 0.5,
+                y: 0.5,
+                scale: 1,
+            },
+        ];
+        const current = sanitizeUiLayout(saved);
+        const preset = sanitizeUiLayout(saved);
+        // Both migrate the same way: the preset does not look modified
+        expect(sameUiLayout(current, preset)).toBe(true);
+
+        const text = exportLayoutPreset({
+            id: "p",
+            name: "Mine",
+            layout: preset,
+        } as LayoutPreset);
+        expect(text).not.toContain("Users");
+        expect(text).not.toContain("AppData");
+        const shared = parseSharedLayout(text);
+        expect(shared?.layout.showcase.stickers).toEqual([
+            { id: "s", file: "cat_1700.png", x: 0.5, y: 0.5, scale: 1 },
+        ]);
     });
 });

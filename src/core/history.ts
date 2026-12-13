@@ -51,13 +51,36 @@ export interface CommitOptions {
 
 export type StepLabel = string | (() => string);
 
+// A step named from what changed since the step before it (stepLabelAt):
+// the name keeps no older version alive
+const AUTO_LABEL = Symbol("auto step label");
+type StoredLabel = StepLabel | typeof AUTO_LABEL;
+
 // Name of the edit that produced each step (keyed by the step object, so it
 // follows the step through Undo / Redo and goes away with it)
-const stepLabels = new WeakMap<object, StepLabel>();
+const stepLabels = new WeakMap<object, StoredLabel>();
 
-function setStepLabel(step: unknown, label: StepLabel | undefined): void {
+function setStepLabel(step: unknown, label: StoredLabel | undefined): void {
     if (label === undefined || typeof step !== "object" || step === null) return;
     stepLabels.set(step, label);
+}
+
+function storedLabel(step: unknown): StoredLabel | undefined {
+    return typeof step === "object" && step !== null
+        ? stepLabels.get(step)
+        : undefined;
+}
+
+function describeSafely<T>(
+    describe: (older: T, newer: T) => string,
+    older: T,
+    newer: T,
+): string {
+    try {
+        return describe(older, newer);
+    } catch {
+        return "Edit";
+    }
 }
 
 // The step `to` replaces `from` (merged edit, selection change): same name
@@ -67,10 +90,12 @@ function carryStepLabel(from: unknown, to: unknown): void {
     if (label !== undefined) setStepLabel(to, label);
 }
 
-// Name of the edit that produced `step` (undefined: the opened map)
+// Name of the edit that produced `step` (undefined: the opened map, or a
+// step named from its change, see stepLabelAt)
 export function stepLabel(step: unknown): string | undefined {
     if (typeof step !== "object" || step === null) return undefined;
     const label = stepLabels.get(step);
+    if (label === AUTO_LABEL) return undefined;
     if (typeof label !== "function") return label;
     let text: string;
     try {
@@ -82,9 +107,41 @@ export function stepLabel(step: unknown): string | undefined {
     return text;
 }
 
+// Names of steps described from their change, per (older, newer) pair:
+// weak on both, so a name never keeps a step alive
+const describedLabels = new WeakMap<object, WeakMap<object, string>>();
+
+// Name of step `i` of historySteps(): a step named from its change is
+// described against the step before it (undefined: the opened map)
+export function stepLabelAt<T>(
+    steps: readonly T[],
+    i: number,
+    describe: (older: T, newer: T) => string,
+): string | undefined {
+    const step = steps[i];
+    if (storedLabel(step) !== AUTO_LABEL) return stepLabel(step);
+    const older = steps[i - 1];
+    if (typeof older !== "object" || older === null) return undefined;
+    const newer = step as object;
+    let byNewer = describedLabels.get(older);
+    if (byNewer === undefined) {
+        byNewer = new WeakMap();
+        describedLabels.set(older, byNewer);
+    }
+    let text = byNewer.get(newer);
+    if (text === undefined) {
+        text = describeSafely(describe, older, step);
+        byNewer.set(newer, text);
+    }
+    return text;
+}
+
 interface CostedCommitOptions<T> extends CommitOptions {
     // Estimated bytes `older` keeps alive that `newer` does not share
     costOf?: (older: T, newer: T) => number;
+    // Names steps without a label from what changed (stepLabelAt), instead
+    // of keeping the versions alive in a closure
+    describe?: (older: T, newer: T) => string;
 }
 
 export function createHistory<T>(initial: T): History<T> {
@@ -114,8 +171,15 @@ export function commit<T>(
         nowMs - h.lastCommitAt <= mergeWindowMs;
 
     if (canMerge) {
-        // A merged step keeps the name of its first edit
-        carryStepLabel(h.present, next);
+        // A merged step keeps the name of its first edit. One named from its
+        // change is described now, so the version in between is not kept.
+        const describe = options?.describe;
+        const before = h.past[h.past.length - 1];
+        if (storedLabel(h.present) === AUTO_LABEL && describe) {
+            setStepLabel(next, describeSafely(describe, before, h.present));
+        } else {
+            carryStepLabel(h.present, next);
+        }
         return {
             past: h.past,
             present: next,
@@ -132,10 +196,25 @@ export function commit<T>(
     ) {
         stepCost.set(h.present, options.costOf(h.present, next));
     }
-    setStepLabel(next, options?.label);
+    setStepLabel(
+        next,
+        options?.label ?? (options?.describe ? AUTO_LABEL : undefined),
+    );
+
+    const past = pushPast(h.past, h.present);
+    const describe = options?.describe;
+    if (describe && past.length < h.past.length + 1) {
+        // The oldest step lost the step before it: name it while it is known
+        const all = [...h.past, h.present];
+        const first = past[0];
+        const dropped = all[all.length - past.length - 1];
+        if (storedLabel(first) === AUTO_LABEL && dropped !== undefined) {
+            setStepLabel(first, describeSafely(describe, dropped, first));
+        }
+    }
 
     return {
-        past: pushPast(h.past, h.present),
+        past,
         present: next,
         future: [],
         ...(mergeKey !== undefined
@@ -235,10 +314,14 @@ export function createEditorHistory<C>(
 }
 
 // Records a chart edit together with its resulting selection in a single step.
+// `describeChart`: names a step without a label from what changed, when the
+// History panel shows it (stepLabelAt)
 export function commitChart<C>(
     h: History<EditorSnapshot<C>>,
     nextChart: C,
-    options?: CommitChartOptions,
+    options?: CommitChartOptions & {
+        describeChart?: (older: C, newer: C) => string;
+    },
 ): History<EditorSnapshot<C>> {
     // An unchanged selection reuses the present Set, so undo steps of a large
     // selection share one copy instead of each keeping its own
@@ -255,10 +338,49 @@ export function commitChart<C>(
         return h;
     }
 
+    const describeChart = options?.describeChart;
     return commit(h, { chart: nextChart, selectedIds: nextIds }, {
         ...options,
         costOf: estimateSnapshotBytes,
+        ...(describeChart
+            ? {
+                  describe: (
+                      older: EditorSnapshot<C>,
+                      newer: EditorSnapshot<C>,
+                  ) => describeChart(older.chart, newer.chart),
+              }
+            : {}),
     });
+}
+
+// Every step rebuilt with `fn` (e.g. new file text in every version), each
+// keeping its name and its memory cost
+export function mapHistorySteps<T>(
+    h: History<T>,
+    fn: (step: T) => T,
+): History<T> {
+    const map = (step: T): T => {
+        const next = fn(step);
+        if (
+            next !== step &&
+            typeof step === "object" &&
+            step !== null &&
+            typeof next === "object" &&
+            next !== null
+        ) {
+            const label = stepLabels.get(step);
+            if (label !== undefined) stepLabels.set(next, label);
+            const cost = stepCost.get(step);
+            if (cost !== undefined) stepCost.set(next, cost);
+        }
+        return next;
+    };
+    return {
+        ...h,
+        past: h.past.map(map),
+        present: map(h.present),
+        future: h.future.map(map),
+    };
 }
 
 // Rough heap cost of a stored object (a note: ~5 fields + hidden class)

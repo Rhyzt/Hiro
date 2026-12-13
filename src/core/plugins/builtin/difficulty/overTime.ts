@@ -164,12 +164,23 @@ export async function computeDifficultyOverTime(
     const starts = overTimeWindowStarts(chart, block, step);
     if (calc.id === etternaCalculator.id) {
         if (starts === null) {
-            return calculateEtternaBlocks(chart, options.rate, block);
+            return calculateEtternaBlocks(
+                chart,
+                options.rate,
+                block,
+                options.cancelKey,
+            );
         }
         if (starts.length > MAX_ETTERNA_WINDOWS) {
             throw tooManyWindows(starts.length);
         }
-        return calculateEtternaWindows(chart, options.rate, starts, block);
+        return calculateEtternaWindows(
+            chart,
+            options.rate,
+            starts,
+            block,
+            options.cancelKey,
+        );
     }
     const report = await computeDifficulty(calc, chart, options);
     if (report.unsupported) throw new Error(report.unsupported);

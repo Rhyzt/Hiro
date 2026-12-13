@@ -37,8 +37,10 @@ import {
 import {
     breakUndoMerge,
     createOpUndo,
+    dropBatch,
     markRemote,
     pushEntry,
+    remapBatchIds,
     recordEdit,
     takeEntry,
     type OpUndoStack,
@@ -308,16 +310,24 @@ export function rejoinCollabClient(
 
     let state = createClientState(welcome);
     const resend: PendingBatch[] = [];
+    // Resent batches get new ids: Undo entries follow them (dropBatch)
+    const renamed = new Map<number, number>();
     for (const pending of prev.pending) {
         if (sequenced.has(pending.batchId)) continue;
         const edited = localEdit(state, pending.ops);
         state = edited.state;
-        if (edited.batch !== null) resend.push(edited.batch);
+        if (edited.batch !== null) {
+            resend.push(edited.batch);
+            renamed.set(pending.batchId, edited.batch.batchId);
+        }
     }
     return {
         client: {
             state,
-            undo: breakUndoMerge(markRemote(old.undo, remoteKeys)),
+            undo: remapBatchIds(
+                breakUndoMerge(markRemote(old.undo, remoteKeys)),
+                renamed,
+            ),
             ids: createIdAllocator(welcome.idBlocks),
             idBlockRequested: false,
         },
@@ -447,6 +457,7 @@ export function applyLocalChange(
                   : {}),
               ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
               label: options.label ?? describeOps(ops),
+              batchId: edited.batch.batchId,
           });
     if (options.breakMerge) undo = breakUndoMerge(undo);
 
@@ -503,6 +514,13 @@ export function applyLocalUndo(
         inverse,
         selection,
         taken.entry.label,
+        edited.batch === null
+            ? undefined
+            : {
+                  batchId: edited.batch.batchId,
+                  // Back where it was if the sequencer refuses the batch
+                  restore: { side, entry: taken.entry },
+              },
     );
     return {
         client: { ...client, state: edited.state, undo },
@@ -530,7 +548,8 @@ export function receiveBatch(
 }
 
 // The sequencer refused one of this client's batches (it is a viewer now):
-// the batch leaves the pending ones and the view is rebuilt without it
+// the batch leaves the pending ones and the view is rebuilt without it.
+// The Undo step it recorded goes too (dropBatch).
 export function rejectBatch(client: CollabClient, batchId: number): CollabClient {
     const state = client.state;
     if (!state.pending.some((p) => p.batchId === batchId)) return client;
@@ -539,6 +558,7 @@ export function rejectBatch(client: CollabClient, batchId: number): CollabClient
     return {
         ...client,
         state: { ...updated, view: replay(updated, state.confirmed) },
+        undo: dropBatch(client.undo, batchId),
     };
 }
 

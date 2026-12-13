@@ -22,6 +22,12 @@ export interface UndoEntry {
     selection: ReadonlySet<number>;
     // Name of the edit (History panel)
     label?: string;
+    // Batches that sent the edit this entry reverts: if the sequencer
+    // refuses them (dropBatch), the edit never happened
+    batchIds?: readonly number[];
+    // An entry pushed by an Undo / Redo: the entry that Undo / Redo took, to
+    // put back where it was if its batch is refused
+    restore?: { side: UndoSide; entry: UndoEntry };
 }
 
 export interface OpUndoStack {
@@ -36,6 +42,8 @@ export interface RecordOptions {
     nowMs?: number;
     mergeWindowMs?: number;
     label?: string;
+    // Batch that sent the edit
+    batchId?: number;
 }
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
@@ -44,10 +52,16 @@ export function createOpUndo(): OpUndoStack {
     return { undo: [], redo: [] };
 }
 
+interface EntryLinks {
+    batchId?: number;
+    restore?: { side: UndoSide; entry: UndoEntry };
+}
+
 function entryFor(
     ops: readonly ChartOp[],
     selection: ReadonlySet<number>,
     label?: string,
+    links?: EntryLinks,
 ): UndoEntry {
     return {
         ops,
@@ -55,6 +69,8 @@ function entryFor(
         skipped: EMPTY_KEYS,
         selection,
         ...(label !== undefined ? { label } : {}),
+        ...(links?.batchId !== undefined ? { batchIds: [links.batchId] } : {}),
+        ...(links?.restore !== undefined ? { restore: links.restore } : {}),
     };
 }
 
@@ -93,12 +109,17 @@ export function recordEdit(
     if (canMerge) {
         // The newest edit is reverted first, then the older ones
         const ops = [...inverse, ...top.ops];
+        const batchIds = [
+            ...(top.batchIds ?? []),
+            ...(options?.batchId !== undefined ? [options.batchId] : []),
+        ];
         const merged: UndoEntry = {
             ops,
             keys: new Set([...top.keys, ...inverse.map(opEntityKey)]),
             skipped: top.skipped,
             selection: top.selection,
             ...(top.label !== undefined ? { label: top.label } : {}),
+            ...(batchIds.length > 0 ? { batchIds } : {}),
         };
         return {
             undo: [...stack.undo.slice(0, -1), merged],
@@ -109,7 +130,11 @@ export function recordEdit(
     return {
         undo: capped([
             ...stack.undo,
-            entryFor(inverse, selection, options?.label),
+            entryFor(inverse, selection, options?.label, {
+                ...(options?.batchId !== undefined
+                    ? { batchId: options.batchId }
+                    : {}),
+            }),
         ]),
         redo: [],
         ...mergeState,
@@ -201,10 +226,84 @@ export function pushEntry(
     ops: readonly ChartOp[],
     selection: ReadonlySet<number>,
     label?: string,
+    links?: EntryLinks,
 ): OpUndoStack {
     if (ops.length === 0) return stack;
-    const entry = entryFor(ops, selection, label);
+    const entry = entryFor(ops, selection, label, links);
     return side === "undo"
         ? { undo: capped([...stack.undo, entry]), redo: stack.redo }
         : { undo: stack.undo, redo: capped([...stack.redo, entry]) };
+}
+
+// The sequencer refused batch `batchId` (this client became a viewer while
+// it was on its way): the edit it sent never happened. Its own entry goes;
+// if it came from an Undo / Redo, the entry that one took goes back. A
+// merged entry stays (reverting the refused part does nothing).
+export function dropBatch(stack: OpUndoStack, batchId: number): OpUndoStack {
+    const restored: { side: UndoSide; entry: UndoEntry }[] = [];
+    const prune = (entries: readonly UndoEntry[]): readonly UndoEntry[] => {
+        let changed = false;
+        const out: UndoEntry[] = [];
+        for (const entry of entries) {
+            const ids = entry.batchIds;
+            if (ids === undefined || !ids.includes(batchId)) {
+                out.push(entry);
+                continue;
+            }
+            changed = true;
+            if (ids.length === 1) {
+                if (entry.restore !== undefined) restored.push(entry.restore);
+                continue;
+            }
+            out.push({ ...entry, batchIds: ids.filter((id) => id !== batchId) });
+        }
+        return changed ? out : entries;
+    };
+    let undo = prune(stack.undo);
+    let redo = prune(stack.redo);
+    if (undo === stack.undo && redo === stack.redo) return stack;
+    for (const { side, entry } of restored) {
+        if (side === "undo") undo = capped([...undo, entry]);
+        else redo = capped([...redo, entry]);
+    }
+    return { ...stack, undo, redo };
+}
+
+// Batch ids of the entries after a rejoin: resent batches got new ids
+// (`renamed`), the others are confirmed and can no longer be refused
+export function remapBatchIds(
+    stack: OpUndoStack,
+    renamed: ReadonlyMap<number, number>,
+): OpUndoStack {
+    const remapEntry = (entry: UndoEntry): UndoEntry => {
+        if (entry.batchIds === undefined && entry.restore === undefined) {
+            return entry;
+        }
+        const { batchIds: oldIds, restore, ...rest } = entry;
+        const ids = (oldIds ?? []).flatMap((id) => {
+            const next = renamed.get(id);
+            return next === undefined ? [] : [next];
+        });
+        return {
+            ...rest,
+            ...(ids.length > 0 ? { batchIds: ids } : {}),
+            ...(restore !== undefined
+                ? { restore: { ...restore, entry: remapEntry(restore.entry) } }
+                : {}),
+        };
+    };
+    const remap = (entries: readonly UndoEntry[]): readonly UndoEntry[] => {
+        let changed = false;
+        const out = entries.map((entry) => {
+            const next = remapEntry(entry);
+            if (next !== entry) changed = true;
+            return next;
+        });
+        return changed ? out : entries;
+    };
+    const undo = remap(stack.undo);
+    const redo = remap(stack.redo);
+    return undo === stack.undo && redo === stack.redo
+        ? stack
+        : { ...stack, undo, redo };
 }

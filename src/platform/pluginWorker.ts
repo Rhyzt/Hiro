@@ -894,11 +894,13 @@ export async function inspectUserPlugin(
     };
 }
 
+// `cancelKey`: as in runBuiltinPlugin (the plugin never sees it)
 export async function executeUserPlugin(
     code: string,
     meta: PluginMeta,
     input: PluginRunInput,
     rawParams: Record<string, unknown>,
+    cancelKey?: string,
 ): Promise<PluginResult> {
     if (meta.requiresSelection && input.selectedIds.length === 0) {
         return {
@@ -923,6 +925,7 @@ export async function executeUserPlugin(
         const difficulty = createPluginDifficultyApi(
             input.chart,
             input.playbackRate,
+            cancelKey,
         );
         const res = await runWorkerRequest<{ result: unknown }>(
             code,

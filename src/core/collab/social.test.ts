@@ -74,6 +74,25 @@ describe("viewers", () => {
             expect(note(client.confirmed, 2)?.lane).toBe(3);
         }
         expect(sameData(bo.view, host.confirmed)).toBe(true);
+        // The refused edit leaves no Undo step behind
+        expect(bo.client.undo.undo).toHaveLength(0);
+    });
+
+    it("keep their Undo history when an Undo of theirs is refused", () => {
+        const { clock, host, bo } = room();
+        // Bo moves a note while still an editor
+        bo.edit((c) => moveNote(c, 1, 3, 500));
+        clock.flush();
+        expect(bo.client.undo.undo).toHaveLength(1);
+        // Becomes a viewer, and presses Undo before learning it
+        host.connection.send({ type: "setRole", clientId: 2, role: "viewer" });
+        bo.undo();
+        expect(note(bo.view, 1)?.lane).toBe(note(demoChart, 1)?.lane);
+        clock.flush();
+        // Refused: the move stays, and so does the step that undoes it
+        expect(note(bo.view, 1)?.lane).toBe(3);
+        expect(bo.client.undo.undo).toHaveLength(1);
+        expect(bo.client.undo.redo).toHaveLength(0);
     });
 
     it("are set by the host only", () => {

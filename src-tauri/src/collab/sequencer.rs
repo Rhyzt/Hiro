@@ -48,7 +48,7 @@ pub enum Role {
     Viewer,
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -192,6 +192,9 @@ struct LoggedBatch {
     uid: Arc<str>,
     batch_id: u64,
     ops: Box<RawValue>,
+    // When it was sequenced (ms since the epoch): checkpoints wait until a
+    // dropped connection would have been noticed (net.rs)
+    at_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -609,6 +612,21 @@ impl Sequencer {
         self.log.len()
     }
 
+    // When batch `seq` was sequenced (ms since the epoch), while it is in
+    // the log
+    pub fn batch_time_ms(&self, seq: u64) -> Option<u64> {
+        self.log
+            .binary_search_by_key(&seq, |b| b.seq)
+            .ok()
+            .map(|i| self.log[i].at_ms)
+    }
+
+    // Bytes of the ops logged since the last checkpoint (every welcome
+    // carries them)
+    pub fn log_bytes(&self) -> usize {
+        self.log.iter().map(|b| b.ops.get().len()).sum()
+    }
+
     pub fn host_id(&self) -> ClientId {
         self.host_id
     }
@@ -685,11 +703,17 @@ impl Sequencer {
         Ok((client_id, welcome))
     }
 
-    // The member's uid stays known: their batches in the log still need it
+    // A client that left is forgotten: logged batches keep their own uid, and
+    // a mapper who comes back joins as a new client
     pub fn leave(&mut self, client_id: ClientId) -> bool {
         let before = self.clients.len();
         self.clients.retain(|&c| c != client_id);
-        self.clients.len() != before
+        let left = self.clients.len() != before;
+        if left && client_id != self.host_id {
+            self.members.remove(&client_id);
+            self.recent.remove(&client_id);
+        }
+        left
     }
 
     fn uid_of(&self, client_id: ClientId) -> Arc<str> {
@@ -756,6 +780,7 @@ impl Sequencer {
                     uid: self.uid_of(from),
                     batch_id,
                     ops,
+                    at_ms: now,
                 };
                 let message = encode(&BatchMessage {
                     kind: "batch",
@@ -1265,9 +1290,15 @@ mod tests {
             seq.join(&[], member("guest")).unwrap();
         }
         assert_eq!(seq.join(&[], member("guest")).unwrap_err(), SequencerError::RoomFull);
+        assert!(seq.member(2).is_some());
         assert!(seq.leave(2));
         assert!(!seq.leave(2));
+        // A client that left is forgotten (no memory kept per rejoin)
+        assert!(seq.member(2).is_none());
         assert!(seq.join(&[], member("guest")).is_ok());
+        // The host is never forgotten
+        assert!(seq.leave(1));
+        assert!(seq.member(1).is_some());
     }
 
     #[test]

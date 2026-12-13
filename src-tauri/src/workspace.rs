@@ -31,6 +31,9 @@ pub(crate) fn sanitize_folder_name(raw: &str) -> String {
     let final_name = shortened.trim_matches(|c| c == ' ' || c == '.');
     if final_name.is_empty() {
         "Imported Map".to_string()
+    } else if crate::path_guard::is_windows_reserved_name(final_name) {
+        // "CON" would open a device, not a folder or file
+        format!("_{final_name}")
     } else {
         final_name.to_string()
     }

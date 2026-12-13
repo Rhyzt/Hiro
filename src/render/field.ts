@@ -51,12 +51,14 @@ import {
     type SvTimeRange,
 } from "../core/svEdit";
 import {
-    buildTimingLabelRows,
     drawFieldLabels,
     fieldLabelLineHeight,
+    groupTimingLabelRows,
+    prepareTimingLabelEvents,
     TIMING_LABEL_SIZE_PX,
     type FieldLabel,
     type FieldLabelRow,
+    type PreparedTimingLabels,
 } from "./fieldLabels";
 
 const GIMMICK_STYLES: Record<
@@ -701,16 +703,31 @@ interface TimedLabelRow {
     labels: FieldLabel[];
 }
 
+// Rows of the zooms used last, per chart data (zooming back and forth, or a
+// rate change with rate-independent scroll, reuses them)
+const MAX_TIMING_LABEL_ZOOMS = 4;
+
 interface TimingLabelCacheEntry {
     svPoints: Chart["svPoints"];
     smTiming: Chart["smTiming"];
-    svTrack: SvScrollTrack | undefined;
-    pxPerMs: number;
-    rows: TimedLabelRow[];
+    // The track the points were placed with when it folds (null otherwise:
+    // the order is then plain time order, whatever the track)
+    foldTrack: SvScrollTrack | null;
+    // Zoom-independent part: placement order and the label of each point
+    prepared: PreparedTimingLabels;
+    toLabel: (kind: number, index: number) => FieldLabel;
+    labels: Map<number, FieldLabel>;
+    // Rows per zoom and track, most recently used last
+    zooms: {
+        pxPerMs: number;
+        svTrack: SvScrollTrack | undefined;
+        rows: TimedLabelRow[];
+    }[];
 }
 
-// Chart data is immutable, so rows are rebuilt only after a timing edit, a
-// zoom change or a Preview SV toggle (last one per timing points array)
+// Chart data is immutable: the points are placed and labelled again only
+// after a timing edit (or a folding Preview SV toggle); a zoom change only
+// groups them again (last data per timing points array)
 const timingLabelCache = new WeakMap<
     Chart["timingPoints"],
     TimingLabelCacheEntry
@@ -722,16 +739,63 @@ function timingLabelRows(
     pxPerMs: number,
     svTrack: SvScrollTrack | undefined,
 ): readonly TimedLabelRow[] {
-    const hit = timingLabelCache.get(chart.timingPoints);
+    const foldTrack =
+        svTrack !== undefined && !svTrack.monotonic ? svTrack : null;
+    let data = timingLabelCache.get(chart.timingPoints);
     if (
-        hit &&
-        hit.svPoints === chart.svPoints &&
-        hit.smTiming === chart.smTiming &&
-        hit.svTrack === svTrack &&
-        hit.pxPerMs === pxPerMs
+        !data ||
+        data.svPoints !== chart.svPoints ||
+        data.smTiming !== chart.smTiming ||
+        data.foldTrack !== foldTrack
     ) {
+        data = buildTimingLabelData(chart, svTrack, foldTrack);
+        timingLabelCache.set(chart.timingPoints, data);
+    }
+    const zooms = data.zooms;
+    const at = zooms.findIndex(
+        (z) => z.pxPerMs === pxPerMs && z.svTrack === svTrack,
+    );
+    if (at !== -1) {
+        const hit = zooms[at];
+        if (at !== zooms.length - 1) {
+            zooms.splice(at, 1);
+            zooms.push(hit);
+        }
         return hit.rows;
     }
+    const entry = data;
+    const rows = groupTimingLabelRows(data.prepared, pxPerMs, svTrack).map(
+        (row) => ({
+            time: row.time,
+            labels: row.items.map((it) => timingLabel(entry, it.kind, it.index)),
+        }),
+    );
+    zooms.push({ pxPerMs, svTrack, rows });
+    if (zooms.length > MAX_TIMING_LABEL_ZOOMS) zooms.shift();
+    return rows;
+}
+
+// One label object per point, made when a row first shows it and shared by
+// the rows of every zoom (drawing only reads them)
+function timingLabel(
+    entry: TimingLabelCacheEntry,
+    kind: number,
+    index: number,
+): FieldLabel {
+    const key = index * 4 + kind;
+    let label = entry.labels.get(key);
+    if (label === undefined) {
+        label = entry.toLabel(kind, index);
+        entry.labels.set(key, label);
+    }
+    return label;
+}
+
+function buildTimingLabelData(
+    chart: Chart,
+    svTrack: SvScrollTrack | undefined,
+    foldTrack: SvScrollTrack | null,
+): TimingLabelCacheEntry {
     const tps = chart.timingPoints;
     const svs = chart.svPoints;
     const markers = chart.smTiming
@@ -766,22 +830,18 @@ function timingLabelRows(
             color: GIMMICK_STYLES[mk.kind].text,
         };
     };
-    const rows = buildTimingLabelRows(
-        [tps, svs, markers.map((mk) => ({ time: mk.timeMs }))],
-        pxPerMs,
-        svTrack,
-    ).map((row) => ({
-        time: row.time,
-        labels: row.items.map((it) => toLabel(it.kind, it.index)),
-    }));
-    timingLabelCache.set(chart.timingPoints, {
-        svPoints: chart.svPoints,
+    return {
+        svPoints: svs,
         smTiming: chart.smTiming,
-        svTrack,
-        pxPerMs,
-        rows,
-    });
-    return rows;
+        foldTrack,
+        prepared: prepareTimingLabelEvents(
+            [tps, svs, markers.map((mk) => ({ time: mk.timeMs }))],
+            svTrack,
+        ),
+        toLabel,
+        labels: new Map(),
+        zooms: [],
+    };
 }
 
 // Precomputed 16x16 quantized DJ-style RGB palette (zero string allocations per frame)

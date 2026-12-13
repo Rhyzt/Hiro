@@ -4,9 +4,11 @@ import type { ChartOp } from "./chartOps";
 import {
     breakUndoMerge,
     createOpUndo,
+    dropBatch,
     markRemote,
     pushEntry,
     recordEdit,
+    remapBatchIds,
     takeEntry,
 } from "./undo";
 
@@ -18,6 +20,61 @@ const move = (id: number, lane: number): ChartOp => ({
 });
 
 describe("op undo stack", () => {
+    it("forgets the step of a refused batch, keeping merged ones", () => {
+        let stack = recordEdit(createOpUndo(), [move(1, 0)], sel, {
+            batchId: 1,
+        });
+        // Two edits merged into one step (batches 2 and 3)
+        stack = recordEdit(stack, [move(2, 0)], sel, {
+            batchId: 2,
+            mergeKey: "drag",
+            nowMs: 0,
+        });
+        stack = recordEdit(stack, [move(2, 1)], sel, {
+            batchId: 3,
+            mergeKey: "drag",
+            nowMs: 100,
+        });
+        expect(stack.undo.map((e) => e.batchIds)).toEqual([[1], [2, 3]]);
+        // Refused alone: the step goes
+        const dropped = dropBatch(stack, 1);
+        expect(dropped.undo.map((e) => e.batchIds)).toEqual([[2, 3]]);
+        // Part of a merged step: the step stays
+        expect(dropBatch(stack, 3).undo.map((e) => e.batchIds)).toEqual([
+            [1],
+            [2],
+        ]);
+        expect(dropBatch(stack, 99)).toBe(stack);
+    });
+
+    it("puts back the step an Undo took when that Undo is refused", () => {
+        const stack = recordEdit(createOpUndo(), [move(1, 0)], sel, {
+            batchId: 1,
+        });
+        const taken = takeEntry(stack, "undo")!;
+        const afterUndo = pushEntry(taken.stack, "redo", [move(1, 2)], sel, undefined, {
+            batchId: 2,
+            restore: { side: "undo", entry: taken.entry },
+        });
+        expect(afterUndo.undo).toHaveLength(0);
+        const refused = dropBatch(afterUndo, 2);
+        expect(refused.redo).toHaveLength(0);
+        expect(refused.undo).toEqual([taken.entry]);
+    });
+
+    it("follows resent batches after a rejoin", () => {
+        let stack = recordEdit(createOpUndo(), [move(1, 0)], sel, {
+            batchId: 7,
+        });
+        stack = recordEdit(stack, [move(2, 0)], sel, { batchId: 8 });
+        // 7 was confirmed, 8 was resent as batch 1
+        const remapped = remapBatchIds(stack, new Map([[8, 1]]));
+        expect(remapped.undo.map((e) => e.batchIds)).toEqual([undefined, [1]]);
+        // A refused new batch 7 no longer matches the old step
+        expect(dropBatch(remapped, 7)).toBe(remapped);
+        expect(dropBatch(remapped, 1).undo).toHaveLength(1);
+    });
+
     it("records edits and clears Redo", () => {
         let stack = recordEdit(createOpUndo(), [move(1, 0)], sel);
         stack = pushEntry(stack, "redo", [move(1, 2)], sel);

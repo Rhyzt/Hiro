@@ -265,3 +265,134 @@ describe("exportChart", () => {
         expect(reparsed.notes[0].time).toBe(50);
     });
 });
+
+describe("exportChart: transliterated metadata and video", () => {
+    const noAssets = {
+        includeAudio: false,
+        includeBackground: false,
+        includeHitsounds: false,
+    };
+    const translit = GIMMICK_SSC.replace(
+        "#ARTIST:Hiro;",
+        [
+            "#TITLETRANSLIT:Kanzen Shouri;",
+            "#ARTIST:誰か;",
+            "#ARTISTTRANSLIT:Dareka;",
+        ].join("\n"),
+    ).replace("#TITLE:Export Lab;", "#TITLE:完全勝利;");
+
+    it("shows the romanised title and artist in .osu, keeping the originals as Unicode", () => {
+        const ssc = parseSmCharts(translit)[0].chart;
+        const osz = buildExportPlan([ssc], { target: "osz", ...noAssets });
+        const meta = parseOsu(osz.chartFiles[0].content).metadata;
+        expect(meta).toMatchObject({
+            title: "Kanzen Shouri",
+            titleUnicode: "完全勝利",
+            artist: "Dareka",
+            artistUnicode: "誰か",
+        });
+        expect(osz.suggestedFileName).toContain("Kanzen Shouri");
+
+        // .qua has no Unicode field: the romanised ones only
+        const qua = buildExportPlan([ssc], { target: "qua", ...noAssets });
+        expect(parseQua(qua.chartFiles[0].content).metadata).toMatchObject({
+            title: "Kanzen Shouri",
+            artist: "Dareka",
+        });
+
+        // .ssc keeps the tags as they are
+        const sscOut = buildExportPlan([ssc], { target: "ssc", ...noAssets });
+        const again = parseSmCharts(sscOut.chartFiles[0].content)[0].chart;
+        expect(again.metadata).toMatchObject({
+            title: "完全勝利",
+            titleTranslit: "Kanzen Shouri",
+        });
+
+        // Without transliterated tags nothing changes
+        const plain = parseSmCharts(GIMMICK_SSC)[0].chart;
+        const plainOsu = parseOsu(
+            buildExportPlan([plain], { target: "osu", ...noAssets })
+                .chartFiles[0].content,
+        ).metadata;
+        expect(plainOsu.title).toBe("Export Lab");
+        expect(plainOsu.titleUnicode).toBe("Export Lab");
+    });
+
+    it("keeps the video offset when exporting with an offset", () => {
+        const osu = parseOsu(
+            [
+                "osu file format v14",
+                "[General]",
+                "AudioFilename: audio.mp3",
+                "Mode: 3",
+                "[Difficulty]",
+                "CircleSize:4",
+                "[Events]",
+                'Video,500,"mv.mp4"',
+                "[TimingPoints]",
+                "0,500,4,1,0,100,1,0",
+                "[HitObjects]",
+                "64,192,1000,1,0,0:0:0:0:",
+            ].join("\r\n"),
+        );
+        const plan = buildExportPlan([osu], {
+            target: "osz",
+            offsetMs: 100,
+            ...noAssets,
+            includeVideo: true,
+        });
+        const content = plan.chartFiles[0].content;
+        // The video follows the audio, which the offset does not move
+        expect(content).toContain('Video,500,"mv.mp4"');
+        expect(parseOsu(content).notes[0].time).toBe(1100);
+        expect(plan.assetFiles).toEqual(["mv.mp4"]);
+        // Not asked for: not packed
+        const noVideo = buildExportPlan([osu], { target: "osz", ...noAssets });
+        expect(noVideo.assetFiles).toEqual([]);
+    });
+
+    it("writes the video into .sm / .ssc and packs it only where it is referenced", () => {
+        const osu: Chart = {
+            ...makeOsuSample("Video", 120),
+            videoFile: "mv.mp4",
+            videoOffsetMs: 1000,
+        };
+        for (const target of ["sm-zip", "ssc-zip"] as const) {
+            const plan = buildExportPlan([osu], {
+                target,
+                ...noAssets,
+                includeVideo: true,
+            });
+            const content = plan.chartFiles[0].content;
+            // 1000 ms at 120 BPM = beat 2
+            expect(content).toContain("#BGCHANGES:2.000=mv.mp4=1.000=0=0=1;");
+            const back = parseSmCharts(content)[0].chart;
+            expect(back.videoFile).toBe("mv.mp4");
+            expect(back.videoOffsetMs).toBe(1000);
+            expect(plan.assetFiles).toEqual(["mv.mp4"]);
+        }
+        // .qp and a converted .osz have no video line: no video file either
+        for (const target of ["qp"] as const) {
+            const plan = buildExportPlan([osu], {
+                target,
+                ...noAssets,
+                includeVideo: true,
+            });
+            expect(plan.assetFiles).toEqual([]);
+        }
+        const ssc = parseSmCharts(
+            GIMMICK_SSC.replace(
+                "#BACKGROUND:bg.png;",
+                "#BACKGROUND:bg.png;\n#BGCHANGES:0.000=mv.mp4=1.000=0=0=1;",
+            ),
+        )[0].chart;
+        expect(ssc.videoFile).toBe("mv.mp4");
+        const converted = buildExportPlan([ssc], {
+            target: "osz",
+            ...noAssets,
+            includeVideo: true,
+        });
+        expect(converted.chartFiles[0].content).not.toContain("mv.mp4");
+        expect(converted.assetFiles).toEqual([]);
+    });
+});

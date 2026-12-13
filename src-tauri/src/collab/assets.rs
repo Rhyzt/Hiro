@@ -121,6 +121,10 @@ pub fn clean_rel_path(raw: &str) -> Option<String> {
         if seg.ends_with('.') || seg.ends_with(' ') {
             return None;
         }
+        // "CON.wav" would open a device, not a file
+        if crate::path_guard::is_windows_reserved_name(seg) {
+            return None;
+        }
         parts.push(seg);
     }
     if parts.is_empty() {
@@ -600,6 +604,19 @@ mod tests {
         }
         assert!(clean_file_name("a/b.png").is_none());
         assert_eq!(clean_file_name("b.png").as_deref(), Some("b.png"));
+    }
+
+    #[test]
+    fn refuses_windows_device_names() {
+        for bad in ["CON", "nul.txt", "Aux .png", "com1.wav", "LPT¹.mp3", "a/CON/b.wav", "conin$.ogg"] {
+            assert!(clean_rel_path(bad).is_none(), "accepted {bad:?}");
+        }
+        for ok in ["CONSOLE.mp3", "com10.wav", "icon.png", "lpt.wav"] {
+            assert_eq!(clean_rel_path(ok).as_deref(), Some(ok));
+        }
+        assert_eq!(crate::workspace::sanitize_folder_name("con"), "_con");
+        assert_eq!(crate::workspace::sanitize_folder_name("Console"), "Console");
+        assert_eq!(crate::workspace::sanitize_chart_file_name("NUL.osu"), "_NUL.osu");
     }
 
     #[test]

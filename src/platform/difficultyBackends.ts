@@ -96,15 +96,41 @@ async function runInWorker(
     });
 }
 
+// MinaCalc requests of one caller share a channel; each request (or a
+// cancel) takes a newer generation, and minacalc.rs skips or stops those of
+// an older one on the same channel. One counter for every channel, so a
+// generation never goes back.
+let lastGeneration = 0;
+
+function cancelArg(
+    cancelKey: string | undefined,
+): { cancel: { channel: string; generation: number } } | object {
+    return cancelKey === undefined
+        ? {}
+        : { cancel: { channel: cancelKey, generation: ++lastGeneration } };
+}
+
+// Requests of `channel` still queued or running stop (they reject)
+export function cancelMinaCalc(channel: string): void {
+    void invoke("cancel_minacalc", {
+        channel,
+        generation: ++lastGeneration,
+    }).catch(() => {
+        // Nothing to cancel without the desktop backend
+    });
+}
+
 async function computeMinaCalc(
     rows: MinaCalcRow[],
     keyCount: number,
     rates: number[],
+    cancelKey?: string,
 ): Promise<MinaCalcScores[]> {
     return invoke<MinaCalcScores[]>("compute_minacalc", {
         rows,
         keyCount,
         rates,
+        ...cancelArg(cancelKey),
     });
 }
 
@@ -112,11 +138,13 @@ async function computeMinaCalcBlocks(
     blocks: MinaCalcRow[][],
     keyCount: number,
     rate: number,
+    cancelKey?: string,
 ): Promise<(MinaCalcScores | null)[]> {
     return invoke<(MinaCalcScores | null)[]>("compute_minacalc_blocks", {
         blocks,
         keyCount,
         rate,
+        ...cancelArg(cancelKey),
     });
 }
 

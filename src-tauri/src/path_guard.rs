@@ -100,6 +100,25 @@ impl PathGate {
     }
 }
 
+// Windows device names (CON, NUL, COM1, ...): a file or folder named like
+// one, in any case and with any extension, opens the device instead
+pub fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let upper = stem.to_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) {
+        return true;
+    }
+    let mut chars = upper.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    let rest: Vec<char> = chars.collect();
+    (prefix == "COM" || prefix == "LPT")
+        && rest.len() == 1
+        && matches!(rest[0], '0'..='9' | '¹' | '²' | '³')
+}
+
 // Absolute path without "." or ".." segments (no traversal tricks)
 pub fn is_plain_absolute(path: &Path) -> bool {
     path.is_absolute()

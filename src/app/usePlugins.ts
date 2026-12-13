@@ -294,15 +294,17 @@ export function usePlugins(options: UsePluginsOptions) {
         entry: PluginCatalogEntry,
         input: ReturnType<typeof pluginInput>,
         params: Record<string, unknown>,
+        cancelKey?: string,
     ): Promise<PluginResult> {
         return entry.builtin
-            ? await runBuiltinPlugin(entry.builtin, input, params)
+            ? await runBuiltinPlugin(entry.builtin, input, params, cancelKey)
             : entry.user
               ? await executeUserPlugin(
                     entry.user.code,
                     entry.meta,
                     input,
                     params,
+                    cancelKey,
                 )
               : {
                     type: "error" as const,
@@ -311,15 +313,16 @@ export function usePlugins(options: UsePluginsOptions) {
     }
 
     // Timeline of a Showcase element. The waveform is only built for the
-    // plugins that ask for it.
+    // plugins that ask for it. `cancelKey`: the element's MinaCalc channel.
     async function runShowcasePlugin(
         entry: PluginCatalogEntry,
         params: Record<string, unknown>,
+        cancelKey?: string,
     ): Promise<PluginResult> {
         const waveform = entry.meta.requiresWaveform
             ? await optionsRef.current.getPluginWaveformData()
             : undefined;
-        return executePlugin(entry, pluginInput(waveform), params);
+        return executePlugin(entry, pluginInput(waveform), params, cancelKey);
     }
 
     async function handleRunPlugin(

@@ -6,7 +6,9 @@ import {
     buildTimingLabelRows,
     drawFieldLabels,
     fieldLabelLineHeight,
+    groupTimingLabelRows,
     layoutFieldLabelRows,
+    prepareTimingLabelEvents,
     type FieldLabel,
     type FieldLabelRow,
 } from "./fieldLabels";
@@ -326,6 +328,45 @@ describe("buildTimingLabelRows", () => {
             for (let i = 1; i < rows.length; i++) {
                 expect(rows[i].time).toBeGreaterThanOrEqual(rows[i - 1].time);
             }
+        }
+    });
+
+    it("groups points prepared once the same as building them at every zoom", () => {
+        const timing = [
+            { time: 0, bpm: 120, meter: 4 },
+            { time: 1234, bpm: 180, meter: 4 },
+        ];
+        const dense = every(7, 600, 3);
+        const monotonic = dense.map((p, i) => ({
+            ...p,
+            multiplier: i % 40 < 20 ? 3 : 0.1,
+        }));
+        const folding = dense.map((p, i) => ({
+            ...p,
+            multiplier: i % 40 < 20 ? 2 : -1,
+        }));
+        const zooms = [0.05, 0.3, 0.7, 1.5, 4];
+        // Without a track, and with one that only moves forward: placed in
+        // plain time order (prepared without the track), as field.ts keeps
+        for (const svs of [monotonic]) {
+            const prepared = prepareTimingLabelEvents([timing, svs]);
+            for (const track of [undefined, buildSvTrack(timing, svs, 5000)]) {
+                for (const z of zooms) {
+                    expect(groupTimingLabelRows(prepared, z, track)).toEqual(
+                        buildTimingLabelRows([timing, svs], z, track),
+                    );
+                }
+            }
+        }
+        // A folding track: placed with that track
+        const track = buildSvTrack(timing, folding, 5000);
+        expect(track.monotonic).toBe(false);
+        const prepared = prepareTimingLabelEvents([timing, folding], track);
+        expect(prepared.folded).toBe(true);
+        for (const z of zooms) {
+            expect(groupTimingLabelRows(prepared, z, track)).toEqual(
+                buildTimingLabelRows([timing, folding], z, track),
+            );
         }
     });
 });

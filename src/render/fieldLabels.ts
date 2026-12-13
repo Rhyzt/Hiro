@@ -77,24 +77,28 @@ export interface TimingLabelRow {
     items: { kind: number; index: number }[];
 }
 
-// Thins dense timing points into rows at least `minGapPx` apart. `kinds` are
-// time-sorted lists (BPM, SV, gimmicks...); each row keeps the first point of
-// every kind. The result depends on the chart, the zoom and the SV track but
-// never on the scroll position, so labels do not flicker while scrolling.
-// Rows come back sorted by time.
-export function buildTimingLabelRows(
+export interface TimingLabelEvent {
+    time: number;
+    pos: number;
+    kind: number;
+    index: number;
+}
+
+// Every timing point in placement order: the part of the rows that does not
+// depend on the zoom (so it can be kept while zooming)
+export interface PreparedTimingLabels {
+    events: readonly TimingLabelEvent[];
+    folded: boolean;
+}
+
+export function prepareTimingLabelEvents(
     kinds: readonly (readonly { time: number }[])[],
-    pxPerMs: number,
     track?: SvScrollTrack,
-    minGapPx: number = fieldLabelLineHeight(TIMING_LABEL_SIZE_PX),
-): TimingLabelRow[] {
-    if (!(pxPerMs > 0)) return [];
-    const minGap = minGapPx / pxPerMs;
+): PreparedTimingLabels {
     // Negative or 0x SVs fold the chart over itself: points far apart in
     // time can share a spot, so those are compared by scroll position
     const folded = track !== undefined && !track.monotonic;
-    const events: { time: number; pos: number; kind: number; index: number }[] =
-        [];
+    const events: TimingLabelEvent[] = [];
     for (let kind = 0; kind < kinds.length; kind++) {
         const list = kinds[kind];
         for (let index = 0; index < list.length; index++) {
@@ -111,7 +115,21 @@ export function buildTimingLabelRows(
             a.kind - b.kind ||
             a.index - b.index,
     );
+    return { events, folded };
+}
 
+// Groups prepared points into rows at least `minGapPx` apart at this zoom.
+// `track` must be the one the points were prepared with when it folds; a
+// track that only moves forward measures the gaps (svDeltaPos).
+export function groupTimingLabelRows(
+    prepared: PreparedTimingLabels,
+    pxPerMs: number,
+    track?: SvScrollTrack,
+    minGapPx: number = fieldLabelLineHeight(TIMING_LABEL_SIZE_PX),
+): TimingLabelRow[] {
+    if (!(pxPerMs > 0)) return [];
+    const minGap = minGapPx / pxPerMs;
+    const { events, folded } = prepared;
     const rows: TimingLabelRow[] = [];
     let row: TimingLabelRow | null = null;
     let rowPos = 0;
@@ -136,6 +154,26 @@ export function buildTimingLabelRows(
     for (const r of rows) r.items.sort((a, b) => a.kind - b.kind);
     if (folded) rows.sort((a, b) => a.time - b.time);
     return rows;
+}
+
+// Thins dense timing points into rows at least `minGapPx` apart. `kinds` are
+// time-sorted lists (BPM, SV, gimmicks...); each row keeps the first point of
+// every kind. The result depends on the chart, the zoom and the SV track but
+// never on the scroll position, so labels do not flicker while scrolling.
+// Rows come back sorted by time.
+export function buildTimingLabelRows(
+    kinds: readonly (readonly { time: number }[])[],
+    pxPerMs: number,
+    track?: SvScrollTrack,
+    minGapPx: number = fieldLabelLineHeight(TIMING_LABEL_SIZE_PX),
+): TimingLabelRow[] {
+    if (!(pxPerMs > 0)) return [];
+    return groupTimingLabelRows(
+        prepareTimingLabelEvents(kinds, track),
+        pxPerMs,
+        track,
+        minGapPx,
+    );
 }
 
 export const FIELD_LABEL_GAP_PX = 8;

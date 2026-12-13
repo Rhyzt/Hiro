@@ -137,6 +137,7 @@ export function ExportModal({
     const [includeAudio, setIncludeAudio] = useState(true);
     const [includeBackground, setIncludeBackground] = useState(true);
     const [includeHitsounds, setIncludeHitsounds] = useState(true);
+    const [includeVideo, setIncludeVideo] = useState(true);
     const [offsetMs, setOffsetMs] = useState(0);
     // HP / OD of charts converted to .osu: one pair for all of them, or
     // (optionally) one per difficulty, keyed by index in `charts`
@@ -191,6 +192,7 @@ export function ExportModal({
         }
         return charts.filter((_, i) => selectedIndices.has(i));
     }, [charts, selectedIndices, singleChartOnly, safeActiveIdx]);
+    const hasVideo = chosenCharts.some((c) => Boolean(c.videoFile));
 
     // Chosen charts that become .osu from another format (index in `charts`)
     const convertedToOsu = useMemo(
@@ -212,6 +214,7 @@ export function ExportModal({
             includeAudio,
             includeBackground,
             includeHitsounds,
+            includeVideo,
             osuDifficulty,
             ...(osuPerDifficulty
                 ? {
@@ -230,6 +233,7 @@ export function ExportModal({
         includeAudio,
         includeBackground,
         includeHitsounds,
+        includeVideo,
         osuDifficulty,
         osuPerDifficulty,
         osuDifficultyByIndex,
@@ -663,6 +667,25 @@ export function ExportModal({
                                     />
                                     <span>Hitsounds</span>
                                 </label>
+                                {hasVideo && (
+                                    <label
+                                        className="check-row"
+                                        title="Only formats that store a video get it (.osz from a .osu, .sm, .ssc)"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked={includeVideo}
+                                            disabled={exporting}
+                                            onChange={(e) => {
+                                                setIncludeVideo(
+                                                    e.target.checked,
+                                                );
+                                                setDone(null);
+                                            }}
+                                        />
+                                        <span>Video</span>
+                                    </label>
+                                )}
                             </div>
                         </div>
                     )}

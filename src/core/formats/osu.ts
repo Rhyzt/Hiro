@@ -367,11 +367,13 @@ export function parseBreaks(lines: string[]): BreakPeriod[] {
     return breaks.sort((a, b) => a.start - b.start);
 }
 
-// In [Events], the background is a line like: 0,0,"bg.jpg",0,0
+// In [Events], the background is a line like: 0,0,"bg.jpg",0,0 (a quoted
+// name may hold commas)
 export function parseBackground(lines: string[]): string | undefined {
     for (const line of lines) {
-        const parts = line.split(",");
-        if (parts[0] !== "0" && parts[0] !== "Background") continue;
+        const parts = splitEventFields(line);
+        const kind = parts[0]?.trim();
+        if (kind !== "0" && kind !== "Background") continue;
         const name = parts[2]?.trim().replace(/^"|"$/g, "");
         if (name) return name;
     }

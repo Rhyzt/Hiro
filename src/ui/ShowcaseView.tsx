@@ -51,6 +51,7 @@ import {
     defaultCalculatorId,
     getDifficultyCalculator,
 } from "../core/plugins/builtin/difficulty";
+import { cancelMinaCalc } from "../platform/difficultyBackends";
 import type { LoadedImage } from "../platform/media";
 import type { Player } from "../platform/player";
 import {
@@ -58,6 +59,7 @@ import {
     importSticker,
     listStickers,
     stickerFileName,
+    stickersDir,
     stickerUrl,
 } from "../platform/stickerStore";
 import { drawPlaytestField } from "../render/playtest";
@@ -72,6 +74,9 @@ const HIDDEN_HUD: PlaytestHudLayout = (() => {
     for (const el of Object.values(hud)) el.visible = false;
     return hud;
 })();
+
+// MinaCalc channel of the star rating shown in the map info
+const SHOWCASE_SR_CHANNEL = "showcase-sr";
 
 // Toolbar hides itself after this long without mouse movement
 const TOOLBAR_HIDE_MS = 2200;
@@ -110,9 +115,11 @@ interface ShowcaseViewProps {
     onSeek: (ms: number) => void;
     // Enabled "showcase" plugins, placed from Customize's right-click menu
     plugins: readonly PluginCatalogEntry[];
+    // `cancelKey`: the element's MinaCalc channel (see useShowcasePlugins)
     onRunPlugin: (
         entry: PluginCatalogEntry,
         params: Record<string, unknown>,
+        cancelKey?: string,
     ) => Promise<PluginResult>;
     onExit: () => void;
 }
@@ -157,6 +164,21 @@ export function ShowcaseView({
     const pluginElsRef = useRef(new Map<string, HTMLDivElement>());
     const [library, setLibrary] = useState<string[]>([]);
     const [libraryError, setLibraryError] = useState<string | null>(null);
+    // Folder of the sticker library (stickers are stored by file name)
+    const [stickerDir, setStickerDir] = useState<string | null>(null);
+    // Placed stickers whose file is not in the library
+    const [missingStickers, setMissingStickers] = useState<
+        ReadonlySet<string>
+    >(() => new Set());
+    useEffect(() => {
+        let cancelled = false;
+        void stickersDir().then((dir) => {
+            if (!cancelled) setStickerDir(dir);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
     const [stickerAspect, setStickerAspect] = useState<Record<string, number>>(
         {},
     );
@@ -271,7 +293,11 @@ export function ShowcaseView({
         let cancelled = false;
         const calc = getDifficultyCalculator(defaultCalculatorId(chart));
         if (!calc) return;
-        computeDifficulty(calc, chart, { rate: playbackRate })
+        // A newer rating (or leaving) supersedes this one in MinaCalc
+        computeDifficulty(calc, chart, {
+            rate: playbackRate,
+            cancelKey: SHOWCASE_SR_CHANNEL,
+        })
             .then((report) => {
                 if (cancelled) return;
                 if (report.unsupported) {
@@ -286,6 +312,7 @@ export function ShowcaseView({
             });
         return () => {
             cancelled = true;
+            cancelMinaCalc(SHOWCASE_SR_CHANNEL);
         };
     }, [chart, playbackRate]);
 
@@ -513,7 +540,14 @@ export function ShowcaseView({
 
     async function refreshLibrary() {
         try {
-            setLibrary(await listStickers());
+            const files = await listStickers();
+            setLibrary(files);
+            // A file back in the library is tried again
+            setMissingStickers((prev) =>
+                [...prev].some((f) => files.includes(f))
+                    ? new Set([...prev].filter((f) => !files.includes(f)))
+                    : prev,
+            );
             setLibraryError(null);
         } catch (e) {
             setLibraryError(e instanceof Error ? e.message : String(e));
@@ -537,9 +571,9 @@ export function ShowcaseView({
                 ],
             });
             if (typeof picked !== "string") return;
-            const path = await importSticker(picked);
+            const file = await importSticker(picked);
             await refreshLibrary();
-            placeSticker(path, at);
+            placeSticker(file, at);
         } catch (e) {
             setLibraryError(e instanceof Error ? e.message : String(e));
         }
@@ -557,10 +591,10 @@ export function ShowcaseView({
         };
     }
 
-    function placeSticker(path: string, at: HudPoint) {
+    function placeSticker(file: string, at: HudPoint) {
         const id = newElementId("st");
         onLayoutChange((prev) =>
-            addShowcaseSticker(prev, path, id, toFractions(at)),
+            addShowcaseSticker(prev, file, id, toFractions(at)),
         );
         setPopover(null);
     }
@@ -596,14 +630,14 @@ export function ShowcaseView({
         });
     }
 
-    async function removeFromLibrary(path: string) {
+    async function removeFromLibrary(file: string) {
         try {
-            await deleteSticker(path);
+            await deleteSticker(file);
             // Placed copies of it go too
             onLayoutChange((prev) => {
                 let next = prev;
                 for (const s of prev.stickers) {
-                    if (s.path === path) next = removeShowcaseSticker(next, s.id);
+                    if (s.file === file) next = removeShowcaseSticker(next, s.id);
                 }
                 return next;
             });
@@ -633,7 +667,7 @@ export function ShowcaseView({
             h: STICKER_BASE_WIDTH * aspect,
             scale: s.scale,
             visible: true,
-            label: stickerFileName(s.path).replace(/_\d+\.\w+$/, ""),
+            label: stickerFileName(s.file).replace(/_\d+\.\w+$/, ""),
         };
     }
 
@@ -692,20 +726,25 @@ export function ShowcaseView({
                                 Your sticker library is empty.
                             </span>
                         )}
-                        {library.map((path) => (
-                            <div key={path} className="showcase-sticker-cell">
+                        {library.map((file) => (
+                            <div key={file} className="showcase-sticker-cell">
                                 <button
                                     type="button"
                                     title="Place on the showcase"
-                                    onClick={() => placeSticker(path, p)}
+                                    onClick={() => placeSticker(file, p)}
                                 >
-                                    <img src={stickerUrl(path)} alt="" />
+                                    {stickerDir !== null && (
+                                        <img
+                                            src={stickerUrl(stickerDir, file)}
+                                            alt=""
+                                        />
+                                    )}
                                 </button>
                                 <button
                                     type="button"
                                     className="showcase-sticker-delete"
                                     title="Delete from the library"
-                                    onClick={() => void removeFromLibrary(path)}
+                                    onClick={() => void removeFromLibrary(file)}
                                 >
                                     ×
                                 </button>
@@ -867,34 +906,57 @@ export function ShowcaseView({
             )}
             <canvas ref={canvasRef} className="showcase-canvas" />
 
-            {layout.stickers.map((s) => {
-                const box = stickerBoxes[s.id];
-                const w = box.w * box.scale;
-                return (
-                    <img
-                        key={s.id}
-                        className="showcase-sticker"
-                        src={stickerUrl(s.path)}
-                        alt=""
-                        draggable={false}
-                        style={{
-                            left: box.x - w / 2,
-                            top: box.y - (box.h * box.scale) / 2,
-                            width: w,
-                        }}
-                        onLoad={(e) => {
-                            const img = e.currentTarget;
-                            if (img.naturalWidth <= 0) return;
-                            const aspect = img.naturalHeight / img.naturalWidth;
-                            setStickerAspect((prev) =>
-                                prev[s.id] === aspect
-                                    ? prev
-                                    : { ...prev, [s.id]: aspect },
-                            );
-                        }}
-                    />
-                );
-            })}
+            {stickerDir !== null &&
+                layout.stickers.map((s) => {
+                    const box = stickerBoxes[s.id];
+                    const w = box.w * box.scale;
+                    const place = {
+                        left: box.x - w / 2,
+                        top: box.y - (box.h * box.scale) / 2,
+                        width: w,
+                    };
+                    // Not in this library (e.g. from a shared preset): kept in
+                    // the layout, shown only while customizing so it can go
+                    if (missingStickers.has(s.file)) {
+                        return customizing ? (
+                            <div
+                                key={s.id}
+                                className="showcase-sticker showcase-sticker-missing"
+                                title={`Sticker not in your library: ${s.file}`}
+                                style={{ ...place, height: box.h * box.scale }}
+                            >
+                                {s.file}
+                            </div>
+                        ) : null;
+                    }
+                    return (
+                        <img
+                            key={s.id}
+                            className="showcase-sticker"
+                            src={stickerUrl(stickerDir, s.file)}
+                            alt=""
+                            draggable={false}
+                            style={place}
+                            onError={() =>
+                                setMissingStickers((prev) =>
+                                    prev.has(s.file)
+                                        ? prev
+                                        : new Set(prev).add(s.file),
+                                )
+                            }
+                            onLoad={(e) => {
+                                const img = e.currentTarget;
+                                if (img.naturalWidth <= 0) return;
+                                const aspect = img.naturalHeight / img.naturalWidth;
+                                setStickerAspect((prev) =>
+                                    prev[s.id] === aspect
+                                        ? prev
+                                        : { ...prev, [s.id]: aspect },
+                                );
+                            }}
+                        />
+                    );
+                })}
 
             {layout.plugins.map((p) => {
                 const box = pluginBoxes[p.id];
