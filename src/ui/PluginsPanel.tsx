@@ -186,7 +186,7 @@ function PluginFloatingWindow({
             title={
                 <>
                     <span
-                        className={`plugin-kind-tag ${entry.meta.kind}`}
+                        className={`plugin-kind-tag kind-${entry.meta.kind}`}
                         style={{ flexShrink: 0 }}
                     >
                         {kindLabel(entry.meta.kind)}
@@ -801,7 +801,7 @@ export function PluginsPanel({
                                             )}
                                         </div>
                                         <span
-                                            className={`plugin-kind-tag ${entry.meta.kind}`}
+                                            className={`plugin-kind-tag kind-${entry.meta.kind}`}
                                         >
                                             {kindLabel(entry.meta.kind)}
                                         </span>

@@ -101,6 +101,47 @@ const ACTIONS: readonly Action[] = [
                 { time: Math.round(rnd() * 1000), multiplier: 0.5 + rnd() },
             ],
         })),
+    // SVs and bookmarks item by item (listAdd / listRemove)
+    (c, rnd) =>
+        c.edit((ch) => ({
+            ...ch,
+            svPoints: [
+                ...ch.svPoints,
+                {
+                    time: Math.round(rnd() * 40_000),
+                    multiplier: Math.round((0.5 + rnd()) * 100) / 100,
+                },
+            ].sort((a, b) => a.time - b.time),
+        })),
+    (c, rnd) =>
+        c.edit((ch) => {
+            const target = pick(ch.svPoints, rnd);
+            if (!target) return ch;
+            return {
+                ...ch,
+                svPoints: ch.svPoints.filter((p) => p !== target),
+            };
+        }),
+    (c, rnd) =>
+        c.edit((ch) => ({
+            ...ch,
+            bookmarks: [
+                ...(ch.bookmarks ?? []),
+                Math.round(rnd() * 40_000),
+            ].sort((a, b) => a - b),
+        })),
+    (c, rnd) =>
+        c.edit((ch) => {
+            const target = pick(ch.timingPoints, rnd);
+            if (!target) return ch;
+            const bpm = 100 + Math.floor(rnd() * 100);
+            return {
+                ...ch,
+                timingPoints: ch.timingPoints.map((tp) =>
+                    tp === target ? { ...tp, bpm } : tp,
+                ),
+            };
+        }),
     (c, rnd) =>
         c.edit((ch) => ({
             ...ch,

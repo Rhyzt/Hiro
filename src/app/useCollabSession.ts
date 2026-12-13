@@ -58,7 +58,9 @@ import { breakUndoMerge, type OpUndoStack } from "../core/collab/undo";
 import type { Chart } from "../core/model";
 import {
     answerCollabJoin,
+    CollabJoinError,
     hostCollabSession,
+    JOIN_CODE_SAME_ID_IN_SESSION,
     joinCollabSession,
     kickCollabMember,
     leaveCollabSession,
@@ -73,6 +75,11 @@ export const LOOPBACK_TEST_LATENCY_MS = 100;
 // A guest whose connection dropped rejoins with its invite after each of
 // these waits (about 30 s in total), then gives up
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+// A join refused because this mapper's collab ID is still in the session
+// (its Hiro crashed and the host has not noticed yet: QUIC's idle timeout
+// is 30 s) tries again this often, for this long
+export const SAME_ID_RETRY_DELAY_MS = 5000;
+export const SAME_ID_RETRY_FOR_MS = 40_000;
 const RECONNECT_TOAST_INTERVAL_MS = 2500;
 const REFUSED_TOAST_INTERVAL_MS = 2500;
 // Profile changes (a color being dragged) go out at most this often
@@ -223,6 +230,9 @@ export interface CollabSession {
     chat: readonly ChatLine[];
     // A join is waiting for the host to let this mapper in
     waitingForHost: boolean;
+    // A join waits for this mapper's previous connection to close (its
+    // collab ID is still in the session) and tries again meanwhile
+    waitingForOldConnection: boolean;
     // The other mappers' cursors and selections (read every frame)
     presence: PresenceStore;
     // Pings on the map (read every frame while one shows)
@@ -294,6 +304,7 @@ interface CollabStatus {
     joinRequests: readonly JoinRequest[];
     chat: readonly ChatLine[];
     waitingForHost: boolean;
+    waitingForOldConnection: boolean;
 }
 
 const NO_MEMBERS: readonly CollabMember[] = [];
@@ -311,6 +322,7 @@ const INACTIVE: CollabStatus = {
     joinRequests: NO_REQUESTS,
     chat: NO_CHAT,
     waitingForHost: false,
+    waitingForOldConnection: false,
 };
 
 function membersOf(roster: Roster): CollabMember[] {
@@ -349,6 +361,8 @@ interface LiveSession {
     reconnecting?: boolean;
     // A join waits for the host to let this mapper in
     waitingForHost?: boolean;
+    // A join waits for this mapper's previous connection to close
+    waitingForOldConnection?: boolean;
 }
 
 // Profile changes waiting to be sent (see setProfile)
@@ -449,7 +463,9 @@ export function useCollabSession(
             client === null || role === null
                 ? live?.waitingForHost === true
                     ? { ...INACTIVE, waitingForHost: true }
-                    : INACTIVE
+                    : live?.waitingForOldConnection === true
+                      ? { ...INACTIVE, waitingForOldConnection: true }
+                      : INACTIVE
                 : {
                       role,
                       canUndo: canUndo(client),
@@ -461,6 +477,7 @@ export function useCollabSession(
                       joinRequests: joinRequestsRef.current,
                       chat: chatRef.current,
                       waitingForHost: false,
+                      waitingForOldConnection: false,
                   };
         setStatus((prev) =>
             prev.role === next.role &&
@@ -472,6 +489,7 @@ export function useCollabSession(
             prev.joinRequests === next.joinRequests &&
             prev.chat === next.chat &&
             prev.waitingForHost === next.waitingForHost &&
+            prev.waitingForOldConnection === next.waitingForOldConnection &&
             prev.self?.clientId === next.self?.clientId &&
             prev.self?.uid === next.self?.uid &&
             prev.self?.isHost === next.self?.isHost &&
@@ -954,18 +972,44 @@ export function useCollabSession(
         const live: LiveSession = { role: "guest", early: [], generation: 0, invite };
         liveRef.current = live;
         try {
-            const joined = await joinCollabSession(
-                invite,
-                optionsRef.current.getProfile(),
-                deliverTo(live),
-                deliverAssetTo(live),
-                undefined,
-                () => {
-                    if (liveRef.current !== live) return;
-                    live.waitingForHost = true;
+            const attempt = () =>
+                joinCollabSession(
+                    invite,
+                    optionsRef.current.getProfile(),
+                    deliverTo(live),
+                    deliverAssetTo(live),
+                    undefined,
+                    () => {
+                        if (liveRef.current !== live) return;
+                        live.waitingForOldConnection = false;
+                        live.waitingForHost = true;
+                        syncStatus(null);
+                    },
+                );
+            // Refused while this mapper's previous connection is still in
+            // the session (e.g. Hiro crashed and was opened again): it goes
+            // once the host notices, so try again for a while
+            const giveUpAt = Date.now() + SAME_ID_RETRY_FOR_MS;
+            let joined: Awaited<ReturnType<typeof attempt>>;
+            for (;;) {
+                try {
+                    joined = await attempt();
+                    break;
+                } catch (e) {
+                    if (liveRef.current !== live) throw new CollabCancelledError();
+                    const again =
+                        e instanceof CollabJoinError &&
+                        e.code === JOIN_CODE_SAME_ID_IN_SESSION &&
+                        Date.now() + SAME_ID_RETRY_DELAY_MS <= giveUpAt;
+                    if (!again) throw e;
+                    live.waitingForHost = false;
+                    live.waitingForOldConnection = true;
                     syncStatus(null);
-                },
-            );
+                    await wait(SAME_ID_RETRY_DELAY_MS);
+                    if (liveRef.current !== live) throw new CollabCancelledError();
+                }
+            }
+            live.waitingForOldConnection = false;
             if (liveRef.current !== live) {
                 joined.connection.close();
                 throw new CollabCancelledError();

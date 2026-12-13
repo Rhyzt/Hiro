@@ -79,6 +79,17 @@ export function describeOps(ops: readonly ChartOp[]): string {
             case "setList":
                 parts.add(LIST_NAMES[op.key] ?? op.key);
                 break;
+            case "listAdd":
+            case "listRemove":
+                parts.add(
+                    op.key.startsWith("smTiming.")
+                        ? "timing"
+                        : (LIST_NAMES[op.key] ?? op.key),
+                );
+                break;
+            case "setSmField":
+                parts.add("timing");
+                break;
             case "setMeta":
                 parts.add("metadata");
                 break;

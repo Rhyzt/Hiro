@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_UNDO_STEPS } from "../history";
-import type { ChartOp } from "./chartOps";
+import { opEntityKey, type ChartOp } from "./chartOps";
 import {
     breakUndoMerge,
     createOpUndo,
@@ -124,6 +124,33 @@ describe("op undo stack", () => {
         const taken = takeEntry(stack, "undo")!;
         expect(taken.ops).toEqual([move(1, 0)]);
         expect(taken.stack.undo).toHaveLength(0);
+    });
+
+    it("relates list items to the whole list another mapper wrote", () => {
+        const sv = { time: 10, multiplier: 2 };
+        const addSv: ChartOp = { kind: "listAdd", key: "svPoints", item: sv };
+        const wholeSvs: ChartOp = { kind: "setList", key: "svPoints", value: [] };
+        const stop: ChartOp = {
+            kind: "listAdd",
+            key: "smTiming.stops",
+            item: { beat: 1, value: 1 },
+        };
+        const otherSv: ChartOp = {
+            kind: "listRemove",
+            key: "svPoints",
+            item: { time: 99, multiplier: 1 },
+        };
+        // A remote whole list hits this step's items of it, and only them
+        let stack = recordEdit(createOpUndo(), [addSv, stop, move(1, 0)], sel);
+        stack = markRemote(stack, ["list:svPoints"]);
+        expect(takeEntry(stack, "undo")!.ops).toEqual([stop, move(1, 0)]);
+        // A remote whole smTiming hits its list items
+        stack = markRemote(stack, ["field:smTiming"]);
+        expect(takeEntry(stack, "undo")!.ops).toEqual([move(1, 0)]);
+        // A remote item hits this step's whole list, not its other items
+        let whole = recordEdit(createOpUndo(), [wholeSvs, addSv], sel);
+        whole = markRemote(whole, [opEntityKey(otherSv)]);
+        expect(takeEntry(whole, "undo")!.ops).toEqual([addSv]);
     });
 
     it("keeps at most MAX_UNDO_STEPS entries", () => {

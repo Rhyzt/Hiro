@@ -11,6 +11,8 @@ interface JoinSessionModalProps {
     // Connecting to the host, or waiting for the host to let this mapper in
     connecting: boolean;
     waitingForHost: boolean;
+    // Waiting for this mapper's previous connection to close (tries again)
+    waitingForOldConnection: boolean;
     // The mapper has no collab name yet: it is asked here too
     needsName: boolean;
     // Why the last join failed (null: it did not)
@@ -27,6 +29,7 @@ interface JoinSessionModalProps {
 export function JoinSessionModal({
     connecting,
     waitingForHost,
+    waitingForOldConnection,
     needsName,
     error,
     onJoin,
@@ -35,7 +38,7 @@ export function JoinSessionModal({
 }: JoinSessionModalProps) {
     const [invite, setInvite] = useState("");
     const [name, setName] = useState("");
-    const busy = connecting || waitingForHost;
+    const busy = connecting || waitingForHost || waitingForOldConnection;
     const nameOk = !needsName || cleanProfileName(name) !== "";
     const canJoin = invite.trim() !== "" && nameOk;
 
@@ -63,7 +66,9 @@ export function JoinSessionModal({
                 <p>
                     {waitingForHost
                         ? "Waiting for the host to let you in…"
-                        : "Connecting to the host…"}
+                        : waitingForOldConnection
+                          ? "Waiting for your previous connection to close…"
+                          : "Connecting to the host…"}
                 </p>
             ) : (
                 <form

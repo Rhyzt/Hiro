@@ -18,6 +18,9 @@ export const DEFAULT_SKIN_RENDER_CONTEXT: SkinRenderContext = {
     skin: BUILTIN_SKINS[0],
 };
 
+// Color of selected notes (in a collab session, each mapper's own color)
+export const SELECTION_COLOR = "#ffd166";
+
 export interface DrawSkinNoteParams {
     skinCtx: SkinRenderContext;
     keyCount: number;
@@ -30,6 +33,8 @@ export interface DrawSkinNoteParams {
     noteType?: NoteType;
     upscroll: boolean;
     selected?: boolean;
+    // Color of the selection highlight (SELECTION_COLOR by default)
+    selectionColor?: string;
     alpha?: number;
     fake?: boolean;
     viewportHeight?: number;
@@ -527,6 +532,7 @@ function drawMineNote(
     w: number,
     h: number,
     selected: boolean,
+    selectionColor: string,
 ): void {
     const cx = x + w / 2;
     const cy = headTop + h / 2;
@@ -547,7 +553,7 @@ function drawMineNote(
     ctx.closePath();
     ctx.fillStyle = "#2b1218";
     ctx.fill();
-    ctx.strokeStyle = selected ? "#ffd166" : "#ff4757";
+    ctx.strokeStyle = selected ? selectionColor : "#ff4757";
     ctx.lineWidth = selected ? 2 : 1.5;
     ctx.stroke();
 
@@ -572,6 +578,7 @@ function drawLiftNote(
     h: number,
     upscroll: boolean,
     selected: boolean,
+    selectionColor: string,
 ): void {
     const barH = Math.max(6, Math.min(h, Math.round(w * 0.42)));
     const top = upscroll ? headTop : headTop + h - barH;
@@ -581,7 +588,7 @@ function drawLiftNote(
     drawRoundedRectPath(ctx, x + 0.5, top + 0.5, w - 1, barH - 1, radius);
     ctx.fillStyle = "rgba(92, 225, 230, 0.2)";
     ctx.fill();
-    ctx.strokeStyle = selected ? "#ffd166" : "#5ce1e6";
+    ctx.strokeStyle = selected ? selectionColor : "#5ce1e6";
     ctx.lineWidth = selected ? 2.2 : 1.8;
     ctx.stroke();
 
@@ -596,7 +603,7 @@ function drawLiftNote(
         ctx.moveTo(cx - chevW, cy - dir * chevH);
         ctx.lineTo(cx, cy + dir * chevH);
         ctx.lineTo(cx + chevW, cy - dir * chevH);
-        ctx.strokeStyle = selected ? "#ffd166" : "#b8f7fa";
+        ctx.strokeStyle = selected ? selectionColor : "#b8f7fa";
         ctx.lineWidth = 1.6;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
@@ -749,6 +756,7 @@ export function drawSkinNote(
         noteType,
         upscroll,
         selected = false,
+        selectionColor = SELECTION_COLOR,
         alpha = 1,
         viewportHeight = 2000,
         preservePercyCut = false,
@@ -779,9 +787,18 @@ export function drawSkinNote(
         if (effectiveAlpha !== 1) ctx.globalAlpha = prevAlpha * effectiveAlpha;
 
         if (resolvedType === "mine") {
-            drawMineNote(ctx, x, headTop, w, headH, selected);
+            drawMineNote(ctx, x, headTop, w, headH, selected, selectionColor);
         } else {
-            drawLiftNote(ctx, x, headTop, w, headH, upscroll, selected);
+            drawLiftNote(
+                ctx,
+                x,
+                headTop,
+                w,
+                headH,
+                upscroll,
+                selected,
+                selectionColor,
+            );
         }
         if (effectiveAlpha !== 1) ctx.globalAlpha = prevAlpha;
         return;
@@ -969,7 +986,7 @@ export function drawSkinNote(
                     tailFlipY,
                 );
                 if (selected) {
-                    ctx.strokeStyle = "#ffd166";
+                    ctx.strokeStyle = selectionColor;
                     ctx.lineWidth = 1.5;
                     ctx.strokeRect(
                         laneX + 1,
@@ -986,7 +1003,7 @@ export function drawSkinNote(
                     const r = capW / 2;
                     const cx = laneX + laneWidth / 2;
                     ctx.fillStyle = selected
-                        ? "#ffd166"
+                        ? selectionColor
                         : isRoll
                           ? "#ffbe55"
                           : resolved.color.lnTail;
@@ -1007,7 +1024,7 @@ export function drawSkinNote(
                     const capW = Math.max(2, w - pad * 2);
                     const capX = laneX + (laneWidth - capW) / 2;
                     ctx.fillStyle = selected
-                        ? "#ffd166"
+                        ? selectionColor
                         : isRoll
                           ? "#ffbe55"
                           : resolved.color.lnTail;
@@ -1107,7 +1124,7 @@ export function drawSkinNote(
 
         // 5. Selection highlight
         if (selected) {
-            ctx.strokeStyle = "#ffd166";
+            ctx.strokeStyle = selectionColor;
             ctx.lineWidth = 2;
             if (!useSpriteHead && resolved.shape === "circle") {
                 const d = Math.min(w, headH);
@@ -1406,10 +1423,14 @@ export function drawMinimapLnBody(
     upscroll: boolean,
     selected: boolean,
     isRoll: boolean = false,
+    selectionColor: string = SELECTION_COLOR,
 ): void {
     if (selected) {
-        ctx.fillStyle = "rgba(255, 209, 102, 0.55)";
+        ctx.save();
+        ctx.globalAlpha *= 0.55;
+        ctx.fillStyle = selectionColor;
         ctx.fillRect(x, yTop, w, h);
+        ctx.restore();
         return;
     }
 
@@ -1471,9 +1492,10 @@ export function drawMinimapLnTail(
     upscroll: boolean,
     selected: boolean,
     isRoll: boolean = false,
+    selectionColor: string = SELECTION_COLOR,
 ): void {
     if (isRoll) {
-        ctx.fillStyle = selected ? "#ffd166" : "#ffbe55";
+        ctx.fillStyle = selected ? selectionColor : "#ffbe55";
         const h = 1.5;
         ctx.fillRect(x, upscroll ? yTail : yTail - h, w, h);
         return;
@@ -1502,7 +1524,7 @@ export function drawMinimapLnTail(
             tailFlipY,
         );
         if (selected) {
-            ctx.strokeStyle = "#ffd166";
+            ctx.strokeStyle = selectionColor;
             ctx.lineWidth = 1;
             ctx.strokeRect(x - 0.5, top - 0.5, w + 1, h + 1);
         }
@@ -1536,7 +1558,7 @@ export function drawMinimapLnTail(
     }
 
     // Vector skin tail cap
-    ctx.fillStyle = selected ? "#ffd166" : (style?.lnTailColor ?? "#7a9bf0");
+    ctx.fillStyle = selected ? selectionColor : (style?.lnTailColor ?? "#7a9bf0");
     if (style?.isCircle && w >= 3) {
         const r = Math.min(w / 2, 2.3);
         ctx.beginPath();
@@ -1577,12 +1599,13 @@ export function drawMinimapNoteHead(
     noteType: NoteType | boolean,
     upscroll: boolean,
     selected: boolean,
+    selectionColor: string = SELECTION_COLOR,
 ): void {
     const resolvedType: NoteType =
         typeof noteType === "boolean" ? (noteType ? "ln" : "rice") : noteType;
 
     if (resolvedType === "mine") {
-        ctx.fillStyle = selected ? "#ffd166" : "#ff4757";
+        ctx.fillStyle = selected ? selectionColor : "#ff4757";
         const r = Math.max(1.2, Math.min(w * 0.45, 2.3));
         ctx.beginPath();
         ctx.arc(x + w / 2, yHead, r, 0, Math.PI * 2);
@@ -1591,13 +1614,13 @@ export function drawMinimapNoteHead(
     }
 
     if (resolvedType === "lift") {
-        ctx.fillStyle = selected ? "#ffd166" : "#5ce1e6";
+        ctx.fillStyle = selected ? selectionColor : "#5ce1e6";
         ctx.fillRect(x, yHead - 1, w, 2);
         return;
     }
 
     if (resolvedType === "roll") {
-        ctx.fillStyle = selected ? "#ffd166" : "#ff9f1c";
+        ctx.fillStyle = selected ? selectionColor : "#ff9f1c";
         ctx.fillRect(x, yHead - 1, w, 2.5);
         return;
     }
@@ -1624,7 +1647,7 @@ export function drawMinimapNoteHead(
             upscroll && (style?.flipUpsideDown ?? true),
         );
         if (selected) {
-            ctx.strokeStyle = "#ffd166";
+            ctx.strokeStyle = selectionColor;
             ctx.lineWidth = 1.25;
             ctx.strokeRect(x - 0.5, top - 0.5, w + 1, h + 1);
             ctx.lineWidth = 1;
@@ -1632,7 +1655,7 @@ export function drawMinimapNoteHead(
         return;
     }
 
-    ctx.fillStyle = selected ? "#ffd166" : (style?.noteColor ?? "#7a9bf0");
+    ctx.fillStyle = selected ? selectionColor : (style?.noteColor ?? "#7a9bf0");
     if (style?.isCircle && w >= 3) {
         const r = Math.min(w / 2, 2.3);
         ctx.beginPath();

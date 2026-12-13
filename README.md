@@ -21,6 +21,8 @@
 - **Testing:** built-in playtest, side-by-side reference chart and chart checker.
 - **Difficulty calculators:** osu!mania, Quaver, Etterna (MinaCalc) and Sunny's Star Rating.
 - **Creating:** new charts and difficulties, rate packs and multi-format export.
+- **Mapping together:** edit the same chart live with up to 10 mappers, with
+  their cursors, selections, chat and pings. No account or server needed.
 - **Workflow:** command palette, custom keybinds, skins and plugins.
 
 ## Download
@@ -32,6 +34,26 @@ Download the installer (`Hiro_<version>_x64-setup.exe`) from the
 - The installer is not code-signed yet, so Windows SmartScreen may warn about
   an unknown publisher. Choose **More info → Run anyway** to continue.
 - After installing, Hiro updates itself when a new version is out.
+
+## Mapping together
+
+The host opens a map and shares an invite (`HIRO2-…`); the others paste it
+in **Home → Join Session**. Everyone in a session needs the same Hiro
+version.
+
+- **Peer to peer:** mappers connect directly to the host's computer, with
+  [iroh](https://iroh.computer). When a direct connection is not possible
+  (strict routers or firewalls), the traffic goes through n0's public relay
+  servers, encrypted end to end.
+- **What others see:** the mappers in a session see your collab name,
+  picture and color, and can see your IP address. The relays see your IP
+  address too, but not what you send.
+- **Firewall:** the first time you host or join, Windows may ask whether
+  Hiro may use the network. Allowing it lets direct connections work; if it
+  is blocked, Hiro falls back to the relays, which can be slower.
+- **Files:** the host's map files (audio, background, video, hitsounds) are
+  downloaded to a session folder. Only the host saves the map; guests can
+  **Save a copy** to their Workspace.
 
 ## Building from source
 

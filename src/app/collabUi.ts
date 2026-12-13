@@ -37,6 +37,8 @@ export interface CollabSessionUi {
     // A host or join is connecting (or waiting for the host)
     connecting: boolean;
     waitingForHost: boolean;
+    // A join waits for this mapper's previous connection to close
+    waitingForOldConnection: boolean;
     reconnecting: boolean;
     // Host: the invite to share (null when not hosting)
     invite: string | null;

@@ -3,9 +3,10 @@
 // Every local edit is turned into ops by diffing the chart before and after
 // it (diffChart), so the editing tools, plugins and re-snap never build ops
 // by hand. Notes are synced per id and per field; sections per id; timing
-// points, SVs, breaks and bookmarks as whole arrays; metadata and media
-// fields per field. Conflicts are last-writer-wins in the order the
-// sequencer delivers the ops.
+// points, SVs, breaks, bookmarks and the lists of a StepMania timing per
+// item (an item is known by its content, so two mappers adding SVs at once
+// both keep theirs); metadata and media fields per field. Conflicts are
+// last-writer-wins in the order the sequencer delivers the ops.
 //
 // applyOps is deterministic and validates every op against the chart it is
 // applied to, so every client that applies the same ops in the same order
@@ -24,6 +25,10 @@ import type {
     OriginalData,
     RiceNote,
     RollNote,
+    SmBeatValue,
+    SmComboSegment,
+    SmSpeedSegment,
+    SmTimeSignature,
     SmTimingData,
     SVPoint,
     TimingPoint,
@@ -95,6 +100,47 @@ interface ListValues {
     bookmarks: number[];
 }
 
+// The lists of a StepMania timing (smTiming)
+export type SmListKey =
+    | "bpms"
+    | "stops"
+    | "delays"
+    | "warps"
+    | "scrolls"
+    | "speeds"
+    | "fakes"
+    | "tickcounts"
+    | "combos"
+    | "timeSignatures";
+interface SmListValues {
+    bpms: SmBeatValue;
+    stops: SmBeatValue;
+    delays: SmBeatValue;
+    warps: SmBeatValue;
+    scrolls: SmBeatValue;
+    speeds: SmSpeedSegment;
+    fakes: SmBeatValue;
+    tickcounts: SmBeatValue;
+    combos: SmComboSegment;
+    timeSignatures: SmTimeSignature;
+}
+
+// Lists synced per item: the chart's own lists and those of its smTiming
+export type ItemListKey = ListKey | `smTiming.${SmListKey}`;
+type ItemValues = {
+    [K in ListKey]: ListValues[K][number];
+} & {
+    [K in SmListKey as `smTiming.${K}`]: SmListValues[K];
+};
+
+// The values of a StepMania timing that are not lists
+export type SmFieldKey = "offsetSec" | "splitTiming" | "displayBpm";
+interface SmFieldValues {
+    offsetSec: number;
+    splitTiming: boolean;
+    displayBpm: string;
+}
+
 export type FieldKey =
     | "difficulty"
     | "smTiming"
@@ -134,6 +180,24 @@ export type ChartOp =
     | {
           [K in ListKey]: { kind: "setList"; key: K; value?: ListValues[K] };
       }[ListKey]
+    // One item more in a list, or one less (the first equal one)
+    | {
+          [K in ItemListKey]: { kind: "listAdd"; key: K; item: ItemValues[K] };
+      }[ItemListKey]
+    | {
+          [K in ItemListKey]: {
+              kind: "listRemove";
+              key: K;
+              item: ItemValues[K];
+          };
+      }[ItemListKey]
+    | {
+          [K in SmFieldKey]: {
+              kind: "setSmField";
+              key: K;
+              value?: SmFieldValues[K];
+          };
+      }[SmFieldKey]
     | {
           [K in MetaKey]: { kind: "setMeta"; key: K; value: Metadata[K] };
       }[MetaKey]
@@ -219,6 +283,36 @@ const HOST_KEYS = keysWithRoute("host") as HostFieldKey[];
 const FIELD_KEYS = keysWithRoute("field") as FieldKey[];
 const LIST_KEYS = keysWithRoute("list") as ListKey[];
 const META_KEYS = Object.keys(META_KEY_SET) as MetaKey[];
+
+const SM_LIST_KEY_SET: Record<SmListKey, true> = {
+    bpms: true,
+    stops: true,
+    delays: true,
+    warps: true,
+    scrolls: true,
+    speeds: true,
+    fakes: true,
+    tickcounts: true,
+    combos: true,
+    timeSignatures: true,
+};
+const SM_LIST_KEYS = Object.keys(SM_LIST_KEY_SET) as SmListKey[];
+const SM_FIELD_SET: Record<SmFieldKey, true> = {
+    offsetSec: true,
+    splitTiming: true,
+    displayBpm: true,
+};
+const SM_FIELD_KEYS = Object.keys(SM_FIELD_SET) as SmFieldKey[];
+const SM_LIST_PREFIX = "smTiming.";
+// Fields diffed as one value (smTiming goes per list item, diffSmTiming)
+const SCALAR_FIELD_KEYS = FIELD_KEYS.filter((key) => key !== "smTiming");
+
+// A list edit with more item ops than this is sent as the whole list
+// (setList, or the whole smTiming): it is smaller, and stays far from the
+// batch limit. So is one that rewrites more than half of a list, once it
+// is above LIST_OPS_HALF_FLOOR ops (a normalizer over the whole map).
+const LIST_OPS_MAX = 20_000;
+const LIST_OPS_HALF_FLOOR = 1_000;
 
 // --- Limits (anything above them is rejected as malformed) ---
 
@@ -500,51 +594,78 @@ function isValidMetaValue(key: MetaKey, v: unknown): boolean {
     return isText(v);
 }
 
-// A list of StepMania timing items: every one an object whose `fields` are
-// finite numbers (BPMs, stops and scrolls may be negative, as in the files)
-function isValidSmList(v: unknown, fields: readonly string[]): boolean {
+// The number fields of each StepMania timing item (BPMs, stops and scrolls
+// may be negative, as in the files)
+const SM_ITEM_FIELDS: Record<SmListKey, readonly string[]> = {
+    bpms: ["beat", "value"],
+    stops: ["beat", "value"],
+    delays: ["beat", "value"],
+    warps: ["beat", "value"],
+    scrolls: ["beat", "value"],
+    fakes: ["beat", "value"],
+    tickcounts: ["beat", "value"],
+    combos: ["beat", "hit", "miss"],
+    timeSignatures: ["beat", "numerator", "denominator"],
+    speeds: ["beat", "ratio", "duration"],
+};
+
+// One StepMania timing item: an object whose fields are finite numbers
+// (speeds also carry their unit)
+function isValidSmItem(key: SmListKey, item: unknown): boolean {
+    if (!isObject(item)) return false;
+    if (!SM_ITEM_FIELDS[key].every((f) => isFiniteNumber(item[f]))) {
+        return false;
+    }
+    return key !== "speeds" || item.unit === "beats" || item.unit === "seconds";
+}
+
+function isValidSmList(v: unknown, key: SmListKey): boolean {
     return (
         Array.isArray(v) &&
         v.length <= MAX_LIST_ITEMS &&
-        v.every(
-            (item) =>
-                isObject(item) && fields.every((f) => isFiniteNumber(item[f])),
-        )
+        v.every((item) => isValidSmItem(key, item))
     );
 }
 
-const SM_BEAT_VALUE_LISTS = [
-    "bpms",
-    "stops",
-    "delays",
-    "warps",
-    "scrolls",
-    "fakes",
-    "tickcounts",
-] as const;
+function isValidSmFieldValue(key: SmFieldKey, v: unknown): boolean {
+    switch (key) {
+        case "offsetSec":
+            return isFiniteNumber(v);
+        case "splitTiming":
+            return v === undefined || typeof v === "boolean";
+        case "displayBpm":
+            return v === undefined || isText(v);
+    }
+}
 
 // Every list a parsed SmTimingData has (cloneSmTiming relies on them)
 function isValidSmTiming(v: unknown): boolean {
-    if (!isObject(v) || !isFiniteNumber(v.offsetSec)) return false;
-    for (const key of SM_BEAT_VALUE_LISTS) {
-        if (!isValidSmList(v[key], ["beat", "value"])) return false;
+    if (!isObject(v)) return false;
+    for (const key of SM_LIST_KEYS) {
+        if (!isValidSmList(v[key], key)) return false;
     }
-    if (!isValidSmList(v.combos, ["beat", "hit", "miss"])) return false;
-    if (!isValidSmList(v.timeSignatures, ["beat", "numerator", "denominator"])) {
-        return false;
+    return SM_FIELD_KEYS.every((key) => isValidSmFieldValue(key, v[key]));
+}
+
+function isItemListKey(key: string): key is ItemListKey {
+    if (key.startsWith(SM_LIST_PREFIX)) {
+        return hasOwnKey(SM_LIST_KEY_SET, key.slice(SM_LIST_PREFIX.length));
     }
-    if (
-        !isValidSmList(v.speeds, ["beat", "ratio", "duration"]) ||
-        !(v.speeds as Loose[]).every(
-            (s) => s.unit === "beats" || s.unit === "seconds",
-        )
-    ) {
-        return false;
-    }
-    return (
-        (v.splitTiming === undefined || typeof v.splitTiming === "boolean") &&
-        (v.displayBpm === undefined || isText(v.displayBpm))
-    );
+    return (LIST_KEYS as string[]).includes(key);
+}
+
+// The smTiming list of an item list key (null: a list of the chart itself)
+function smListOf(key: ItemListKey): SmListKey | null {
+    return key.startsWith(SM_LIST_PREFIX)
+        ? (key.slice(SM_LIST_PREFIX.length) as SmListKey)
+        : null;
+}
+
+function isValidItem(key: ItemListKey, item: unknown): boolean {
+    const sm = smListOf(key);
+    return sm !== null
+        ? isValidSmItem(sm, item)
+        : isValidListItem(key as ListKey, item);
 }
 
 function isValidFieldValue(key: FieldKey, v: unknown): boolean {
@@ -634,6 +755,19 @@ export function validateOp(op: unknown, ctx: ApplyContext): op is ChartOp {
                 (LIST_KEYS as string[]).includes(op.key) &&
                 isValidListValue(op.key as ListKey, op.value)
             );
+        case "listAdd":
+        case "listRemove":
+            return (
+                typeof op.key === "string" &&
+                isItemListKey(op.key) &&
+                isValidItem(op.key, op.item)
+            );
+        case "setSmField":
+            return (
+                typeof op.key === "string" &&
+                hasOwnKey(SM_FIELD_SET, op.key) &&
+                isValidSmFieldValue(op.key as SmFieldKey, op.value)
+            );
         case "setMeta":
             return (
                 typeof op.key === "string" &&
@@ -658,7 +792,43 @@ export function validateOp(op: unknown, ctx: ApplyContext): op is ChartOp {
     }
 }
 
+// Text that is the same for equal items (keys sorted, undefined ones left
+// out, as sameData compares them): what identifies a list item
+export function canonicalItem(v: unknown): string {
+    if (Array.isArray(v)) return `[${v.map(canonicalItem).join(",")}]`;
+    if (isObject(v)) {
+        const keys = Object.keys(v)
+            .filter((k) => v[k] !== undefined)
+            .sort();
+        return `{${keys
+            .map((k) => `${JSON.stringify(k)}:${canonicalItem(v[k])}`)
+            .join(",")}}`;
+    }
+    return JSON.stringify(v) ?? "null";
+}
+
+const SM_TIMING_ENTITY = "field:smTiming";
+
+// The entity that holds `key` whole, if any: an item's list (written whole
+// by setList) or, for the parts of a StepMania timing, smTiming itself
+export function entityParentKey(key: string): string | null {
+    if (key.startsWith("smField:")) return SM_TIMING_ENTITY;
+    if (key.startsWith(`list:${SM_LIST_PREFIX}`)) return SM_TIMING_ENTITY;
+    if (!key.startsWith("list:")) return null;
+    const end = key.indexOf(":", 5);
+    return end === -1 ? null : key.slice(0, end);
+}
+
+// An entity written whole that holds others (entityParentKey)
+export function isParentEntityKey(key: string): boolean {
+    return (
+        key === SM_TIMING_ENTITY ||
+        (key.startsWith("list:") && key.indexOf(":", 5) === -1)
+    );
+}
+
 // Key of the entity an op writes: two ops conflict when their keys match
+// (or one writes whole what holds the other, see entityParentKey)
 export function opEntityKey(op: ChartOp): string {
     switch (op.kind) {
         case "noteAdd":
@@ -672,6 +842,11 @@ export function opEntityKey(op: ChartOp): string {
             return `section:${op.id}`;
         case "setList":
             return `list:${op.key}`;
+        case "listAdd":
+        case "listRemove":
+            return `list:${op.key}:${canonicalItem(op.item)}`;
+        case "setSmField":
+            return `smField:${op.key}`;
         case "setMeta":
             return `meta:${op.key}`;
         case "setField":
@@ -700,6 +875,105 @@ function mergeNote(
         for (const key of unset) delete out[key];
     }
     return out as unknown as Note;
+}
+
+// Where an item of each list goes: lists are kept sorted by it
+function itemOrder(key: ItemListKey, item: unknown): number {
+    if (smListOf(key) !== null) return (item as { beat: number }).beat;
+    switch (key as ListKey) {
+        case "timingPoints":
+        case "svPoints":
+            return (item as { time: number }).time;
+        case "breaks":
+            return (item as BreakPeriod).start;
+        case "bookmarks":
+            return item as number;
+    }
+}
+
+function readItemList(
+    chart: Chart,
+    key: ItemListKey,
+): readonly unknown[] | undefined {
+    const sm = smListOf(key);
+    if (sm !== null) return chart.smTiming?.[sm];
+    return chart[key as ListKey];
+}
+
+// A list while the ops of one batch edit it item by item. Items are equal
+// when their canonicalItem is. A removal takes the first equal item of the
+// list as it was (then the newest added one); the result keeps the order of
+// the items that stay, adds the new ones after them and sorts by itemOrder
+// (stable), so every client gets the same list from the same ops.
+class ItemListDraft {
+    private readonly base: readonly unknown[];
+    private baseKeys: string[] | null = null;
+    // Items of `base` still in the list, and those removed, per key
+    private baseLeft: Map<string, number> | null = null;
+    private readonly removedFromBase = new Map<string, number>();
+    private readonly added: { key: string; item: unknown; alive: boolean }[] =
+        [];
+    // Indexes into `added` of the items still in the list, per key
+    private readonly addedAlive = new Map<string, number[]>();
+    changed = false;
+
+    constructor(base: readonly unknown[] | undefined) {
+        this.base = base ?? [];
+    }
+
+    private left(): Map<string, number> {
+        if (this.baseLeft === null) {
+            this.baseKeys = this.base.map(canonicalItem);
+            this.baseLeft = new Map();
+            for (const k of this.baseKeys) {
+                this.baseLeft.set(k, (this.baseLeft.get(k) ?? 0) + 1);
+            }
+        }
+        return this.baseLeft;
+    }
+
+    add(item: unknown): void {
+        const key = canonicalItem(item);
+        const alive = this.addedAlive.get(key);
+        if (alive) alive.push(this.added.length);
+        else this.addedAlive.set(key, [this.added.length]);
+        this.added.push({ key, item, alive: true });
+        this.changed = true;
+    }
+
+    remove(item: unknown): void {
+        const key = canonicalItem(item);
+        const left = this.left();
+        const inBase = left.get(key) ?? 0;
+        if (inBase > 0) {
+            left.set(key, inBase - 1);
+            this.removedFromBase.set(key, (this.removedFromBase.get(key) ?? 0) + 1);
+            this.changed = true;
+            return;
+        }
+        const alive = this.addedAlive.get(key);
+        const index = alive?.pop();
+        if (index === undefined) return;
+        this.added[index].alive = false;
+        this.changed = true;
+    }
+
+    result(order: (item: unknown) => number): unknown[] {
+        const out: unknown[] = [];
+        if (this.removedFromBase.size === 0) {
+            out.push(...this.base);
+        } else {
+            const skip = new Map(this.removedFromBase);
+            const keys = this.baseKeys ?? this.base.map(canonicalItem);
+            this.base.forEach((item, i) => {
+                const n = skip.get(keys[i]) ?? 0;
+                if (n > 0) skip.set(keys[i], n - 1);
+                else out.push(item);
+            });
+        }
+        for (const a of this.added) if (a.alive) out.push(a.item);
+        return sortIfNeeded(out, (a, b) => order(a) - order(b));
+    }
 }
 
 // Applies `ops` in order. Untouched notes and sections keep their objects,
@@ -774,6 +1048,41 @@ export function applyOpsWithReport(
         return sectionsById;
     };
 
+    // Lists being edited item by item. Written to the draft before an op
+    // that reads or replaces them whole, and at the end.
+    const itemDrafts = new Map<ItemListKey, ItemListDraft>();
+    const itemDraft = (key: ItemListKey): ItemListDraft | null => {
+        let d = itemDrafts.get(key);
+        if (d === undefined) {
+            // The lists of a StepMania timing need one
+            if (smListOf(key) !== null && current().smTiming === undefined) {
+                return null;
+            }
+            d = new ItemListDraft(readItemList(current(), key));
+            itemDrafts.set(key, d);
+        }
+        return d;
+    };
+    const flushItemList = (key: ItemListKey) => {
+        const d = itemDrafts.get(key);
+        if (d === undefined) return;
+        itemDrafts.delete(key);
+        if (!d.changed) return;
+        const list = d.result((item) => itemOrder(key, item));
+        const sm = smListOf(key);
+        if (sm === null) {
+            write()[key] = list;
+            return;
+        }
+        const timing = current().smTiming;
+        if (timing !== undefined) write().smTiming = { ...timing, [sm]: list };
+    };
+    const flushSmLists = () => {
+        for (const key of [...itemDrafts.keys()]) {
+            if (smListOf(key) !== null) flushItemList(key);
+        }
+    };
+
     for (const op of ops) {
         if (!validateOp(op, ctx)) continue;
         switch (op.kind) {
@@ -827,10 +1136,30 @@ export function applyOpsWithReport(
                 sectionsChanged();
                 break;
             }
+            case "listAdd":
+            case "listRemove": {
+                const d = itemDraft(op.key);
+                if (d === null) break;
+                if (op.kind === "listAdd") d.add(op.item);
+                else d.remove(op.item);
+                break;
+            }
+            case "setSmField": {
+                const timing = current().smTiming;
+                if (timing === undefined) break;
+                if (sameData(timing[op.key], op.value)) break;
+                const next: Loose = { ...timing };
+                if (op.value === undefined) delete next[op.key];
+                else next[op.key] = op.value;
+                write().smTiming = next;
+                break;
+            }
             case "setList":
             case "setField":
             case "setHostField": {
                 const key = op.key as keyof Chart;
+                if (op.kind === "setList") flushItemList(op.key);
+                else if (key === "smTiming") flushSmLists();
                 if (sameData(current()[key], op.value)) break;
                 if (op.value === undefined) delete write()[key];
                 else write()[key] = op.value;
@@ -851,6 +1180,7 @@ export function applyOpsWithReport(
         }
     }
 
+    for (const key of [...itemDrafts.keys()]) flushItemList(key);
     if (notesTouched && notesById !== null) {
         const byId: Map<number, Note> = notesById;
         write().notes = sortIfNeeded(
@@ -976,6 +1306,147 @@ function diffSections(
     }
 }
 
+// The items to remove from `prev` and to add to it to get `next` (as
+// multisets), or null when the item ops would not give exactly `next` (the
+// order of equal-time items, an unsorted list, an absent list against an
+// empty one) or would be too many: the list is then sent whole.
+function itemListEdits(
+    key: ItemListKey,
+    prev: readonly unknown[] | undefined,
+    next: readonly unknown[] | undefined,
+): { removes: unknown[]; adds: unknown[] } | null {
+    const before = prev ?? [];
+    const after = next ?? [];
+    const left = new Map<string, number>();
+    for (const item of before) {
+        const k = canonicalItem(item);
+        left.set(k, (left.get(k) ?? 0) + 1);
+    }
+    const adds: unknown[] = [];
+    for (const item of after) {
+        const k = canonicalItem(item);
+        const n = left.get(k) ?? 0;
+        if (n > 0) left.set(k, n - 1);
+        else adds.push(item);
+    }
+    const removes: unknown[] = [];
+    for (const item of before) {
+        const k = canonicalItem(item);
+        const n = left.get(k) ?? 0;
+        if (n > 0) {
+            left.set(k, n - 1);
+            removes.push(item);
+        }
+    }
+
+    const count = removes.length + adds.length;
+    if (
+        count > LIST_OPS_MAX ||
+        (count > LIST_OPS_HALF_FLOOR &&
+            count > Math.max(before.length, after.length) / 2)
+    ) {
+        return null;
+    }
+    // What every client will build from these ops (applyOps)
+    const draft = new ItemListDraft(prev);
+    for (const item of removes) draft.remove(item);
+    for (const item of adds) draft.add(item);
+    const built = draft.changed
+        ? draft.result((item) => itemOrder(key, item))
+        : prev;
+    return sameData(built, next) ? { removes, adds } : null;
+}
+
+// The item ops that turn list `prev` into `next`; null when it has to go
+// whole (itemListEdits)
+function itemListOps(
+    key: ItemListKey,
+    prev: readonly unknown[] | undefined,
+    next: readonly unknown[] | undefined,
+): ChartOp[] | null {
+    const edits = itemListEdits(key, prev, next);
+    if (edits === null) return null;
+    const out: ChartOp[] = [];
+    for (const item of edits.removes) {
+        out.push({ kind: "listRemove", key, item } as ChartOp);
+    }
+    for (const item of edits.adds) {
+        out.push({ kind: "listAdd", key, item } as ChartOp);
+    }
+    return out;
+}
+
+// Each direction goes item by item when it can, whole otherwise
+function diffLists(
+    prev: Chart,
+    next: Chart,
+    ops: ChartOp[],
+    inverse: ChartOp[],
+): void {
+    for (const key of LIST_KEYS) {
+        const a = prev[key];
+        const b = next[key];
+        if (a === b || sameData(a, b)) continue;
+        const forward = itemListOps(key, a, b);
+        if (forward !== null) ops.push(...forward);
+        else ops.push({ kind: "setList", key, value: b } as ChartOp);
+        const back = itemListOps(key, b, a);
+        if (back !== null) inverse.push(...back);
+        else inverse.push({ kind: "setList", key, value: a } as ChartOp);
+    }
+}
+
+// A StepMania timing per list item and per value; whole when it appears,
+// goes away, or one of its lists cannot go item by item
+function diffSmTiming(
+    prev: SmTimingData | undefined,
+    next: SmTimingData | undefined,
+    ops: ChartOp[],
+    inverse: ChartOp[],
+): void {
+    if (prev === next || sameData(prev, next)) return;
+    ops.push(...smTimingOps(prev, next));
+    inverse.push(...smTimingOps(next, prev));
+}
+
+// The ops that turn timing `from` into `to` (see diffSmTiming)
+function smTimingOps(
+    from: SmTimingData | undefined,
+    to: SmTimingData | undefined,
+): ChartOp[] {
+    const whole: ChartOp[] = [{ kind: "setField", key: "smTiming", value: to }];
+    if (from === undefined || to === undefined) return whole;
+    // A value no op carries (not part of SmTimingData) only goes whole
+    const known = new Set<string>([...SM_LIST_KEYS, ...SM_FIELD_KEYS]);
+    const fromLoose = from as unknown as Loose;
+    const toLoose = to as unknown as Loose;
+    for (const key of new Set([
+        ...Object.keys(fromLoose),
+        ...Object.keys(toLoose),
+    ])) {
+        if (!known.has(key) && !sameData(fromLoose[key], toLoose[key])) {
+            return whole;
+        }
+    }
+    const out: ChartOp[] = [];
+    for (const sm of SM_LIST_KEYS) {
+        const a = from[sm];
+        const b = to[sm];
+        if (a === b || sameData(a, b)) continue;
+        const key = `${SM_LIST_PREFIX}${sm}` as ItemListKey;
+        const items = itemListOps(key, a, b);
+        if (items === null) return whole;
+        out.push(...items);
+    }
+    for (const key of SM_FIELD_KEYS) {
+        const a = from[key];
+        const b = to[key];
+        if (sameData(a, b)) continue;
+        out.push({ kind: "setSmField", key, value: b } as ChartOp);
+    }
+    return out;
+}
+
 // Ops that turn `prev` into `next`, plus the ops that turn it back. Host
 // fields come first, so a keyCount change is in place before the notes that
 // depend on it.
@@ -990,7 +1461,7 @@ export function diffChartWithInverse(
     const prevLoose = prev as unknown as Loose;
     const nextLoose = next as unknown as Loose;
     const scalar = (
-        kind: "setHostField" | "setField" | "setList",
+        kind: "setHostField" | "setField",
         keys: readonly string[],
     ) => {
         for (const key of keys) {
@@ -1012,8 +1483,9 @@ export function diffChartWithInverse(
             inverse.push({ kind: "setMeta", key, value: a } as ChartOp);
         }
     }
-    scalar("setField", FIELD_KEYS);
-    scalar("setList", LIST_KEYS);
+    scalar("setField", SCALAR_FIELD_KEYS);
+    diffSmTiming(prev.smTiming, next.smTiming, ops, inverse);
+    diffLists(prev, next, ops, inverse);
     diffSections(prev.sections ?? [], next.sections ?? [], ops, inverse);
     diffNotes(prev.notes, next.notes, ops, inverse);
     return { ops, inverse };

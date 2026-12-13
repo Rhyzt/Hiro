@@ -95,15 +95,19 @@ function SessionTab({ ui, settings, onChangeSetting }: CollabPanelProps) {
     const [invite, setInvite] = useState("");
 
     if (ui.role === null) {
-        if (ui.connecting || ui.waitingForHost) {
+        if (ui.connecting || ui.waitingForHost || ui.waitingForOldConnection) {
             return (
                 <section className="panel-section">
                     <div className="panel-hint">
                         {ui.waitingForHost
                             ? "Waiting for the host to let you in…"
-                            : "Connecting…"}
+                            : ui.waitingForOldConnection
+                              ? "Waiting for your previous connection to close…"
+                              : "Connecting…"}
                     </div>
-                    {(ui.waitingForHost || ui.connecting) && (
+                    {(ui.waitingForHost ||
+                        ui.waitingForOldConnection ||
+                        ui.connecting) && (
                         <button className="full-btn" onClick={ui.cancelJoin}>
                             Cancel
                         </button>

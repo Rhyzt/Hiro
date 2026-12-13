@@ -231,6 +231,8 @@ interface FieldProps {
     remoteLabelMode?: "name" | "picture";
     // Collab: pings on the map (read every frame while one shows)
     pings?: PingStore;
+    // Color of the selected notes (collab: this mapper's own color)
+    selectionColor?: string;
     onRemove: (lane: number, time: number, halfMs: number) => void;
     onScroll: (direction: 1 | -1) => void;
     onZoom: (direction: 1 | -1) => void;
@@ -309,6 +311,7 @@ export function Field({
     onPointerMove,
     remoteLabelMode = "name",
     pings,
+    selectionColor,
 }: FieldProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -466,6 +469,7 @@ export function Field({
         hideNotes,
         fieldOpacity,
         remoteLabelMode,
+        selectionColor,
     });
     drawStateRef.current = {
         size,
@@ -498,6 +502,7 @@ export function Field({
         hideNotes,
         fieldOpacity,
         remoteLabelMode,
+        selectionColor,
     };
 
     function computeLiveBoxSelection(
@@ -632,6 +637,7 @@ export function Field({
                 ...st.layout,
                 remoteCursors,
                 remoteSelection: remote?.selection,
+                selectionColor: st.selectionColor,
                 remoteLabelMode: st.remoteLabelMode,
                 pings: resolvePings(st.remoteLabelMode),
                 fieldAnchor: st.fieldAnchor,
@@ -830,6 +836,7 @@ export function Field({
         upscroll,
         svTrack,
         remoteLabelMode,
+        selectionColor,
         waveform,
         playing,
         player,

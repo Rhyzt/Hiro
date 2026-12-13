@@ -148,20 +148,64 @@ pub struct Hello {
     // reconnect from another Hiro with a copy of the same identity
     #[serde(default)]
     pub instance: String,
+    // The guest's Hiro version (semver), so a refusal for another collab
+    // protocol can say who has to update. Empty from older Hiros.
+    #[serde(default, rename = "appVersion")]
+    pub app_version: String,
 }
 
-// Longest instance id a host keeps
+// Longest instance id and app version a host keeps
 pub const MAX_INSTANCE_CHARS: usize = 64;
+pub const MAX_APP_VERSION_CHARS: usize = 32;
 
-pub fn hello_message(protocol: u32, secret: &str, instance: &str, profile: &Profile) -> String {
+// This build's version (Cargo.toml, the same as tauri.conf.json)
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub fn hello_message(
+    protocol: u32,
+    app_version: &str,
+    secret: &str,
+    instance: &str,
+    profile: &Profile,
+) -> String {
     serde_json::to_string(&Hello {
         kind: "hello".to_string(),
         protocol,
         secret: secret.to_string(),
         profile: profile.clone(),
         instance: instance.to_string(),
+        app_version: app_version.to_string(),
     })
     .unwrap_or_default()
+}
+
+// A semver version as the UI shows it (formatDisplayVersion in
+// src/core/appVersion.ts): 1.1.0 -> "1.1", 1.0.5 -> "1.05"
+pub fn display_version(semver: &str) -> String {
+    let text = semver.trim();
+    let mut parts = text.splitn(3, '.');
+    let (Some(major), Some(minor), Some(rest)) = (parts.next(), parts.next(), parts.next()) else {
+        return text.to_string();
+    };
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (patch, suffix) = rest.split_at(digits);
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !numeric(major) || !numeric(minor) || !numeric(patch) {
+        return text.to_string();
+    }
+    let tail = if patch.parse::<u64>().ok() == Some(0) { "" } else { patch };
+    format!("{major}.{minor}{tail}{suffix}")
+}
+
+// (major, minor, patch) of a semver version (None: not one)
+pub fn semver_triple(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.trim().splitn(3, '.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let rest = parts.next()?;
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let patch = rest[..digits].parse().ok()?;
+    Some((major, minor, patch))
 }
 
 pub fn parse_hello(text: &str) -> Option<Hello> {
@@ -175,12 +219,27 @@ struct Rejected {
     #[serde(rename = "type")]
     kind: String,
     reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
 }
 
-pub fn rejected_message(reason: &str) -> String {
+// Refusal codes: what a guest may react to besides showing the reason
+// Someone with the guest's uid is still connected (usually its own Hiro
+// that crashed, until the host notices): trying again soon works
+pub const CODE_SAME_ID_IN_SESSION: &str = "sameIdInSession";
+
+// Why the host refused a guest
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: String,
+    pub code: Option<String>,
+}
+
+pub fn rejected_message(reason: &str, code: Option<&str>) -> String {
     serde_json::to_string(&Rejected {
         kind: "rejected".to_string(),
         reason: reason.to_string(),
+        code: code.map(str::to_string),
     })
     .unwrap_or_default()
 }
@@ -197,21 +256,28 @@ pub enum HostReply {
     Pending,
 }
 
-// The host's answer to `hello`: a welcome, a wait, or Err(reason)
-pub fn check_host_reply(text: &str) -> Result<HostReply, String> {
+// The host's answer to `hello`: a welcome, a wait, or why it refused
+pub fn check_host_reply(text: &str) -> Result<HostReply, Refusal> {
     #[derive(Deserialize)]
     struct Kind {
         #[serde(rename = "type")]
         kind: String,
         reason: Option<String>,
+        code: Option<String>,
     }
     match serde_json::from_str::<Kind>(text) {
         Ok(k) if k.kind == "welcome" => Ok(HostReply::Welcome),
         Ok(k) if k.kind == "pending" => Ok(HostReply::Pending),
-        Ok(k) if k.kind == "rejected" => Err(k
-            .reason
-            .unwrap_or_else(|| "The host refused to join".to_string())),
-        _ => Err("The host sent an unexpected reply".to_string()),
+        Ok(k) if k.kind == "rejected" => Err(Refusal {
+            reason: k
+                .reason
+                .unwrap_or_else(|| "The host refused to join".to_string()),
+            code: k.code,
+        }),
+        _ => Err(Refusal {
+            reason: "The host sent an unexpected reply".to_string(),
+            code: None,
+        }),
     }
 }
 
@@ -345,14 +411,16 @@ mod tests {
             avatar: None,
             color: Some("#12ab9f".to_string()),
         };
-        let hello = parse_hello(&hello_message(1, "abc", "run-1", &profile)).unwrap();
+        let hello = parse_hello(&hello_message(1, "1.1.0", "abc", "run-1", &profile)).unwrap();
         assert_eq!(hello.protocol, 1);
+        assert_eq!(hello.app_version, "1.1.0");
         assert_eq!(hello.secret, "abc");
         assert_eq!(hello.profile, profile);
         assert_eq!(hello.instance, "run-1");
-        // An older hello without a profile still parses
+        // An older hello without a profile or version still parses
         let bare = parse_hello(r#"{"type":"hello","protocol":3,"secret":"x"}"#).unwrap();
         assert_eq!(bare.profile, Profile::default());
+        assert_eq!(bare.app_version, "");
         assert!(parse_hello(r#"{"type":"submit","protocol":1,"secret":""}"#).is_none());
         assert_eq!(
             check_host_reply(r#"{"type":"welcome","welcome":{}}"#),
@@ -360,10 +428,32 @@ mod tests {
         );
         assert_eq!(check_host_reply(&pending_message()), Ok(HostReply::Pending));
         assert_eq!(
-            check_host_reply(&rejected_message("full")),
-            Err("full".to_string())
+            check_host_reply(&rejected_message("full", None)),
+            Err(Refusal {
+                reason: "full".to_string(),
+                code: None
+            })
+        );
+        assert_eq!(
+            check_host_reply(&rejected_message("again", Some(CODE_SAME_ID_IN_SESSION))),
+            Err(Refusal {
+                reason: "again".to_string(),
+                code: Some(CODE_SAME_ID_IN_SESSION.to_string())
+            })
         );
         assert!(check_host_reply("nope").is_err());
+    }
+
+    #[test]
+    fn versions_show_as_the_ui_does() {
+        assert_eq!(display_version("1.1.0"), "1.1");
+        assert_eq!(display_version("1.0.5"), "1.05");
+        assert_eq!(display_version("1.2.3"), "1.23");
+        assert_eq!(display_version("1.1.0-beta.1"), "1.1-beta.1");
+        assert_eq!(display_version("dev"), "dev");
+        assert_eq!(semver_triple("1.10.2"), Some((1, 10, 2)));
+        assert_eq!(semver_triple("1.1.0-beta.1"), Some((1, 1, 0)));
+        assert_eq!(semver_triple(""), None);
     }
 
     #[test]

@@ -160,6 +160,35 @@ const SAME_ID_AS_HOST: &str = "Your collab ID is the same as the host's (was a H
 // Another Hiro with this guest's identity is in the session
 const SAME_ID_IN_SESSION: &str = "Someone with your collab ID is already in this session. If you just restarted Hiro, try again in a few seconds; otherwise reset your collab ID in Options → Collab → Collab Profile.";
 
+// The code sent with a refusal (wire::Refusal), for the ones a guest can
+// act on by itself
+fn refusal_code(reason: &str) -> Option<&'static str> {
+    (reason == SAME_ID_IN_SESSION).then_some(wire::CODE_SAME_ID_IN_SESSION)
+}
+
+// Why a guest on another collab protocol cannot join, saying who has to
+// update when both versions are known
+fn version_mismatch(protocol: u32, guest_version: &str) -> String {
+    let host = wire::display_version(wire::APP_VERSION);
+    let guest_triple = wire::semver_triple(guest_version);
+    let host_triple = wire::semver_triple(wire::APP_VERSION);
+    match (guest_triple, host_triple) {
+        // Hiros before 1.1 do not send their version: always older
+        (None, _) => format!("The host uses Hiro {host}: update Hiro to join this session."),
+        (Some(g), Some(h)) if g < h => format!(
+            "The host uses Hiro {host} and you use Hiro {}: update Hiro to join this session.",
+            wire::display_version(guest_version)
+        ),
+        (Some(g), Some(h)) if g > h => format!(
+            "The host uses an older Hiro ({host}; you use {}): the host has to update Hiro for you to join.",
+            wire::display_version(guest_version)
+        ),
+        _ => format!(
+            "This session needs another Hiro version (collab protocol {PROTOCOL_VERSION}, yours is {protocol})"
+        ),
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -371,6 +400,7 @@ pub async fn start_host(config: HostConfig, frontend: Channel<String>) -> Result
             uid: Arc::from(uid.as_str()),
             profile: wire::clean_profile(config.profile),
             instance: Arc::from(identity::instance_id()),
+            app_version: Arc::from(wire::APP_VERSION),
             role: Role::Editor,
         },
     );
@@ -591,9 +621,7 @@ impl HostState {
     // whitelist-only policy still refuses those not listed).
     fn admit(&self, protocol: u32, secret: &str, member: &Member) -> Admit {
         if protocol != PROTOCOL_VERSION {
-            return Admit::Refuse(format!(
-                "This session needs another Hiro version (collab protocol {PROTOCOL_VERSION}, yours is {protocol})"
-            ));
+            return Admit::Refuse(version_mismatch(protocol, &member.app_version));
         }
         let host_uid = self
             .sequencer
@@ -1129,10 +1157,17 @@ async fn serve_guest(
     // The uid comes from the connection (the handshake proved it), never
     // from what the guest says
     let instance: String = hello.instance.chars().take(wire::MAX_INSTANCE_CHARS).collect();
+    let app_version: String = hello
+        .app_version
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(wire::MAX_APP_VERSION_CHARS)
+        .collect();
     let member = Member {
         uid: Arc::from(conn.remote_id().to_string().as_str()),
         profile: wire::clean_profile(hello.profile),
         instance: Arc::from(instance.as_str()),
+        app_version: Arc::from(app_version.as_str()),
         role: Role::Editor,
     };
 
@@ -1179,7 +1214,8 @@ async fn serve_guest(
     let joined = match answered {
         Ok(Ok(joined)) => joined,
         Ok(Err(reason)) => {
-            let _ = wire::write_frame(&mut send, &wire::rejected_message(&reason)).await;
+            let rejected = wire::rejected_message(&reason, refusal_code(&reason));
+            let _ = wire::write_frame(&mut send, &rejected).await;
             let _ = send.finish();
             // Let the guest read the reason before the connection goes
             let _ = timeout(CLOSE_TIMEOUT, conn.closed()).await;
@@ -1419,6 +1455,33 @@ pub struct OfferSent {
     pub hash: String,
 }
 
+// Why a join failed, as the frontend gets it: the text to show and, when
+// the host refused, its code (wire::Refusal)
+#[derive(Debug, Serialize)]
+pub struct JoinFailure {
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+impl From<String> for JoinFailure {
+    fn from(message: String) -> Self {
+        JoinFailure {
+            message,
+            code: None,
+        }
+    }
+}
+
+impl From<wire::Refusal> for JoinFailure {
+    fn from(refusal: wire::Refusal) -> Self {
+        JoinFailure {
+            message: refusal.reason,
+            code: refusal.code,
+        }
+    }
+}
+
 // `cancel` fires when the guest gives up (collab_leave), e.g. while it
 // waits for the host to let it in
 pub async fn join(
@@ -1426,7 +1489,7 @@ pub async fn join(
     frontend: Channel<String>,
     config: GuestConfig,
     cancel: oneshot::Receiver<()>,
-) -> Result<GuestSession, String> {
+) -> Result<GuestSession, JoinFailure> {
     let (secret, host) = wire::parse_invite(invite)?;
     let endpoint = Endpoint::builder(presets::N0)
         .secret_key(config.key.clone())
@@ -1436,7 +1499,7 @@ pub async fn join(
     let result = tokio::select! {
         result = connect_and_greet(&endpoint, host, &secret, &frontend, config) => result,
         // A dropped sender is not a cancel (the pattern does not match)
-        Ok(()) = cancel => Err("Joining was cancelled".to_string()),
+        Ok(()) = cancel => Err("Joining was cancelled".to_string().into()),
     };
     match result {
         Ok(session) => Ok(session),
@@ -1478,7 +1541,7 @@ async fn connect_and_greet(
     secret: &str,
     frontend: &Channel<String>,
     config: GuestConfig,
-) -> Result<GuestSession, String> {
+) -> Result<GuestSession, JoinFailure> {
     // Only the id: n0's address lookup finds where the host is
     let addr = EndpointAddr::new(host);
     let conn = timeout(CONNECT_TIMEOUT, endpoint.connect(addr, ALPN))
@@ -1490,7 +1553,13 @@ async fn connect_and_greet(
     let profile = wire::clean_profile(config.profile);
     wire::write_frame(
         &mut send,
-        &wire::hello_message(PROTOCOL_VERSION, secret, identity::instance_id(), &profile),
+        &wire::hello_message(
+            PROTOCOL_VERSION,
+            wire::APP_VERSION,
+            secret,
+            identity::instance_id(),
+            &profile,
+        ),
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -1502,7 +1571,7 @@ async fn connect_and_greet(
             .map_err(|e| e.to_string())?;
         first = read_host_reply(&mut recv).await?;
         if wire::check_host_reply(&first)? != wire::HostReply::Welcome {
-            return Err("The host sent an unexpected reply".to_string());
+            return Err("The host sent an unexpected reply".to_string().into());
         }
     }
 
@@ -1904,6 +1973,7 @@ mod tests {
             uid: Arc::from(uid),
             profile: profile(uid),
             instance: Arc::from("run"),
+            app_version: Arc::from(wire::APP_VERSION),
             role: Role::Editor,
         }
     }
@@ -1990,6 +2060,17 @@ mod tests {
         state.checkpoint(1, snapshot());
         assert!(state.held.is_none());
         assert_eq!(state.sequencer.log_len(), 1);
+    }
+
+    #[test]
+    fn a_protocol_mismatch_says_who_has_to_update() {
+        let host = wire::display_version(wire::APP_VERSION);
+        assert!(version_mismatch(1, "").contains(&format!("Hiro {host}: update Hiro")));
+        assert!(version_mismatch(1, "0.9.0").contains("you use Hiro 0.9: update Hiro"));
+        assert!(version_mismatch(99, "99.0.0").contains("the host has to update"));
+        assert!(version_mismatch(99, wire::APP_VERSION).contains("collab protocol"));
+        assert_eq!(refusal_code(SAME_ID_IN_SESSION), Some(wire::CODE_SAME_ID_IN_SESSION));
+        assert_eq!(refusal_code(BLOCKED), None);
     }
 
     #[test]
@@ -2283,7 +2364,8 @@ mod tests {
             .await
             .err()
             .unwrap();
-        assert!(err.contains("not valid"), "unexpected error: {err}");
+        assert!(err.message.contains("not valid"), "unexpected error: {}", err.message);
+        assert_eq!(err.code, None);
         started.session.close().await;
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -3645,6 +3645,7 @@ export function useChartSession(
         members: collab.members,
         connecting: collabConnecting,
         waitingForHost: collab.waitingForHost,
+        waitingForOldConnection: collab.waitingForOldConnection,
         reconnecting: collab.reconnecting,
         invite: collab.role === "host" ? collabInvite : null,
         joinRequests: collab.joinRequests,

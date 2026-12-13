@@ -7,7 +7,12 @@
 // edit: their newer change wins. Remote edits never enter this stack.
 
 import { MAX_UNDO_STEPS } from "../history";
-import { opEntityKey, type ChartOp } from "./chartOps";
+import {
+    entityParentKey,
+    isParentEntityKey,
+    opEntityKey,
+    type ChartOp,
+} from "./chartOps";
 
 const DEFAULT_MERGE_WINDOW_MS = 600;
 
@@ -149,20 +154,55 @@ export function breakUndoMerge(stack: OpUndoStack): OpUndoStack {
     return { undo: stack.undo, redo: stack.redo };
 }
 
+// The remote keys, plus what relates them to entities written whole (see
+// entityParentKey): a list item written remotely also counts as a write to
+// its whole list, and a list written whole remotely hits every item of it
+interface RemoteKeys {
+    keys: ReadonlySet<string>;
+    // Whole entities that hold a remote key
+    parents: ReadonlySet<string>;
+    // Remote keys that are whole entities holding others
+    wholes: ReadonlySet<string>;
+}
+
+function remoteKeysOf(keys: ReadonlySet<string>): RemoteKeys {
+    const parents = new Set<string>();
+    const wholes = new Set<string>();
+    for (const key of keys) {
+        const parent = entityParentKey(key);
+        if (parent !== null) parents.add(parent);
+        if (isParentEntityKey(key)) wholes.add(key);
+    }
+    return { keys, parents, wholes };
+}
+
 function markEntries(
     entries: readonly UndoEntry[],
-    keys: ReadonlySet<string>,
+    remote: RemoteKeys,
 ): readonly UndoEntry[] {
+    const { keys, parents, wholes } = remote;
     let out: UndoEntry[] | null = null;
     entries.forEach((entry, i) => {
         let hits: Set<string> | null = null;
+        const hit = (key: string) => {
+            if (!entry.skipped.has(key)) {
+                (hits ??= new Set(entry.skipped)).add(key);
+            }
+        };
         const [small, large] =
             entry.keys.size <= keys.size
                 ? [entry.keys, keys]
                 : [keys, entry.keys];
         for (const key of small) {
-            if (large.has(key) && !entry.skipped.has(key)) {
-                (hits ??= new Set(entry.skipped)).add(key);
+            if (large.has(key)) hit(key);
+        }
+        for (const parent of parents) {
+            if (entry.keys.has(parent)) hit(parent);
+        }
+        if (wholes.size > 0) {
+            for (const key of entry.keys) {
+                const parent = entityParentKey(key);
+                if (parent !== null && wholes.has(parent)) hit(key);
             }
         }
         if (hits !== null) {
@@ -180,8 +220,9 @@ export function markRemote(
 ): OpUndoStack {
     const set = keys instanceof Set ? (keys as Set<string>) : new Set(keys);
     if (set.size === 0) return stack;
-    const undo = markEntries(stack.undo, set);
-    const redo = markEntries(stack.redo, set);
+    const remote = remoteKeysOf(set);
+    const undo = markEntries(stack.undo, remote);
+    const redo = markEntries(stack.redo, remote);
     if (undo === stack.undo && redo === stack.redo) return stack;
     return { ...stack, undo, redo };
 }

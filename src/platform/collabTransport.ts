@@ -246,9 +246,40 @@ export function joinCollabSession(
                 if (failed) return;
                 failed = true;
                 close();
-                reject(e instanceof Error ? e : new Error(String(e)));
+                reject(joinErrorOf(e));
             });
     });
+}
+
+// The host refused because someone with this mapper's collab ID is still
+// in the session: usually this Hiro's own connection from before a crash,
+// until the host notices it is gone (wire.rs CODE_SAME_ID_IN_SESSION)
+export const JOIN_CODE_SAME_ID_IN_SESSION = "sameIdInSession";
+
+// A join that failed. `code`: the host's refusal code, when it sent one.
+export class CollabJoinError extends Error {
+    readonly code: string | undefined;
+
+    constructor(message: string, code?: string) {
+        super(message);
+        this.name = "CollabJoinError";
+        this.code = code;
+    }
+}
+
+// collab_join fails with { message, code? } (net.rs JoinFailure)
+function joinErrorOf(e: unknown): Error {
+    if (e instanceof Error) return e;
+    if (typeof e === "object" && e !== null) {
+        const { message, code } = e as { message?: unknown; code?: unknown };
+        if (typeof message === "string") {
+            return new CollabJoinError(
+                message,
+                typeof code === "string" ? code : undefined,
+            );
+        }
+    }
+    return new CollabJoinError(String(e));
 }
 
 // Sent by the Rust guest before the welcome when the host is asked

@@ -20,7 +20,10 @@ import type { IdBlock } from "./noteIds";
 // v7: Unicode / subtitle / transliterated metadata fields
 // v8: stricter op validation (BPM not 0, meter > 0, line sounds, breaks,
 // whole smTiming)
-export const COLLAB_PROTOCOL_VERSION = 8;
+// v9: list items and StepMania timing values as their own ops (listAdd,
+// listRemove, setSmField); the app version in `hello` and a code in
+// `rejected`
+export const COLLAB_PROTOCOL_VERSION = 9;
 // Invites start with this (wire.rs INVITE_PREFIX)
 export const COLLAB_INVITE_PREFIX = "HIRO2-";
 export const MAX_COLLAB_PEERS = 10;

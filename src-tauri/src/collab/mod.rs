@@ -279,7 +279,7 @@ fn prepare_session_dir(sessions_root: &Path, reuse: Option<&str>) -> Result<Path
 
 // Joins the session of `invite`. Resolves once the welcome was sent to
 // `on_message` (always its first message). Download progress of map files
-// goes to `on_asset`.
+// goes to `on_asset`. Fails with { message, code? } (net::JoinFailure).
 #[tauri::command]
 pub async fn collab_join(
     app: AppHandle,
@@ -288,9 +288,9 @@ pub async fn collab_join(
     reuse_session_dir: Option<String>,
     on_message: Channel<String>,
     on_asset: Channel<String>,
-) -> Result<JoinStarted, String> {
+) -> Result<JoinStarted, net::JoinFailure> {
     if active().is_some() {
-        return Err(ALREADY_ACTIVE.to_string());
+        return Err(ALREADY_ACTIVE.to_string().into());
     }
     let dirs = dirs(&app)?;
     let sessions = dirs.sessions.clone();
@@ -320,7 +320,7 @@ pub async fn collab_join(
     };
     if let Err(session) = install(Active::Guest(session)) {
         session.close().await;
-        return Err(ALREADY_ACTIVE.to_string());
+        return Err(ALREADY_ACTIVE.to_string().into());
     }
     Ok(reply)
 }

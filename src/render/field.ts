@@ -38,6 +38,7 @@ import {
     DEFAULT_SKIN_RENDER_CONTEXT,
     drawSkinGhost,
     drawSkinNote,
+    SELECTION_COLOR,
     type SkinRenderContext,
 } from "./skinDraw";
 import {
@@ -167,6 +168,9 @@ export interface FieldView {
     // selected (note id -> their color)
     remoteCursors?: readonly FieldRemoteCursor[];
     remoteSelection?: ReadonlyMap<number, string>;
+    // Color of this mapper's selection (SELECTION_COLOR by default; in a
+    // collab session their own color, to tell it from the others')
+    selectionColor?: string;
     // Collab: what shows next to each cursor (default: the name)
     remoteLabelMode?: "name" | "picture";
     // Collab: pings showing now
@@ -914,6 +918,7 @@ export function drawField(
     width: number,
     height: number,
 ): void {
+    const selectionColor = view.selectionColor ?? SELECTION_COLOR;
     if (view.transparentBackdrop) {
         ctx.clearRect(0, 0, width, height);
     } else {
@@ -1613,6 +1618,7 @@ export function drawField(
                 noteType: note.type,
                 upscroll,
                 selected,
+                selectionColor,
                 alpha: dimmed ? 0.25 : 1,
                 fake: isChartNoteUnjudgeable(chart, note),
                 viewportHeight: height,
@@ -1732,18 +1738,21 @@ export function drawField(
                 const by = Math.min(anchorY, pointerY);
                 const bh = Math.abs(pointerY - anchorY);
 
-                ctx.fillStyle = "rgba(255, 209, 102, 0.14)";
+                ctx.save();
+                ctx.globalAlpha *= 0.14;
+                ctx.fillStyle = selectionColor;
                 ctx.fillRect(bx, by, bw, bh);
+                ctx.restore();
                 ctx.save();
                 ctx.setLineDash([5, 4]);
-                ctx.strokeStyle = "#ffd166";
+                ctx.strokeStyle = selectionColor;
                 ctx.lineWidth = 1.5;
                 ctx.strokeRect(bx + 0.5, by + 0.5, Math.max(1, bw - 1), bh);
                 ctx.restore();
             }
 
             if (anchorY >= -10 && anchorY <= height + 10) {
-                ctx.fillStyle = "#ffd166";
+                ctx.fillStyle = selectionColor;
                 ctx.beginPath();
                 ctx.arc(anchorX, anchorY, 5, 0, Math.PI * 2);
                 ctx.fill();

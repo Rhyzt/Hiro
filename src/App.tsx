@@ -672,6 +672,12 @@ export default function App() {
                 : { members: collabMembers, self: collabSelf },
         [collabMembers, collabSelf],
     );
+    // Collab: this mapper's selection shows in their own color, as the
+    // others see it (default color outside a session)
+    const collabSelectionColor =
+        collabSelf === null
+            ? undefined
+            : collabMembers.find((m) => m.isSelf)?.color;
 
     // Collab: jump to where another mapper's mouse is (session popover)
     function jumpToCollabMember(member: CollabMember) {
@@ -2724,6 +2730,7 @@ export default function App() {
                 <JoinSessionModal
                     connecting={collabUi.connecting}
                     waitingForHost={collabUi.waitingForHost}
+                    waitingForOldConnection={collabUi.waitingForOldConnection}
                     needsName={settings.collabProfileName === ""}
                     error={collabUi.joinError}
                     onJoin={collabUi.join}
@@ -3207,6 +3214,7 @@ export default function App() {
                                             remoteLabelMode={
                                                 settings.collabCursorLabel
                                             }
+                                            selectionColor={collabSelectionColor}
                                             hideNotes={notesHidden}
                                             fieldOpacity={settings.fieldOpacity}
                                             player={player}
@@ -3326,6 +3334,7 @@ export default function App() {
                                             }
                                             invertScroll={settings.invertScroll}
                                             selectedIds={validSelectedIds}
+                                            selectionColor={collabSelectionColor}
                                             seekVersion={seekVersion}
                                             preferredLaneWidth={editorLaneWidth}
                                             fieldAnchor={editorFieldAnchor}

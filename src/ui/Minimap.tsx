@@ -10,6 +10,7 @@ import {
     drawMinimapNoteHead,
     minimapNoteHeadHeight,
     resolveMinimapLaneStyle,
+    SELECTION_COLOR,
     type SkinRenderContext,
     drawMinimapLnTail,
 } from "../render/skinDraw";
@@ -71,6 +72,8 @@ interface MinimapProps {
     skin?: SkinRenderContext;
     // Collab: pings show as marks while they last
     pings?: PingStore;
+    // Color of the selected notes (collab: this mapper's own color)
+    selectionColor?: string;
 }
 
 export function Minimap({
@@ -93,6 +96,7 @@ export function Minimap({
     timeOffsetMs = 0,
     onSeek,
     pings,
+    selectionColor = SELECTION_COLOR,
 }: MinimapProps) {
     const pingsRef = useRef(pings);
     pingsRef.current = pings;
@@ -236,6 +240,7 @@ export function Minimap({
         skin,
         side: effectiveSide,
         selectedIds,
+        selectionColor,
         upscroll,
         sections,
         pxPerMs,
@@ -250,6 +255,7 @@ export function Minimap({
         skin,
         side: effectiveSide,
         selectedIds,
+        selectionColor,
         upscroll,
         sections,
         pxPerMs,
@@ -289,6 +295,7 @@ export function Minimap({
             skin: sk,
             side: sd,
             selectedIds: sel,
+            selectionColor: selColor,
             upscroll: up,
             sections: secs,
         } = st;
@@ -478,6 +485,7 @@ export function Minimap({
                 up,
                 selected,
                 isRoll,
+                selColor,
             );
             if (note.release >= rangeStart && note.release <= rangeEnd) {
                 drawMinimapLnTail(
@@ -489,6 +497,7 @@ export function Minimap({
                     up,
                     selected,
                     isRoll,
+                    selColor,
                 );
             }
         }
@@ -511,6 +520,7 @@ export function Minimap({
                 note.type,
                 up,
                 selected,
+                selColor,
             );
         }
 
@@ -734,6 +744,7 @@ export function Minimap({
         skin,
         effectiveSide,
         selectedIds,
+        selectionColor,
         upscroll,
         sections,
         playing,

@@ -232,7 +232,7 @@ export function PluginsModal({
                                                 </span>
                                             )}
                                             <span
-                                                className={`plugin-kind-tag ${entry.meta.kind}`}
+                                                className={`plugin-kind-tag kind-${entry.meta.kind}`}
                                             >
                                                 {entry.meta.kind}
                                             </span>

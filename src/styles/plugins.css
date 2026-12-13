@@ -128,19 +128,26 @@
     flex-shrink: 0;
 }
 
-.plugin-kind-tag.transform {
+/* Prefixed: a bare kind class could match another one (.showcase is the
+   full-screen Showcase mode) */
+.plugin-kind-tag.kind-transform {
     color: var(--accent-text);
     background: rgba(var(--accent-rgb), 0.2);
 }
 
-.plugin-kind-tag.new-difficulty {
+.plugin-kind-tag.kind-new-difficulty {
     color: #7be88c;
     background: rgba(76, 217, 100, 0.16);
 }
 
-.plugin-kind-tag.analysis {
+.plugin-kind-tag.kind-analysis {
     color: #ffd166;
     background: rgba(255, 209, 102, 0.16);
+}
+
+.plugin-kind-tag.kind-showcase {
+    color: #d7a6ff;
+    background: rgba(194, 128, 255, 0.16);
 }
 
 .plugins-workbench {
