@@ -99,6 +99,34 @@ const RECENT_COMMANDS_KEY = "hiro.recentCommands";
 const DEFAULT_TARGET_LIB_KEY = "hiro.defaultTargetLibrary";
 const CHART_WORK_TIME_KEY = "hiro.chartWorkTime";
 const PLUGIN_TRUST_KEY = "hiro.pluginTrust";
+// The Hiro version of the last start (What's new, see core/releaseNotes.ts)
+const LAST_SEEN_VERSION_KEY = "hiro.lastSeenVersion";
+
+// Whether an earlier run saved settings, read once when this module loads,
+// before this run saves its own: an update rather than a new install
+const HAD_SETTINGS_AT_START = (() => {
+    try {
+        return localStorage.getItem(SETTINGS_KEY) !== null;
+    } catch {
+        return false;
+    }
+})();
+
+export function hadSettingsAtStart(): boolean {
+    return HAD_SETTINGS_AT_START;
+}
+
+export function loadLastSeenVersion(): string | null {
+    try {
+        return localStorage.getItem(LAST_SEEN_VERSION_KEY);
+    } catch {
+        return null;
+    }
+}
+
+export function saveLastSeenVersion(version: string): void {
+    safeWrite(LAST_SEEN_VERSION_KEY, version);
+}
 
 export const EMPTY_CHECK_PREFS: MapCheckPrefs = {
     ignoredKeys: [],

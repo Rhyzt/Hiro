@@ -9,6 +9,9 @@
 //    when set, else from HIRO_UPDATER_KEY, else from
 //    %USERPROFILE%\.tauri\hiro-updater.key.
 // 3. Writes latest.json, the feed every installed Hiro reads to find updates.
+//    Its notes are src/releaseNotes.md (the same notes the app shows in
+//    What's new after updating) unless --notes is given. Hiro 1.0.x shows
+//    only their first 280 characters, so they start with a short summary.
 // 4. Copies the installer, its .sig and latest.json to release/v<version>/.
 //
 // Then create a GitHub release with the tag v<version> and upload those three
@@ -24,6 +27,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = "Rhyzt/Hiro";
 const RELEASE_CONFIG = "src-tauri/tauri.release.conf.json";
 const DEFAULT_KEY_PATH = join(homedir(), ".tauri", "hiro-updater.key");
+const RELEASE_NOTES_PATH = join(ROOT, "src", "releaseNotes.md");
 
 function fail(text) {
     console.error(`\nrelease: ${text}`);
@@ -32,7 +36,10 @@ function fail(text) {
 
 function readNotes(argv) {
     const idx = argv.indexOf("--notes");
-    if (idx === -1) return "";
+    if (idx === -1) {
+        if (!existsSync(RELEASE_NOTES_PATH)) return "";
+        return readFileSync(RELEASE_NOTES_PATH, "utf8").replace(/\r\n?/g, "\n").trim();
+    }
     const value = argv[idx + 1];
     if (value === undefined || value.startsWith("--")) fail("--notes needs a text");
     return value;

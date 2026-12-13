@@ -41,6 +41,7 @@ import { useStageMedia } from "./app/useStageMedia";
 import { useWorkspaceFlows } from "./app/useWorkspaceFlows";
 import { useDiscordPresence } from "./app/useDiscordPresence";
 import { useUpdater } from "./app/useUpdater";
+import { useWhatsNew } from "./app/useWhatsNew";
 import { PlaybackClock } from "./app/playbackClock";
 import { PlaybackClockContext, PlaybackTime } from "./app/playbackTime";
 import {
@@ -251,6 +252,7 @@ import {
 } from "./core/formats/sm";
 import { VolumeOverlay } from "./ui/VolumeOverlay";
 import { UpdateNotice } from "./ui/UpdateNotice";
+import { ReleaseNotesModal } from "./ui/ReleaseNotesModal";
 import { MetronomeScheduler } from "./platform/metronome";
 import {
     addTimingPoint,
@@ -978,6 +980,7 @@ export default function App() {
         checkOnStartup: settings.checkUpdatesOnStartup,
         guardUnsaved,
     });
+    const whatsNew = useWhatsNew();
 
     function pruneMapAudioOffsets(mapPaths: readonly string[]) {
         setMapAudioOffsets((prev) => {
@@ -2688,12 +2691,26 @@ export default function App() {
         />
     );
 
+    // The update card and the What's new window, on every screen
     const updateNotice = (
-        <UpdateNotice
-            state={updater.state}
-            onInstall={updater.install}
-            onDismiss={updater.dismiss}
-        />
+        <>
+            <UpdateNotice
+                state={updater.state}
+                onInstall={updater.install}
+                onDismiss={updater.dismiss}
+                onShowNotes={(version, notes) =>
+                    whatsNew.showUpdateNotes(version, notes, updater.install)
+                }
+            />
+            {whatsNew.view !== null && (
+                <ReleaseNotesModal
+                    title={whatsNew.view.title}
+                    notes={whatsNew.view.notes}
+                    onInstall={whatsNew.view.onInstall}
+                    onClose={whatsNew.close}
+                />
+            )}
+        </>
     );
 
     const referencePickerModal = referencePickerModalProps !== null && (

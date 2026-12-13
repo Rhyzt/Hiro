@@ -1,0 +1,80 @@
+// What Hiro 1.0.1 saved still loads after updating. The fixtures were
+// written by the 1.0.1 code itself (serializeSettings and
+// serializeMapDataFile of tag v1.0.1, with a few settings changed from their
+// defaults): never edit them by hand.
+
+import { describe, expect, it } from "vitest";
+import mapData101 from "./__fixtures__/v1.0.1/mapData.json?raw";
+import settings101 from "./__fixtures__/v1.0.1/settings.json?raw";
+import { parseMapDataFile, serializeMapDataFile } from "./mapData";
+import { DEFAULT_SETTINGS, parseSettings, serializeSettings } from "./settings";
+import { defaultUiLayout } from "./uiLayout";
+
+describe("settings saved by Hiro 1.0.1", () => {
+    const parsed = parseSettings(settings101);
+
+    it("keeps what the mapper had set", () => {
+        expect(parsed.musicVolume).toBe(0.42);
+        expect(parsed.clickVolume).toBe(0.8);
+        expect(parsed.customSnaps).toEqual([5, 7]);
+        expect(parsed.laneKeybinds[4]).toEqual(["KeyA", "KeyS", "KeyK", "KeyL"]);
+        expect(parsed.shortcuts.rateUp).toEqual({ code: "KeyP", shift: true });
+    });
+
+    it("gives the settings added since their defaults", () => {
+        expect(parsed.collabJoinPolicy).toBe(DEFAULT_SETTINGS.collabJoinPolicy);
+        expect(parsed.collabAutoDownloadFiles).toBe(
+            DEFAULT_SETTINGS.collabAutoDownloadFiles,
+        );
+        expect(parsed.discordShowCollabUsers).toBe(false);
+        expect(parsed.defaultHitsoundLineVolume).toBe(
+            DEFAULT_SETTINGS.defaultHitsoundLineVolume,
+        );
+    });
+
+    it("leaves a new shortcut unbound when its key is already taken", () => {
+        // Shift+P (rate up in this fixture) is the default of playtestPause
+        expect(parsed.shortcuts.playtestPause).toBeNull();
+    });
+
+    it("has every panel of this version in the layout", () => {
+        const ids = (layout: ReturnType<typeof defaultUiLayout>) =>
+            new Set(layout.blocks.map((b) => b.id));
+        const have = ids(parsed.uiLayout);
+        for (const id of ids(defaultUiLayout())) expect(have.has(id)).toBe(true);
+        const stripped = new Set(
+            [...parsed.uiLayout.strips.left, ...parsed.uiLayout.strips.right]
+                .filter((item) => item.kind === "block")
+                .map((item) => (item as { id: string }).id),
+        );
+        for (const id of ids(defaultUiLayout())) {
+            expect(stripped.has(id)).toBe(true);
+        }
+    });
+
+    it("saves and loads again unchanged", () => {
+        const again = parseSettings(serializeSettings(parsed));
+        expect(again).toEqual(parsed);
+    });
+});
+
+describe("map data saved by Hiro 1.0.1", () => {
+    it("keeps sections and offsets, and starts the usage totals empty", () => {
+        const parsed = parseMapDataFile(mapData101);
+        expect(parsed).not.toBeNull();
+        const key = "c:/maps/song/song [hard].osu";
+        expect(parsed!.audioOffsets[key]).toBe(12);
+        expect(parsed!.sections[key]).toEqual([
+            {
+                id: "sec-1",
+                name: "Intro",
+                start: 0,
+                end: 5000,
+                locked: true,
+                color: "#ffd166",
+            },
+        ]);
+        expect(parsed!.usage).toEqual({ appMs: 0, editingMs: 0 });
+        expect(parseMapDataFile(serializeMapDataFile(parsed!))).toEqual(parsed);
+    });
+});
