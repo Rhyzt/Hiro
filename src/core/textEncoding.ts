@@ -50,6 +50,17 @@ export interface TextReader {
     readTextStrict?(path: string): Promise<string>;
 }
 
+// First `max` UTF-16 code units of `text`, one less when the cut would split
+// a surrogate pair (emoji, 𝓶𝓪𝓽𝓱 letters...). A lone half cannot cross to
+// Rust: serde_json rejects it ("unexpected end of hex escape").
+export function truncateUtf16(text: string, max: number): string {
+    if (text.length <= max) return text;
+    const end = Math.max(0, Math.floor(max));
+    const last = end > 0 ? text.charCodeAt(end - 1) : 0;
+    const cut = last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
+    return text.slice(0, cut);
+}
+
 // Read for a read-modify-write: never returns text that lost bytes decoding
 export function readTextStrict(ops: TextReader, path: string): Promise<string> {
     return ops.readTextStrict ? ops.readTextStrict(path) : ops.readText(path);

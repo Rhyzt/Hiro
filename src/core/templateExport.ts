@@ -7,6 +7,7 @@ import {
 import { chartFormat, isHoldNote, type Chart } from "./model";
 import { buildSetFolderName, sanitizeNamePart } from "./newChart";
 import { isChartNoteUnjudgeable } from "./smTiming";
+import { truncateUtf16 } from "./textEncoding";
 
 export interface BuiltinExportTemplate {
     id: string;
@@ -593,7 +594,7 @@ function buildTemplateFileName(chart: Chart, extension: string): string {
     const a = sanitizeNamePart(chart.metadata.artist, "Unknown Artist");
     const t = sanitizeNamePart(chart.metadata.title, "Untitled");
     const d = sanitizeNamePart(chart.metadata.diffName, `${chart.keyCount}K`);
-    const base = `${a} - ${t} [${d}]`.slice(0, 120).trim();
+    const base = truncateUtf16(`${a} - ${t} [${d}]`, 120).trim();
     return `${base}.${ext}`;
 }
 

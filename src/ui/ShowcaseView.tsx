@@ -26,6 +26,8 @@ import {
     introSkipTarget,
     MAX_SHOWCASE_PLUGINS,
     MAX_SHOWCASE_STICKERS,
+    OUTRO_DELAY_MS,
+    OUTRO_FADE_MS,
     removeShowcasePlugin,
     removeShowcaseSticker,
     setShowcaseElement,
@@ -35,6 +37,9 @@ import {
     SHOWCASE_INFO_LABELS,
     SHOWCASE_PLUGIN_BOX,
     showcaseBoxes,
+    showcaseEndMs,
+    showcaseLeadInMs,
+    showcaseOutroAt,
     SNAP_MIN_ROWS_OPTIONS,
     snapRunAt,
     STICKER_BASE_WIDTH,
@@ -121,7 +126,19 @@ interface ShowcaseViewProps {
         params: Record<string, unknown>,
         cancelKey?: string,
     ) => Promise<PluginResult>;
+    // The volume HUD is on screen: the mouse stays visible
+    volumeHudVisible: boolean;
     onExit: () => void;
+    // The end-of-map fade to black finished (see core/showcase.ts outro)
+    onFinished: () => void;
+}
+
+// Lead-in running: the song starts at `fromMs` once `leadMs` of song time
+// (at the playback rate) has scrolled by since `startPerf`
+interface LeadIn {
+    fromMs: number;
+    leadMs: number;
+    startPerf: number;
 }
 
 // Showcase mode: background, auto-played playfield, map info, snap and
@@ -147,7 +164,9 @@ export function ShowcaseView({
     onSeek,
     plugins,
     onRunPlugin,
+    volumeHudVisible,
     onExit,
+    onFinished,
 }: ShowcaseViewProps) {
     useModalLayer({ onEscape: onExit });
 
@@ -155,6 +174,9 @@ export function ShowcaseView({
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const snapRef = useRef<HTMLDivElement>(null);
     const infoRef = useRef<HTMLDivElement>(null);
+    const outroRef = useRef<HTMLDivElement>(null);
+    const leadInRef = useRef<LeadIn | null>(null);
+    const [leadIn, setLeadIn] = useState(false);
     const [size, setSize] = useState({ width: 1280, height: 720 });
     const [infoSize, setInfoSize] = useState({ w: 260, h: 90 });
     const [customizing, setCustomizing] = useState(false);
@@ -199,6 +221,7 @@ export function ShowcaseView({
         [chart, layout.snapMinRows],
     );
     const skipTarget = useMemo(() => introSkipTarget(chart), [chart]);
+    const endMs = useMemo(() => showcaseEndMs(chart), [chart]);
     const pluginRuns = useShowcasePlugins(
         layout.plugins,
         plugins,
@@ -242,6 +265,10 @@ export function ShowcaseView({
         onSeek,
         pluginRuns,
         customizing,
+        endMs,
+        autoEnd: layout.autoEnd,
+        onTogglePlay,
+        onFinished,
     });
     liveRef.current = {
         chart,
@@ -259,6 +286,10 @@ export function ShowcaseView({
         onSeek,
         pluginRuns,
         customizing,
+        endMs,
+        autoEnd: layout.autoEnd,
+        onTogglePlay,
+        onFinished,
     };
 
     useEffect(() => {
@@ -330,11 +361,44 @@ export function ShowcaseView({
         // One auto-skip per play-through: re-armed on pause or a jump back
         let autoSkipped = false;
         const pulses = new Map<number, number>();
+        // End-of-map outro: armed while playing before the end; outroStart
+        // is the wall-clock start of the running outro
+        let outroArmed = false;
+        let outroStart: number | null = null;
+        let outroFading = false;
+        let wasPlaying = player.playing;
+
+        function cancelOutro() {
+            outroStart = null;
+            if (outroFading) player.resetOutputFade();
+            outroFading = false;
+            const cover = outroRef.current;
+            if (cover) cover.style.opacity = "0";
+        }
 
         function frame() {
             const live = liveRef.current;
-            let songMs = player.visualTimeMs();
-            if (!player.playing || songMs < lastMs - 30) autoSkipped = false;
+            const now = performance.now();
+            let songMs: number;
+            const lead = leadInRef.current;
+            if (lead) {
+                // Lead-in: the chart scrolls in at the playback speed while
+                // the song waits at its start
+                const elapsed = (now - lead.startPerf) * player.rate;
+                if (elapsed >= lead.leadMs) {
+                    leadInRef.current = null;
+                    setLeadIn(false);
+                    live.onTogglePlay();
+                    songMs = player.visualTimeMs();
+                } else {
+                    songMs = lead.fromMs - lead.leadMs + elapsed;
+                }
+            } else {
+                songMs = player.visualTimeMs();
+            }
+            const playingNow = player.playing;
+            const jumpedBack = songMs < lastMs - 30;
+            if (!playingNow || jumpedBack) autoSkipped = false;
             // Intro skip: on its own while playing (auto-skip), and the
             // button / S key only while it still saves time
             if (
@@ -348,11 +412,65 @@ export function ShowcaseView({
                 live.onSeek(live.skipTarget);
                 songMs = player.visualTimeMs();
             }
-            const skippable = canSkipIntro(live.skipTarget, songMs);
+            const skippable =
+                leadInRef.current === null &&
+                canSkipIntro(live.skipTarget, songMs);
             if (skippable !== lastCanSkip) {
                 lastCanSkip = skippable;
                 setCanSkip(skippable);
             }
+
+            // Outro: a pause, a jump back, Customize or turning it off
+            // cancels it; the song ending on its own does not
+            if (outroStart !== null) {
+                const pausedByUser =
+                    !playingNow && songMs < player.durationMs - 50;
+                if (
+                    jumpedBack ||
+                    pausedByUser ||
+                    live.customizing ||
+                    !live.autoEnd
+                ) {
+                    cancelOutro();
+                }
+            }
+            if (
+                outroStart === null &&
+                live.endMs !== null &&
+                live.autoEnd &&
+                !live.customizing
+            ) {
+                const reachedEnd = playingNow
+                    ? songMs >= live.endMs
+                    : wasPlaying && songMs >= player.durationMs - 50;
+                if (outroArmed && reachedEnd) {
+                    outroArmed = false;
+                    outroStart = now;
+                } else if (playingNow) {
+                    outroArmed = songMs < live.endMs;
+                } else if (!reachedEnd) {
+                    outroArmed = false;
+                }
+            }
+            if (outroStart !== null) {
+                const elapsed = now - outroStart;
+                if (!outroFading && elapsed >= OUTRO_DELAY_MS) {
+                    outroFading = true;
+                    player.fadeOutputOut(
+                        OUTRO_FADE_MS - (elapsed - OUTRO_DELAY_MS),
+                    );
+                }
+                const outro = showcaseOutroAt(elapsed);
+                const cover = outroRef.current;
+                if (cover) cover.style.opacity = String(outro.black);
+                if (outro.done) {
+                    // Stays black until the showcase closes
+                    outroStart = null;
+                    outroFading = false;
+                    live.onFinished();
+                }
+            }
+            wasPlaying = playingNow;
             // Rebuilt after a jump back (seek / replay) or a chart change
             if (live.chart !== stateChart || songMs < lastMs - 30) {
                 state = createPlaytestState(
@@ -442,7 +560,11 @@ export function ShowcaseView({
             raf = requestAnimationFrame(frame);
         }
         raf = requestAnimationFrame(frame);
-        return () => cancelAnimationFrame(raf);
+        return () => {
+            cancelAnimationFrame(raf);
+            // Never leave the app silent after a fade
+            player.resetOutputFade();
+        };
     }, [player]);
 
     // Space plays / pauses (only while nothing else is on top)
@@ -457,7 +579,7 @@ export function ShowcaseView({
             if (e.code === "Space") {
                 e.preventDefault();
                 e.stopPropagation();
-                if (!e.repeat) onTogglePlayRef.current();
+                if (!e.repeat) togglePlayRef.current();
             } else if (e.code === "KeyH" && !e.shiftKey) {
                 // H: hide / show the toolbar
                 e.preventDefault();
@@ -473,8 +595,38 @@ export function ShowcaseView({
         window.addEventListener("keydown", onKeyDown, true);
         return () => window.removeEventListener("keydown", onKeyDown, true);
     }, []);
-    const onTogglePlayRef = useRef(onTogglePlay);
-    onTogglePlayRef.current = onTogglePlay;
+
+    // Play / pause. Playing from before the first note first scrolls the
+    // chart in (lead-in, see showcaseLeadInMs), then starts the song; a
+    // press during the lead-in cancels it.
+    function togglePlay() {
+        if (leadInRef.current) {
+            leadInRef.current = null;
+            setLeadIn(false);
+            return;
+        }
+        if (!player.playing) {
+            const nowMs = player.timeMs();
+            // Same rule as the editor's Play: at the very end, from the start
+            const fromMs =
+                player.durationMs > 0 && nowMs >= player.durationMs - 50
+                    ? 0
+                    : nowMs;
+            const leadMs = showcaseLeadInMs(chart, fromMs);
+            if (leadMs > 0) {
+                leadInRef.current = {
+                    fromMs,
+                    leadMs,
+                    startPerf: performance.now(),
+                };
+                setLeadIn(true);
+                return;
+            }
+        }
+        onTogglePlay();
+    }
+    const togglePlayRef = useRef(togglePlay);
+    togglePlayRef.current = togglePlay;
 
     // Skips the note-less intro (only while it still saves time)
     function skipIntro() {
@@ -889,7 +1041,7 @@ export function ShowcaseView({
     return (
         <div
             ref={rootRef}
-            className={`showcase${toolbarVisible || customizing ? "" : " hide-cursor"}`}
+            className={`showcase${toolbarVisible || customizing || volumeHudVisible ? "" : " hide-cursor"}`}
             onMouseMove={revealToolbar}
             onContextMenu={(e) => {
                 if (customizing) openMenu(e, { kind: "menu" });
@@ -1111,6 +1263,8 @@ export function ShowcaseView({
 
             {customizing && popover && renderPopover(popover)}
 
+            <div ref={outroRef} className="showcase-outro" aria-hidden />
+
             <div
                 className={`showcase-toolbar${toolbarVisible || customizing || panel ? " visible" : ""}`}
                 onMouseMove={(e) => e.stopPropagation()}
@@ -1132,10 +1286,10 @@ export function ShowcaseView({
                     title="Play / pause (Space)"
                     onClick={(e) => {
                         e.currentTarget.blur();
-                        onTogglePlay();
+                        togglePlay();
                     }}
                 >
-                    {playing ? "❚❚ Pause" : "▶ Play"}
+                    {playing || leadIn ? "❚❚ Pause" : "▶ Play"}
                 </button>
                 {canSkip && (
                     <button
@@ -1293,6 +1447,23 @@ export function ShowcaseView({
                                 }}
                             />
                             <span>Auto-skip intro</span>
+                        </label>
+                        <label
+                            className="check-row"
+                            title="After the last note, fade picture and sound to black and go back to the editor"
+                        >
+                            <input
+                                type="checkbox"
+                                checked={layout.autoEnd}
+                                onChange={(e) => {
+                                    const on = e.target.checked;
+                                    onLayoutChange((prev) => ({
+                                        ...prev,
+                                        autoEnd: on,
+                                    }));
+                                }}
+                            />
+                            <span>Auto-end (fade out after the last note)</span>
                         </label>
                     </div>
                 )}

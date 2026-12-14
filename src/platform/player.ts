@@ -9,15 +9,16 @@ import { VisualClock } from "../core/visualClock";
 import { SOFT_CLIP_HEADROOM, softClipCurve } from "../core/softClip";
 
 // Input node of the output soft clipper: gain 1 / headroom -> WaveShaper
-// (curve in that scaled domain) -> destination
-function createSoftClipOutput(ctx: AudioContext): AudioNode {
+// (curve in that scaled domain) -> `fade` -> destination
+function createSoftClipOutput(ctx: AudioContext, fade: GainNode): AudioNode {
     const pre = ctx.createGain();
     pre.gain.value = 1 / SOFT_CLIP_HEADROOM;
     const shaper = ctx.createWaveShaper();
     shaper.curve = softClipCurve() as Float32Array<ArrayBuffer>;
     shaper.oversample = "none";
     pre.connect(shaper);
-    shaper.connect(ctx.destination);
+    shaper.connect(fade);
+    fade.connect(ctx.destination);
     return pre;
 }
 
@@ -42,7 +43,13 @@ export class Player {
     // Final stage shared by music, hitsounds, metronome and sample previews:
     // a zero-latency soft clipper (see core/softClip.ts) in front of the
     // speakers, so boosted hitsounds over loud music do not hard clip
-    readonly output: AudioNode = createSoftClipOutput(this.ctx);
+    // Fade of everything heard (Showcase outro), after the soft clipper.
+    // Declared before `output`, which connects to it.
+    private outputFade = this.ctx.createGain();
+    readonly output: AudioNode = createSoftClipOutput(
+        this.ctx,
+        this.outputFade,
+    );
     private volume = this.ctx.createGain();
     private filter = this.ctx.createBiquadFilter();
     private filterActive = false;
@@ -268,6 +275,23 @@ export class Player {
 
     setVolume(volume: number): void {
         this.volume.gain.value = volume;
+    }
+
+    // Fades everything heard (music, hitsounds, metronome, previews) to
+    // silence over `ms`; resetOutputFade() brings it back
+    fadeOutputOut(ms: number): void {
+        const gain = this.outputFade.gain;
+        const now = this.ctx.currentTime;
+        gain.cancelScheduledValues(now);
+        gain.setValueAtTime(gain.value, now);
+        gain.linearRampToValueAtTime(0, now + Math.max(0, ms) / 1000);
+    }
+
+    // Full level again at once (ends or cancels a fadeOutputOut)
+    resetOutputFade(): void {
+        const gain = this.outputFade.gain;
+        gain.cancelScheduledValues(this.ctx.currentTime);
+        gain.value = 1;
     }
 
     // Applies or bypasses a live LPF/HPF/BPF filter on the music output only

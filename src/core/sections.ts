@@ -1,4 +1,5 @@
 import { noteEnd, type Chart, type Note } from "./model";
+import { truncateUtf16 } from "./textEncoding";
 import { timingPointAt } from "./timing";
 
 const SECTION_EPS = 0.5; // ms tolerance for float/int boundary checks
@@ -92,7 +93,7 @@ function sanitizeAssignees(raw: unknown): SectionAssignee[] {
         ) {
             continue;
         }
-        out.push({ uid: rec.uid, name: rec.name.slice(0, 64) });
+        out.push({ uid: rec.uid, name: truncateUtf16(rec.name, 64) });
     }
     return out;
 }

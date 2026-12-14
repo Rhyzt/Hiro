@@ -20,6 +20,7 @@ import {
     parseSmTimeSignatures,
     type SmBeatClock,
 } from "../smTiming";
+import { truncateUtf16 } from "../textEncoding";
 import { singleLine } from "./fileText";
 
 const DEFAULT_SM_OFFSET_MS = 0;
@@ -406,7 +407,7 @@ function buildDiffName(
         base = meter > 0 ? `${keyCount}K Lv.${meter}` : `${keyCount}K`;
     }
 
-    const clean = base.slice(0, 64).trim() || `${keyCount}K`;
+    const clean = truncateUtf16(base, 64).trim() || `${keyCount}K`;
     const key = clean.toLowerCase();
     if (!usedNames.has(key)) {
         usedNames.add(key);

@@ -40,6 +40,19 @@ describe("backup names", () => {
         expect(a).toBe(b);
         expect(a).not.toBe(c);
     });
+
+    it("never cuts a name in the middle of a surrogate pair", () => {
+        const lone =
+            /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+        const styled = "𝙙𝙧𝙚𝙖𝙢𝙨 ".repeat(20);
+        for (let pad = 0; pad < 2; pad++) {
+            const title = `${"x".repeat(pad)}${styled}`;
+            expect(backupFileName("Me", title, "4K", ORIGINAL_TAG)).not.toMatch(
+                lone,
+            );
+            expect(backupFolderName("hiro", `${title}/a.osu`)).not.toMatch(lone);
+        }
+    });
 });
 
 describe("rotation", () => {

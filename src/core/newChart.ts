@@ -3,6 +3,7 @@ import type { LibraryKind } from "./library";
 import { clampDiffStat } from "./mapMeta";
 import type { Chart, ChartFormat, OriginalData } from "./model";
 import { createEmptySmTiming } from "./smTiming";
+import { truncateUtf16 } from "./textEncoding";
 
 export const MIN_NEW_BPM = 1;
 export const MAX_NEW_BPM = 10000;
@@ -115,7 +116,7 @@ export function buildSetFolderName(artist: string, title: string): string {
     const a = artist.trim();
     const t = title.trim();
     const raw = a && t ? `${a} - ${t}` : t || a || "New Beatmap";
-    return sanitizeNamePart(raw, "New Beatmap").slice(0, 80);
+    return truncateUtf16(sanitizeNamePart(raw, "New Beatmap"), 80);
 }
 
 export function buildOsuFileName(
@@ -128,7 +129,7 @@ export function buildOsuFileName(
     const t = sanitizeNamePart(title, "Untitled");
     const m = sanitizeNamePart(mapper, "Mapper");
     const d = sanitizeNamePart(diffName, "Normal");
-    const base = `${a} - ${t} (${m}) [${d}]`.slice(0, 140).trim();
+    const base = truncateUtf16(`${a} - ${t} (${m}) [${d}]`, 140).trim();
     return `${base}.osu`;
 }
 
@@ -146,10 +147,10 @@ export function buildChartFileName(
     const t = sanitizeNamePart(title, "Untitled");
     const d = sanitizeNamePart(diffName, "Normal");
     if (format === "qua") {
-        const base = `${a} - ${t} [${d}]`.slice(0, 120).trim();
+        const base = truncateUtf16(`${a} - ${t} [${d}]`, 120).trim();
         return `${base}.qua`;
     }
-    const base = sanitizeNamePart(title, "Untitled").slice(0, 80).trim();
+    const base = truncateUtf16(sanitizeNamePart(title, "Untitled"), 80).trim();
     return `${base}.${format}`;
 }
 

@@ -11,11 +11,18 @@ import {
     introSkipTarget,
     isValidStickerName,
     MAX_SHOWCASE_PLUGINS,
+    OUTRO_DELAY_MS,
+    OUTRO_FADE_MS,
+    OUTRO_HOLD_MS,
     removeShowcasePlugin,
     removeShowcaseSticker,
     sanitizeShowcaseLayout,
     setShowcaseElement,
+    SHOWCASE_LEAD_IN_MS,
     showcaseBoxes,
+    showcaseEndMs,
+    showcaseLeadInMs,
+    showcaseOutroAt,
     snapRunAt,
     updateShowcasePlugin,
     updateShowcaseSticker,
@@ -140,6 +147,49 @@ describe("intro skip", () => {
         expect(introSkipTarget(chartWith([2500, 2625]))).toBeNull();
         expect(introSkipTarget(chartWith([]))).toBeNull();
         expect(canSkipIntro(null, 0)).toBe(false);
+    });
+});
+
+describe("lead-in and outro", () => {
+    it("adds a lead-in only when the first note is too close", () => {
+        expect(showcaseLeadInMs(chartWith([0, 500]), 0)).toBe(
+            SHOWCASE_LEAD_IN_MS,
+        );
+        expect(showcaseLeadInMs(chartWith([1000]), 0)).toBe(
+            SHOWCASE_LEAD_IN_MS - 1000,
+        );
+        expect(showcaseLeadInMs(chartWith([5000]), 0)).toBe(0);
+        expect(showcaseLeadInMs(chartWith([5000]), 4000)).toBe(
+            SHOWCASE_LEAD_IN_MS - 1000,
+        );
+        // Resuming past the first note: no lead-in
+        expect(showcaseLeadInMs(chartWith([0, 500]), 300)).toBe(0);
+        expect(showcaseLeadInMs(chartWith([]), 0)).toBe(0);
+        // A mine is on screen too
+        const chart = chartWith([5000]);
+        chart.notes.push({ id: 9, time: 200, lane: 1, type: "mine" });
+        expect(showcaseLeadInMs(chart, 0)).toBe(SHOWCASE_LEAD_IN_MS - 200);
+    });
+
+    it("ends the map at its last release", () => {
+        const chart = chartWith([1000, 2000]);
+        chart.notes.push({ id: 9, time: 1500, lane: 2, type: "ln", release: 4000 });
+        expect(showcaseEndMs(chart)).toBe(4000);
+        expect(showcaseEndMs(chartWith([]))).toBeNull();
+    });
+
+    it("waits, fades to black and holds before finishing", () => {
+        expect(showcaseOutroAt(0)).toEqual({ black: 0, gain: 1, done: false });
+        expect(showcaseOutroAt(OUTRO_DELAY_MS).black).toBe(0);
+        const mid = showcaseOutroAt(OUTRO_DELAY_MS + OUTRO_FADE_MS / 2);
+        expect(mid.black).toBeCloseTo(0.5);
+        expect(mid.gain).toBeCloseTo(0.5);
+        const black = showcaseOutroAt(OUTRO_DELAY_MS + OUTRO_FADE_MS);
+        expect(black).toEqual({ black: 1, gain: 0, done: false });
+        expect(
+            showcaseOutroAt(OUTRO_DELAY_MS + OUTRO_FADE_MS + OUTRO_HOLD_MS)
+                .done,
+        ).toBe(true);
     });
 });
 
@@ -281,12 +331,17 @@ describe("showcase layout", () => {
         expect(layout.stickers.map((s) => s.id)).toEqual(["b"]);
         expect(layout.snapMinRows).toBe(4);
         expect(layout.autoSkipIntro).toBe(false);
+        // Saved before autoEnd existed: on
+        expect(layout.autoEnd).toBe(true);
         const custom = sanitizeShowcaseLayout({
             snapMinRows: 2,
             autoSkipIntro: true,
+            autoEnd: false,
         });
         expect(custom.snapMinRows).toBe(2);
         expect(custom.autoSkipIntro).toBe(true);
+        expect(custom.autoEnd).toBe(false);
+        expect(sanitizeShowcaseLayout({ autoEnd: "no" }).autoEnd).toBe(true);
         expect(sanitizeShowcaseLayout({ snapMinRows: 7 }).snapMinRows).toBe(4);
         expect(sanitizeShowcaseLayout({ snapMinRows: "3" }).snapMinRows).toBe(4);
         const legacy = JSON.parse(JSON.stringify(defaultUiLayout()));

@@ -1413,9 +1413,12 @@ export default function App() {
     // full-screen state before entering is restored on exit.
     const [showcaseOpen, setShowcaseOpen] = useState(false);
     const fullscreenBeforeShowcaseRef = useRef<boolean | null>(null);
+    // Editor position when the showcase opened (its auto-end returns there)
+    const showcaseReturnMsRef = useRef(0);
 
     function enterShowcase() {
         if (session === null || showcaseOpen) return;
+        showcaseReturnMsRef.current = clock.getNow();
         if (sideMode === "playtest") exitPlaytest(clock.getNow());
         uiLayoutState.exitCustomize();
         setShowcaseOpen(true);
@@ -2912,7 +2915,14 @@ export default function App() {
                     onSeek={seek}
                     plugins={showcasePlugins}
                     onRunPlugin={runShowcasePlugin}
+                    volumeHudVisible={volumeOverlayProps.visible}
                     onExit={exitShowcase}
+                    onFinished={() => {
+                        // Back where the editor was, paused, at full volume
+                        seekAndPause(showcaseReturnMsRef.current);
+                        player.resetOutputFade();
+                        exitShowcase();
+                    }}
                 />
                 {volumeOverlay}
                 {unsavedModal}

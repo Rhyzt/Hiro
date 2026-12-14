@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { parseOsu, writeOsu } from "./formats/osu";
 import {
+    buildChartFileName,
     buildOsuFileName,
     buildSetFolderName,
     createNewChart,
     titleFromAudioFile,
 } from "./newChart";
+
+// A UTF-16 half without its partner (cannot be sent to Rust)
+const LONE_SURROGATE =
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 describe("newChart", () => {
     it("creates a valid chart that round-trips cleanly through writeOsu and parseOsu", () => {
@@ -86,5 +91,25 @@ describe("newChart", () => {
             "xi - Title_ (User_1) [4K_HD].osu",
         );
         expect(titleFromAudioFile("track_01.final.mp3")).toBe("track_01.final");
+    });
+
+    it("never cuts a name in the middle of a surrogate pair", () => {
+        // ID3 tags with math-styled letters (each one is two code units)
+        const artist = "ｆｕｂｕｋｉ°";
+        const words = "don't let your 𝙙𝙧𝙚𝙖𝙢𝙨 end as 𝘥𝘳𝘦𝘢𝘮𝘴 ";
+        // Shifting the text by one code unit moves the cut to both halves
+        for (let pad = 0; pad < 2; pad++) {
+            const title = `${"x".repeat(pad)}${words.repeat(4)}`;
+            const names = [
+                buildSetFolderName(artist, title),
+                buildChartFileName("osu", artist, title, "Mapper", "4K"),
+                buildChartFileName("qua", artist, title, "Mapper", "4K"),
+                buildChartFileName("sm", artist, title, "Mapper", "4K"),
+            ];
+            for (const name of names) {
+                expect(name).not.toMatch(LONE_SURROGATE);
+            }
+            expect(names[0].length).toBeLessThanOrEqual(80);
+        }
     });
 });

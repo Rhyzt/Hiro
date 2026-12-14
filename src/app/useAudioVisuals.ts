@@ -43,7 +43,11 @@ import type {
     SpectrogramRenderState,
     WaveformRenderState,
 } from "../render/field";
-import type { VolumeChannel, VolumeOverlay } from "../ui/VolumeOverlay";
+import {
+    volumeChannelAt,
+    type VolumeChannel,
+    type VolumeOverlay,
+} from "../ui/VolumeOverlay";
 
 export interface UseAudioVisualsOptions {
     player: Player;
@@ -443,21 +447,35 @@ export function useAudioVisuals({
             if (delta === 0) return;
             e.preventDefault();
             accumulated += delta;
+            // The dial under the mouse, read from the event itself: hover
+            // events may not arrive after Alt+Tab
+            const pointed = volumeChannelAt(e.target);
             while (Math.abs(accumulated) >= 100) {
                 const dir: 1 | -1 = accumulated < 0 ? 1 : -1;
-                const channel = hoveredChannelRef.current ?? "master";
+                const channel =
+                    pointed ?? hoveredChannelRef.current ?? "master";
                 stepVolumeRef.current(channel, dir, e.shiftKey);
                 accumulated -= Math.sign(accumulated) * 100;
             }
         }
+        // Leaving the window (Alt+Tab) may skip mouseleave / pointerup:
+        // forget hover and drag so the HUD can hide and follow the mouse again
+        function onBlur() {
+            hoveredChannelRef.current = null;
+            hudHoveredRef.current = false;
+            hudDraggingRef.current = false;
+            scheduleVolumeHide();
+        }
         window.addEventListener("wheel", onWheel, { passive: false });
+        window.addEventListener("blur", onBlur);
         return () => {
             window.removeEventListener("wheel", onWheel);
+            window.removeEventListener("blur", onBlur);
             if (volumeHideTimerRef.current !== null) {
                 window.clearTimeout(volumeHideTimerRef.current);
             }
         };
-    }, []);
+    }, [scheduleVolumeHide]);
 
     const activeWaveformData =
         waveformFilter.mode === "off" ? baseWaveform : filteredWaveform;

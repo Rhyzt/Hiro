@@ -1,3 +1,5 @@
+import { truncateUtf16 } from "./textEncoding";
+
 // Backup retention tiers. A dated backup is kept if any tier keeps it:
 // - the MAX_BACKUPS newest ones made by manual saves
 // - autosave backups (tag ends in AUTOSAVE_SUFFIX), thinned out: the
@@ -77,7 +79,10 @@ export function backupFileName(
     const cleanExt = ext.startsWith(".")
         ? ext.toLowerCase()
         : `.${ext.toLowerCase()}`;
-    const base = sanitize(`${mapper} - ${title} (${diffName})`).slice(0, 100);
+    const base = truncateUtf16(
+        sanitize(`${mapper} - ${title} (${diffName})`),
+        100,
+    );
     return `${base}[${tag}]${cleanExt}`;
 }
 
@@ -183,7 +188,7 @@ export function backupFolderName(
     relativePath: string,
 ): string {
     const key = `${library}/${relativePath.replace(/\\/g, "/")}`;
-    return `${sanitize(key).slice(0, 60)}-${hash32(key)}`;
+    return `${truncateUtf16(sanitize(key), 60)}-${hash32(key)}`;
 }
 
 // True if the backup folder already has the original copy.

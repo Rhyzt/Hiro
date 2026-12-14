@@ -4,6 +4,21 @@ import { MAX_CLICK_VOLUME } from "../core/settings";
 
 export type VolumeChannel = "master" | "music" | "clicks" | "metronome";
 
+// Channel of the dial an event happened on (its data-volume-channel), or
+// null outside the dials. Does not depend on hover events, which can stop
+// arriving after the window loses focus (Alt+Tab).
+export function volumeChannelAt(target: EventTarget | null): VolumeChannel | null {
+    if (!(target instanceof Element)) return null;
+    const dial = target.closest<HTMLElement>("[data-volume-channel]");
+    const channel = dial?.dataset.volumeChannel;
+    return channel === "master" ||
+        channel === "music" ||
+        channel === "clicks" ||
+        channel === "metronome"
+        ? channel
+        : null;
+}
+
 interface VolumeOverlayProps {
     visible: boolean;
     activeChannel: VolumeChannel;
@@ -146,10 +161,11 @@ function VolumeDial({
     ) {
         const drag = dragRef.current;
         if (!drag || drag.pointerId !== e.pointerId) return;
+        // Cleared first, so the lostpointercapture of this release is ignored
+        dragRef.current = null;
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
         }
-        dragRef.current = null;
         onDragStateChange(false);
         if (!cancelled && !drag.dragged) {
             onToggleMute();
@@ -165,6 +181,7 @@ function VolumeDial({
                 silencedByMaster ? " master-silenced" : ""
             }`}
             style={{ "--dial-accent": accent } as CSSProperties}
+            data-volume-channel={channel}
             role="slider"
             aria-label={`${label} volume`}
             aria-valuemin={0}
@@ -179,6 +196,8 @@ function VolumeDial({
             onPointerMove={handlePointerMove}
             onPointerUp={(e) => finishPointer(e, false)}
             onPointerCancel={(e) => finishPointer(e, true)}
+            // Capture taken away without a pointerup (e.g. Alt+Tab mid-drag)
+            onLostPointerCapture={(e) => finishPointer(e, true)}
             onWheel={(e) => {
                 if (e.altKey) return;
                 const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;

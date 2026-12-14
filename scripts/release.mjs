@@ -114,6 +114,21 @@ function main() {
     console.log(
         `\nPublish: create a GitHub release with the tag ${tag} on https://github.com/${REPO}/releases/new and upload the three files.`,
     );
+
+    sweepOldBuildArtifacts();
+}
+
+// Drops build artifacts unused for 14 days from src-tauri/target. Optional:
+// a missing cargo-sweep or a failed sweep never fails the release.
+function sweepOldBuildArtifacts() {
+    console.log("\n== Sweeping build artifacts unused for 14 days ==");
+    const result = spawnSync("cargo", ["sweep", "--time", "14", "src-tauri"], {
+        cwd: ROOT,
+        stdio: "inherit",
+    });
+    if (result.error || result.status !== 0) {
+        console.warn("release: skipped the sweep (install it with `cargo install cargo-sweep`)");
+    }
 }
 
 main();

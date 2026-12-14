@@ -1,5 +1,6 @@
 import { isHoldNote, type Chart, type Note, type OriginalData } from "./model";
 import { sanitizeNamePart } from "./newChart";
+import { truncateUtf16 } from "./textEncoding";
 import { clampBpm, roundBpm } from "./timingEdit";
 
 export const MIN_CHART_RATE = 0.25;
@@ -91,7 +92,7 @@ export function buildRateAudioFileName(
     const base =
         sourceAudioFile.replace(/\\/g, "/").split("/").pop() || "audio";
     const stem = base.replace(/\.[^.]+$/, "");
-    const safeStem = sanitizeNamePart(stem, "audio").slice(0, 80);
+    const safeStem = truncateUtf16(sanitizeNamePart(stem, "audio"), 80);
     const tag = formatRateTag(rate);
     const suffix = keepPitch ? "_kp" : "";
     return `${safeStem}_${tag}${suffix}.mp3`;

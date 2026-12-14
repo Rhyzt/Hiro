@@ -13,7 +13,7 @@ import {
     type HudPoint,
     type HudSize,
 } from "./hudLayout";
-import type { Chart, Note } from "./model";
+import { noteEnd, type Chart, type Note } from "./model";
 import { getCachedSmBeatClock } from "./smTiming";
 import { timingPointIndexAt } from "./timing";
 
@@ -84,6 +84,8 @@ export interface ShowcaseLayout {
     snapMinRows: number;
     // Jump past the note-less intro on its own when playback starts there
     autoSkipIntro: boolean;
+    // After the last note: fade picture and sound to black, then leave
+    autoEnd: boolean;
 }
 
 export const STICKER_BASE_WIDTH = 160;
@@ -116,6 +118,7 @@ export function defaultShowcaseLayout(): ShowcaseLayout {
         plugins: [],
         snapMinRows: SNAP_RUN_MIN_ROWS,
         autoSkipIntro: false,
+        autoEnd: true,
     };
 }
 
@@ -257,6 +260,9 @@ export function sanitizeShowcaseLayout(raw: unknown): ShowcaseLayout {
             typeof raw.autoSkipIntro === "boolean"
                 ? raw.autoSkipIntro
                 : fallback.autoSkipIntro,
+        // Layouts saved before 1.1.x have no autoEnd: on by default
+        autoEnd:
+            typeof raw.autoEnd === "boolean" ? raw.autoEnd : fallback.autoEnd,
     };
 }
 
@@ -582,4 +588,58 @@ export function introSkipTarget(chart: Chart): number | null {
 // Whether `ms` is still far enough before the skip target to skip
 export function canSkipIntro(target: number | null, ms: number): boolean {
     return target !== null && ms < target - INTRO_SKIP_MIN_GAIN_MS;
+}
+
+// --- Lead-in and outro ---
+
+// Playback that starts before the first note shows at least this much
+// (song ms) of the chart scrolling in first, so maps whose notes start
+// right away do not begin mid-screen
+export const SHOWCASE_LEAD_IN_MS = 3000;
+
+// Extra song time (ms) shown before playing from `fromMs`: 0 when starting
+// past the first note or with enough time before it. Mines and fakes count:
+// they are on screen too.
+export function showcaseLeadInMs(chart: Chart, fromMs: number): number {
+    let first = Infinity;
+    for (const n of chart.notes) {
+        if (n.time < first) first = n.time;
+    }
+    if (!Number.isFinite(first) || fromMs > first) return 0;
+    return Math.max(0, SHOWCASE_LEAD_IN_MS - (first - fromMs));
+}
+
+// End of the map: the end of its last note (release for holds), mines and
+// fakes included; null without notes
+export function showcaseEndMs(chart: Chart): number | null {
+    if (chart.notes.length === 0) return null;
+    let end = -Infinity;
+    for (const n of chart.notes) end = Math.max(end, noteEnd(n));
+    return end;
+}
+
+// Outro after the end of the map (wall-clock ms): wait, fade picture and
+// sound to black, stay black, then leave the showcase
+export const OUTRO_DELAY_MS = 1000;
+export const OUTRO_FADE_MS = 2000;
+export const OUTRO_HOLD_MS = 2000;
+
+export interface ShowcaseOutroFrame {
+    // Opacity of the black cover (0..1)
+    black: number;
+    // Output level (0..1)
+    gain: number;
+    done: boolean;
+}
+
+export function showcaseOutroAt(elapsedMs: number): ShowcaseOutroFrame {
+    const fade = Math.min(
+        1,
+        Math.max(0, (elapsedMs - OUTRO_DELAY_MS) / OUTRO_FADE_MS),
+    );
+    return {
+        black: fade,
+        gain: 1 - fade,
+        done: elapsedMs >= OUTRO_DELAY_MS + OUTRO_FADE_MS + OUTRO_HOLD_MS,
+    };
 }

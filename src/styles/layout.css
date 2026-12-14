@@ -931,6 +931,16 @@ button.collab-chip-row:hover {
     bottom: 14px;
 }
 
+/* Black cover of the end-of-map fade; its opacity is written every frame */
+.showcase-outro {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    background: #000;
+    opacity: 0;
+    pointer-events: none;
+}
+
 /* Element of a "showcase" plugin: its text is written every frame */
 .showcase-plugin {
     position: absolute;

@@ -7,7 +7,20 @@ import {
     decodeUtf8Strict,
     NotUtf8Error,
     readTextStrict,
+    truncateUtf16,
 } from "./textEncoding";
+
+describe("truncateUtf16", () => {
+    it("cuts like slice but never splits a surrogate pair", () => {
+        expect(truncateUtf16("abcdef", 3)).toBe("abc");
+        expect(truncateUtf16("abc", 10)).toBe("abc");
+        // "😀" is two code units: cutting after the first drops it
+        expect(truncateUtf16("ab😀c", 3)).toBe("ab");
+        expect(truncateUtf16("ab😀c", 4)).toBe("ab😀");
+        expect(truncateUtf16("😀", 1)).toBe("");
+        expect(truncateUtf16("abc", 0)).toBe("");
+    });
+});
 
 // "Title: Café" in Windows-1252 (0xE9 is not valid UTF-8 here)
 const SM_TEXT = `#TITLE:Caf\u00e9;\n#ARTIST:Tester;\n#MUSIC:song.ogg;\n#OFFSET:0;\n#BPMS:0=120;\n#NOTES:\n     dance-single:\n     :\n     Hard:\n     5:\n     0,0,0,0,0:\n1000\n0000\n0000\n0000\n;\n`;
