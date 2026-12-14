@@ -1,3 +1,5 @@
+Hiro 1.11: Showcase mode now fades out at the end of the map, maps from songs with emoji or styled letters in their tags work again. Fix for the volume dials after Alt+Tab.
+
 ## New in 1.11
 
 - Showcase mode fades picture and sound to black after the last note, then goes back to the editor where you were.
