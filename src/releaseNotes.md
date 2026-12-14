@@ -1,4 +1,10 @@
-Collaborative mapping in 1.1: edit the same chart live with up to 10 mappers, no account or server needed. Showcase mode, playtest pause, a History panel and more.
+## New in 1.11
+
+- Showcase mode fades picture and sound to black after the last note, then goes back to the editor where you were.
+- Showcase mode scrolls the first notes in for a moment when a map starts right away.
+- The mouse stays visible in Showcase mode while the volume dials are on screen.
+- Creating a map from a song whose tags have emoji or styled letters no longer fails with "unexpected end of hex escape". Same fix for rates, exports and StepMania difficulty names.
+- **Alt + wheel** follows the volume dial under the mouse again after switching windows with Alt+Tab.
 
 ## Mapping together
 
