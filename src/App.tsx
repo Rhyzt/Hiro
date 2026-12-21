@@ -902,6 +902,7 @@ export default function App() {
         dirty,
         chart,
         closeActiveMap,
+        guardUnsaved,
         pruneMapAudioOffsets,
         reloadCleanActiveMap,
         onChartRemoved: (mapPath, chartIndex) => {

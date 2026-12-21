@@ -58,14 +58,14 @@ function remapNotesForClock(
 ): Note[] {
     if (notes.length === 0) return [...notes];
     const remapped = notes.map((note) => {
-        const headBeat = oldClock.msToBeat(note.time);
+        const headBeat = noteBeatOn(oldClock, note.smBeat, note.time);
         const time = Math.max(0, Math.round(newClock.beatToMs(headBeat)));
         const isWarped = newClock.isBeatWarped(headBeat);
         const { warped: _prevWarped, ...rest } = note;
         const warpPatch = isWarped ? { warped: true as const } : {};
 
         if (isHoldNote(note)) {
-            const tailBeat = oldClock.msToBeat(note.release);
+            const tailBeat = noteBeatOn(oldClock, note.smEndBeat, note.release);
             const release = Math.max(
                 time + 1,
                 Math.round(newClock.beatToMs(tailBeat)),
@@ -277,6 +277,7 @@ function reanchorTimingForBpms(
     const newStops: SmBeatValue[] = [];
     const newDelays: SmBeatValue[] = [...anchoredZeroDelays];
     const newWarps: SmBeatValue[] = [];
+    const movedWarps: MovedWarp[] = [];
 
     for (const ev of events) {
         if (ev.sec > curSec + 1e-9) {
@@ -301,6 +302,13 @@ function reanchorTimingForBpms(
             curSec += ev.value;
         } else {
             newWarps.push({ beat, value: ev.value });
+            if (ev.value > 0) {
+                movedWarps.push({
+                    from: ev.origBeat,
+                    to: beat,
+                    length: ev.value,
+                });
+            }
             curBeat += ev.value;
         }
     }
@@ -343,12 +351,64 @@ function reanchorTimingForBpms(
         .map((x) => ({ ...x, beat: remapBeat(x.beat) }))
         .sort((a, b) => a.beat - b.beat);
 
-    // Keep notes untouched at their exact ms (preserving warped flags as well)
+    // Notes stay at their exact ms (preserving warped flags as well); only the
+    // saved beats inside a warp follow it to its new beat
     return {
         ...chart,
         smTiming: next,
         timingPoints: newClock.timingPoints,
+        notes: moveWarpedNoteBeats(chart.notes, oldClock, movedWarps),
     };
+}
+
+interface MovedWarp {
+    from: number;
+    to: number;
+    length: number;
+}
+
+// Rows inside a warp share one time, so their saved beat is the only record of
+// which row each note sits on: it moves along with the warp
+function moveWarpedNoteBeats(
+    notes: Note[],
+    oldClock: SmBeatClock,
+    movedWarps: readonly MovedWarp[],
+): Note[] {
+    if (movedWarps.length === 0) return notes;
+
+    const movedBeat = (
+        savedBeat: number | undefined,
+        ms: number,
+    ): number | undefined => {
+        if (
+            savedBeat === undefined ||
+            noteBeatOn(oldClock, savedBeat, ms) !== savedBeat
+        ) {
+            return savedBeat;
+        }
+        const warp = movedWarps.find(
+            (w) =>
+                savedBeat >= w.from - SM_BEAT_EPS &&
+                savedBeat <= w.from + w.length + SM_BEAT_EPS,
+        );
+        return warp ? roundSmBeat(warp.to + (savedBeat - warp.from)) : savedBeat;
+    };
+
+    let changed = false;
+    const moved = notes.map((note): Note => {
+        const smBeat = movedBeat(note.smBeat, note.time);
+        const smEndBeat = isHoldNote(note)
+            ? movedBeat(note.smEndBeat, note.release)
+            : note.smEndBeat;
+        if (smBeat === note.smBeat && smEndBeat === note.smEndBeat) return note;
+        changed = true;
+        return {
+            ...note,
+            ...(smBeat !== undefined ? { smBeat } : {}),
+            ...(smEndBeat !== undefined ? { smEndBeat } : {}),
+        };
+    });
+    return changed ? moved : notes;
 }
 
 export function updateSmOffset(chart: Chart, offsetSec: number): Chart {
@@ -888,7 +948,7 @@ function formatBeatLabel(beat: number): string {
 
 // Beat a note head / tail sits on: the beat read from disk while it still
 // matches the note's time (warped rows share one time), else its time's beat
-function noteBeatOn(
+export function noteBeatOn(
     clock: SmBeatClock,
     savedBeat: number | undefined,
     ms: number,

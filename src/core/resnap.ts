@@ -3,11 +3,17 @@ import {
     noteEnd,
     type Chart,
     type Note,
+    type SmBeatValue,
+    type SmTimingData,
     type SVPoint,
     type TimingPoint,
 } from "./model";
+import { activeLineSoundAt, EFFECT_KIAI } from "./hitsounds";
 import { isNoteLocked, isRangeLocked, type ChartSection } from "./sections";
 import { buildSmBeatClock, cloneSmTiming, roundSmBeat } from "./smTiming";
+import { noteBeatOn } from "./smTimingEdit";
+import { SM_ROWS_PER_BEAT } from "./snaps";
+import { activeSvAt } from "./svEdit";
 import { snapTime } from "./timing";
 import { clampBpm, roundBpm } from "./timingEdit";
 
@@ -74,10 +80,20 @@ export interface RemapBpmOptions {
 
 const COLLISION_EPS = 1; // ms
 const NOOP_EPS = 1e-4; // ms
+const SM_ROW_EPS = 1e-4; // beats
+
+// The beats a note takes and where it was (ms) before a StepMania remap
+interface BeatSpan {
+    from: number;
+    to: number;
+    oldStart: number;
+    oldEnd: number;
+}
 
 interface Interval {
     start: number;
     end: number;
+    beats?: BeatSpan;
 }
 
 function cleanZero(n: number): number {
@@ -102,9 +118,30 @@ function intervalsOverlap(a: Interval, b: Interval): boolean {
     return a.start <= b.end + COLLISION_EPS && b.start <= a.end + COLLISION_EPS;
 }
 
+// Rows inside a #WARPS range share one time: notes that already did and still
+// take different beats are not on top of each other
+function areWarpedApart(
+    a: BeatSpan | undefined,
+    b: BeatSpan | undefined,
+): boolean {
+    if (!a || !b) return false;
+    return (
+        intervalsOverlap(
+            { start: a.oldStart, end: a.oldEnd },
+            { start: b.oldStart, end: b.oldEnd },
+        ) &&
+        (a.to < b.from - SM_ROW_EPS || b.to < a.from - SM_ROW_EPS)
+    );
+}
+
 function overlapsAny(target: Interval, list: readonly Interval[]): boolean {
     for (let i = 0; i < list.length; i++) {
-        if (intervalsOverlap(target, list[i])) return true;
+        if (
+            intervalsOverlap(target, list[i]) &&
+            !areWarpedApart(target.beats, list[i].beats)
+        ) {
+            return true;
+        }
     }
     return false;
 }
@@ -120,17 +157,24 @@ function isNoteInScope(
     return note.time >= anchorMs - 0.5;
 }
 
-function withNoteTiming(note: Note, nextTime: number, nextEnd: number): Note {
+function withNoteTiming(
+    note: Note,
+    nextTime: number,
+    nextEnd: number,
+    beats?: BeatSpan,
+): Note {
     if (isHoldNote(note)) {
         return {
             ...note,
             time: cleanZero(nextTime),
             release: cleanZero(Math.max(nextTime + 1, nextEnd)),
+            ...(beats ? { smBeat: beats.from, smEndBeat: beats.to } : {}),
         };
     }
     return {
         ...note,
         time: cleanZero(nextTime),
+        ...(beats ? { smBeat: beats.from } : {}),
     };
 }
 
@@ -161,6 +205,7 @@ interface CandidateProposal {
     nextTime: number;
     nextEnd: number;
     changed: boolean;
+    beats?: BeatSpan;
 }
 
 function applyNoteProposals(
@@ -173,6 +218,9 @@ function applyNoteProposals(
         nextTime: number;
         nextEnd: number;
         skippedByTolerance?: boolean;
+        // StepMania remap: the beats the note ends up on
+        smBeat?: number;
+        smEndBeat?: number;
     },
 ): {
     notes: Note[];
@@ -196,12 +244,13 @@ function applyNoteProposals(
     let skippedOutOfBounds = 0;
     let skippedTolerance = 0;
 
-    const addFixed = (note: Note) => {
+    const addFixed = (note: Note, beats?: BeatSpan) => {
         outputById.set(note.id, note);
         if (note.lane >= 0 && note.lane < chart.keyCount) {
             fixedByLane[note.lane].push({
                 start: note.time,
                 end: noteEnd(note),
+                ...(beats ? { beats } : {}),
             });
         }
     };
@@ -239,13 +288,22 @@ function applyNoteProposals(
         }
 
         const origEnd = noteEnd(note);
+        const beats: BeatSpan | undefined =
+            prop.smBeat !== undefined
+                ? {
+                      from: prop.smBeat,
+                      to: prop.smEndBeat ?? prop.smBeat,
+                      oldStart: note.time,
+                      oldEnd: origEnd,
+                  }
+                : undefined;
         const changed =
             Math.abs(nextTime - note.time) > NOOP_EPS ||
             Math.abs(nextEnd - origEnd) > NOOP_EPS;
 
         if (!changed) {
             unchangedNotes++;
-            addFixed(note);
+            addFixed(note, beats);
             continue;
         }
 
@@ -255,7 +313,13 @@ function applyNoteProposals(
             continue;
         }
 
-        proposals.push({ note, nextTime, nextEnd, changed });
+        proposals.push({
+            note,
+            nextTime,
+            nextEnd,
+            changed,
+            ...(beats ? { beats } : {}),
+        });
     }
 
     // Filter out candidates colliding with fixed notes (iterating to fixed point
@@ -269,7 +333,11 @@ function applyNoteProposals(
             if (
                 laneList &&
                 overlapsAny(
-                    { start: item.nextTime, end: item.nextEnd },
+                    {
+                        start: item.nextTime,
+                        end: item.nextEnd,
+                        beats: item.beats,
+                    },
                     laneList,
                 )
             ) {
@@ -296,13 +364,22 @@ function applyNoteProposals(
     let movedNotes = 0;
     for (const item of active) {
         const laneList = fixedByLane[item.note.lane];
-        const targetInterval = { start: item.nextTime, end: item.nextEnd };
+        const targetInterval: Interval = {
+            start: item.nextTime,
+            end: item.nextEnd,
+            beats: item.beats,
+        };
         if (laneList && overlapsAny(targetInterval, laneList)) {
             skippedCollision++;
             addFixed(item.note);
             continue;
         }
-        const updated = withNoteTiming(item.note, item.nextTime, item.nextEnd);
+        const updated = withNoteTiming(
+            item.note,
+            item.nextTime,
+            item.nextEnd,
+            item.beats,
+        );
         outputById.set(item.note.id, updated);
         if (laneList) laneList.push(targetInterval);
         movedNotes++;
@@ -534,18 +611,137 @@ export function shiftChartOffset(
     };
 }
 
+// #STOPS and #DELAYS are in seconds: they shrink as the BPM grows. Written with
+// 6 decimals like the file, so many short ones do not drift from the audio.
+function scaleSmPause(item: SmBeatValue, bpmScale: number): SmBeatValue {
+    if (!(item.value > 0)) return item;
+    const sec = Math.min(600, Math.max(1e-6, item.value / bpmScale));
+    return { ...item, value: Math.round(sec * 1e6) / 1e6 };
+}
+
+// The timing of a StepMania remap and the beat where it starts to change
+function remapSmTiming(
+    timing: SmTimingData,
+    scope: "full" | "fromAnchor",
+    anchorMs: number,
+    bpmScale: number,
+    mapBeat0Ms: (ms: number) => number,
+): { timing: SmTimingData; anchorBeat: number; movedBpms: number } {
+    const next = cloneSmTiming(timing);
+    const rawAnchorBeat = buildSmBeatClock(timing, 0).msToBeat(anchorMs);
+    const scaleBpm = (b: SmBeatValue): SmBeatValue =>
+        b.value > 0 ? { ...b, value: clampSmBpm(b.value * bpmScale) } : b;
+
+    if (scope === "full") {
+        next.bpms = next.bpms.map(scaleBpm);
+        next.stops = next.stops.map((s) => scaleSmPause(s, bpmScale));
+        next.delays = next.delays.map((d) => scaleSmPause(d, bpmScale));
+        next.offsetSec = roundSmOffsetSec(
+            -mapBeat0Ms(-timing.offsetSec * 1000) / 1000,
+        );
+        return {
+            timing: next,
+            anchorBeat: rawAnchorBeat,
+            movedBpms: next.bpms.length,
+        };
+    }
+
+    const anchorBeat = Math.max(
+        0,
+        roundSmBeat(
+            Math.round(rawAnchorBeat * SM_ROWS_PER_BEAT) / SM_ROWS_PER_BEAT,
+        ),
+    );
+    let movedBpms = 0;
+    let hasAtAnchor = false;
+    let activeBpm = timing.bpms.find((b) => b.value > 0)?.value ?? 120;
+    next.bpms = next.bpms.map((b) => {
+        if (b.beat < anchorBeat - SM_ROW_EPS) {
+            if (b.value > 0) activeBpm = b.value;
+            return b;
+        }
+        if (b.beat < anchorBeat + SM_ROW_EPS) hasAtAnchor = true;
+        movedBpms++;
+        return scaleBpm(b);
+    });
+    if (!hasAtAnchor) {
+        next.bpms.push({
+            beat: anchorBeat,
+            value: clampSmBpm(activeBpm * bpmScale),
+        });
+        next.bpms.sort((a, b) => a.beat - b.beat);
+        movedBpms++;
+    }
+    next.stops = next.stops.map((s) =>
+        s.beat >= anchorBeat - SM_ROW_EPS ? scaleSmPause(s, bpmScale) : s,
+    );
+    // A delay on the anchor row plays before it, so it is not part of the scope
+    next.delays = next.delays.map((d) =>
+        d.beat > anchorBeat + SM_ROW_EPS ? scaleSmPause(d, bpmScale) : d,
+    );
+    return { timing: next, anchorBeat, movedBpms };
+}
+
+// The red line a .osu / .qua remap needs at the anchor, where the grid changes
+// under notes that belong to an earlier line; null when one is already there or
+// none comes before it. A red line resets the SV and the line sound, so it
+// carries the active sound and comes with a green line when the SV is not 1x.
+function anchorTimingLine(
+    chart: Chart,
+    anchorMs: number,
+    time: number,
+    bpmScale: number,
+): { red: TimingPoint; green: SVPoint | null } | null {
+    let active: TimingPoint | undefined;
+    for (const tp of chart.timingPoints) {
+        if (tp.time < anchorMs - 0.5) active = tp;
+        else if (tp.time <= anchorMs + 0.5) return null;
+        else break;
+    }
+    if (!active) return null;
+
+    const hasSounds =
+        chart.timingPoints.some((tp) => tp.sound) ||
+        chart.svPoints.some((sv) => sv.sound);
+    const activeSound = activeLineSoundAt(
+        chart.timingPoints,
+        chart.svPoints,
+        anchorMs,
+    );
+    const sound = hasSounds
+        ? { sound: { ...activeSound, effects: activeSound.effects & EFFECT_KIAI } }
+        : {};
+    const multiplier = activeSvAt(chart.timingPoints, chart.svPoints, anchorMs);
+    return {
+        red: {
+            time,
+            bpm: clampBpm(roundBpm(active.bpm * bpmScale)),
+            meter: active.meter,
+            ...sound,
+        },
+        green: multiplier !== 1 ? { time, multiplier, ...sound } : null,
+    };
+}
+
 // Mode 1: Remaps notes (and optionally timing/SVs) by beat position from
 // `sourceBpm` to `targetBpm` around `anchorMs`, with optional `offsetDeltaMs`
-// and optional pre-quantization in source beats before projection.
+// and optional pre-quantization in source beats before projection. StepMania
+// charts have a single #OFFSET, so the delta is ignored when their timing is
+// updated from the anchor on.
 export function remapChartBpm(
     chart: Chart,
     options: RemapBpmOptions,
 ): TimingTransformResult {
     const sourceBpm = Math.abs(options.sourceBpm);
     const targetBpm = Math.abs(options.targetBpm);
-    const offsetDeltaMs = Number.isFinite(options.offsetDeltaMs)
-        ? options.offsetDeltaMs
-        : 0;
+    const ignoresOffset =
+        chart.smTiming !== undefined &&
+        options.updateTiming &&
+        options.scope === "fromAnchor";
+    const offsetDeltaMs =
+        !ignoresOffset && Number.isFinite(options.offsetDeltaMs)
+            ? options.offsetDeltaMs
+            : 0;
     const anchorMs = Number.isFinite(options.anchorMs) ? options.anchorMs : 0;
     const quantDiv =
         options.quantizeSourceDivisor !== null &&
@@ -605,6 +801,51 @@ export function remapChartBpm(
     };
 
     const sections = options.sections ?? chart.sections;
+    const bpmScale = targetBpm / sourceBpm;
+
+    // StepMania notes follow their beat onto the remapped clock, so stops,
+    // delays and warps stay under them
+    const smRemap =
+        chart.smTiming && options.updateTiming && options.scope !== "selection"
+            ? remapSmTiming(
+                  chart.smTiming,
+                  options.scope,
+                  anchorMs,
+                  bpmScale,
+                  (ms) => mapTime(ms, false),
+              )
+            : null;
+    const oldSmClock =
+        smRemap && chart.smTiming ? buildSmBeatClock(chart.smTiming, 0) : null;
+    const newSmClock = smRemap ? buildSmBeatClock(smRemap.timing, 0) : null;
+
+    const proposeNote = (note: Note) => {
+        if (smRemap && oldSmClock && newSmClock) {
+            const { anchorBeat } = smRemap;
+            const quantizeBeat = (beat: number): number =>
+                quantDiv === null
+                    ? beat
+                    : anchorBeat +
+                      Math.round((beat - anchorBeat) * quantDiv) / quantDiv;
+            const smBeat = quantizeBeat(
+                noteBeatOn(oldSmClock, note.smBeat, note.time),
+            );
+            const nextTime = cleanZero(newSmClock.beatToMs(smBeat));
+            if (!isHoldNote(note)) {
+                return { nextTime, nextEnd: nextTime, smBeat };
+            }
+            const smEndBeat = quantizeBeat(
+                noteBeatOn(oldSmClock, note.smEndBeat, note.release),
+            );
+            const nextEnd = cleanZero(newSmClock.beatToMs(smEndBeat));
+            return { nextTime, nextEnd, smBeat, smEndBeat };
+        }
+        const nextTime = mapTime(note.time, true);
+        const nextEnd = isHoldNote(note)
+            ? mapTime(note.release, true)
+            : nextTime;
+        return { nextTime, nextEnd };
+    };
 
     const noteRes = applyNoteProposals(
         chart,
@@ -612,13 +853,7 @@ export function remapChartBpm(
         options.selectedIds,
         anchorMs,
         sections,
-        (note) => {
-            const nextTime = mapTime(note.time, true);
-            const nextEnd = isHoldNote(note)
-                ? mapTime(note.release, true)
-                : nextTime;
-            return { nextTime, nextEnd };
-        },
+        proposeNote,
     );
 
     const canUpdateTiming =
@@ -631,59 +866,10 @@ export function remapChartBpm(
     let movedSvPoints = 0;
 
     if (canUpdateTiming) {
-        const bpmScale = targetBpm / sourceBpm;
-
-        if (chart.smTiming) {
-            nextSmTiming = cloneSmTiming(chart.smTiming);
-            const oldClock = buildSmBeatClock(chart.smTiming, 0);
-
-            if (options.scope === "full") {
-                for (let i = 0; i < nextSmTiming.bpms.length; i++) {
-                    nextSmTiming.bpms[i] = {
-                        ...nextSmTiming.bpms[i],
-                        value: clampSmBpm(
-                            nextSmTiming.bpms[i].value * bpmScale,
-                        ),
-                    };
-                }
-                const oldBeat0Ms = -chart.smTiming.offsetSec * 1000;
-                const newBeat0Ms = mapTime(oldBeat0Ms, false);
-                nextSmTiming.offsetSec = roundSmOffsetSec(-newBeat0Ms / 1000);
-                movedTimingPoints = nextSmTiming.bpms.length;
-            } else {
-                const anchorBeat = Math.max(
-                    0,
-                    roundSmBeat(oldClock.msToBeat(anchorMs)),
-                );
-                let hasAtAnchor = false;
-                for (let i = 0; i < nextSmTiming.bpms.length; i++) {
-                    if (nextSmTiming.bpms[i].beat >= anchorBeat - 1e-4) {
-                        if (
-                            Math.abs(nextSmTiming.bpms[i].beat - anchorBeat) <
-                            1e-4
-                        ) {
-                            hasAtAnchor = true;
-                        }
-                        nextSmTiming.bpms[i] = {
-                            ...nextSmTiming.bpms[i],
-                            value: clampSmBpm(
-                                nextSmTiming.bpms[i].value * bpmScale,
-                            ),
-                        };
-                        movedTimingPoints++;
-                    }
-                }
-                if (!hasAtAnchor) {
-                    nextSmTiming.bpms.push({
-                        beat: anchorBeat,
-                        value: clampSmBpm(targetBpm),
-                    });
-                    nextSmTiming.bpms.sort((a, b) => a.beat - b.beat);
-                    movedTimingPoints++;
-                }
-            }
-
-            nextTimingPoints = buildSmBeatClock(nextSmTiming, 0).timingPoints;
+        if (smRemap && newSmClock) {
+            nextSmTiming = smRemap.timing;
+            movedTimingPoints = smRemap.movedBpms;
+            nextTimingPoints = newSmClock.timingPoints;
         } else {
             nextTimingPoints = chart.timingPoints
                 .map((tp): TimingPoint => {
@@ -720,6 +906,36 @@ export function remapChartBpm(
                     return { ...sv, time: nextTime };
                 })
                 .sort((a, b) => a.time - b.time);
+
+            const anchorLine =
+                options.scope === "fromAnchor" &&
+                (Math.abs(bpmScale - 1) > 1e-6 ||
+                    Math.abs(offsetDeltaMs) >= NOOP_EPS)
+                    ? anchorTimingLine(
+                          chart,
+                          anchorMs,
+                          roundTimingMs(mapTime(anchorMs, false)),
+                          bpmScale,
+                      )
+                    : null;
+            if (anchorLine) {
+                const { red, green } = anchorLine;
+                nextTimingPoints = [...nextTimingPoints, red].sort(
+                    (a, b) => a.time - b.time,
+                );
+                movedTimingPoints++;
+                if (
+                    green &&
+                    !nextSvPoints.some(
+                        (sv) => Math.abs(sv.time - green.time) < NOOP_EPS,
+                    )
+                ) {
+                    nextSvPoints = [...nextSvPoints, green].sort(
+                        (a, b) => a.time - b.time,
+                    );
+                    movedSvPoints++;
+                }
+            }
         }
     }
 

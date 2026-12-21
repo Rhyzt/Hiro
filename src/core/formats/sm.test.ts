@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { parseSmCharts, peekSmMusicFile, writeSm, writeSsc } from "./sm";
+import { removeSmBeatValue, setSmSplitTiming } from "../smTimingEdit";
+import {
+    appendSscDifficulty,
+    exportSscCharts,
+    parseSmCharts,
+    peekSmMusicFile,
+    writeSm,
+    writeSsc,
+} from "./sm";
 
 const SAMPLE_SM = `// StepMania test chart
 #TITLE:Speedcore Test;
@@ -118,6 +126,111 @@ describe("StepMania (.sm / .ssc) parser", () => {
         expect(chart.timingPoints[0].bpm).toBe(240);
         expect(chart.timingPoints[0].time).toBe(0);
         expect(chart.notes.map((n) => n.time)).toEqual([0, 250, 500, 750]);
+    });
+
+    describe("chart timing next to song gimmicks", () => {
+        // Beat 5 is at 2500 ms without the song's stop and at 3000 ms with it
+        const withSongStop = (blockTags: string, version = "") => `${version}#TITLE:Own Timing;
+#MUSIC:track.ogg;
+#OFFSET:-0.100;
+#BPMS:0.000=120.000;
+#STOPS:4.000=0.500;
+#SCROLLS:0.000=2.000;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Hard;
+#METER:12;
+${blockTags}#NOTES:
+0000
+0000
+0000
+0000
+,
+0000
+1000
+0000
+0000
+;
+`;
+
+        it("does not inherit the song lists once the chart has its own timing", () => {
+            const { chart } = parseSmCharts(
+                withSongStop("#BPMS:0.000=120.000;\n"),
+            )[0];
+            expect(chart.smTiming?.splitTiming).toBe(true);
+            expect(chart.smTiming?.stops).toEqual([]);
+            expect(chart.smTiming?.scrolls).toEqual([]);
+            // #OFFSET still falls back to the song's
+            expect(chart.notes.map((n) => n.time)).toEqual([2600]);
+        });
+
+        it("falls back to the song #BPMS when the chart only has gimmicks", () => {
+            const { chart } = parseSmCharts(
+                withSongStop("#FREEZES:1.000=0.250;\n"),
+            )[0];
+            expect(chart.smTiming?.bpms).toEqual([{ beat: 0, value: 120 }]);
+            expect(chart.smTiming?.stops).toEqual([{ beat: 1, value: 0.25 }]);
+            expect(chart.notes.map((n) => n.time)).toEqual([2850]);
+        });
+
+        it("keeps the song timing for charts without timing tags", () => {
+            const { chart } = parseSmCharts(withSongStop(""))[0];
+            expect(chart.smTiming?.splitTiming).toBe(false);
+            expect(chart.notes.map((n) => n.time)).toEqual([3100]);
+        });
+
+        it("writes the lists only the song has as empty tags", () => {
+            let { chart } = parseSmCharts(withSongStop(""))[0];
+            chart = setSmSplitTiming(chart, true);
+            chart = removeSmBeatValue(chart, "stops", 0);
+            const saved = writeSsc(chart);
+            const block = saved.slice(saved.indexOf("#NOTEDATA"));
+            expect(block).toContain("#STOPS:;");
+            expect(block).toContain("#SCROLLS:0.000000=2.000000;");
+            expect(block).not.toContain("#WARPS");
+            expect(saved.slice(0, saved.indexOf("#NOTEDATA"))).toContain(
+                "#STOPS:4.000=0.500;",
+            );
+
+            const reparsed = parseSmCharts(saved)[0].chart;
+            expect(reparsed.smTiming?.stops).toEqual([]);
+            expect(reparsed.notes.map((n) => n.time)).toEqual([2600]);
+        });
+
+        it("exports the lists only the first chart has as empty tags", () => {
+            const first = parseSmCharts(withSongStop(""))[0].chart;
+            const second = removeSmBeatValue(first, "stops", 0);
+            const text = exportSscCharts([first, second]);
+            expect(text.match(/#STOPS:;/g)).toHaveLength(1);
+            const charts = parseSmCharts(text).map((p) => p.chart);
+            expect(charts.map((c) => c.notes[0].time)).toEqual([3100, 2600]);
+        });
+
+        it("ignores chart timing in files older than #VERSION 0.70", () => {
+            const own = "#BPMS:0.000=240.000;\n#STOPS:;\n";
+            const timeWith = (version: string) =>
+                parseSmCharts(withSongStop(own, version))[0].chart.notes[0]
+                    .time;
+            expect(timeWith("#VERSION:0.69;\n")).toBe(3100);
+            expect(timeWith("#VERSION:0.7;\n")).toBe(1350);
+            expect(timeWith("#VERSION:0.83;\n")).toBe(1350);
+            expect(timeWith("")).toBe(1350);
+
+            const old = parseSmCharts(
+                withSongStop(own, "#VERSION:0.69;\n"),
+            )[0].chart;
+            expect(old.smTiming?.splitTiming).toBe(false);
+        });
+
+        it("refuses to add a chart with its own timing to an old file", () => {
+            const text = withSongStop("", "#VERSION:0.69;\n");
+            const { chart } = parseSmCharts(text)[0];
+            expect(appendSscDifficulty(text, chart).chartIndex).toBe(1);
+            expect(() =>
+                appendSscDifficulty(text, setSmSplitTiming(chart, true)),
+            ).toThrow(/older than 0\.70/);
+        });
     });
 
     it("defaults to 0ms offset, peeks #MUSIC, and applies explicit MP3 priming offsetMs", () => {

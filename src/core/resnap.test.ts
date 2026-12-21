@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Chart } from "./model";
+import type { Chart, SmTimingData } from "./model";
 import { remapChartBpm, resnapChartNotes, shiftChartOffset } from "./resnap";
 import type { ChartSection } from "./sections";
-import { createEmptySmTiming } from "./smTiming";
+import { buildSmBeatClock, createEmptySmTiming } from "./smTiming";
+import { activeSvAt } from "./svEdit";
 
 function makeChart(overrides?: Partial<Chart>): Chart {
     return {
@@ -190,6 +191,245 @@ describe("remapChartBpm", () => {
         expect(res.chart.smTiming?.bpms[0].value).toBe(150);
         expect(res.chart.smTiming?.offsetSec).toBe(-1);
         expect(res.chart.notes[0].time).toBeCloseTo(1400, 4);
+    });
+});
+
+describe("remapChartBpm on StepMania gimmicks", () => {
+    // Notes placed by beat on `timing`, as the .sm / .ssc parser does
+    function smChart(
+        timing: Partial<SmTimingData>,
+        beats: readonly number[],
+        lane = 0,
+    ): Chart {
+        const smTiming = { ...createEmptySmTiming(0, 150), ...timing };
+        const clock = buildSmBeatClock(smTiming, 0);
+        return makeChart({
+            timingPoints: clock.timingPoints,
+            smTiming,
+            notes: beats.map((beat, i) => ({
+                id: i + 1,
+                type: "rice",
+                lane,
+                time: Math.round(clock.beatToMs(beat)),
+                smBeat: beat,
+            })),
+        });
+    }
+
+    const remap = (
+        chart: Chart,
+        options: Partial<Parameters<typeof remapChartBpm>[1]> = {},
+    ) =>
+        remapChartBpm(chart, {
+            scope: "full",
+            anchorMs: 0,
+            sourceBpm: 150,
+            targetBpm: 180,
+            offsetDeltaMs: 0,
+            quantizeSourceDivisor: null,
+            updateTiming: true,
+            ...options,
+        });
+
+    // Every note sits on `beats` of the remapped clock
+    function expectOnBeats(chart: Chart, beats: readonly number[]) {
+        const clock = buildSmBeatClock(chart.smTiming!, 0);
+        chart.notes.forEach((n, i) => {
+            expect(n.time).toBeCloseTo(clock.beatToMs(beats[i]), 4);
+            expect(n.smBeat).toBeCloseTo(beats[i], 6);
+        });
+    }
+
+    it("scales stops and delays with the BPM on a full remap", () => {
+        const beats = [0, 7, 8, 12, 16];
+        const chart = smChart(
+            {
+                stops: [{ beat: 8, value: 1 }],
+                delays: [{ beat: 12, value: 0.6 }],
+            },
+            beats,
+        );
+        const res = remap(chart);
+        expect(res.movedNotes).toBe(4);
+        expect(res.chart.smTiming?.stops[0].value).toBeCloseTo(1 / 1.2, 5);
+        expect(res.chart.smTiming?.delays[0].value).toBeCloseTo(0.5, 5);
+        expectOnBeats(res.chart, beats);
+        // The whole map shrinks evenly, so it stays aligned with the song
+        expect(res.chart.notes[4].time).toBeCloseTo(
+            chart.notes[4].time / 1.2,
+            0,
+        );
+    });
+
+    it("does not drift over many short stops", () => {
+        const chart = smChart(
+            {
+                stops: Array.from({ length: 300 }, (_, i) => ({
+                    beat: i + 1,
+                    value: 0.010417,
+                })),
+            },
+            [400],
+        );
+        const res = remap(chart);
+        expect(
+            Math.abs(res.chart.notes[0].time - chart.notes[0].time / 1.2),
+        ).toBeLessThan(1);
+    });
+
+    it("keeps the notes on the grid when remapping from the anchor", () => {
+        const beats = [0, 4, 7, 8, 9, 16];
+        const chart = smChart(
+            {
+                stops: [
+                    { beat: 4, value: 0.5 },
+                    { beat: 9, value: 1 },
+                ],
+                delays: [{ beat: 8, value: 0.3 }],
+            },
+            beats,
+        );
+        const anchorMs = chart.notes[3].time;
+        const res = remap(chart, { scope: "fromAnchor", anchorMs });
+
+        expect(res.chart.notes.slice(0, 4)).toEqual(chart.notes.slice(0, 4));
+        expect(res.chart.smTiming?.bpms).toEqual([
+            { beat: 0, value: 150 },
+            { beat: 8, value: 180 },
+        ]);
+        // Before the anchor and on its row: untouched
+        expect(res.chart.smTiming?.stops[0].value).toBe(0.5);
+        expect(res.chart.smTiming?.delays[0].value).toBe(0.3);
+        expect(res.chart.smTiming?.stops[1].value).toBeCloseTo(1 / 1.2, 5);
+        expectOnBeats(res.chart, beats);
+
+        // A delta from the anchor on has no StepMania equivalent
+        const shifted = remap(chart, {
+            scope: "fromAnchor",
+            anchorMs,
+            offsetDeltaMs: 20,
+        });
+        expect(shifted.chart).toEqual(res.chart);
+    });
+
+    it("scales the BPM that is active at the anchor", () => {
+        const chart = smChart({ bpms: [{ beat: 0, value: 300 }] }, [0, 8, 9]);
+        const res = remap(chart, {
+            scope: "fromAnchor",
+            anchorMs: chart.notes[1].time,
+        });
+        expect(res.chart.smTiming?.bpms[1]).toEqual({ beat: 8, value: 360 });
+        expectOnBeats(res.chart, [0, 8, 9]);
+    });
+
+    it("pre-quantizes the beats of the chart", () => {
+        const chart = smChart({ stops: [{ beat: 2, value: 1 }] }, [1.02, 4.98]);
+        const res = remap(chart, { quantizeSourceDivisor: 4 });
+        expectOnBeats(res.chart, [1, 5]);
+    });
+
+    it("moves all the notes stacked inside a warp", () => {
+        const beats = [4, 5, 6, 7];
+        const chart = smChart({ warps: [{ beat: 4, value: 2 }] }, beats);
+        expect(chart.notes.map((n) => n.time)).toEqual([1600, 1600, 1600, 2000]);
+        const res = remap(chart);
+        expect(res.skippedCollision).toBe(0);
+        expect(res.movedNotes).toBe(4);
+        expectOnBeats(res.chart, beats);
+
+        // Two notes pushed onto one beat still collide
+        const merged = remap(smChart({}, [4, 4.1]), {
+            quantizeSourceDivisor: 1,
+        });
+        expect(merged.skippedCollision).toBe(1);
+    });
+});
+
+describe("remapChartBpm from the anchor in .osu / .qua charts", () => {
+    const options = {
+        scope: "fromAnchor",
+        anchorMs: 10000,
+        sourceBpm: 150,
+        targetBpm: 180,
+        offsetDeltaMs: 0,
+        quantizeSourceDivisor: null,
+        updateTiming: true,
+    } as const;
+    const kiai = { sampleSet: 2, sampleIndex: 1, volume: 60, effects: 1 };
+
+    it("adds a red line at the anchor so the grid follows the notes", () => {
+        const chart = makeChart({
+            timingPoints: [{ time: 0, bpm: 150, meter: 3 }],
+            notes: [
+                { id: 1, type: "rice", lane: 0, time: 9600 },
+                { id: 2, type: "rice", lane: 0, time: 10400 },
+            ],
+        });
+        const res = remapChartBpm(chart, { ...options, offsetDeltaMs: 20 });
+        expect(res.chart.timingPoints).toEqual([
+            { time: 0, bpm: 150, meter: 3 },
+            { time: 10020, bpm: 180, meter: 3 },
+        ]);
+        expect(res.chart.svPoints).toEqual([]);
+        expect(res.chart.notes[0].time).toBe(9600);
+        expect(res.chart.notes[1].time).toBeCloseTo(10020 + 400 / 1.2, 4);
+    });
+
+    it("keeps the SV and the line sound that were active", () => {
+        const chart = makeChart({
+            timingPoints: [
+                {
+                    time: 0,
+                    bpm: 150,
+                    meter: 4,
+                    sound: { ...kiai, volume: 100, effects: 8 },
+                },
+            ],
+            svPoints: [{ time: 5000, multiplier: 1.5, sound: kiai }],
+        });
+        const { timingPoints, svPoints } = remapChartBpm(chart, options).chart;
+        expect(timingPoints[1]).toEqual({
+            time: 10000,
+            bpm: 180,
+            meter: 4,
+            sound: kiai,
+        });
+        expect(svPoints[1]).toEqual({
+            time: 10000,
+            multiplier: 1.5,
+            sound: kiai,
+        });
+        expect(activeSvAt(timingPoints, svPoints, 12000)).toBe(1.5);
+    });
+
+    it("adds nothing when a red line is there or the grid does not change", () => {
+        const onAnchor = makeChart({
+            timingPoints: [
+                { time: 0, bpm: 150, meter: 4 },
+                { time: 10000, bpm: 150, meter: 4 },
+            ],
+        });
+        expect(
+            remapChartBpm(onAnchor, options).chart.timingPoints.map(
+                (tp) => tp.bpm,
+            ),
+        ).toEqual([150, 180]);
+
+        const single = makeChart({
+            timingPoints: [{ time: 0, bpm: 150, meter: 4 }],
+            notes: [{ id: 1, type: "rice", lane: 0, time: 10405 }],
+        });
+        const quantized = remapChartBpm(single, {
+            ...options,
+            targetBpm: 150,
+            quantizeSourceDivisor: 4,
+        });
+        expect(quantized.chart.timingPoints).toHaveLength(1);
+        const noTiming = remapChartBpm(single, {
+            ...options,
+            updateTiming: false,
+        });
+        expect(noTiming.chart.timingPoints).toHaveLength(1);
     });
 });
 

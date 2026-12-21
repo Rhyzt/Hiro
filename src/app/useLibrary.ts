@@ -110,6 +110,7 @@ export interface UseLibraryOptions {
     dirty: boolean;
     chart: Chart;
     closeActiveMap: (returnToHub: boolean) => void;
+    guardUnsaved: (action: () => void, reason?: string) => void;
     pruneMapAudioOffsets: (mapPaths: readonly string[]) => void;
     reloadCleanActiveMap: (active: Session) => Promise<void>;
     // Chart `chartIndex` was cut out of the .sm / .ssc file `mapPath`: the
@@ -251,6 +252,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         navigateTo,
         session,
         closeActiveMap,
+        guardUnsaved,
         pruneMapAudioOffsets,
     } = options;
 
@@ -785,8 +787,24 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 (p) => p.toLowerCase() === session.mapPath.toLowerCase(),
             );
         if (activeClosed) {
-            closeActiveMap(false);
+            // Closed before the delete, so an autosave cannot bring the file back
+            guardUnsaved(() => {
+                closeActiveMap(false);
+                void performSetDeletion(lib, set, firstMapPath);
+            }, "deleting the beatmapset");
+            return;
         }
+        await performSetDeletion(lib, set, firstMapPath);
+    }
+
+    // Deletes the set's folder and drops it from the library index (the caller
+    // already confirmed and closed the open map when needed)
+    async function performSetDeletion(
+        lib: LibrarySource,
+        set: BeatmapSetGroup,
+        firstMapPath: string,
+    ) {
+        const removedPaths = set.difficulties.map((d) => d.mapPath);
 
         // Optimistic UI update so the deleted set disappears immediately
         const prevMaps = libraryMapsRef.current;
@@ -797,6 +815,20 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         );
         libraryMapsRef.current = nextMaps;
         setLibraryMaps(nextMaps);
+
+        try {
+            await deleteBeatmapsetFolder(lib.rootPath, firstMapPath);
+        } catch (e) {
+            libraryMapsRef.current = prevMaps;
+            setLibraryMaps(prevMaps);
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro",
+                kind: "error",
+            });
+            return;
+        }
+
+        // Only once the folder is gone: a refused delete keeps all of this
         setRecentMaps((prev) => removeRecentMapsByPaths(prev, removedPaths));
         setPinnedMaps((prev) =>
             removePins(
@@ -808,19 +840,8 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         pruneMapAudioOffsets(removedPaths);
         // A re-import can reuse the same folder and file names
         invalidateThumbnails(removedPaths);
-
-        try {
-            await deleteBeatmapsetFolder(lib.rootPath, firstMapPath);
-            scheduleSaveLibraryCache(libraryMapsRef.current);
-            syncLibraryFingerprint(lib);
-        } catch (e) {
-            libraryMapsRef.current = prevMaps;
-            setLibraryMaps(prevMaps);
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
-        }
+        scheduleSaveLibraryCache(libraryMapsRef.current);
+        syncLibraryFingerprint(lib);
     }
 
     function isSessionFile(mapPath: string): boolean {
@@ -887,14 +908,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         const nextMaps = removeLibraryMapByPath(prevMaps, diff.mapPath);
         libraryMapsRef.current = nextMaps;
         setLibraryMaps(nextMaps);
-        setRecentMaps((prev) => removeRecentMapsByPaths(prev, [diff.mapPath]));
-        setPinnedMaps((prev) => removePins(prev, [], [mapEntryKey(diff)]));
-        invalidateThumbnail(diff.mapPath);
 
         try {
             await deleteOsuFile(lib.rootPath, diff.mapPath);
-            scheduleSaveLibraryCache(libraryMapsRef.current);
-            syncLibraryFingerprint(lib);
         } catch (e) {
             libraryMapsRef.current = prevMaps;
             setLibraryMaps(prevMaps);
@@ -902,7 +918,14 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 title: "Hiro",
                 kind: "error",
             });
+            return;
         }
+
+        setRecentMaps((prev) => removeRecentMapsByPaths(prev, [diff.mapPath]));
+        setPinnedMaps((prev) => removePins(prev, [], [mapEntryKey(diff)]));
+        invalidateThumbnail(diff.mapPath);
+        scheduleSaveLibraryCache(libraryMapsRef.current);
+        syncLibraryFingerprint(lib);
     }
 
     async function handleDeleteDifficulty(
@@ -930,9 +953,12 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         if (!confirmed) return;
 
         if (sameFileOpen) {
-            closeActiveMap(false);
+            guardUnsaved(() => {
+                closeActiveMap(false);
+                void performDifficultyDeletion(lib, diff, plan);
+            }, "deleting the difficulty");
+            return;
         }
-
         await performDifficultyDeletion(lib, diff, plan);
     }
 
@@ -990,9 +1016,18 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         if (!confirmed) return;
 
         if (items.some(({ diff }) => isSessionFile(diff.mapPath))) {
-            closeActiveMap(false);
+            guardUnsaved(() => {
+                closeActiveMap(false);
+                void performDifficultiesDeletion(items);
+            }, "deleting the difficulties");
+            return;
         }
+        await performDifficultiesDeletion(items);
+    }
 
+    async function performDifficultiesDeletion(
+        items: readonly { diff: LibraryMapEntry; set: BeatmapSetGroup }[],
+    ) {
         // Within one multi-chart file, later charts go first so the indexes
         // of the remaining selected charts stay valid
         const ordered = [...items].sort((a, b) => {

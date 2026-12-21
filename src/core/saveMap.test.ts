@@ -10,6 +10,7 @@ import {
     UnsupportedNotesError,
     type FileOps,
 } from "./saveMap";
+import { setSmSplitTiming, updateSmOffset } from "./smTimingEdit";
 
 const MAP_PATH = "lib/Demo/demo.osu";
 const BACKUP_DIR = "backups/demo";
@@ -292,6 +293,46 @@ describe("saveMap safety", () => {
         ]);
         expect(fs.tempWrites).toHaveLength(2);
         expect(new Set(fs.tempWrites).size).toBe(2);
+    });
+});
+
+describe("per-chart timing in old .ssc files", () => {
+    const path = "lib/Old/old.ssc";
+    const text = `#VERSION:0.69;
+#TITLE:Old;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Hard;
+#METER:10;
+#NOTES:
+1000
+0000
+0000
+0000
+;
+`;
+
+    it("refuses to save it and leaves the file alone", async () => {
+        const fs = createFs();
+        fs.files.set(path, text);
+        const opened = parseSmCharts(text)[0].chart;
+        const split = setSmSplitTiming(opened, true);
+        await expect(
+            saveMap(fs.ops, path, BACKUP_DIR, split, NOW, { text }),
+        ).rejects.toThrow(/older than 0\.70/);
+        expect(fs.files.get(path)).toBe(text);
+        expect(fs.tempWrites).toEqual([]);
+
+        // With the song timing the same file saves as usual
+        const edited = updateSmOffset(opened, -0.1);
+        const saved = await saveMap(fs.ops, path, BACKUP_DIR, edited, NOW, {
+            text,
+        });
+        expect(saved.status).toBe("saved");
     });
 });
 

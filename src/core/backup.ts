@@ -87,8 +87,9 @@ export function backupFileName(
 }
 
 // What is inside the last [...] before a supported chart extension, or undefined.
+// The base name can be cut inside a "[...", so the tag never contains a "[".
 export function backupTag(fileName: string): string | undefined {
-    const match = /\[([^\]]*)\]\.(?:osu|qua|sm|ssc)$/i.exec(fileName);
+    const match = /\[([^[\]]*)\]\.(?:osu|qua|sm|ssc)$/i.exec(fileName);
     return match ? match[1] : undefined;
 }
 

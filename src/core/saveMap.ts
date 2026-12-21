@@ -12,7 +12,11 @@ import {
     resolvedChartIndex,
     serializeChartText,
 } from "./formats/chartFormat";
-import { smExpectedNoteTimes, type SmWriteReport } from "./formats/sm";
+import {
+    assertSscSplitTimingSupported,
+    smExpectedNoteTimes,
+    type SmWriteReport,
+} from "./formats/sm";
 import {
     isNoteTypeSupported,
     type Chart,
@@ -253,13 +257,19 @@ export async function saveMap(
         return { status: "conflict" };
     }
 
+    const diskBase = ignoreDiskBase ? undefined : onDisk;
+    // Checked here and not in the writer: crash recovery must always get text
+    if (format === "ssc" && chart.smTiming?.splitTiming) {
+        const baseText =
+            diskBase ??
+            (chart.original?.format === "ssc"
+                ? chart.original.rawText
+                : undefined);
+        if (baseText) assertSscSplitTimingSupported(baseText);
+    }
+
     const smReport: SmWriteReport = { movedNotes: 0 };
-    const newText = serializeChartText(
-        format,
-        chart,
-        ignoreDiskBase ? undefined : onDisk,
-        smReport,
-    );
+    const newText = serializeChartText(format, chart, diskBase, smReport);
     const movedNotes = smReport.movedNotes;
 
     // Nothing to save: the disk already has exactly this version

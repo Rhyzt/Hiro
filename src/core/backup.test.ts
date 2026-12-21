@@ -33,6 +33,25 @@ describe("backup names", () => {
         expect(backupTag("notes.txt")).toBeUndefined();
     });
 
+    it("reads the tag back when the name was cut inside a bracket", () => {
+        const title = `${"x".repeat(90)} [Extended Mix]`;
+        const kept = backupFileName("M", title, "Hard", ORIGINAL_TAG);
+        expect(kept).toContain("[Exte[");
+        expect(backupTag(kept)).toBe(ORIGINAL_TAG);
+        expect(hasOriginal([kept])).toBe(true);
+
+        // Dated copies get their date back, so the day tier applies to them
+        const names = Array.from({ length: 40 }, (_, i) =>
+            backupFileName(
+                "M",
+                title,
+                "Hard",
+                formatStamp(new Date(2026, 0, 1 + i, 12, 0, 0)),
+            ),
+        );
+        expect(backupsToDelete([kept, ...names])).toEqual(names.slice(0, 10));
+    });
+
     it("gives each difficulty its own folder, whatever the separator", () => {
         const a = backupFolderName("osu-stable", "123 Artist - Song/Rhyzt - Demo (4K).osu");
         const b = backupFolderName("osu-stable", "123 Artist - Song\\Rhyzt - Demo (4K).osu");

@@ -616,3 +616,74 @@ describe("SM/SSC timing editing & fake/warp playtest rules", () => {
         );
     });
 });
+
+describe("notes inside a warp", () => {
+    // Beats 4 and 5 share 2000 ms with beat 6, the end of the warp
+    const warpSsc = `#VERSION:0.83;
+#TITLE:Warp Edit;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#WARPS:4.000=2.000;
+
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Hard;
+#METER:10;
+#NOTES:
+0000
+0000
+0000
+0000
+,
+1000
+1000
+1000
+1000
+;
+`;
+
+    it("spreads the notes back to their own rows when the warp is removed", () => {
+        const chart = parseSmCharts(warpSsc)[0].chart;
+        expect(chart.notes.map((n) => n.time)).toEqual([2000, 2000, 2000, 2500]);
+
+        const edited = removeSmBeatValue(chart, "warps", 0);
+        expect(edited.notes.map((n) => n.time)).toEqual([
+            2000, 2500, 3000, 3500,
+        ]);
+        expect(edited.notes.some((n) => n.warped)).toBe(false);
+
+        const reparsed = parseSmCharts(writeSsc(edited))[0].chart;
+        expect(reparsed.notes.map((n) => n.smBeat)).toEqual([4, 5, 6, 7]);
+    });
+
+    it("keeps hold heads and tails apart when a warp is removed", () => {
+        const holds = warpSsc.replace(
+            "1000\n1000\n1000\n1000\n;",
+            "2000\n0000\n0000\n3000\n;",
+        );
+        const chart = parseSmCharts(holds)[0].chart;
+        const edited = removeSmBeatValue(chart, "warps", 0);
+        expect(edited.notes).toHaveLength(1);
+        expect(edited.notes[0]).toMatchObject({ time: 2000, release: 3500 });
+    });
+
+    it("moves the warped rows with the warp when a BPM edit locks the time", () => {
+        const chart = parseSmCharts(warpSsc)[0].chart;
+        const edited = addSmBeatValue(chart, "bpms", 2, 240, {
+            lockTimeMs: true,
+        });
+        expect(edited.notes.map((n) => n.time)).toEqual(
+            chart.notes.map((n) => n.time),
+        );
+        // 1000 ms at 240 BPM: the warp that started at beat 4 starts at beat 6
+        expect(edited.smTiming?.warps).toEqual([{ beat: 6, value: 2 }]);
+
+        const reparsed = parseSmCharts(writeSsc(edited))[0].chart;
+        expect(reparsed.notes.map((n) => n.smBeat)).toEqual([6, 7, 8, 10]);
+        expect(reparsed.notes.map((n) => n.time)).toEqual(
+            chart.notes.map((n) => n.time),
+        );
+    });
+});

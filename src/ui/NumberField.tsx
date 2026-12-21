@@ -6,6 +6,7 @@ interface NumberFieldProps {
     max: number;
     step: number;
     width?: number;
+    disabled?: boolean;
     onChange: (value: number) => void;
 }
 
@@ -15,6 +16,7 @@ export function NumberField({
     max,
     step,
     width = 62,
+    disabled = false,
     onChange,
 }: NumberFieldProps) {
     const [draft, setDraft] = useState(String(value));
@@ -41,6 +43,7 @@ export function NumberField({
             max={max}
             step={step}
             style={{ width }}
+            disabled={disabled}
             value={draft}
             onChange={(e) => {
                 const text = e.target.value;

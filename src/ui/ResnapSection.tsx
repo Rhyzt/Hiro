@@ -138,6 +138,13 @@ export function ResnapSection({
     const effectiveScope: ResnapScope =
         scope === "selection" && selectedIds.size === 0 ? "full" : scope;
 
+    // StepMania has a single #OFFSET: a delta cannot start at the anchor
+    const remapOffsetDisabled =
+        chart.smTiming !== undefined &&
+        effectiveScope === "fromAnchor" &&
+        remapUpdateTiming;
+    const effectiveRemapOffsetMs = remapOffsetDisabled ? 0 : remapOffsetMs;
+
     const resolvedDivisors = useMemo(() => {
         if (presetId === "active") return [currentDivisor];
         return (
@@ -173,7 +180,7 @@ export function ResnapSection({
                 anchorMs,
                 sourceBpm,
                 targetBpm,
-                offsetDeltaMs: remapOffsetMs,
+                offsetDeltaMs: effectiveRemapOffsetMs,
                 quantizeSourceDivisor: resolvedQuantizeDiv,
                 updateTiming: remapUpdateTiming,
             });
@@ -197,7 +204,7 @@ export function ResnapSection({
         snapHoldTails,
         sourceBpm,
         targetBpm,
-        remapOffsetMs,
+        effectiveRemapOffsetMs,
         resolvedQuantizeDiv,
         remapUpdateTiming,
         shiftDeltaMs,
@@ -231,7 +238,7 @@ export function ResnapSection({
                 anchorMs,
                 sourceBpm,
                 targetBpm,
-                offsetDeltaMs: remapOffsetMs,
+                offsetDeltaMs: effectiveRemapOffsetMs,
                 quantizeSourceDivisor: resolvedQuantizeDiv,
                 updateTiming: remapUpdateTiming,
             };
@@ -241,7 +248,9 @@ export function ResnapSection({
             );
             if (remapUpdateTiming) {
                 setSourceBpm(targetBpm);
-                setAnchorMs((prev) => Math.round(prev + remapOffsetMs));
+                setAnchorMs((prev) =>
+                    Math.round(prev + effectiveRemapOffsetMs),
+                );
                 setRemapOffsetMs(0);
             }
             return;
@@ -550,15 +559,23 @@ export function ResnapSection({
                         </div>
                     </div>
 
-                    <div className="inline-row">
+                    <div
+                        className={`inline-row${remapOffsetDisabled ? " is-disabled" : ""}`}
+                        title={
+                            remapOffsetDisabled
+                                ? "In StepMania charts the offset delta only applies to the full map."
+                                : undefined
+                        }
+                    >
                         <span>Offset delta</span>
                         <div className="unit-input">
                             <NumberField
-                                value={remapOffsetMs}
+                                value={effectiveRemapOffsetMs}
                                 min={-60000}
                                 max={60000}
                                 step={1}
                                 width={68}
+                                disabled={remapOffsetDisabled}
                                 onChange={(v) =>
                                     setRemapOffsetMs(Math.round(v))
                                 }

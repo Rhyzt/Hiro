@@ -62,6 +62,10 @@
     gap: 8px;
 }
 
+.inline-row.is-disabled {
+    opacity: 0.4;
+}
+
 .unit-input {
     display: inline-flex;
     align-items: center;

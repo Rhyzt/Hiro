@@ -69,9 +69,15 @@ interface SongHeader {
     music: string;
     background: string;
     sampleStartSec: number;
+    version: number;
     timing: SmTimingData;
     videoChange?: { file: string; beat: number };
 }
+
+// StepMania 5 and Etterna ignore the timing tags of a chart in .ssc files
+// older than this #VERSION; a file without the tag counts as current
+const SSC_SPLIT_TIMING_VERSION = 0.7;
+const SSC_CURRENT_VERSION = 0.83;
 
 const STEPTYPE_KEY_COUNT: Record<string, number> = {
     "dance-single": 4,
@@ -470,6 +476,7 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
         music: "",
         background: "",
         sampleStartSec: -1,
+        version: SSC_CURRENT_VERSION,
         timing: createEmptySmTiming(0, 120),
     };
     header.timing.bpms = [];
@@ -483,6 +490,10 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
             break;
         }
         switch (tag.name) {
+            case "VERSION":
+                // An unreadable version is 0, as in StepMania
+                header.version = Number.parseFloat(tag.value) || 0;
+                break;
             case "TITLE":
                 header.title = tag.value.trim();
                 break;
@@ -563,6 +574,16 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
     return header;
 }
 
+// Throws when per-chart timing would be written into a .ssc file whose
+// #VERSION makes the game (and Hiro) ignore it on the next read
+export function assertSscSplitTimingSupported(baseText: string): void {
+    const { version } = parseSongHeaderFromTags(findSmTagSpans(baseText));
+    if (version >= SSC_SPLIT_TIMING_VERSION) return;
+    throw new Error(
+        "This .ssc file declares a #VERSION older than 0.70, and StepMania ignores per-chart timing in those files. Turn off split timing to use the song timing instead. Nothing was saved.",
+    );
+}
+
 // True when the file already declares a #DISPLAYBPM (song header or any
 // chart): Hiro then never writes its own
 export function smTextHasDisplayBpm(text: string | undefined): boolean {
@@ -605,13 +626,26 @@ export function parseSmCharts(
 
     const rawCharts: RawChartEntry[] = [];
     let currentSsc: RawChartEntry | null = null;
+    // Timing tags seen in the current #NOTEDATA block
+    let sscTimingTags = new Set<string>();
     let nextIndex = 0;
+    const chartTimingAllowed = header.version >= SSC_SPLIT_TIMING_VERSION;
 
     const commitSsc = () => {
         if (currentSsc && currentSsc.noteData.trim() !== "") {
+            // A chart with its own timing starts from an empty one, as in
+            // StepMania: only #OFFSET and #BPMS fall back to the song's
+            if (currentSsc.hasSplitTiming) {
+                for (const [tagName, key] of SSC_TIMING_LIST_TAGS) {
+                    if (!sscTimingTags.has(tagName)) {
+                        currentSsc.timing[key] = [];
+                    }
+                }
+            }
             rawCharts.push(currentSsc);
         }
         currentSsc = null;
+        sscTimingTags = new Set();
     };
 
     for (const tag of tags) {
@@ -634,6 +668,14 @@ export function parseSmCharts(
         }
 
         if (currentSsc) {
+            if (
+                (SSC_SPLIT_TIMING_TAGS as readonly string[]).includes(tag.name)
+            ) {
+                if (!chartTimingAllowed) continue;
+                sscTimingTags.add(
+                    tag.name === "FREEZES" ? "STOPS" : tag.name,
+                );
+            }
             switch (tag.name) {
                 case "STEPSTYPE":
                     currentSsc.stepType = tag.value.trim();
@@ -1633,7 +1675,13 @@ function applySmTimingToPatcher(
     patcher: ScopeTagPatcher,
     timing: SmTimingData,
     includeSscTags: boolean,
+    // Song timing around a chart-local scope: a list the chart leaves empty but
+    // the song has is written as an empty tag, so no reader inherits it
+    songTiming?: SmTimingData,
 ): void {
+    const omitIfEmpty = (key: (typeof SSC_TIMING_LIST_TAGS)[number][1]) =>
+        !songTiming || songTiming[key].length === 0;
+
     patcher.setTag("OFFSET", formatSmOffset(timing.offsetSec), false, (v) => {
         const raw = v.trim();
         return raw !== "" && near(Number(raw), timing.offsetSec);
@@ -1663,23 +1711,29 @@ function applySmTimingToPatcher(
         patcher.setTag(
             "STOPS",
             formatSmBeatValueList(timing.stops),
-            true,
+            omitIfEmpty("stops"),
             (v) => sameBeatValues(v, timing.stops),
         );
         if (patcher.hasTag("FREEZES")) {
             patcher.removeTag("FREEZES");
         }
     }
-    patcher.setTag("DELAYS", formatSmBeatValueList(timing.delays), true, (v) =>
-        sameBeatValues(v, timing.delays),
+    patcher.setTag(
+        "DELAYS",
+        formatSmBeatValueList(timing.delays),
+        omitIfEmpty("delays"),
+        (v) => sameBeatValues(v, timing.delays),
     );
-    patcher.setTag("WARPS", formatSmBeatValueList(timing.warps), true, (v) =>
-        sameBeatValues(v, timing.warps),
+    patcher.setTag(
+        "WARPS",
+        formatSmBeatValueList(timing.warps),
+        omitIfEmpty("warps"),
+        (v) => sameBeatValues(v, timing.warps),
     );
     patcher.setTag(
         "TIMESIGNATURES",
         formatSmTimeSignatures(timing.timeSignatures),
-        true,
+        omitIfEmpty("timeSignatures"),
         (v) =>
             sameList(
                 parseSmTimeSignatures(v),
@@ -1695,36 +1749,49 @@ function applySmTimingToPatcher(
         patcher.setTag(
             "SCROLLS",
             formatSmBeatValueList(timing.scrolls),
-            true,
+            omitIfEmpty("scrolls"),
             (v) => sameBeatValues(v, timing.scrolls),
         );
-        patcher.setTag("SPEEDS", formatSmSpeeds(timing.speeds), true, (v) =>
-            sameList(
-                parseSmSpeeds(v),
-                timing.speeds,
-                (x, y) =>
-                    near(x.beat, y.beat) &&
-                    near(x.ratio, y.ratio) &&
-                    near(x.duration, y.duration) &&
-                    x.unit === y.unit,
-            ),
+        patcher.setTag(
+            "SPEEDS",
+            formatSmSpeeds(timing.speeds),
+            omitIfEmpty("speeds"),
+            (v) =>
+                sameList(
+                    parseSmSpeeds(v),
+                    timing.speeds,
+                    (x, y) =>
+                        near(x.beat, y.beat) &&
+                        near(x.ratio, y.ratio) &&
+                        near(x.duration, y.duration) &&
+                        x.unit === y.unit,
+                ),
         );
-        patcher.setTag("FAKES", formatSmBeatValueList(timing.fakes), true, (v) =>
-            sameBeatValues(v, timing.fakes),
+        patcher.setTag(
+            "FAKES",
+            formatSmBeatValueList(timing.fakes),
+            omitIfEmpty("fakes"),
+            (v) => sameBeatValues(v, timing.fakes),
         );
         patcher.setTag(
             "TICKCOUNTS",
             formatSmBeatValueList(timing.tickcounts, 0),
-            true,
+            omitIfEmpty("tickcounts"),
             (v) => sameBeatValues(v, timing.tickcounts),
         );
-        patcher.setTag("COMBOS", formatSmCombos(timing.combos), true, (v) =>
-            sameList(
-                parseSmCombos(v),
-                timing.combos,
-                (x, y) =>
-                    near(x.beat, y.beat) && x.hit === y.hit && x.miss === y.miss,
-            ),
+        patcher.setTag(
+            "COMBOS",
+            formatSmCombos(timing.combos),
+            omitIfEmpty("combos"),
+            (v) =>
+                sameList(
+                    parseSmCombos(v),
+                    timing.combos,
+                    (x, y) =>
+                        near(x.beat, y.beat) &&
+                        x.hit === y.hit &&
+                        x.miss === y.miss,
+                ),
         );
     }
 }
@@ -1742,6 +1809,19 @@ const SSC_SPLIT_TIMING_TAGS = [
     "TICKCOUNTS",
     "COMBOS",
     "TIMESIGNATURES",
+] as const;
+
+// The timing tags that hold a list a chart may leave empty
+const SSC_TIMING_LIST_TAGS = [
+    ["STOPS", "stops"],
+    ["DELAYS", "delays"],
+    ["WARPS", "warps"],
+    ["SCROLLS", "scrolls"],
+    ["SPEEDS", "speeds"],
+    ["FAKES", "fakes"],
+    ["TICKCOUNTS", "tickcounts"],
+    ["COMBOS", "combos"],
+    ["TIMESIGNATURES", "timeSignatures"],
 ] as const;
 
 function applyRangeEdits(baseText: string, edits: RangeEdit[]): string {
@@ -1912,39 +1992,46 @@ function formatSmDisplayBpmLines(timing: SmTimingData): string[] {
     return display !== "" ? [`#DISPLAYBPM:${display};`] : [];
 }
 
-function formatSscTimingLines(timing: SmTimingData): string[] {
+// With `songTiming` (the header around a chart-local block), a list only the
+// song has is written as an empty tag, so no reader inherits it.
+function formatSscTimingLines(
+    timing: SmTimingData,
+    songTiming?: SmTimingData,
+): string[] {
+    const writes = (key: (typeof SSC_TIMING_LIST_TAGS)[number][1]) =>
+        timing[key].length > 0 || (songTiming?.[key].length ?? 0) > 0;
     const lines: string[] = [
         `#OFFSET:${formatSmOffset(timing.offsetSec)};`,
         `#BPMS:${formatSmBpms(timing.bpms)};`,
         ...formatSmDisplayBpmLines(timing),
     ];
-    if (timing.stops.length > 0) {
+    if (writes("stops")) {
         lines.push(`#STOPS:${formatSmBeatValueList(timing.stops)};`);
     }
-    if (timing.delays.length > 0) {
+    if (writes("delays")) {
         lines.push(`#DELAYS:${formatSmBeatValueList(timing.delays)};`);
     }
-    if (timing.warps.length > 0) {
+    if (writes("warps")) {
         lines.push(`#WARPS:${formatSmBeatValueList(timing.warps)};`);
     }
-    if (timing.scrolls.length > 0) {
+    if (writes("scrolls")) {
         lines.push(`#SCROLLS:${formatSmBeatValueList(timing.scrolls)};`);
     }
-    if (timing.speeds.length > 0) {
+    if (writes("speeds")) {
         lines.push(`#SPEEDS:${formatSmSpeeds(timing.speeds)};`);
     }
-    if (timing.fakes.length > 0) {
+    if (writes("fakes")) {
         lines.push(`#FAKES:${formatSmBeatValueList(timing.fakes)};`);
     }
-    if (timing.tickcounts.length > 0) {
+    if (writes("tickcounts")) {
         lines.push(
             `#TICKCOUNTS:${formatSmBeatValueList(timing.tickcounts, 0)};`,
         );
     }
-    if (timing.combos.length > 0) {
+    if (writes("combos")) {
         lines.push(`#COMBOS:${formatSmCombos(timing.combos)};`);
     }
-    if (timing.timeSignatures.length > 0) {
+    if (writes("timeSignatures")) {
         lines.push(
             `#TIMESIGNATURES:${formatSmTimeSignatures(timing.timeSignatures)};`,
         );
@@ -2145,7 +2232,7 @@ export function writeSsc(
 
     if (writeTiming.splitTiming) {
         // Chart-local split-timing: update only inside #NOTEDATA, leaving song header intact
-        applySmTimingToPatcher(blockPatcher, writeTiming, true);
+        applySmTimingToPatcher(blockPatcher, writeTiming, true, header.timing);
     } else {
         // Song-level timing: update header and strip any stale chart-local overrides
         applySmTimingToPatcher(headerPatcher, writeTiming, true);
@@ -2420,7 +2507,10 @@ export function exportSscCharts(charts: readonly Chart[]): string {
     charts.forEach((chart, idx) => {
         const meta = resolveExportSmMeta(chart, idx, charts.length);
         const chartTiming = resolveWritableSmTiming(chart);
-        const chartTimingLines = formatSscTimingLines(chartTiming);
+        const chartTimingLines = formatSscTimingLines(
+            chartTiming,
+            headerTiming,
+        );
         const needsSplit =
             Boolean(chartTiming.splitTiming) ||
             chartTimingLines.join("\n") !== headerTimingSig;
@@ -2631,6 +2721,7 @@ export function appendSscDifficulty(
     const chartSig = formatSscTimingLines(chartTiming).join("\n");
     const needsSplit =
         Boolean(chartTiming.splitTiming) || chartSig !== headerSig;
+    if (needsSplit) assertSscSplitTimingSupported(baseText);
 
     const effectiveTiming = needsSplit ? chartTiming : headerTiming;
     const clock = buildSmBeatClock(effectiveTiming, 0);
