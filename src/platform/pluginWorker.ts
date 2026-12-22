@@ -233,7 +233,7 @@ function moveNotes(chart, ids, deltaLane, deltaTime) {
     const notes = chart.notes.map((n) => {
         if (!movable.has(n.id)) return n;
         const base = Object.assign({}, n, { lane: n.lane + deltaLane, time: n.time + deltaTime });
-        if (base.type === "ln") base.release = n.release + deltaTime;
+        if (base.type === "ln" || base.type === "roll") base.release = n.release + deltaTime;
         return base;
     }).sort((a, b) => a.time - b.time || a.lane - b.lane);
     return Object.assign({}, chart, { notes });

@@ -101,6 +101,33 @@ describe("plugin worker script", () => {
         expect(JSON.parse(msg.resultJson).summary).toBe("10");
     });
 
+    it("moves both ends of LNs and rolls", async () => {
+        const { scope, messages } = startWorker(`
+            module.exports = {
+                id: "user.move",
+                name: "Move",
+                run({ chart, helpers }) {
+                    return helpers.moveNotes(chart, [1, 2, 3], 1, 250).notes;
+                },
+            };
+        `);
+        const notes = [
+            { id: 1, type: "rice", lane: 0, time: 0 },
+            { id: 2, type: "ln", lane: 1, time: 100, release: 300 },
+            { id: 3, type: "roll", lane: 2, time: 200, release: 600 },
+        ];
+        await scope.onmessage?.({
+            data: { op: "run", ctx: { chart: { keyCount: 4, notes } }, params: {} },
+        });
+        const msg = messages[0] as { ok: boolean; resultJson: string };
+        expect(msg.ok).toBe(true);
+        expect(JSON.parse(msg.resultJson)).toEqual([
+            { id: 1, type: "rice", lane: 1, time: 250 },
+            { id: 2, type: "ln", lane: 2, time: 350, release: 550 },
+            { id: 3, type: "roll", lane: 3, time: 450, release: 850 },
+        ]);
+    });
+
     it("does not let plugin code post its own messages", async () => {
         const { scope, messages } = startWorker(`
             module.exports = {
