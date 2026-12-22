@@ -42,6 +42,14 @@ export interface SmScrollTrack {
     scroll: SvScrollTrack;
     msPerBeat: number;
     speeds: readonly SmSpeedRamp[];
+    // Beats of the notes drawn so far (see smTrackNoteBeats)
+    noteBeats: WeakMap<Note, SmNoteBeats>;
+}
+
+// Beats of a note's head and end (the same beat when it is not a hold)
+export interface SmNoteBeats {
+    head: number;
+    tail: number;
 }
 
 // The scroll at one moment of the song: made once per frame, then used for
@@ -110,6 +118,7 @@ export function buildSmScrollTrack(
         scroll: buildSvTrackFromSpeedSegments(segments[0]?.speed ?? 1, segments),
         msPerBeat,
         speeds: buildSpeedRamps(timing, clock),
+        noteBeats: new WeakMap(),
     };
 }
 
@@ -151,11 +160,7 @@ export function createSmScrollFrame(
     };
 }
 
-// Beats of a note's head and end (the same beat when it is not a hold)
-export function smNoteBeats(
-    clock: SmBeatClock,
-    note: Note,
-): { head: number; tail: number } {
+export function smNoteBeats(clock: SmBeatClock, note: Note): SmNoteBeats {
     const head = noteBeatOn(clock, note.smBeat, note.time);
     return {
         head,
@@ -163,6 +168,36 @@ export function smNoteBeats(
             ? noteBeatOn(clock, note.smEndBeat, note.release)
             : head,
     };
+}
+
+// smNoteBeats worked out once per note, for the views that draw every frame
+// (notes are immutable, and a timing change makes a new track)
+export function smTrackNoteBeats(track: SmScrollTrack, note: Note): SmNoteBeats {
+    let beats = track.noteBeats.get(note);
+    if (!beats) {
+        beats = smNoteBeats(track.clock, note);
+        track.noteBeats.set(note, beats);
+    }
+    return beats;
+}
+
+// Last beat StepMania draws notes on, `maxPx` being where the field ends
+// (FindLastDisplayedBeat). Its search never goes past 30 beats ahead (16 when
+// the speed is under 0.75) and can stop earlier when the scroll folds: that is
+// why some notes pop in while playing gimmick charts.
+export function smLastDrawnBeat(
+    frame: SmScrollFrame,
+    maxPx: number,
+    pxPerMs: number,
+): number {
+    let searchBeats = 10;
+    let last = frame.songBeat + searchBeats;
+    for (let i = 0; i < 20; i++) {
+        const px = smBeatToY(frame, last, pxPerMs, 0, true);
+        last += px > maxPx ? -searchBeats : searchBeats;
+        searchBeats /= 2;
+    }
+    return frame.speed < 0.75 ? Math.min(last, frame.songBeat + 16) : last;
 }
 
 export function smBeatToY(

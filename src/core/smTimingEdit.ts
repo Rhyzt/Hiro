@@ -465,6 +465,13 @@ export function setSmSplitTiming(chart: Chart, splitTiming: boolean): Chart {
     return { ...chart, smTiming: next };
 }
 
+// StepMania applies the first #SCROLLS, #SPEEDS and #COMBOS entry to the beats
+// before it too. Its editor always keeps a 1x one on beat 0: so does adding the
+// first entry here, or it would apply from the start of the song.
+function needsBaseEntry(list: readonly unknown[], beat: number): boolean {
+    return list.length === 0 && beat > 0;
+}
+
 export function addSmBeatValue(
     chart: Chart,
     field: SmBeatValueField,
@@ -515,6 +522,9 @@ export function addSmBeatValue(
     }
 
     const next = cloneSmTiming(prev);
+    if (field === "scrolls" && needsBaseEntry(next.scrolls, safeBeat)) {
+        next.scrolls.push({ beat: 0, value: 1 });
+    }
     next[field].push({ beat: safeBeat, value: sanitizedVal });
     next[field].sort((a, b) => a.beat - b.beat);
     return applySmTiming(chart, next, fieldAffectsClock(field));
@@ -721,6 +731,9 @@ export function addSmSpeed(
         return chart;
     }
     const next = cloneSmTiming(prev);
+    if (needsBaseEntry(next.speeds, safeBeat)) {
+        next.speeds.push({ beat: 0, ratio: 1, duration: 0, unit: "beats" });
+    }
     next.speeds.push({
         beat: safeBeat,
         ratio: Math.round(Math.min(100, Math.max(0, ratio)) * 1000) / 1000,
@@ -854,6 +867,9 @@ export function addSmCombo(
         return chart;
     }
     const next = cloneSmTiming(prev);
+    if (needsBaseEntry(next.combos, safeBeat)) {
+        next.combos.push({ beat: 0, hit: 1, miss: 1 });
+    }
     next.combos.push({
         beat: safeBeat,
         hit: Math.max(0, Math.round(hit)),

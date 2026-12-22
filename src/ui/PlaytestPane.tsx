@@ -38,6 +38,7 @@ import {
     type PlaytestState,
     stepPlaytestAuto,
 } from "../core/playtest";
+import { buildSmScrollTrack } from "../core/smScroll";
 import { buildChartSvTrack } from "../core/smTiming";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { MAX_EVENT_AGE_MS, type Player } from "../platform/player";
@@ -497,8 +498,18 @@ export function PlaytestPane({
     ]);
 
     const svTrack = useMemo(
-        () => (svOn ? buildChartSvTrack(chart, maxTime) : undefined),
+        () =>
+            svOn && !chart.smTiming
+                ? buildChartSvTrack(chart, maxTime)
+                : undefined,
         [svOn, chart.timingPoints, chart.svPoints, chart.smTiming, maxTime],
+    );
+    const smScroll = useMemo(
+        () =>
+            svOn && chart.smTiming
+                ? buildSmScrollTrack(chart.smTiming, maxTime)
+                : undefined,
+        [svOn, chart.smTiming, maxTime],
     );
 
     const keyLabels = useMemo(() => keybinds.map(keyLabel), [keybinds]);
@@ -511,6 +522,7 @@ export function PlaytestPane({
         playbackRate,
         hitsoundsOn,
         svTrack,
+        smScroll,
         activeWindows,
         keybinds,
         keyLabels,
@@ -538,6 +550,7 @@ export function PlaytestPane({
         playbackRate,
         hitsoundsOn,
         svTrack,
+        smScroll,
         activeWindows,
         keybinds,
         keyLabels,
@@ -811,6 +824,7 @@ export function PlaytestPane({
                         ),
                         upscroll: live.upscroll,
                         svTrack: live.svTrack,
+                        smScroll: live.smScroll,
                         heldLanes: renderHeldLanes,
                         keyLabels: live.keyLabels,
                         skin: live.skin,

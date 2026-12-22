@@ -21,6 +21,7 @@ import {
 } from "./playtest";
 import {
     addSmBeatValue,
+    addSmCombo,
     addSmSpeed,
     addSmTimeSignature,
     cursorBeatForChart,
@@ -175,6 +176,34 @@ describe("SM/SSC timing editing & fake/warp playtest rules", () => {
         expect(chart.notes.map((n) => n.time)).toEqual([100, 350, 600, 850]);
     });
 
+    it("starts scrolls, speeds and combos at 1x before their first entry", () => {
+        const chart = parseSmCharts(BASE_SSC)[0].chart;
+        const speeds = addSmSpeed(chart, 6, 2, 0, "beats").smTiming!.speeds;
+        expect(speeds.map((s) => [s.beat, s.ratio])).toEqual([
+            [0, 1],
+            [6, 2],
+        ]);
+        expect(addSmBeatValue(chart, "scrolls", 6, 2).smTiming!.scrolls).toEqual(
+            [
+                { beat: 0, value: 1 },
+                { beat: 6, value: 2 },
+            ],
+        );
+        expect(addSmCombo(chart, 6, 4, 1).smTiming!.combos).toEqual([
+            { beat: 0, hit: 1, miss: 1 },
+            { beat: 6, hit: 4, miss: 1 },
+        ]);
+
+        // Only for the first one, and not when it is the one on beat 0
+        const more = addSmSpeed(addSmSpeed(chart, 6, 2), 8, 1);
+        expect(more.smTiming!.speeds.map((s) => s.beat)).toEqual([0, 6, 8]);
+        expect(addSmSpeed(chart, 0, 2).smTiming!.speeds).toHaveLength(1);
+        // Stops, warps and fakes have no value before them
+        expect(addSmBeatValue(chart, "stops", 6, 1).smTiming!.stops).toHaveLength(
+            1,
+        );
+    });
+
     it("marks warped, #FAKES, and explicit F notes as unjudgeable fake decoys in Playtest", () => {
         const chart = parseSmCharts(BASE_SSC)[0].chart;
         const ps = createPlaytestState(chart, 0);
@@ -320,6 +349,7 @@ describe("SM/SSC timing editing & fake/warp playtest rules", () => {
             { beat: 2, value: -1 },
         ]);
         expect(reparsedSsc[1].chart.smTiming?.speeds).toEqual([
+            { beat: 0, ratio: 1, duration: 0, unit: "beats" },
             { beat: 2, ratio: 2, duration: 1, unit: "seconds" },
         ]);
 
@@ -488,6 +518,7 @@ describe("SM/SSC timing editing & fake/warp playtest rules", () => {
             { beat: 1, value: 1 },
         ]);
         expect(reparsed[1].chart.smTiming?.scrolls).toEqual([
+            { beat: 0, value: 1 },
             { beat: 2, value: -1 },
         ]);
     });

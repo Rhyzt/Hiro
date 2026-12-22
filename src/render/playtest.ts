@@ -4,6 +4,14 @@ import {
     type Judgment,
     type PlaytestState,
 } from "../core/playtest";
+import {
+    createSmScrollFrame,
+    smBeatToY,
+    smLastDrawnBeat,
+    smTrackNoteBeats,
+    type SmScrollFrame,
+    type SmScrollTrack,
+} from "../core/smScroll";
 import { svTimeToY, type SvScrollTrack } from "../core/svEdit";
 import {
     defaultPlaytestHud,
@@ -41,6 +49,8 @@ export interface PlaytestRenderView {
     pxPerMs: number;
     upscroll: boolean;
     svTrack?: SvScrollTrack;
+    // StepMania charts scroll by beats instead (svTrack is not used then)
+    smScroll?: SmScrollTrack;
     heldLanes: ReadonlySet<number>;
     keyLabels: readonly string[];
     preferredLaneWidth?: number;
@@ -177,19 +187,43 @@ export function drawPlaytestField(
     // Notes
     const cullMargin = Math.max(layout.noteHeight * 3, layout.laneWidth * 3);
 
+    const smFrame = view.smScroll
+        ? createSmScrollFrame(view.smScroll, view.currentTime)
+        : null;
+    const beatToY = (beat: number, frame: SmScrollFrame) =>
+        smBeatToY(frame, beat, view.pxPerMs, layout.hitY, view.upscroll);
+    const lastBeat = smFrame
+        ? smLastDrawnBeat(
+              smFrame,
+              (view.upscroll ? height - layout.hitY : layout.hitY) + cullMargin,
+              view.pxPerMs,
+          )
+        : Infinity;
+    // Notes are in time order: none after this one can be drawn
+    const lastTime = smFrame
+        ? smFrame.track.clock.beatToMs(lastBeat) + 1
+        : Infinity;
+
     for (const item of state.notes) {
+        if (item.note.time > lastTime) break;
         if (item.status === "hit" || item.status === "avoided") continue;
         const note = item.note;
+        const beats = smFrame ? smTrackNoteBeats(smFrame.track, note) : null;
+        if (beats && beats.head > lastBeat) continue;
         const isHolding = item.status === "holding";
         const isFaded = item.status === "missed" || item.status === "dropped";
 
-        const rawHeadY = toY(note.time);
+        const rawHeadY =
+            smFrame && beats ? beatToY(beats.head, smFrame) : toY(note.time);
         const yHead = isHolding ? layout.hitY : rawHeadY;
         if (!Number.isFinite(yHead)) continue;
 
         let yTail: number | undefined;
         if (isHoldNote(note)) {
-            const rawTailY = toY(note.release);
+            const rawTailY =
+                smFrame && beats
+                    ? beatToY(beats.tail, smFrame)
+                    : toY(note.release);
             if (!Number.isFinite(rawTailY)) continue;
             // Time-based check keeps held LN/roll bodies visible during negative or 0x SVs
             if (!isHolding || note.release > view.currentTime) {

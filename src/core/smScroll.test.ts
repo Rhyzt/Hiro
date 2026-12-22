@@ -4,6 +4,7 @@ import {
     buildSmScrollTrack,
     createSmScrollFrame,
     smBeatToY,
+    smLastDrawnBeat,
     smNoteBeats,
     smSpeedAt,
     smVisibleBeatRanges,
@@ -288,6 +289,29 @@ describe("StepMania scroll by beats", () => {
             { start: -1, end: 4 },
             { start: 12, end: 20 },
         ]);
+    });
+
+    it("stops drawing notes where StepMania does", () => {
+        const lastOf = (patch: Partial<SmTimingData>, maxPx: number) => {
+            const track = buildSmScrollTrack(timing(patch), SONG_END);
+            return smLastDrawnBeat(createSmScrollFrame(track, 1000), maxPx, 1);
+        };
+        const speed = (ratio: number): Partial<SmTimingData> => ({
+            speeds: [{ beat: 0, ratio, duration: 0, unit: "beats" }],
+        });
+        // The song is on beat 2, one beat is 500 px
+        expect(lastOf({}, 2000)).toBeCloseTo(6, 3);
+        expect(lastOf({ warps: [{ beat: 2, value: 4 }] }, 2000)).toBeCloseTo(
+            10,
+            3,
+        );
+        // Nothing leaves the field: 30 beats ahead, 16 at a low speed
+        expect(lastOf({ scrolls: [{ beat: 0, value: 0 }] }, 2000)).toBeCloseTo(
+            32,
+            3,
+        );
+        expect(lastOf(speed(0.5), 1e6)).toBe(18);
+        expect(lastOf(speed(0.5), 2000)).toBeCloseTo(10, 3);
     });
 
     it("reads the beats of a note from what it saved, else from its time", () => {

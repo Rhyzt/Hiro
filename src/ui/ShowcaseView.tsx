@@ -48,6 +48,7 @@ import {
     type ShowcaseElementId,
     type ShowcaseLayout,
 } from "../core/showcase";
+import { buildSmScrollTrack } from "../core/smScroll";
 import { buildChartSvTrack } from "../core/smTiming";
 import { formatSnapDivisor } from "../core/snaps";
 import { computeFieldLayout } from "../core/view";
@@ -213,8 +214,18 @@ export function ShowcaseView({
     const hintTimerRef = useRef<number | null>(null);
 
     const svTrack = useMemo(
-        () => (svOn ? buildChartSvTrack(chart, maxTime) : undefined),
+        () =>
+            svOn && !chart.smTiming
+                ? buildChartSvTrack(chart, maxTime)
+                : undefined,
         [svOn, chart, maxTime],
+    );
+    const smScroll = useMemo(
+        () =>
+            svOn && chart.smTiming
+                ? buildSmScrollTrack(chart.smTiming, maxTime)
+                : undefined,
+        [svOn, chart.smTiming, maxTime],
     );
     const snapRuns = useMemo(
         () => computeSnapRuns(chart, layout.snapMinRows),
@@ -254,6 +265,7 @@ export function ShowcaseView({
         pxPerMs,
         upscroll,
         svTrack,
+        smScroll,
         skin,
         fieldOpacity,
         lane: baseField.laneWidth * fieldScale,
@@ -275,6 +287,7 @@ export function ShowcaseView({
         pxPerMs,
         upscroll,
         svTrack,
+        smScroll,
         skin,
         fieldOpacity,
         lane: baseField.laneWidth * fieldScale,
@@ -507,6 +520,7 @@ export function ShowcaseView({
                         pxPerMs: live.pxPerMs,
                         upscroll: live.upscroll,
                         svTrack: live.svTrack,
+                        smScroll: live.smScroll,
                         heldLanes: auto.activeLanes,
                         keyLabels: [],
                         skin: live.skin,

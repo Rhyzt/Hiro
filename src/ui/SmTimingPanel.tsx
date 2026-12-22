@@ -207,7 +207,7 @@ export function SmTimingPanel({
     }
 
     function addGimmickAtCursor() {
-        onApply((c) => {
+        const add = (c: Chart): Chart => {
             const beat = cursorBeatFor(c, activeKind);
             if (activeKind === "speeds")
                 return smEdit.addSmSpeed(c, beat, 1, 0, "beats");
@@ -218,7 +218,14 @@ export function SmTimingPanel({
                 activeKind as smEdit.SmBeatValueField,
                 beat,
             );
-        });
+        };
+        // Select the new entry: it may not be the only one added (a 1x entry
+        // on beat 0 can come with it)
+        const beat = cursorBeatFor(chart, activeKind);
+        const added = add(chart).smTiming?.[activeKind] ?? [];
+        const index = added.findIndex((x) => Math.abs(x.beat - beat) < 1e-4);
+        if (index >= 0) setSelectedGimmickIdx(index);
+        onApply(add);
     }
 
     function renderBeatValueGimmick(
