@@ -43,6 +43,33 @@ export type ExternalDiskStatus =
     | { status: "missing" }
     | { status: "modified"; text: string; stamp?: FileStamp };
 
+// The disk state the mapper dismissed the "changed outside Hiro" notice for.
+// While it stands the notice stays hidden and autosave is paused.
+export type DismissedExternalState =
+    | { status: "missing" }
+    | { status: "modified"; text: string };
+
+// What dismissing the notice remembers (null: nothing left to dismiss)
+export function dismissedExternalState(
+    disk: ExternalDiskStatus,
+): DismissedExternalState | null {
+    if (disk.status === "unchanged") return null;
+    return disk.status === "missing"
+        ? { status: "missing" }
+        : { status: "modified", text: disk.text };
+}
+
+export function isExternalStateDismissed(
+    dismissed: DismissedExternalState | null,
+    disk: ExternalDiskStatus,
+): boolean {
+    if (dismissed === null || dismissed.status !== disk.status) return false;
+    return (
+        dismissed.status === "missing" ||
+        (disk.status === "modified" && disk.text === dismissed.text)
+    );
+}
+
 function backupPath(backupDir: string, fileName: string): string {
     const cleanDir = backupDir.replace(/[\\/]+$/, "");
     return `${cleanDir}/${fileName}`;

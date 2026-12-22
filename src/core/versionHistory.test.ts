@@ -4,6 +4,7 @@ import { parseStamp } from "./backup";
 import { writeOsu } from "./formats/osu";
 import { MemoryFs } from "./memoryFs";
 import {
+    autosaveMap,
     ensureOriginal,
     saveMap,
     type FileOps,
@@ -11,6 +12,8 @@ import {
 } from "./saveMap";
 import {
     checkExternalDiskChange,
+    dismissedExternalState,
+    isExternalStateDismissed,
     listBackupVersions,
     loadBackupVersion,
 } from "./versionHistory";
@@ -97,6 +100,47 @@ describe("versionHistory", () => {
         expect(await checkExternalDiskChange(fs, mapPath, { text })).toEqual({
             status: "missing",
         });
+    });
+
+    it("keeps a dismissed change quiet until the disk changes again", async () => {
+        const fs = new MemoryFs();
+        const known = { text: writeOsu(demoChart) };
+        const check = () => checkExternalDiskChange(fs, mapPath, known);
+
+        fs.files.set(mapPath, "version A");
+        const a = dismissedExternalState(await check());
+        expect(isExternalStateDismissed(a, await check())).toBe(true);
+        fs.files.set(mapPath, "version B");
+        expect(isExternalStateDismissed(a, await check())).toBe(false);
+
+        fs.files.delete(mapPath);
+        expect(isExternalStateDismissed(a, await check())).toBe(false);
+        const missing = dismissedExternalState(await check());
+        expect(isExternalStateDismissed(missing, await check())).toBe(true);
+        fs.files.set(mapPath, "version A");
+        expect(isExternalStateDismissed(missing, await check())).toBe(false);
+
+        // Back to the text Hiro knows: nothing is left to dismiss
+        fs.files.set(mapPath, known.text);
+        expect(dismissedExternalState(await check())).toBeNull();
+        expect(isExternalStateDismissed(null, await check())).toBe(false);
+    });
+
+    it("does not recreate a removed map file on autosave", async () => {
+        const fs = new MemoryFs();
+        const text = writeOsu(demoChart);
+        const edited = { ...demoChart, notes: demoChart.notes.slice(1) };
+        const autosave = () =>
+            autosaveMap(fs, mapPath, backupDir, edited, new Date(), { text });
+
+        expect(await autosave()).toEqual({ status: "missing" });
+        expect(fs.files.size).toBe(0);
+
+        fs.files.set(mapPath, text);
+        expect((await autosave()).status).toBe("saved");
+        expect(fs.files.get(mapPath)).toBe(writeOsu(edited));
+        const [backup] = await fs.list(backupDir);
+        expect(backup).toContain("-auto]");
     });
 
     // MemoryFs with a stat whose stamp the test controls, counting reads

@@ -4,10 +4,13 @@ import {
     setSmSplitTiming,
     updateSmOffset,
 } from "../smTimingEdit";
+import { MemoryFs } from "../memoryFs";
+import { saveMap } from "../saveMap";
 import {
     appendSscDifficulty,
     convertSmChartToSsc,
     exportSscCharts,
+    mergeChartIntoSsc,
     parseSmCharts,
     peekSmMusicFile,
     writeSm,
@@ -733,5 +736,128 @@ describe("StepMania warps survive a save", () => {
         const back = parseSmCharts(writeSm(edited))[0].chart;
         expect(back.notes.some((n) => n.time === 3000)).toBe(true);
         expect(back.notes).toHaveLength(4);
+    });
+});
+
+describe("converted .sm saved into an existing .ssc", () => {
+    const converted = (bpm = "120.000", desc = "") =>
+        convertSmChartToSsc(
+            parseSmCharts(`#TITLE:New Title;
+#ARTIST:A;
+#CREDIT:C;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+#BPMS:0.000=${bpm};
+#NOTES:
+     dance-single:
+     ${desc}:
+     Hard:
+     7:
+     0,0,0,0,0:
+0000
+0100
+0000
+0000
+;
+`)[0].chart,
+        );
+    const block = (slot: string, row: string, desc = "") =>
+        `#NOTEDATA:;\n#STEPSTYPE:dance-single;\n#DESCRIPTION:${desc};\n#DIFFICULTY:${slot};\n#METER:5;\n#NOTES:\n${row}\n0000\n0000\n0000\n;\n`;
+    // The default lists StepMania writes in every .ssc
+    const defaults =
+        "#TIMESIGNATURES:0.000=4=4;\n#TICKCOUNTS:0.000=4;\n#COMBOS:0.000=1;\n#SPEEDS:0.000=1.000=0.000=0;\n#SCROLLS:0.000=1.000;\n";
+    const head = (version = "0.83") =>
+        `#VERSION:${version};\n#TITLE:Old Title;\n#ARTIST:A;\n#CREDIT:C;\n#MUSIC:song.ogg;\n#OFFSET:0.000;\n#BPMS:0.000=120.000;\n${defaults}#LABELS:0=Intro;\n\n`;
+
+    async function saveInto(
+        existing: string,
+        merged: ReturnType<typeof mergeChartIntoSsc>,
+    ) {
+        const fs = new MemoryFs();
+        fs.files.set("m/x.ssc", existing);
+        const result = await saveMap(
+            fs,
+            "m/x.ssc",
+            "backups/x",
+            merged.chart,
+            new Date(),
+            { text: existing },
+            false,
+            true,
+        );
+        expect(result.status).toBe("saved");
+        const text = fs.files.get("m/x.ssc")!;
+        return { text, charts: parseSmCharts(text) };
+    }
+
+    it("updates the matching difficulty and keeps the others", async () => {
+        const easy = block("Easy", "1000");
+        const expert = block("Challenge", "0001");
+        const existing = head() + easy + block("Hard", "0010") + expert;
+        const merged = mergeChartIntoSsc(existing, converted());
+        expect(merged).toMatchObject({ updated: true, chartIndex: 1 });
+        expect(merged.chart.metadata.diffName).toBe("Hard 7");
+
+        const { text, charts } = await saveInto(existing, merged);
+        expect(charts.map((c) => c.difficultySlot)).toEqual([
+            "Easy",
+            "Hard",
+            "Challenge",
+        ]);
+        expect(charts[1].meter).toBe(7);
+        expect(charts[1].chart.notes.map((n) => n.lane)).toEqual([1]);
+        expect(charts[1].chart.smTiming?.splitTiming).toBe(false);
+        // Only the title of the header changed
+        expect(text.startsWith(head().replace("Old Title", "New Title"))).toBe(
+            true,
+        );
+        expect(text).toContain(easy);
+        expect(text).toContain(expert);
+    });
+
+    it("adds a difficulty the file does not have", async () => {
+        const existing = head() + block("Hard", "0010", "Other");
+        const merged = mergeChartIntoSsc(existing, converted());
+        expect(merged).toMatchObject({ updated: false, chartIndex: 1 });
+        const { text, charts } = await saveInto(existing, merged);
+        expect(charts).toHaveLength(2);
+        expect(charts[0].chart.notes.map((n) => n.lane)).toEqual([2]);
+        expect(charts[1].chart.notes.map((n) => n.lane)).toEqual([1]);
+        expect(text).toContain(block("Hard", "0010", "Other"));
+    });
+
+    it("keeps a different timing out of the other difficulties", async () => {
+        for (const slot of ["Hard", "Medium"]) {
+            const existing = head() + block("Easy", "1000") + block(slot, "0010");
+            const merged = mergeChartIntoSsc(existing, converted("240.000"));
+            const { text, charts } = await saveInto(existing, merged);
+            const own = charts[merged.chartIndex].chart;
+            expect(own.smTiming?.splitTiming).toBe(true);
+            expect(own.notes.map((n) => n.time)).toEqual([250]);
+            expect(charts[0].chart.timingPoints[0].bpm).toBe(120);
+            expect(text).toContain("#BPMS:0.000=120.000;");
+        }
+    });
+
+    it("uses the song timing when it is the only difficulty", async () => {
+        const existing = head() + block("Hard", "0010");
+        const merged = mergeChartIntoSsc(existing, converted("240.000"));
+        const { charts } = await saveInto(existing, merged);
+        expect(charts).toHaveLength(1);
+        expect(charts[0].chart.smTiming?.splitTiming).toBe(false);
+        expect(charts[0].chart.timingPoints[0].bpm).toBe(240);
+    });
+
+    it("refuses what it cannot write safely", () => {
+        const old = head("0.69") + block("Easy", "1000");
+        expect(() => mergeChartIntoSsc(old, converted("240.000"))).toThrow(
+            /older than 0\.70/,
+        );
+        expect(mergeChartIntoSsc(old, converted()).updated).toBe(false);
+
+        const twice = head() + block("Hard", "1000") + block("Hard", "0010");
+        expect(() => mergeChartIntoSsc(twice, converted())).toThrow(
+            /cannot tell which one/,
+        );
     });
 });

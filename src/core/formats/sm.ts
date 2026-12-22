@@ -627,11 +627,15 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
     return header;
 }
 
+function supportsSscSplitTiming(header: SongHeader): boolean {
+    return header.version >= SSC_SPLIT_TIMING_VERSION;
+}
+
 // Throws when per-chart timing would be written into a .ssc file whose
 // #VERSION makes the game (and Hiro) ignore it on the next read
 export function assertSscSplitTimingSupported(baseText: string): void {
-    const { version } = parseSongHeaderFromTags(findSmTagSpans(baseText));
-    if (version >= SSC_SPLIT_TIMING_VERSION) return;
+    const header = parseSongHeaderFromTags(findSmTagSpans(baseText));
+    if (supportsSscSplitTiming(header)) return;
     throw new Error(
         "This .ssc file declares a #VERSION older than 0.70, and StepMania ignores per-chart timing in those files. Turn off split timing to use the song timing instead. Nothing was saved.",
     );
@@ -682,7 +686,7 @@ export function parseSmCharts(
     // Timing tags seen in the current #NOTEDATA block
     let sscTimingTags = new Set<string>();
     let nextIndex = 0;
-    const chartTimingAllowed = header.version >= SSC_SPLIT_TIMING_VERSION;
+    const chartTimingAllowed = supportsSscSplitTiming(header);
 
     const commitSsc = () => {
         if (currentSsc && currentSsc.noteData.trim() !== "") {
@@ -2881,6 +2885,155 @@ export function appendSscDifficulty(
         text,
         chartIndex: added.chartIndex,
         parsed: added,
+    };
+}
+
+// The timing lines without the entries that only state a default, which
+// StepMania writes in every .ssc and never in a .sm
+function sscTimingSignature(timing: SmTimingData): string {
+    const unlessDefault = <T extends { beat: number }>(
+        items: readonly T[],
+        isDefault: (x: T) => boolean,
+    ): T[] =>
+        items.length === 1 && items[0].beat === 0 && isDefault(items[0])
+            ? []
+            : [...items];
+    return formatSscTimingLines({
+        ...timing,
+        scrolls: unlessDefault(timing.scrolls, (x) => x.value === 1),
+        speeds: unlessDefault(
+            timing.speeds,
+            (x) => x.ratio === 1 && x.duration === 0,
+        ),
+        tickcounts: unlessDefault(timing.tickcounts, (x) => x.value === 4),
+        combos: unlessDefault(
+            timing.combos,
+            (x) => x.hit === 1 && x.miss === 1,
+        ),
+        timeSignatures: unlessDefault(
+            timing.timeSignatures,
+            (x) => x.numerator === 4 && x.denominator === 4,
+        ),
+    }).join("\n");
+}
+
+// Rewrites the #METER of chart `chartIndex` (writeSsc leaves it alone)
+function setSscMeter(text: string, chartIndex: number, meter: number): string {
+    let index = -1;
+    const blockSpans = findSmTagSpans(text).filter((sp) => {
+        if (sp.name === "NOTEDATA") {
+            index++;
+            return false;
+        }
+        return index === chartIndex;
+    });
+    const edits: RangeEdit[] = [];
+    const patcher = createScopePatcher(
+        text,
+        blockSpans,
+        blockSpans[0].start,
+        text.includes("\r\n") ? "\r\n" : "\n",
+        edits,
+    );
+    patcher.setTag("METER", String(meter));
+    patcher.flush();
+    return applyRangeEdits(text, edits);
+}
+
+export interface MergedSscChart {
+    // The chart ready for writeSsc: its base text and index are the ones of
+    // the existing file
+    chart: Chart;
+    chartIndex: number;
+    // False: the file did not have this difficulty and it was added
+    updated: boolean;
+}
+
+// Puts a chart converted from .sm into a .ssc file that already exists,
+// instead of replacing the whole file: updates the chart with the same step
+// type, slot and description, or adds it. Next to other charts a different
+// timing stays in this chart (split timing), so theirs does not change.
+// Throws, with nothing written, when it cannot be done safely.
+export function mergeChartIntoSsc(
+    existingText: string,
+    chart: Chart,
+): MergedSscChart {
+    const orig = chart.original;
+    if (orig?.format !== "ssc") {
+        throw new Error("Only a chart converted to .ssc can be merged.");
+    }
+    const existing =
+        countSmFileCharts(existingText) > 0 ? parseSmCharts(existingText) : [];
+    const matches = existing.filter(
+        (c) =>
+            normId(c.stepType) === normId(orig.stepType) &&
+            normId(c.difficultySlot) === normId(orig.difficultySlot) &&
+            normId(c.description) === normId(orig.description ?? ""),
+    );
+    if (matches.length > 1) {
+        throw new Error(
+            `The existing .ssc file has ${matches.length} difficulties that match this one (${orig.difficultySlot}), so Hiro cannot tell which one to update. Nothing was saved.`,
+        );
+    }
+    const target = matches.length === 1 ? matches[0] : undefined;
+
+    const header = parseSongHeaderFromTags(findSmTagSpans(existingText));
+    const songTiming: SmTimingData = {
+        ...cloneSmTiming(header.timing),
+        ...(header.timing.bpms.length === 0
+            ? { bpms: [{ beat: 0, value: 120 }] }
+            : {}),
+    };
+    const ownTiming = resolveWritableSmTiming(chart);
+    const usesSongTiming =
+        !ownTiming.splitTiming &&
+        sscTimingSignature(ownTiming) === sscTimingSignature(songTiming);
+    const hasOtherCharts = existing.length > matches.length;
+    const splitTiming =
+        Boolean(ownTiming.splitTiming) || (!usesSongTiming && hasOtherCharts);
+    if (splitTiming && !supportsSscSplitTiming(header)) {
+        throw new Error(
+            "The timing of this difficulty is not the song timing of the existing .ssc file, and that file declares a #VERSION older than 0.70, where StepMania ignores per-chart timing. Nothing was saved.",
+        );
+    }
+
+    const timed: Chart = {
+        ...chart,
+        // Same timing: the header keeps its text
+        smTiming: {
+            ...(usesSongTiming ? songTiming : cloneSmTiming(ownTiming)),
+            splitTiming,
+        },
+    };
+    const appended = target
+        ? undefined
+        : appendSscDifficulty(existingText, timed);
+    const chartIndex = target?.chartIndex ?? appended!.chartIndex;
+    const rawText =
+        appended?.text ??
+        (target!.meter === orig.meter
+            ? existingText
+            : setSscMeter(existingText, chartIndex, orig.meter));
+    const merged: Chart = {
+        ...timed,
+        original: { ...orig, rawText, chartIndex, hasSplitTiming: splitTiming },
+    };
+    // Named like the file will be read ("Hard 5 (2)" next to another "Hard 5")
+    const written = parseSmCharts(writeSsc(merged)).find(
+        (c) => c.chartIndex === chartIndex,
+    );
+    return {
+        chart: written
+            ? {
+                  ...merged,
+                  metadata: {
+                      ...merged.metadata,
+                      diffName: written.chart.metadata.diffName,
+                  },
+              }
+            : merged,
+        chartIndex,
+        updated: target !== undefined,
     };
 }
 

@@ -3,6 +3,7 @@ import type { Chart } from "../core/model";
 import { addSection } from "../core/sections";
 import {
     formatClockHHMM,
+    isMapStillShown,
     mapSectionStoreKey,
     patchSmRawText,
     pruneSelectedIds,
@@ -97,6 +98,17 @@ describe("storage helpers", () => {
             format: "sm",
             rawText: "new",
         });
+    });
+
+    it("tells when another map took the place of the one being saved", () => {
+        const started = { token: 3, entryKey: "C:/a.osu" };
+        expect(isMapStillShown(started, 3, { entryKey: "C:/a.osu" })).toBe(true);
+        expect(isMapStillShown(started, 4, { entryKey: "C:/b.osu" })).toBe(false);
+        expect(isMapStillShown(started, 4, null)).toBe(false);
+        // Closed and opened again: its history and saved chart are new ones
+        expect(isMapStillShown(started, 5, { entryKey: "C:/a.osu" })).toBe(false);
+        // The token moves a moment before the session does
+        expect(isMapStillShown(started, 3, { entryKey: "C:/b.osu" })).toBe(false);
     });
 
     it("formats a clock time as HH:MM", () => {

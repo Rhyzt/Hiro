@@ -360,3 +360,27 @@ export async function saveMap(
         movedNotes,
     };
 }
+
+// An autosave never brings back a map file that was removed on disk: the
+// caller shows the notice and the mapper decides
+export async function autosaveMap(
+    ops: FileOps,
+    mapPath: string,
+    backupDir: string,
+    chart: Chart,
+    now: Date,
+    known: DiskState,
+): Promise<SaveResult | { status: "missing" }> {
+    if (!(await ops.exists(mapPath))) return { status: "missing" };
+    return saveMap(
+        ops,
+        mapPath,
+        backupDir,
+        chart,
+        now,
+        known,
+        false,
+        false,
+        "auto",
+    );
+}

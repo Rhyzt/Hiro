@@ -38,8 +38,16 @@ import type {
 } from "../core/collab/protocol";
 import { setChartBackground } from "../core/mapBackground";
 import { buildSetFolderName } from "../core/newChart";
-import { LEGACY_ENCODINGS, type LegacyEncoding } from "../core/textEncoding";
-import { parseSmCharts, replaceSmExtensionWithSsc } from "../core/formats/sm";
+import {
+    LEGACY_ENCODINGS,
+    readTextStrict,
+    type LegacyEncoding,
+} from "../core/textEncoding";
+import {
+    mergeChartIntoSsc,
+    parseSmCharts,
+    replaceSmExtensionWithSsc,
+} from "../core/formats/sm";
 import { osuWholeMsNotes } from "../core/formats/osu";
 import {
     breakMerge,
@@ -90,6 +98,7 @@ import {
     type MissingAudioSibling,
 } from "../core/relocateAudio";
 import {
+    autosaveMap,
     countUnstorableFakes,
     ensureOriginal,
     saveMap,
@@ -103,9 +112,12 @@ import {
 } from "../core/settings";
 import {
     checkExternalDiskChange,
+    dismissedExternalState,
+    isExternalStateDismissed,
     listBackupVersions,
     loadBackupVersion,
     type BackupVersionEntry,
+    type DismissedExternalState,
 } from "../core/versionHistory";
 import {
     decodedAudioKey,
@@ -180,6 +192,7 @@ import {
     EMPTY_SECTIONS,
     flushSettingsSave,
     isCollabGuestSession,
+    isMapStillShown,
     formatClockHHMM,
     loadSavedSectionStore,
     lookupSavedSections,
@@ -190,6 +203,7 @@ import {
     saveSectionStoreToStorage,
     type AppView,
     type Session,
+    type ShownMap,
     type StageToastAction,
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
@@ -653,7 +667,9 @@ export function useChartSession(
     >(null);
     const externalChangeRef = useRef(externalChange);
     externalChangeRef.current = externalChange;
-    const dismissedExternalTextRef = useRef<string | null>(null);
+    // The disk state the notice was dismissed for: autosave is paused while
+    // it stands
+    const dismissedExternalRef = useRef<DismissedExternalState | null>(null);
     const savingRef = useRef(false);
     // Settles when the save or autosave in progress finishes
     const savingDoneRef = useRef<Promise<void> | null>(null);
@@ -1273,7 +1289,7 @@ export function useChartSession(
             entryKey,
         });
         setExternalChange(null);
-        dismissedExternalTextRef.current = null;
+        dismissedExternalRef.current = null;
         setVersionHistoryOpen(false);
         const original = hostChart.original;
         const nextSession: Session = {
@@ -1942,7 +1958,7 @@ export function useChartSession(
             ? patchedPresent
             : patchSmRawText(savedChartRef.current, updatedText);
 
-        dismissedExternalTextRef.current = null;
+        dismissedExternalRef.current = null;
         setExternalChange(null);
         commitKnown(mapPath, { text: updatedText });
         setSavedChart(patchedSaved);
@@ -1968,7 +1984,7 @@ export function useChartSession(
             skipUndo: true,
         });
         const view = collab.getView();
-        dismissedExternalTextRef.current = null;
+        dismissedExternalRef.current = null;
         setExternalChange(null);
         commitKnown(mapPath, { text: updatedText });
         setSavedChart(
@@ -2081,10 +2097,24 @@ export function useChartSession(
     function invalidateThumbnailIfBackgroundChanged(
         mapPath: string,
         saved: Chart,
+        savedBefore: Chart,
     ) {
-        if (saved.backgroundFile !== savedChartRef.current.backgroundFile) {
+        if (saved.backgroundFile !== savedBefore.backgroundFile) {
             invalidateThumbnail(mapPath);
         }
+    }
+
+    // Asked again when a save finishes (see isMapStillShown)
+    function shownMapOf(active: Session): ShownMap {
+        return { token: shownMapTokenRef.current, entryKey: active.entryKey };
+    }
+
+    function isStillShown(shown: ShownMap): boolean {
+        return isMapStillShown(
+            shown,
+            shownMapTokenRef.current,
+            sessionRef.current,
+        );
     }
 
     // Returns true if the map is safely on disk
@@ -2137,6 +2167,8 @@ export function useChartSession(
         if (savingRef.current) return false;
         const endSaving = beginSaving();
         const toSave = chartRef.current;
+        const savedBefore = savedChartRef.current;
+        const shown = shownMapOf(session);
         const { mapPath, backupDir, known } = session;
         const upgradingSmToSsc =
             session.format === "sm" && chartFormat(toSave) === "ssc";
@@ -2158,25 +2190,40 @@ export function useChartSession(
                         "Converted .ssc path is outside the active library.",
                     );
                 }
-                const existsOnDisk = await tauriFs.exists(targetPath);
-                if (existsOnDisk) {
-                    const overwrite = await ask(
-                        `"${folderBaseName(targetPath)}" already exists in this folder. Overwrite it with the converted .ssc chart? (A backup of the previous .ssc will be kept.)`,
+                // An existing .ssc is patched, not replaced: it may hold
+                // difficulties and timing the .sm does not have
+                const existingText = (await tauriFs.exists(targetPath))
+                    ? await readTextStrict(tauriFs, targetPath)
+                    : undefined;
+                const merged =
+                    existingText !== undefined
+                        ? mergeChartIntoSsc(existingText, toSave)
+                        : null;
+                if (merged !== null) {
+                    const diffName = merged.chart.metadata.diffName;
+                    const proceed = await ask(
+                        `"${folderBaseName(targetPath)}" already exists in this folder. ${
+                            merged.updated
+                                ? `Update its [${diffName}] difficulty with the converted chart?`
+                                : `Add [${diffName}] to it as a new difficulty?`
+                        } Its other difficulties are kept, and so is a backup of the previous .ssc.`,
                         { title: "Hiro — Convert to .ssc", kind: "warning" },
                     );
-                    if (!overwrite) return false;
+                    if (!proceed) return false;
                 }
+                const converted = merged?.chart ?? toSave;
+                const chartIndex = merged?.chartIndex ?? session.chartIndex;
 
                 const targetBackupDir = await backupDirFor(
                     session.libraryId,
                     targetRel,
                 );
-                if (existsOnDisk) {
+                if (merged !== null) {
                     await ensureOriginal(
                         tauriFs,
                         targetPath,
                         targetBackupDir,
-                        toSave,
+                        converted,
                     );
                 }
 
@@ -2184,40 +2231,62 @@ export function useChartSession(
                     tauriFs,
                     targetPath,
                     targetBackupDir,
-                    toSave,
+                    converted,
                     new Date(),
-                    { text: undefined },
-                    true,
+                    { text: existingText },
+                    false,
                     true,
                 );
-                if (
-                    result.status !== "saved" &&
-                    result.status !== "unchanged"
-                ) {
-                    return false;
+                if (result.status === "conflict") {
+                    throw new Error(
+                        `"${folderBaseName(targetPath)}" changed while it was being saved. Nothing was saved — try again.`,
+                    );
                 }
-                if (!existsOnDisk) {
+                if (merged === null) {
                     await ensureOriginal(
                         tauriFs,
                         targetPath,
                         targetBackupDir,
-                        toSave,
+                        converted,
                     );
                 }
 
                 const committedChart: Chart =
-                    toSave.original?.format === "ssc"
+                    converted.original?.format === "ssc"
                         ? {
-                              ...toSave,
+                              ...converted,
                               original: {
-                                  ...toSave.original,
+                                  ...converted.original,
                                   rawText: result.known.text,
                               },
                           }
-                        : toSave;
+                        : converted;
+                persistSectionsForMap(
+                    mapSectionStoreKey(targetPath, chartIndex),
+                    committedChart.sections,
+                );
+                if (merged !== null) invalidateThumbnail(targetPath);
+                if (result.known.text) {
+                    const parsedAll = parseSmCharts(result.known.text);
+                    const setFolder = folderBaseName(dirName(targetPath));
+                    libraryAccess.upsertLibraryEntries(
+                        parsedAll.map((item): LibraryMapEntry => ({
+                            ...chartToLibraryEntry(
+                                targetLib,
+                                targetPath,
+                                setFolder,
+                                item.chart,
+                            ),
+                            chartIndex: item.chartIndex,
+                        })),
+                        { immediate: true },
+                    );
+                }
+                if (!isStillShown(shown)) return true;
+
                 const nextEntryKey = mapEntryKey({
                     mapPath: targetPath,
-                    chartIndex: session.chartIndex,
+                    chartIndex,
                 });
                 if (session.entryKey !== nextEntryKey) {
                     editor.onEntryKeyChanged(session.entryKey, nextEntryKey);
@@ -2231,15 +2300,12 @@ export function useChartSession(
                               mapPath: targetPath,
                               backupDir: targetBackupDir,
                               known: result.known,
+                              chartIndex,
                               entryKey: nextEntryKey,
                           }
                         : s,
                 );
-                persistSectionsForMap(
-                    mapSectionStoreKey(targetPath, session.chartIndex),
-                    committedChart.sections,
-                );
-                dismissedExternalTextRef.current = null;
+                dismissedExternalRef.current = null;
                 setExternalChange(null);
                 if (collab.isActive()) {
                     // The session goes on: the new file text reaches every
@@ -2267,22 +2333,6 @@ export function useChartSession(
                 }
                 setLastSave({ entryKey: nextEntryKey, at: Date.now() });
 
-                if (result.known.text) {
-                    const parsedAll = parseSmCharts(result.known.text);
-                    const setFolder = folderBaseName(dirName(targetPath));
-                    libraryAccess.upsertLibraryEntries(
-                        parsedAll.map((item): LibraryMapEntry => ({
-                            ...chartToLibraryEntry(
-                                targetLib,
-                                targetPath,
-                                setFolder,
-                                item.chart,
-                            ),
-                            chartIndex: item.chartIndex,
-                        })),
-                        { immediate: true },
-                    );
-                }
                 libraryAccess.recordRecent({
                     mapPath: targetPath,
                     libraryId: targetLib.id,
@@ -2294,7 +2344,7 @@ export function useChartSession(
                     diffName: committedChart.metadata.diffName,
                     keyCount: committedChart.keyCount,
                     openedAt: Date.now(),
-                    chartIndex: session.chartIndex,
+                    chartIndex,
                 });
                 if (!warnMovedNotes(result.movedNotes)) {
                     showStageToast(
@@ -2330,10 +2380,28 @@ export function useChartSession(
                     true,
                 );
             }
+            if (!isStillShown(shown)) {
+                // Another map took its place: only what belongs to the saved
+                // one is kept
+                invalidateThumbnailIfBackgroundChanged(
+                    mapPath,
+                    toSave,
+                    savedBefore,
+                );
+                persistSectionsForMap(
+                    mapSectionStoreKey(mapPath, session.chartIndex),
+                    toSave.sections,
+                );
+                return true;
+            }
             if (result.status === "saved" || result.status === "unchanged") {
                 commitKnown(mapPath, result.known);
-                invalidateThumbnailIfBackgroundChanged(mapPath, toSave);
-                dismissedExternalTextRef.current = null;
+                invalidateThumbnailIfBackgroundChanged(
+                    mapPath,
+                    toSave,
+                    savedBefore,
+                );
+                dismissedExternalRef.current = null;
                 setExternalChange(null);
                 if (!warnMovedNotes(result.movedNotes)) {
                     warnStoredFakes(toSave, session.format);
@@ -2369,7 +2437,9 @@ export function useChartSession(
             collab.isGuest() ||
             isAutosaveBlocked() ||
             pendingRef.current !== null ||
-            externalChangeRef.current !== null
+            externalChangeRef.current !== null ||
+            // Paused until the mapper saves or reloads
+            dismissedExternalRef.current !== null
         ) {
             return;
         }
@@ -2389,20 +2459,37 @@ export function useChartSession(
         sscAutosaveNoticeRef.current = null;
 
         const endSaving = beginSaving();
+        const savedBefore = savedChartRef.current;
+        const shown = shownMapOf(activeSession);
         const { mapPath, backupDir, known } = activeSession;
         const now = new Date();
         try {
-            const result = await saveMap(
+            const result = await autosaveMap(
                 tauriFs,
                 mapPath,
                 backupDir,
                 toSave,
                 now,
                 known,
-                false,
-                false,
-                "auto",
             );
+            if (!isStillShown(shown)) {
+                if (result.status === "saved" || result.status === "unchanged") {
+                    invalidateThumbnailIfBackgroundChanged(
+                        mapPath,
+                        toSave,
+                        savedBefore,
+                    );
+                    persistSectionsForMap(
+                        mapSectionStoreKey(mapPath, activeSession.chartIndex),
+                        toSave.sections,
+                    );
+                }
+                return;
+            }
+            if (result.status === "missing") {
+                setExternalChange("missing");
+                return;
+            }
             if (result.status === "conflict") {
                 setExternalChange("modified");
                 showStageToast(
@@ -2413,7 +2500,11 @@ export function useChartSession(
             }
             if (result.status === "saved" || result.status === "unchanged") {
                 commitKnown(mapPath, result.known);
-                invalidateThumbnailIfBackgroundChanged(mapPath, toSave);
+                invalidateThumbnailIfBackgroundChanged(
+                    mapPath,
+                    toSave,
+                    savedBefore,
+                );
                 persistSectionsForMap(
                     mapSectionStoreKey(mapPath, activeSession.chartIndex),
                     chartRef.current.sections,
@@ -2434,6 +2525,7 @@ export function useChartSession(
             }
         } catch (e) {
             console.error("Autosave failed:", e);
+            if (!isStillShown(shown)) return;
             showStageToast("Autosave failed — save manually (Ctrl+S)", "warn");
         } finally {
             endSaving();
@@ -2477,12 +2569,13 @@ export function useChartSession(
                         stamp: res.stamp,
                     });
                 }
-                dismissedExternalTextRef.current = null;
+                dismissedExternalRef.current = null;
                 setExternalChange(null);
-            } else if (res.status === "missing") {
-                setExternalChange("missing");
-            } else if (res.text !== dismissedExternalTextRef.current) {
-                setExternalChange("modified");
+            } else if (
+                !isExternalStateDismissed(dismissedExternalRef.current, res)
+            ) {
+                dismissedExternalRef.current = null;
+                setExternalChange(res.status);
             }
         } catch {
             // Ignore transient read glitches while an external editor writes
@@ -2519,7 +2612,7 @@ export function useChartSession(
             setHistory(createEditorHistory(reloaded));
             editor.onMapReloaded(activeSession.mapPath, reloaded);
             setSavedChart(reloaded);
-            dismissedExternalTextRef.current = null;
+            dismissedExternalRef.current = null;
             setExternalChange(null);
             showStageToast("Reloaded from disk", "ok");
         } catch (e) {
@@ -2532,18 +2625,38 @@ export function useChartSession(
 
     async function dismissExternalNotice(): Promise<void> {
         const activeSession = sessionRef.current;
-        if (activeSession) {
-            try {
-                if (await tauriFs.exists(activeSession.mapPath)) {
-                    dismissedExternalTextRef.current = await tauriFs.readText(
-                        activeSession.mapPath,
-                    );
-                }
-            } catch {
-                // Ignore read error
-            }
+        if (!activeSession) {
+            setExternalChange(null);
+            return;
         }
+        let dismissed: DismissedExternalState | null;
+        try {
+            dismissed = dismissedExternalState(
+                await checkExternalDiskChange(
+                    tauriFs,
+                    activeSession.mapPath,
+                    activeSession.known,
+                ),
+            );
+        } catch {
+            // Unknown what would be dismissed: the notice stays
+            return;
+        }
+        // Settled meanwhile by a save, a reload or another map
+        const current = sessionRef.current;
+        if (
+            savingRef.current ||
+            !current ||
+            current.mapPath !== activeSession.mapPath ||
+            current.known !== activeSession.known
+        ) {
+            return;
+        }
+        dismissedExternalRef.current = dismissed;
         setExternalChange(null);
+        if (dismissed !== null && settings.autosaveEnabled && !current.readOnly) {
+            showStageToast("Autosave paused until you save (Ctrl+S)", "warn");
+        }
     }
 
     async function loadVersionHistory(): Promise<BackupVersionEntry[]> {
@@ -2614,7 +2727,7 @@ export function useChartSession(
         setAudioLoading(false);
         editor.resetForClose();
         setExternalChange(null);
-        dismissedExternalTextRef.current = null;
+        dismissedExternalRef.current = null;
         setVersionHistoryOpen(false);
         // Closing ends the session silently (the toast would outlive the map)
         const left = collab.stop();
@@ -3059,6 +3172,9 @@ export function useChartSession(
         // Stops this map's Rust decode if the open fails or is superseded
         const audioCancel = new DecodeCancelToken();
         try {
+            // A save in progress may be writing this same file (another
+            // difficulty of a .sm / .ssc): read it once it is done
+            while (savingRef.current) await savingDoneRef.current;
             const lazerMedia =
                 library.kind === "osu-lazer"
                     ? await resolveLazerMapMedia(mapPath)
@@ -3188,7 +3304,7 @@ export function useChartSession(
                 entryKey: effectiveEntryKey,
             });
             setExternalChange(null);
-            dismissedExternalTextRef.current = null;
+            dismissedExternalRef.current = null;
             setVersionHistoryOpen(false);
             const primingMs =
                 primingResult.status === "fulfilled" ? primingResult.value : 0;
@@ -3405,7 +3521,7 @@ export function useChartSession(
             setSession((s) =>
                 s && s.mapPath === active.mapPath ? nextSession : s,
             );
-            dismissedExternalTextRef.current = null;
+            dismissedExternalRef.current = null;
             setExternalChange(null);
             endCollabForReset("the map was converted to UTF-8");
             setHistory(createEditorHistory(reloaded));

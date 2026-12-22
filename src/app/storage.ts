@@ -87,6 +87,23 @@ export function isCollabGuestSession(session: Session | null): boolean {
     return session?.collabGuest !== undefined;
 }
 
+// The map on screen when a save started. `token` changes every time a map is
+// shown or closed.
+export interface ShownMap {
+    token: number;
+    entryKey: string;
+}
+
+// False once another map was opened (or this one closed or opened again):
+// what the save finished must not touch the editor then
+export function isMapStillShown(
+    started: ShownMap,
+    token: number,
+    session: Pick<Session, "entryKey"> | null,
+): boolean {
+    return token === started.token && session?.entryKey === started.entryKey;
+}
+
 const LEGACY_LIBRARY_KEY = "libraryRoot";
 const LIBRARIES_KEY = "hiro.libraries";
 const RECENT_MAPS_KEY = "hiro.recentMaps";
