@@ -39,8 +39,11 @@ export class MetronomeScheduler {
         if (!this.player.clockReady) return;
 
         const now = this.player.timeMs();
-        const windowStart = now + offsetMs - 5;
-        const windowEnd = now + offsetMs + LOOKAHEAD_MS * this.player.rate;
+        // The offset is real time (as in ClickScheduler), the window song time
+        const songOffsetMs = offsetMs * this.player.rate;
+        const windowStart = now + songOffsetMs - 5;
+        const windowEnd =
+            now + songOffsetMs + LOOKAHEAD_MS * this.player.rate;
         const from = Math.max(windowStart, this.lastScheduledMs);
         if (windowEnd <= from) return;
 
@@ -48,7 +51,8 @@ export class MetronomeScheduler {
         let scheduled = 0;
         for (const line of gridLines(timingPoints, from, windowEnd, 1)) {
             if (line.time <= this.lastScheduledMs + MIN_BEEP_GAP_MS) continue;
-            const ctxTime = this.player.toCtxTime(line.time - offsetMs);
+            const ctxTime =
+                this.player.toCtxTime(line.time) - offsetMs / 1000;
             if (ctxTime >= ctxNow - 0.005) {
                 this.scheduleBeep(
                     Math.max(ctxTime, ctxNow),

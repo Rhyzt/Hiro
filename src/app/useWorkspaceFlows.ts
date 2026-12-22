@@ -1197,6 +1197,7 @@ export function useWorkspaceFlows(
                     target.chart,
                     rate,
                     audioFileName,
+                    { keepPitch },
                 );
                 const osuFileName = buildOsuFileName(
                     scaledChart.metadata.artist,

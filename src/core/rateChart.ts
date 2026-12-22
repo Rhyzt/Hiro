@@ -76,9 +76,16 @@ export function mergeRateList(
     return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([, val]) => val);
 }
 
-export function buildRateDiffName(baseDiffName: string, rate: number): string {
+// "(Pitched)" marks a rate whose pitch changes with the speed, so it never
+// shares its name with the keep-pitch one.
+export function buildRateDiffName(
+    baseDiffName: string,
+    rate: number,
+    keepPitch: boolean,
+): string {
     const clean = baseDiffName.trim() || "Difficulty";
-    return `${clean} ${formatRateTag(rate)}`;
+    const suffix = keepPitch || isUnityRate(rate) ? "" : " (Pitched)";
+    return `${clean} ${formatRateTag(rate)}${suffix}`;
 }
 
 // Derives a deterministic MP3 filename inside the beatmapset folder for a given rate.
@@ -165,7 +172,7 @@ export function scaleOsuChartForRate(
     source: Chart,
     rate: number,
     audioFile: string,
-    options?: { diffName?: string },
+    options?: { diffName?: string; keepPitch?: boolean },
 ): Chart {
     const r = clampChartRate(rate);
     const inv = 1 / r;
@@ -205,7 +212,11 @@ export function scaleOsuChartForRate(
 
     const diffName =
         options?.diffName?.trim() ||
-        buildRateDiffName(source.metadata.diffName, r);
+        buildRateDiffName(
+            source.metadata.diffName,
+            r,
+            options?.keepPitch ?? false,
+        );
 
     const scaledOriginal = buildScaledOsuOriginal(source, r);
 

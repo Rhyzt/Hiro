@@ -567,6 +567,30 @@ export function advancePlaytest(
     updateFinishedFlag(state);
 }
 
+// Status of a note edited during the run. One already judged keeps its result
+// unless it moved ahead of the hit window (it can be played again there), and
+// one not judged yet that moved into the past is left out (null), like a new
+// note placed there: neither may turn into a miss.
+function editedNoteStatus(
+    existing: PlaytestNote,
+    note: Note,
+    currentTimeMs: number,
+    missWindowMs: number,
+): PlaytestNoteStatus | null {
+    if (existing.status === "pending" || existing.status === "fake") {
+        return note.time >= currentTimeMs - missWindowMs ? "pending" : null;
+    }
+    if (note.time > currentTimeMs + missWindowMs) return "pending";
+    if (existing.status !== "holding") return existing.status;
+    // Still held, unless there is nothing left to hold in this lane
+    return isHoldNote(note) &&
+        note.type === existing.note.type &&
+        note.lane === existing.note.lane &&
+        note.release >= currentTimeMs
+        ? "holding"
+        : "hit";
+}
+
 // Syncs live chart edits into an active PlaytestState without resetting combo.
 export function syncPlaytestChart(
     state: PlaytestState,
@@ -594,14 +618,22 @@ export function syncPlaytestChart(
                 (!isHoldNote(note) ||
                     !isHoldNote(existing.note) ||
                     Math.abs(existing.note.release - note.release) < 1);
+            const status = unjudgeable
+                ? "fake"
+                : sameSpot && existing.status !== "fake"
+                  ? existing.status
+                  : editedNoteStatus(
+                        existing,
+                        note,
+                        currentTimeMs,
+                        state.windows.miss,
+                    );
+            if (status === null) continue;
             nextNotes.push({
                 note,
-                status: unjudgeable
-                    ? "fake"
-                    : sameSpot && existing.status !== "fake"
-                      ? existing.status
-                      : "pending",
-                ...(sameSpot && existing.rollLifeUntilMs !== undefined
+                status,
+                ...((sameSpot || status === "holding") &&
+                existing.rollLifeUntilMs !== undefined
                     ? { rollLifeUntilMs: existing.rollLifeUntilMs }
                     : {}),
             });

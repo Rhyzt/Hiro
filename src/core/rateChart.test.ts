@@ -4,6 +4,7 @@ import type { Chart } from "./model";
 import { createNewChart } from "./newChart";
 import {
     buildRateAudioFileName,
+    buildRateDiffName,
     buildRateRangeList,
     formatRateTag,
     mergeRateList,
@@ -36,6 +37,35 @@ describe("rateChart", () => {
         expect(buildRateAudioFileName("audio.mp3", 1.0, false)).toBe(
             "audio.mp3",
         );
+    });
+
+    it("names pitch-shifted and keep-pitch rates differently", () => {
+        expect(buildRateDiffName("Hard", 1.1, false)).toBe(
+            "Hard 1.1x (Pitched)",
+        );
+        expect(buildRateDiffName("Hard", 1.1, true)).toBe("Hard 1.1x");
+        // Nothing changes pitch at 1.0x
+        expect(buildRateDiffName("Hard", 1.0, false)).toBe("Hard 1.0x");
+
+        const source = createNewChart({
+            format: "osu",
+            title: "Track",
+            artist: "Artist",
+            mapper: "Mapper",
+            diffName: "Hard",
+            keyCount: 4,
+            bpm: 160,
+            meter: 4,
+            hp: 8,
+            od: 8,
+            audioFile: "audio.mp3",
+        });
+        const names = [false, true].map(
+            (keepPitch) =>
+                scaleOsuChartForRate(source, 1.1, "a.mp3", { keepPitch })
+                    .metadata.diffName,
+        );
+        expect(names).toEqual(["Hard 1.1x (Pitched)", "Hard 1.1x"]);
     });
 
     it("scales notes, LNs, BPM, SVs, breaks, bookmarks, and PreviewTime while keeping HP/OD", () => {
@@ -94,7 +124,7 @@ describe("rateChart", () => {
         expect(osuText).not.toContain("mv.mp4");
 
         const reparsed = parseOsu(osuText);
-        expect(reparsed.metadata.diffName).toBe("4K Hard 1.25x");
+        expect(reparsed.metadata.diffName).toBe("4K Hard 1.25x (Pitched)");
         expect(reparsed.difficulty).toEqual({ hp: 7.5, od: 8.5 });
         expect(reparsed.timingPoints[0].bpm).toBeCloseTo(200, 2);
         expect(reparsed.svPoints[0]).toMatchObject({

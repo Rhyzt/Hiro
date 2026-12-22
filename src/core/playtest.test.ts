@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { demoChart } from "../demo";
-import { Chart } from "./model";
+import type { Chart, Note } from "./model";
 import {
     advancePlaytest,
     clampPlaytestSpeed,
@@ -199,5 +199,69 @@ describe("playtest engine", () => {
             "dropped",
         );
         expect(dropState.combo).toBe(0);
+    });
+});
+
+describe("syncPlaytestChart with notes edited during the run", () => {
+    const withNotes = (...notes: Note[]): Chart => ({ ...demoChart, notes });
+    const rice = (time: number): Note => ({ id: 1, type: "rice", lane: 0, time });
+    const ln = (time: number, release: number): Note => ({
+        id: 1,
+        type: "ln",
+        lane: 0,
+        time,
+        release,
+    });
+
+    it("keeps the result of a note that was already hit", () => {
+        for (const now of [1000, 1500]) {
+            const state = createPlaytestState(withNotes(rice(1000)), 0);
+            expect(pressPlaytestLane(state, 0, 1000)).toBe("MAX");
+            advancePlaytest(state, now);
+            syncPlaytestChart(state, withNotes(rice(1015)), now);
+            advancePlaytest(state, 2000);
+            expect(state.counts.MISS).toBe(0);
+            expect(state.combo).toBe(1);
+        }
+    });
+
+    it("makes a judged note playable again when it moves ahead", () => {
+        const state = createPlaytestState(withNotes(rice(1000)), 0);
+        pressPlaytestLane(state, 0, 1000);
+        syncPlaytestChart(state, withNotes(rice(3000)), 1100);
+        expect(state.notes[0].status).toBe("pending");
+        expect(pressPlaytestLane(state, 0, 3000)).toBe("MAX");
+    });
+
+    it("leaves out a note that moves into the past before being judged", () => {
+        const state = createPlaytestState(withNotes(rice(5000)), 0);
+        syncPlaytestChart(state, withNotes(rice(1000)), 3000);
+        advancePlaytest(state, 3010);
+        expect(state.notes).toHaveLength(0);
+        expect(state.counts.MISS).toBe(0);
+    });
+
+    it("still counts an unedited note that was missed", () => {
+        const chart = withNotes(rice(1000));
+        const state = createPlaytestState(chart, 0);
+        syncPlaytestChart(state, { ...chart }, 1500);
+        advancePlaytest(state, 1500);
+        expect(state.counts.MISS).toBe(1);
+    });
+
+    it("keeps holding an LN when its end changes", () => {
+        const state = createPlaytestState(withNotes(ln(1000, 2000)), 0);
+        pressPlaytestLane(state, 0, 1000);
+        syncPlaytestChart(state, withNotes(ln(1000, 2500)), 1500);
+        expect(state.notes[0].status).toBe("holding");
+        expect(releasePlaytestLane(state, 0, 2500)).toBe("MAX");
+
+        // Its new end already went by: nothing left to release
+        const short = createPlaytestState(withNotes(ln(1000, 2000)), 0);
+        pressPlaytestLane(short, 0, 1000);
+        syncPlaytestChart(short, withNotes(ln(1000, 1200)), 1800);
+        advancePlaytest(short, 3000);
+        expect(short.counts.MISS).toBe(0);
+        expect(short.notes[0].status).toBe("hit");
     });
 });

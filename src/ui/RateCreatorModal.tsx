@@ -374,6 +374,7 @@ export function RateCreatorModal({
                                 title={buildRateDiffName(
                                     chart.metadata.diffName,
                                     r,
+                                    keepPitch,
                                 )}
                             >
                                 <span className="rate-chip-label">
