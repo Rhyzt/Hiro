@@ -249,7 +249,10 @@ export function formatSmCombos(items: readonly SmComboSegment[]): string {
 
 // Last index i in [0, n) where `pred(i)` holds, for a predicate that is true
 // on a prefix and false after it; -1 when it holds nowhere
-function lastIndexWhere(n: number, pred: (i: number) => boolean): number {
+export function lastIndexWhere(
+    n: number,
+    pred: (i: number) => boolean,
+): number {
     let lo = 0;
     let hi = n - 1;
     let result = -1;
