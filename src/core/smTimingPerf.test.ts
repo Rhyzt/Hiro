@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SmBeatValue, SmTimingData } from "./model";
-import { buildSmBeatClock, buildSmSvTrack, SM_BEAT_EPS } from "./smTiming";
+import { buildSmBeatClock, buildSmSvTrack } from "./smTiming";
 
 function emptyTiming(): SmTimingData {
     return {
@@ -39,12 +39,13 @@ describe("StepMania clock on huge gimmick charts", () => {
         warps.sort((a, b) => a.beat - b.beat);
         fakes.sort((a, b) => a.beat - b.beat);
         const clock = buildSmBeatClock({ ...emptyTiming(), warps, fakes });
+        const row = (beat: number) => Math.round(beat * 48);
         const inside = (list: SmBeatValue[], beat: number) =>
             list.some(
                 (r) =>
                     r.value > 0 &&
-                    beat >= r.beat - SM_BEAT_EPS &&
-                    beat < r.beat + r.value - SM_BEAT_EPS,
+                    row(beat) >= row(r.beat) &&
+                    row(beat) < row(r.beat) + row(r.value),
             );
         for (let i = 0; i < 4000; i++) {
             const beat = rand() * 1000;

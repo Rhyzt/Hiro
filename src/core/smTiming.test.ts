@@ -248,6 +248,51 @@ ${tags}
         ).toEqual([0, 1, 2, 3, 8]);
     });
 
+    // Beats in the file are rounded; StepMania reads them as 1/48 rows
+    it("keeps notes on the right side of stops and delays on 1/12 and 1/24", () => {
+        const timeAt = (
+            beat: number,
+            pauses: { stops?: number[]; delays?: number[] },
+        ): number => {
+            const list = (beats: number[] = []) =>
+                beats.map((b) => ({ beat: b, value: 1 }));
+            return Math.round(
+                buildSmBeatClock({
+                    ...createEmptySmTiming(0, 120),
+                    stops: list(pauses.stops),
+                    delays: list(pauses.delays),
+                }).beatToMs(beat),
+            );
+        };
+        // Written below or above the row, with 3 or 4 decimals
+        for (const beat of [1.333, 1.3333, 1.334]) {
+            expect(timeAt(4 / 3, { stops: [beat] })).toBe(667);
+            expect(timeAt(4 / 3, { delays: [beat] })).toBe(1667);
+            expect(timeAt(4 / 3, { stops: [beat], delays: [beat] })).toBe(1667);
+        }
+        for (const beat of [1.666, 1.6667]) {
+            expect(timeAt(5 / 3, { stops: [beat] })).toBe(833);
+            expect(timeAt(5 / 3, { delays: [beat] })).toBe(1833);
+        }
+        // The rows next to it are not affected
+        expect(timeAt(65 / 48, { stops: [1.3333] })).toBe(1677);
+        expect(timeAt(63 / 48, { delays: [1.3333] })).toBe(656);
+    });
+
+    it("starts and ends warps and fakes on their rows", () => {
+        const clock = buildSmBeatClock({
+            ...createEmptySmTiming(0, 120),
+            warps: [{ beat: 0.6667, value: 1.3333 }],
+            fakes: [{ beat: 2.6667, value: 0.6667 }],
+        });
+        expect(clock.isBeatWarped(31 / 48)).toBe(false);
+        expect(clock.isBeatWarped(2 / 3)).toBe(true);
+        expect(clock.isBeatWarped(95 / 48)).toBe(true);
+        expect(clock.isBeatWarped(2)).toBe(false);
+        expect(clock.isBeatFake(8 / 3)).toBe(true);
+        expect(clock.isBeatFake(10 / 3)).toBe(false);
+    });
+
     it("matches stops and warped notes by 1/48 row", () => {
         const clock = buildSmBeatClock({
             ...createEmptySmTiming(0, 120),

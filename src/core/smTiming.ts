@@ -17,6 +17,8 @@ import {
 } from "./svEdit";
 
 export const SM_BEAT_EPS = 1e-6;
+// How far from a row (in rows) a beat rounded to 4 decimals can be
+const ROW_ROUNDING_TOLERANCE = 0.01;
 const SPEED_RAMP_STEP_MS = 25;
 const MAX_RAMP_STEPS = 32;
 
@@ -110,6 +112,12 @@ export function hasSmGimmicks(t: SmTimingData | undefined): boolean {
 export function roundSmBeat(beat: number): number {
     const r = Math.round(beat * 10000) / 10000;
     return Object.is(r, -0) ? 0 : r;
+}
+
+// StepMania keeps notes and timing segments on 1/48 rows, whatever the
+// decimals of the beat in the file
+export function beatToRow(beat: number): number {
+    return Math.round(beat * SM_ROWS_PER_BEAT);
 }
 
 export function parseSmBeatValueList(raw: string): SmBeatValue[] {
@@ -268,25 +276,29 @@ export function lastIndexWhere(
     return result;
 }
 
-// beat -> true when some range r has r.beat - EPS <= beat < r.beat + r.value - EPS
-// (warps, fakes). Ranges sorted by start plus a running max of their ends:
-// one binary search per query instead of scanning every range.
+// beat -> true when its row is in some range r (warps, fakes), from the row of
+// r.beat up to the one r.value later (not included). Ranges sorted by start
+// plus a running max of their ends: one binary search per query instead of
+// scanning every range.
 function rangeMembership(
     ranges: readonly SmBeatValue[],
 ): (beat: number) => boolean {
-    const sorted = [...ranges].sort((a, b) => a.beat - b.beat);
+    const sorted = ranges
+        .map((r) => ({
+            start: beatToRow(r.beat),
+            end: beatToRow(r.beat) + beatToRow(r.value),
+        }))
+        .sort((a, b) => a.start - b.start);
     const maxEnd: number[] = [];
     let running = -Infinity;
     for (const r of sorted) {
-        running = Math.max(running, r.beat + r.value - SM_BEAT_EPS);
+        running = Math.max(running, r.end);
         maxEnd.push(running);
     }
     return (beat: number) => {
-        const i = lastIndexWhere(
-            sorted.length,
-            (k) => sorted[k].beat - SM_BEAT_EPS <= beat,
-        );
-        return i >= 0 && beat < maxEnd[i];
+        const row = beatToRow(beat);
+        const i = lastIndexWhere(sorted.length, (k) => sorted[k].start <= row);
+        return i >= 0 && row < maxEnd[i];
     };
 }
 
@@ -455,11 +467,10 @@ export function buildSmBeatClock(
     // StepMania (TimingData::IsWarpAtRow)
     const isInsideWarp = rangeMembership(warps);
     const pausedRows = new Set<number>();
-    for (const s of stops) pausedRows.add(Math.round(s.beat * SM_ROWS_PER_BEAT));
-    for (const d of delays) pausedRows.add(Math.round(d.beat * SM_ROWS_PER_BEAT));
+    for (const s of stops) pausedRows.add(beatToRow(s.beat));
+    for (const d of delays) pausedRows.add(beatToRow(d.beat));
     const isBeatWarped = (beat: number): boolean =>
-        isInsideWarp(beat) &&
-        !pausedRows.has(Math.round(beat * SM_ROWS_PER_BEAT));
+        isInsideWarp(beat) && !pausedRows.has(beatToRow(beat));
     const isBeatFake = rangeMembership(fakes);
 
     const pointSet = new Set<number>([0]);
@@ -553,7 +564,7 @@ export function buildSmBeatClock(
         s.departSec += shiftSec;
     }
 
-    const beatToMs = (beat: number): number => {
+    const knotBeatToMs = (beat: number): number => {
         if (beat <= states[0].beat + SM_BEAT_EPS) {
             const first = states[0];
             if (Math.abs(beat - first.beat) <= SM_BEAT_EPS) {
@@ -586,6 +597,42 @@ export function buildSmBeatClock(
         }
         const sec = st.departSec + ((beat - st.beat) * 60) / st.bpmAfter;
         return sec * 1000;
+    };
+
+    // Stops and delays whose beat is not exactly their row (1.3333 for the row
+    // at 4/3), by row
+    const offRowPauses = new Map<number, SmKnotState[]>();
+    for (const st of states) {
+        if (st.departSec <= st.arriveSec) continue;
+        const row = beatToRow(st.beat);
+        if (Math.abs(st.beat - row / SM_ROWS_PER_BEAT) <= SM_BEAT_EPS) continue;
+        const list = offRowPauses.get(row);
+        if (list) list.push(st);
+        else offRowPauses.set(row, [st]);
+    }
+
+    const beatToMs = (beat: number): number => {
+        const ms = knotBeatToMs(beat);
+        if (offRowPauses.size === 0) return ms;
+        const row = beatToRow(beat);
+        const pauses = offRowPauses.get(row);
+        if (
+            !pauses ||
+            Math.abs(beat * SM_ROWS_PER_BEAT - row) > ROW_ROUNDING_TOLERANCE
+        ) {
+            return ms;
+        }
+        // A row comes after its own delay and before its own stop, whichever
+        // side of it the rounded beat falls on
+        let shiftedSec = 0;
+        for (const st of pauses) {
+            if (st.beat < beat - SM_BEAT_EPS) {
+                shiftedSec -= st.departSec - st.noteSec;
+            } else if (st.beat > beat + SM_BEAT_EPS) {
+                shiftedSec += st.noteSec - st.arriveSec;
+            }
+        }
+        return ms + shiftedSec * 1000;
     };
 
     const msToBeat = (ms: number): number => {
@@ -996,7 +1043,9 @@ export function getCachedSmBeatClock(timing: SmTimingData): SmBeatClock {
 }
 
 // Beat a note head / tail sits on: the beat read from disk while it still
-// matches the note's time (warped rows share one time), else its time's beat
+// matches the note's time (warped rows share one time), else its time's beat:
+// the 1/48 row there, unless the note is off the rows by more than the
+// rounding of its time to whole ms
 export function noteBeatOn(
     clock: SmBeatClock,
     savedBeat: number | undefined,
@@ -1008,7 +1057,9 @@ export function noteBeatOn(
     ) {
         return savedBeat;
     }
-    return clock.msToBeat(ms);
+    const beat = clock.msToBeat(ms);
+    const rowBeat = beatToRow(beat) / SM_ROWS_PER_BEAT;
+    return Math.abs(clock.beatToMs(rowBeat) - ms) <= 1 ? rowBeat : beat;
 }
 
 // How much a hit on `beat` adds to the combo (#COMBOS). As in StepMania, the
@@ -1018,10 +1069,10 @@ export function comboHitAtBeat(
     beat: number,
 ): number {
     if (combos.length === 0) return 1;
-    const row = Math.round(beat * SM_ROWS_PER_BEAT);
+    const row = beatToRow(beat);
     const i = lastIndexWhere(
         combos.length,
-        (k) => Math.round(combos[k].beat * SM_ROWS_PER_BEAT) <= row,
+        (k) => beatToRow(combos[k].beat) <= row,
     );
     return combos[Math.max(0, i)].hit;
 }

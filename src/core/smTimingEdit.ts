@@ -12,6 +12,7 @@ import {
 } from "./model";
 import { formatSnapDivisor, smSnapBpmFactor, SM_ROWS_PER_BEAT } from "./snaps";
 import {
+    beatToRow,
     buildSmBeatClock,
     cloneSmTiming,
     createEmptySmTiming,
@@ -51,6 +52,26 @@ export function cursorBeatForChart(chart: Chart, timeMs: number): number {
     const clock = getCachedSmBeatClock(ensureSmTiming(chart));
     const raw = Math.max(0, clock.msToBeat(timeMs));
     return roundSmBeat(Math.round(raw * TICKS_PER_BEAT) / TICKS_PER_BEAT);
+}
+
+// Beat for a stop or delay placed at the cursor. Every beat of a warp shares one
+// time, which cursorBeatForChart reads as its last beat: a pause goes on the
+// first one, before the jump ("stop, then warp").
+export function cursorBeatForPause(chart: Chart, timeMs: number): number {
+    const timing = ensureSmTiming(chart);
+    const clock = getCachedSmBeatClock(timing);
+    let beat = cursorBeatForChart(chart, timeMs);
+    for (;;) {
+        // Again from its start: another warp may end right there
+        const warp = timing.warps.find(
+            (w) =>
+                w.beat < beat - SM_BEAT_EPS &&
+                beatToRow(beat) <= beatToRow(w.beat) + beatToRow(w.value) &&
+                Math.abs(clock.beatToMs(w.beat) - clock.beatToMs(beat)) < 0.5,
+        );
+        if (!warp) return beat;
+        beat = warp.beat;
+    }
 }
 
 // Moves the notes with their beats onto a new clock. Each one keeps the beat it

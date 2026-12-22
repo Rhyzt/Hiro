@@ -23,6 +23,8 @@ import {
     addSmBeatValue,
     addSmSpeed,
     addSmTimeSignature,
+    cursorBeatForChart,
+    cursorBeatForPause,
     removeSmBeatValue,
     setSmSplitTiming,
     updateSmBeatValue,
@@ -696,6 +698,52 @@ describe("notes inside a warp", () => {
         const back = removeSmBeatValue(warped, "warps", 0);
         expect(back.notes[0]).toMatchObject({ time: 2125, release: 2375 });
         expect(back.notes[1].time).toBe(2500);
+    });
+
+    it("puts a stop or delay at the cursor before the warp, not after it", () => {
+        const chart = parseSmCharts(warpSsc)[0].chart;
+        // Beats 4 to 6 are all at 2000 ms
+        expect(cursorBeatForChart(chart, 2000)).toBe(6);
+        expect(cursorBeatForPause(chart, 2000)).toBe(4);
+        expect(cursorBeatForPause(chart, 1500)).toBe(3);
+        expect(cursorBeatForPause(chart, 2500)).toBe(7);
+
+        // The stop on beat 4 is judged again, and tells both ends apart
+        const stopped = addSmBeatValue(chart, "stops", 4, 0.5);
+        expect(stopped.notes.map((n) => [n.smBeat, n.time])).toEqual([
+            [4, 2000],
+            [5, 2500],
+            [6, 2500],
+            [7, 3000],
+        ]);
+        expect(stopped.notes.map((n) => n.warped ?? false)).toEqual([
+            false,
+            true,
+            false,
+            false,
+        ]);
+        expect(cursorBeatForPause(stopped, 2000)).toBe(4);
+        expect(cursorBeatForPause(stopped, 2500)).toBe(6);
+
+        // Warps one after another count as one
+        const chained = addSmBeatValue(chart, "warps", 6, 1);
+        expect(cursorBeatForPause(chained, 2000)).toBe(4);
+    });
+
+    it("keeps notes placed in Hiro on the stop added at their beat", () => {
+        const empty = warpSsc
+            .replace("#WARPS:4.000=2.000;\n", "")
+            .replace("#BPMS:0.000=120.000;", "#BPMS:0.000=130.000;")
+            .replace("1000\n1000\n1000\n1000\n;", "0000\n0000\n0000\n0000\n;");
+        // Their times are whole ms: a little after beats 1 and 4/3
+        for (const ms of [462, 616]) {
+            const placed = addNote(parseSmCharts(empty)[0].chart, 0, ms, ms);
+            const beat = cursorBeatForPause(placed, ms);
+            const stopped = addSmBeatValue(placed, "stops", beat, 1);
+            expect(Math.abs(stopped.notes[0].time - ms)).toBeLessThanOrEqual(1);
+            const [saved] = parseSmCharts(writeSsc(stopped))[0].chart.notes;
+            expect(Math.abs(saved.time - ms)).toBeLessThanOrEqual(1);
+        }
     });
 
     it("moves the warped rows with the warp when a BPM edit locks the time", () => {

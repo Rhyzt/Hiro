@@ -200,9 +200,15 @@ export function SmTimingPanel({
         else onSeek(ms);
     }
 
+    function cursorBeatFor(c: Chart, field: GimmickKind): number {
+        return field === "stops" || field === "delays"
+            ? smEdit.cursorBeatForPause(c, currentTime)
+            : smEdit.cursorBeatForChart(c, currentTime);
+    }
+
     function addGimmickAtCursor() {
         onApply((c) => {
-            const beat = smEdit.cursorBeatForChart(c, currentTime);
+            const beat = cursorBeatFor(c, activeKind);
             if (activeKind === "speeds")
                 return smEdit.addSmSpeed(c, beat, 1, 0, "beats");
             if (activeKind === "combos")
@@ -339,12 +345,7 @@ export function SmTimingPanel({
                                                 c,
                                                 field,
                                                 safeGimmickIdx,
-                                                {
-                                                    beat: smEdit.cursorBeatForChart(
-                                                        c,
-                                                        currentTime,
-                                                    ),
-                                                },
+                                                { beat: cursorBeatFor(c, field) },
                                             ),
                                         )
                                     }

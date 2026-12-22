@@ -7,6 +7,7 @@
 
 import { isHoldNote, type Note, type SmTimingData } from "./model";
 import {
+    beatToRow,
     getCachedSmBeatClock,
     lastIndexWhere,
     noteBeatOn,
@@ -55,11 +56,6 @@ export interface SmScrollFrame {
 export interface SmBeatRange {
     start: number;
     end: number;
-}
-
-// StepMania keeps every segment on a 1/48 row
-function beatToRow(beat: number): number {
-    return Math.round(beat * SM_ROWS_PER_BEAT);
 }
 
 function buildSpeedRamps(
