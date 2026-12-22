@@ -8,6 +8,7 @@ import type {
     SmTimingData,
     TimingPoint,
 } from "./model";
+import { SM_ROWS_PER_BEAT } from "./snaps";
 import {
     buildSvTrack,
     buildSvTrackFromSpeedSegments,
@@ -447,7 +448,15 @@ export function buildSmBeatClock(
         return i < 0 ? 4 : sigs[i].numerator;
     };
 
-    const isBeatWarped = rangeMembership(warps);
+    // A row inside a warp with a stop or delay on it is still judged, as in
+    // StepMania (TimingData::IsWarpAtRow)
+    const isInsideWarp = rangeMembership(warps);
+    const pausedRows = new Set<number>();
+    for (const s of stops) pausedRows.add(Math.round(s.beat * SM_ROWS_PER_BEAT));
+    for (const d of delays) pausedRows.add(Math.round(d.beat * SM_ROWS_PER_BEAT));
+    const isBeatWarped = (beat: number): boolean =>
+        isInsideWarp(beat) &&
+        !pausedRows.has(Math.round(beat * SM_ROWS_PER_BEAT));
     const isBeatFake = rangeMembership(fakes);
 
     const pointSet = new Set<number>([0]);
@@ -983,8 +992,39 @@ export function getCachedSmBeatClock(timing: SmTimingData): SmBeatClock {
     return clock;
 }
 
-// True if `note` is an explicit 'F' fake, sits inside a #WARPS range, or falls
-// inside a #FAKES region.
+// Beat a note head / tail sits on: the beat read from disk while it still
+// matches the note's time (warped rows share one time), else its time's beat
+export function noteBeatOn(
+    clock: SmBeatClock,
+    savedBeat: number | undefined,
+    ms: number,
+): number {
+    if (
+        savedBeat !== undefined &&
+        Math.abs(clock.beatToMs(savedBeat) - ms) <= 1
+    ) {
+        return savedBeat;
+    }
+    return clock.msToBeat(ms);
+}
+
+// How much a hit on `beat` adds to the combo (#COMBOS). As in StepMania, the
+// first segment also covers the beats before it.
+export function comboHitAtBeat(
+    combos: readonly SmComboSegment[],
+    beat: number,
+): number {
+    if (combos.length === 0) return 1;
+    const row = Math.round(beat * SM_ROWS_PER_BEAT);
+    const i = lastIndexWhere(
+        combos.length,
+        (k) => Math.round(combos[k].beat * SM_ROWS_PER_BEAT) <= row,
+    );
+    return combos[Math.max(0, i)].hit;
+}
+
+// True if `note` is an explicit 'F' fake, sits inside a #WARPS range (unless
+// its row has a stop or delay), or falls inside a #FAKES region.
 export function isChartNoteUnjudgeable(
     chart: Pick<Chart, "smTiming">,
     note: Note,
@@ -994,5 +1034,5 @@ export function isChartNoteUnjudgeable(
         return false;
     }
     const clock = getCachedSmBeatClock(chart.smTiming);
-    return clock.isBeatFake(clock.msToBeat(note.time));
+    return clock.isBeatFake(noteBeatOn(clock, note.smBeat, note.time));
 }

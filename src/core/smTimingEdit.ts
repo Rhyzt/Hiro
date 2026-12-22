@@ -16,6 +16,7 @@ import {
     cloneSmTiming,
     createEmptySmTiming,
     getCachedSmBeatClock,
+    noteBeatOn,
     resolveSmImplicitWarps,
     roundSmBeat,
     SM_BEAT_EPS,
@@ -956,22 +957,6 @@ function round6(value: number): number {
 
 function formatBeatLabel(beat: number): string {
     return String(Math.round(beat * 1000) / 1000);
-}
-
-// Beat a note head / tail sits on: the beat read from disk while it still
-// matches the note's time (warped rows share one time), else its time's beat
-export function noteBeatOn(
-    clock: SmBeatClock,
-    savedBeat: number | undefined,
-    ms: number,
-): number {
-    if (
-        savedBeat !== undefined &&
-        Math.abs(clock.beatToMs(savedBeat) - ms) <= 1
-    ) {
-        return savedBeat;
-    }
-    return clock.msToBeat(ms);
 }
 
 function isOnSmRow(beat: number): boolean {

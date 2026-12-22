@@ -214,7 +214,7 @@ interface NoteBase {
     lane: number;
     id: number;
     fake?: boolean; // StepMania explicit fake tap note ('F')
-    warped?: boolean; // StepMania note inside a #WARPS beat range
+    warped?: boolean; // StepMania note a #WARPS range skips (rows with a stop or delay are still judged)
     smBeat?: number; // StepMania head beat as read (or as last retimed), reused on save while the time still matches
     smEndBeat?: number; // StepMania tail beat as read (hold tails), same rule
     hitSound?: number; // which sounds play (whistle, finish, clap...)

@@ -1,5 +1,10 @@
 import { isHoldNote, type Chart, type ChartFormat, type Note } from "./model";
-import { isChartNoteUnjudgeable } from "./smTiming";
+import {
+    comboHitAtBeat,
+    getCachedSmBeatClock,
+    isChartNoteUnjudgeable,
+    noteBeatOn,
+} from "./smTiming";
 
 const MIN_PLAYTEST_SPEED = 0.2;
 const MAX_PLAYTEST_SPEED = 3.5;
@@ -49,6 +54,10 @@ export interface PlaytestNote {
     note: Note;
     status: PlaytestNoteStatus;
     rollLifeUntilMs?: number;
+    // StepMania #COMBOS: what hitting the head / finishing the hold adds to
+    // the combo (1 when absent)
+    comboGain?: number;
+    endComboGain?: number;
 }
 
 export interface HitErrorSample {
@@ -265,6 +274,27 @@ export function computePlaytestAccuracy(counts: JudgmentCounts): number {
     return (weighted / (total * 300)) * 100;
 }
 
+function noteComboGains(
+    chart: Chart,
+    note: Note,
+): Pick<PlaytestNote, "comboGain" | "endComboGain"> {
+    const sm = chart.smTiming;
+    if (!sm || sm.combos.length === 0) return {};
+    const clock = getCachedSmBeatClock(sm);
+    const comboGain = comboHitAtBeat(
+        sm.combos,
+        noteBeatOn(clock, note.smBeat, note.time),
+    );
+    if (!isHoldNote(note)) return { comboGain };
+    return {
+        comboGain,
+        endComboGain: comboHitAtBeat(
+            sm.combos,
+            noteBeatOn(clock, note.smEndBeat, note.release),
+        ),
+    };
+}
+
 export function createPlaytestState(
     chart: Chart,
     startTimeMs: number = 0,
@@ -280,6 +310,7 @@ export function createPlaytestState(
             status: isChartNoteUnjudgeable(chart, note)
                 ? ("fake" as const)
                 : ("pending" as const),
+            ...noteComboGains(chart, note),
         }));
 
     return {
@@ -305,12 +336,13 @@ function recordJudgment(
     judgment: Judgment,
     timeMs: number,
     deltaMs: number | null,
+    comboGain: number = 1,
 ): void {
     state.counts[judgment]++;
     if (judgment === "MISS") {
         state.combo = 0;
     } else {
-        state.combo++;
+        state.combo += comboGain;
         if (state.combo > state.maxCombo) state.maxCombo = state.combo;
     }
     state.lastJudgment = judgment;
@@ -424,7 +456,13 @@ export function pressPlaytestLane(
 
     if (playableCandidate.note.type === "rice") {
         playableCandidate.status = judgment === "MISS" ? "missed" : "hit";
-        recordJudgment(state, judgment, timeMs, delta);
+        recordJudgment(
+            state,
+            judgment,
+            timeMs,
+            delta,
+            playableCandidate.comboGain,
+        );
     } else if (isHoldNote(playableCandidate.note)) {
         if (judgment === "MISS") {
             playableCandidate.status = "missed";
@@ -434,7 +472,13 @@ export function pressPlaytestLane(
             if (playableCandidate.note.type === "roll") {
                 playableCandidate.rollLifeUntilMs = timeMs + ROLL_TIMEOUT_MS;
             }
-            recordJudgment(state, judgment, timeMs, delta);
+            recordJudgment(
+                state,
+                judgment,
+                timeMs,
+                delta,
+                playableCandidate.comboGain,
+            );
         }
     }
 
@@ -472,7 +516,7 @@ export function releasePlaytestLane(
         }
 
         held.status = "hit";
-        recordJudgment(state, judgment, timeMs, delta);
+        recordJudgment(state, judgment, timeMs, delta, held.endComboGain);
         updateFinishedFlag(state);
         return judgment;
     }
@@ -501,7 +545,7 @@ export function releasePlaytestLane(
     const delta = timeMs - liftCandidate.note.time;
     const judgment = judgeDelta(Math.abs(delta), state.windows, 1) ?? "MISS";
     liftCandidate.status = judgment === "MISS" ? "missed" : "hit";
-    recordJudgment(state, judgment, timeMs, delta);
+    recordJudgment(state, judgment, timeMs, delta, liftCandidate.comboGain);
     updateFinishedFlag(state);
     return judgment;
 }
@@ -552,7 +596,13 @@ export function advancePlaytest(
             } else if (item.note.type === "roll") {
                 if (timeMs >= item.note.release) {
                     item.status = "hit";
-                    recordJudgment(state, "MAX", timeMs, null);
+                    recordJudgment(
+                        state,
+                        "MAX",
+                        timeMs,
+                        null,
+                        item.endComboGain,
+                    );
                 } else if (
                     timeMs >
                     (item.rollLifeUntilMs ?? item.note.time + ROLL_TIMEOUT_MS)
@@ -636,9 +686,14 @@ export function syncPlaytestChart(
                 existing.rollLifeUntilMs !== undefined
                     ? { rollLifeUntilMs: existing.rollLifeUntilMs }
                     : {}),
+                ...noteComboGains(chart, note),
             });
         } else if (note.time >= currentTimeMs - state.windows.miss) {
-            nextNotes.push({ note, status: unjudgeable ? "fake" : "pending" });
+            nextNotes.push({
+                note,
+                status: unjudgeable ? "fake" : "pending",
+                ...noteComboGains(chart, note),
+            });
         }
     }
 
@@ -662,13 +717,13 @@ export function stepPlaytestAuto(
         if (item.note.type === "ln") {
             if (timeMs >= item.note.release) {
                 item.status = "hit";
-                recordJudgment(state, "MAX", timeMs, 0);
+                recordJudgment(state, "MAX", timeMs, 0, item.endComboGain);
                 pulseUntilByLane.delete(item.note.lane);
             }
         } else if (item.note.type === "roll") {
             if (timeMs >= item.note.release) {
                 item.status = "hit";
-                recordJudgment(state, "MAX", timeMs, 0);
+                recordJudgment(state, "MAX", timeMs, 0, item.endComboGain);
                 pulseUntilByLane.delete(item.note.lane);
             } else {
                 item.rollLifeUntilMs = timeMs + ROLL_TIMEOUT_MS;
@@ -684,7 +739,7 @@ export function stepPlaytestAuto(
 
         if (item.note.type === "rice" || item.note.type === "lift") {
             item.status = "hit";
-            recordJudgment(state, "MAX", timeMs, 0);
+            recordJudgment(state, "MAX", timeMs, 0, item.comboGain);
             hitNotes.push(item.note);
             pulseUntilByLane.set(item.note.lane, timeMs + AUTO_TAP_PULSE_MS);
         } else if (isHoldNote(item.note)) {
@@ -692,12 +747,12 @@ export function stepPlaytestAuto(
             if (item.note.type === "roll") {
                 item.rollLifeUntilMs = timeMs + ROLL_TIMEOUT_MS;
             }
-            recordJudgment(state, "MAX", timeMs, 0);
+            recordJudgment(state, "MAX", timeMs, 0, item.comboGain);
             hitNotes.push(item.note);
 
             if (timeMs >= item.note.release) {
                 item.status = "hit";
-                recordJudgment(state, "MAX", timeMs, 0);
+                recordJudgment(state, "MAX", timeMs, 0, item.endComboGain);
                 pulseUntilByLane.set(
                     item.note.lane,
                     timeMs + AUTO_TAP_PULSE_MS,

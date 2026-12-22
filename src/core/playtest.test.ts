@@ -17,6 +17,7 @@ import {
     AUTO_TAP_PULSE_MS,
     stepPlaytestAuto,
 } from "./playtest";
+import { createEmptySmTiming } from "./smTiming";
 
 describe("playtest engine", () => {
     it("computes OD-based osu!mania windows and clamps scroll speed", () => {
@@ -199,6 +200,57 @@ describe("playtest engine", () => {
             "dropped",
         );
         expect(dropState.combo).toBe(0);
+    });
+});
+
+describe("StepMania #COMBOS in the playtest", () => {
+    // 120 BPM: beat 2 is at 1000 ms, beat 4 at 2000 ms
+    const chart: Chart = {
+        ...demoChart,
+        smTiming: {
+            ...createEmptySmTiming(0, 120),
+            combos: [
+                { beat: 0, hit: 1, miss: 1 },
+                { beat: 2, hit: 5, miss: 1 },
+                { beat: 4, hit: 0, miss: 1 },
+            ],
+        },
+        notes: [
+            { id: 1, type: "rice", lane: 0, time: 500 },
+            { id: 2, type: "rice", lane: 0, time: 1000 },
+            { id: 3, type: "ln", lane: 1, time: 1500, release: 2000 },
+        ],
+    };
+
+    it("multiplies the combo of the notes hit, not their judgments", () => {
+        const state = createPlaytestState(chart, 0);
+        pressPlaytestLane(state, 0, 500);
+        expect(state.combo).toBe(1);
+        pressPlaytestLane(state, 0, 1000);
+        expect(state.combo).toBe(6);
+        pressPlaytestLane(state, 1, 1500);
+        expect(state.combo).toBe(11);
+        // The LN ends where hits add nothing
+        releasePlaytestLane(state, 1, 2000);
+        expect(state.combo).toBe(11);
+        expect(state.counts.MAX).toBe(4);
+        expect(computePlaytestAccuracy(state.counts)).toBe(100);
+    });
+
+    it("gives Auto the same combo, and follows edits during the run", () => {
+        const state = createPlaytestState(chart, 0);
+        const pulses = new Map<number, number>();
+        for (const t of [500, 1000]) stepPlaytestAuto(state, t, pulses);
+        expect(state.combo).toBe(6);
+
+        const sm = chart.smTiming!;
+        const edited: Chart = {
+            ...chart,
+            smTiming: { ...sm, combos: [{ beat: 0, hit: 2, miss: 1 }] },
+        };
+        syncPlaytestChart(state, edited, 1100);
+        for (const t of [1500, 2000]) stepPlaytestAuto(state, t, pulses);
+        expect(state.combo).toBe(10);
     });
 });
 

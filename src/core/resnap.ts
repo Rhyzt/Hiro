@@ -10,8 +10,12 @@ import {
 } from "./model";
 import { activeLineSoundAt, EFFECT_KIAI } from "./hitsounds";
 import { isNoteLocked, isRangeLocked, type ChartSection } from "./sections";
-import { buildSmBeatClock, cloneSmTiming, roundSmBeat } from "./smTiming";
-import { noteBeatOn } from "./smTimingEdit";
+import {
+    buildSmBeatClock,
+    cloneSmTiming,
+    noteBeatOn,
+    roundSmBeat,
+} from "./smTiming";
 import { SM_ROWS_PER_BEAT } from "./snaps";
 import { activeSvAt } from "./svEdit";
 import { snapTime } from "./timing";

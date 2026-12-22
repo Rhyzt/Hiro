@@ -5,8 +5,10 @@ import {
     buildChartSvTrack,
     buildSmBeatClock,
     buildSmSvTrack,
+    comboHitAtBeat,
     createEmptySmTiming,
     hasSmGimmicks,
+    isChartNoteUnjudgeable,
     isNoteFake,
     resolveSmGimmickMarkers,
     resolveSmImplicitWarps,
@@ -192,6 +194,80 @@ describe("StepMania / Etterna gimmick timing & scroll engine", () => {
 
         const plain = resolve([[0, 120], [4, 240]], [[2, 1]]);
         expect(plain.same).toBe(true);
+    });
+
+    // TimingData::IsWarpAtRow
+    it("still judges the rows of a warp that have a stop or delay on them", () => {
+        const judgedBeats = (tags: string): number[] => {
+            const { chart } = parseSmCharts(`#TITLE:Warp Stops;
+#MUSIC:song.ogg;
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Challenge;
+#METER:1;
+#OFFSET:0;
+#BPMS:0=120;
+${tags}
+#NOTES:
+1000
+0100
+0010
+0001
+,
+1000
+0100
+0010
+0001
+,
+1000
+0000
+0000
+0000
+;
+`)[0];
+            return chart.notes
+                .filter((n) => !isChartNoteUnjudgeable(chart, n))
+                .map((n) => n.smBeat!)
+                .sort((a, b) => a - b);
+        };
+
+        expect(judgedBeats("#WARPS:4=4;")).toEqual([0, 1, 2, 3, 8]);
+        expect(judgedBeats("#WARPS:4=4;\n#STOPS:4=0.5;")).toEqual([
+            0, 1, 2, 3, 4, 8,
+        ]);
+        expect(judgedBeats("#WARPS:4=4;\n#STOPS:6=0.5;")).toEqual([
+            0, 1, 2, 3, 6, 8,
+        ]);
+        expect(judgedBeats("#WARPS:4=4;\n#DELAYS:6=0.5;")).toEqual([
+            0, 1, 2, 3, 6, 8,
+        ]);
+        // Beats 6 and 8 share one time here: only the saved beat tells which
+        // of them the fake region covers
+        expect(
+            judgedBeats("#WARPS:4=4;\n#DELAYS:6=0.5;\n#FAKES:6=1;"),
+        ).toEqual([0, 1, 2, 3, 8]);
+    });
+
+    it("matches stops and warped notes by 1/48 row", () => {
+        const clock = buildSmBeatClock({
+            ...createEmptySmTiming(0, 120),
+            warps: [{ beat: 1, value: 1 }],
+            stops: [{ beat: 1.333, value: 0.5 }],
+        });
+        expect(clock.isBeatWarped(4 / 3)).toBe(false);
+        expect(clock.isBeatWarped(1.5)).toBe(true);
+    });
+
+    it("reads how much a hit adds to the combo from #COMBOS", () => {
+        const combos = [
+            { beat: 4, hit: 3, miss: 1 },
+            { beat: 8, hit: 0, miss: 1 },
+        ];
+        expect(comboHitAtBeat([], 4)).toBe(1);
+        // The first segment also covers the beats before it
+        expect(comboHitAtBeat(combos, 0)).toBe(3);
+        expect(comboHitAtBeat(combos, 7.9)).toBe(3);
+        expect(comboHitAtBeat(combos, 8)).toBe(0);
     });
 
     it("keeps the cursor near the song when a warp never ends", () => {
