@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { appDataDir, join } from "@tauri-apps/api/path";
 import type { LibraryMapEntry, LibrarySource } from "../core/library";
+import type { WrittenFolders } from "../core/writtenFolders";
 import { tauriFs } from "./tauriFs";
 
 interface ScannedOsuMap {
@@ -57,6 +58,13 @@ async function cacheFilePath(): Promise<string> {
 
 export interface ScanLibraryOptions {
     hideLazerStableLinks?: boolean;
+    // Folders to read from disk even if the game's database lists them
+    writtenFolders?: WrittenFolders;
+}
+
+interface RawLibraryScan {
+    maps: ScannedOsuMap[];
+    settledFolders: string[];
 }
 
 // Scans a single library using the fast Rust header scanner and streams progress.
@@ -64,7 +72,12 @@ export async function scanLibrary(
     library: LibrarySource,
     onProgress?: (progress: RawScanProgress) => void,
     options?: ScanLibraryOptions,
-): Promise<{ entries: LibraryMapEntry[]; stats: RawScanProgress }> {
+): Promise<{
+    entries: LibraryMapEntry[];
+    stats: RawScanProgress;
+    // Written folders the game's database is up to date with again
+    settledFolders: string[];
+}> {
     let lastStats: RawScanProgress = {
         foldersScanned: 0,
         filesChecked: 0,
@@ -77,14 +90,15 @@ export async function scanLibrary(
         onProgress?.(msg);
     };
 
-    const raw = await invoke<ScannedOsuMap[]>("scan_library", {
+    const raw = await invoke<RawLibraryScan>("scan_library", {
         rootPath: library.rootPath,
         libraryKind: library.kind,
         skipLazerHardlinks: options?.hideLazerStableLinks ?? true,
+        writtenFolders: Object.keys(options?.writtenFolders?.[library.id] ?? {}),
         onProgress: channel,
     });
 
-    const entries = raw.map((item) => ({
+    const entries = raw.maps.map((item) => ({
         libraryId: library.id,
         libraryName: library.name,
         libraryKind: library.kind,
@@ -113,16 +127,26 @@ export async function scanLibrary(
         maniaFound: entries.length,
     };
 
-    return { entries, stats: lastStats };
+    return {
+        entries,
+        stats: lastStats,
+        settledFolders: raw.settledFolders,
+    };
 }
 
 export async function scanAllLibraries(
     libraries: readonly LibrarySource[],
     onProgress?: (progress: ScanProgress) => void,
     options?: ScanLibraryOptions,
-): Promise<{ maps: LibraryMapEntry[]; errors: string[] }> {
+): Promise<{
+    maps: LibraryMapEntry[];
+    errors: string[];
+    // Per library id (see scanLibrary)
+    settledFolders: Record<string, string[]>;
+}> {
     const maps: LibraryMapEntry[] = [];
     const errors: string[] = [];
+    const settledFolders: Record<string, string[]> = {};
 
     let totalFolders = 0;
     let totalFiles = 0;
@@ -138,7 +162,7 @@ export async function scanAllLibraries(
         });
 
         try {
-            const { entries, stats } = await scanLibrary(
+            const { entries, stats, settledFolders: settled } = await scanLibrary(
                 library,
                 (p) => {
                     onProgress?.({
@@ -152,6 +176,7 @@ export async function scanAllLibraries(
                 options,
             );
             maps.push(...entries);
+            settledFolders[library.id] = settled;
             totalFolders += stats.foldersScanned;
             totalFiles += stats.filesChecked;
             totalMania += entries.length;
@@ -161,7 +186,7 @@ export async function scanAllLibraries(
         }
     }
 
-    return { maps, errors };
+    return { maps, errors, settledFolders };
 }
 
 export async function getLibraryFingerprint(

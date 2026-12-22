@@ -878,7 +878,7 @@ function mergeNote(
 }
 
 // Where an item of each list goes: lists are kept sorted by it
-function itemOrder(key: ItemListKey, item: unknown): number {
+export function itemOrder(key: ItemListKey, item: unknown): number {
     if (smListOf(key) !== null) return (item as { beat: number }).beat;
     switch (key as ListKey) {
         case "timingPoints":

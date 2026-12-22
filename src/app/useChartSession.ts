@@ -399,6 +399,7 @@ export interface UseChartSessionOptions {
             options?: { immediate?: boolean },
         ) => void;
         recordRecent: (entry: RecentMapEntry) => void;
+        recordWritten: (libraryId: string, mapPaths: readonly string[]) => void;
     };
     editor: ChartSessionEditorBridge;
     isAutosaveBlocked: () => boolean;
@@ -2380,6 +2381,9 @@ export function useChartSession(
                     true,
                 );
             }
+            if (result.status === "saved") {
+                libraryAccess.recordWritten(session.libraryId, [mapPath]);
+            }
             if (!isStillShown(shown)) {
                 // Another map took its place: only what belongs to the saved
                 // one is kept
@@ -2472,6 +2476,9 @@ export function useChartSession(
                 now,
                 known,
             );
+            if (result.status === "saved") {
+                libraryAccess.recordWritten(activeSession.libraryId, [mapPath]);
+            }
             if (!isStillShown(shown)) {
                 if (result.status === "saved" || result.status === "unchanged") {
                     invalidateThumbnailIfBackgroundChanged(

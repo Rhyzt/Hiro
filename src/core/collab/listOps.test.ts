@@ -388,6 +388,53 @@ describe("two mappers editing SVs at once", () => {
         }
     });
 
+    it("leaves an SV another mapper changed after ours alone on Undo", () => {
+        const { clock, host, guest: g } = session(withSvs(demoChart, BASE_SVS));
+        // Two steps of the guest, then the host changes the same SV
+        g.edit(setSv(2000, 1.5, 2));
+        clock.flush();
+        g.edit(setSv(2000, 2, 3));
+        clock.flush();
+        host.edit(setSv(2000, 3, 4));
+        clock.flush();
+        for (let i = 0; i < 2; i++) {
+            g.undo();
+            clock.flush();
+            for (const c of [host, g]) expect(at(c.view, 2000)).toEqual([4]);
+        }
+        // Deleted by the host: Undo does not bring it back
+        g.edit(setSv(1000, 1, 5));
+        clock.flush();
+        host.edit((c) =>
+            withSvs(c, c.svPoints.filter((p) => p.time !== 1000)),
+        );
+        clock.flush();
+        g.undo();
+        clock.flush();
+        for (const c of [host, g]) expect(at(c.view, 1000)).toEqual([]);
+    });
+
+    it("still undoes the other SVs of a step", () => {
+        const { clock, host, guest: g } = session(withSvs(demoChart, BASE_SVS));
+        g.edit((c) =>
+            withSvs(c, c.svPoints.map((p) => ({ ...p, multiplier: 9 }))),
+        );
+        clock.flush();
+        host.edit(setSv(2000, 9, 4));
+        clock.flush();
+        g.undo();
+        clock.flush();
+        for (const c of [host, g]) {
+            expect(c.view.svPoints.map((p) => p.multiplier)).toEqual([
+                1, 4, 0.75,
+            ]);
+        }
+        // And Redo leaves the host's alone too
+        g.redo();
+        clock.flush();
+        expect(host.view.svPoints.map((p) => p.multiplier)).toEqual([9, 4, 9]);
+    });
+
     it("undoes only this mapper's SV", () => {
         const { clock, host, guest: g } = session(withSvs(demoChart, BASE_SVS));
         g.edit(addSv({ time: 500, multiplier: 2 }));

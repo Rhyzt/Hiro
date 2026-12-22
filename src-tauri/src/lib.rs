@@ -99,6 +99,7 @@ pub fn run() {
             library::resolve_map_background,
             library::resolve_map_audio_preview,
             library::scan_library,
+            library::find_sm_twins,
             library::check_library_fingerprint,
             lazer_realm::resolve_lazer_map_media,
             lazer_realm::clone_lazer_beatmapset,

@@ -9,6 +9,7 @@ import {
 import type { Chart } from "./model";
 import { buildSetFolderName } from "./newChart";
 import { parseQuaWithReport } from "./formats/qua";
+import { relativePathInside } from "./openMap";
 import type { FileOps } from "./saveMap";
 import { NotUtf8Error, readTextStrict } from "./textEncoding";
 
@@ -111,6 +112,29 @@ function patchEmptyQuaAudio(text: string, audioFile: string): string {
     return `AudioFile: ${audioFile}${eol}${text}`;
 }
 
+// The library entry of an imported chart. Its folder is the one of its own
+// file relative to the library, as the Rust scanners name it
+// (relative_folder_name): a package can hold several songs in subfolders.
+function importedEntry(
+    library: LibrarySource,
+    mapPath: string,
+    importFolder: string,
+    chart: Chart,
+    nowMs: number,
+): LibraryMapEntry {
+    const relative = relativePathInside(library.rootPath, mapPath);
+    const slash = relative?.lastIndexOf("/") ?? -1;
+    const folderName =
+        relative !== null && slash > 0 ? relative.slice(0, slash) : importFolder;
+    const packEnd = folderName.indexOf("/");
+    return {
+        ...chartToLibraryEntry(library, mapPath, folderName, chart, nowMs),
+        ...(library.kind === "stepmania" && packEnd > 0
+            ? { packName: folderName.slice(0, packEnd) }
+            : {}),
+    };
+}
+
 // Null when the file is not valid UTF-8: it is indexed as is, never rewritten
 async function readStrictOrNull(
     ops: Pick<FileOps, "readText" | "readTextStrict">,
@@ -145,7 +169,7 @@ export async function finalizeExtractedPackage(
             const text = await ops.readText(osuPath);
             const chart = parseOsu(text);
             entries.push(
-                chartToLibraryEntry(
+                importedEntry(
                     library,
                     osuPath,
                     extracted.folderName,
@@ -174,7 +198,7 @@ export async function finalizeExtractedPackage(
             }
             quaMapPaths.push(quaPath);
             entries.push(
-                chartToLibraryEntry(
+                importedEntry(
                     library,
                     quaPath,
                     extracted.folderName,
@@ -217,20 +241,20 @@ export async function finalizeExtractedPackage(
                         sm.speeds.length > 0 ||
                         sm.fakes.length > 0),
                 );
-                const fp = `${item.chart.keyCount}|${item.chart.metadata.diffName.trim().toLowerCase()}|${item.chart.notes.length}|${hasSscGimmicks ? 1 : 0}`;
+                const entry = importedEntry(
+                    library,
+                    smPath,
+                    extracted.folderName,
+                    item.chart,
+                    nowMs,
+                );
+                // Only within one song folder: two songs of a pack can have
+                // the same difficulty name and note count
+                const fp = `${entry.folderName.toLowerCase()}|${item.chart.keyCount}|${item.chart.metadata.diffName.trim().toLowerCase()}|${item.chart.notes.length}|${hasSscGimmicks ? 1 : 0}`;
                 if (seenSmFingerprints.has(fp)) continue;
                 seenSmFingerprints.add(fp);
 
-                entries.push({
-                    ...chartToLibraryEntry(
-                        library,
-                        smPath,
-                        extracted.folderName,
-                        item.chart,
-                        nowMs,
-                    ),
-                    chartIndex: item.chartIndex,
-                });
+                entries.push({ ...entry, chartIndex: item.chartIndex });
             }
         } catch {
             // Skip unreadable .sm / .ssc files
@@ -244,7 +268,8 @@ export async function finalizeExtractedPackage(
     }
 
     return {
-        folderName: extracted.folderName,
+        // The folder the Library shows after the import
+        folderName: entries[0].folderName,
         entries,
         skippedNonMania,
         quaMapPaths,
@@ -328,7 +353,7 @@ export async function indexImportedChartSource(
             const text = await ops.readText(osuPath);
             const chart = parseOsu(text);
             entries.push(
-                chartToLibraryEntry(
+                importedEntry(
                     library,
                     osuPath,
                     imported.folderName,
@@ -347,7 +372,7 @@ export async function indexImportedChartSource(
             const res = parseQuaWithReport(text);
             quaMapPaths.push(quaPath);
             entries.push(
-                chartToLibraryEntry(
+                importedEntry(
                     library,
                     quaPath,
                     imported.folderName,
@@ -376,19 +401,17 @@ export async function indexImportedChartSource(
             const text = await ops.readText(smPath);
             const parsedList = parseSmCharts(text);
             for (const item of parsedList) {
-                const fp = `${item.chart.keyCount}|${item.chart.metadata.diffName.trim().toLowerCase()}|${item.chart.notes.length}`;
+                const entry = importedEntry(
+                    library,
+                    smPath,
+                    imported.folderName,
+                    item.chart,
+                    nowMs,
+                );
+                const fp = `${entry.folderName.toLowerCase()}|${item.chart.keyCount}|${item.chart.metadata.diffName.trim().toLowerCase()}|${item.chart.notes.length}`;
                 if (seenSmFingerprints.has(fp)) continue;
                 seenSmFingerprints.add(fp);
-                entries.push({
-                    ...chartToLibraryEntry(
-                        library,
-                        smPath,
-                        imported.folderName,
-                        item.chart,
-                        nowMs,
-                    ),
-                    chartIndex: item.chartIndex,
-                });
+                entries.push({ ...entry, chartIndex: item.chartIndex });
             }
         } catch {
             // Skip unreadable .sm/.ssc files
@@ -402,7 +425,7 @@ export async function indexImportedChartSource(
     }
 
     return {
-        folderName: imported.folderName,
+        folderName: entries[0].folderName,
         importedWholeFolder: imported.importedWholeFolder,
         primaryMapPath: imported.primaryMapPath,
         entries,

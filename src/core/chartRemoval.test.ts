@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { planSmChartDeletion, removeSmChartOnDisk } from "./deleteChart";
+import {
+    planSmChartDeletion,
+    removeSmChartOnDisk,
+    twinsToDelete,
+    type SmTwin,
+} from "./deleteChart";
 import { parseSmCharts, removeSmChartFromText } from "./formats/sm";
 import {
     canDeleteDifficultyAlone,
@@ -66,6 +71,36 @@ const SSC_TEXT = `#TITLE:Split;
 0000
 ;
 `;
+
+describe("twinsToDelete", () => {
+    const pair = (smChartIndex: number, chartIndex: number): SmTwin => ({
+        smPath: "a/song.sm",
+        smChartIndex,
+        twin: {
+            mapPath: "a/song.ssc",
+            chartIndex,
+            keyCount: 4,
+            diffName: `Diff ${chartIndex}`,
+        },
+    });
+
+    it("takes the copies of the deleted chart only", () => {
+        const found = [pair(0, 2), pair(1, 0)];
+        expect(
+            twinsToDelete(found, { kind: "chart", chartIndex: 1 }).map(
+                (t) => t.chartIndex,
+            ),
+        ).toEqual([0]);
+        expect(twinsToDelete([], { kind: "file" })).toEqual([]);
+    });
+
+    it("lists each copy once, the later charts of a file first", () => {
+        const found = [pair(0, 0), pair(0, 3), pair(1, 3), pair(0, 1)];
+        expect(
+            twinsToDelete(found, { kind: "file" }).map((t) => t.chartIndex),
+        ).toEqual([3, 1, 0]);
+    });
+});
 
 describe("removeSmChartFromText", () => {
     it("cuts a .sm chart and its comment line, keeping the rest byte for byte", () => {

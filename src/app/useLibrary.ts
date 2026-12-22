@@ -46,7 +46,10 @@ import {
 import {
     planSmChartDeletion,
     removeSmChartOnDisk,
+    twinsToDelete,
     type ChartDeletePlan,
+    type SmTwin,
+    type SmTwinChart,
 } from "../core/deleteChart";
 import type { Chart } from "../core/model";
 import {
@@ -60,6 +63,12 @@ import {
 import { readTextStrict } from "../core/textEncoding";
 import { dirName, relativePathInside } from "../core/openMap";
 import type { Settings } from "../core/settings";
+import {
+    forgetLibraryFolders,
+    forgetSettledFolders,
+    recordWrittenMaps,
+    type WrittenFolders,
+} from "../core/writtenFolders";
 import {
     getLibraryFingerprint,
     getLibraryFingerprints,
@@ -75,6 +84,7 @@ import {
     backupDirFor,
     deleteBeatmapsetFolder,
     deleteOsuFile,
+    findSmTwins,
     hiroMapsDir,
     openInFileManager,
     tauriFs,
@@ -93,10 +103,12 @@ import {
     loadSavedLibraries,
     loadSavedPinnedMaps,
     loadSavedRecents,
+    loadSavedWrittenFolders,
     saveDefaultTargetLibrary,
     saveLibrariesToStorage,
     savePinnedMapsToStorage,
     saveRecentsToStorage,
+    saveWrittenFoldersToStorage,
     type AppView,
     type Session,
 } from "./storage";
@@ -116,6 +128,16 @@ export interface UseLibraryOptions {
     // Chart `chartIndex` was cut out of the .sm / .ssc file `mapPath`: the
     // per-chart data kept by index (sections, check prefs, work time) moves
     onChartRemoved: (mapPath: string, chartIndex: number) => void;
+}
+
+// How a difficulty is deleted, and its hidden copies in a .ssc (twinsToDelete)
+interface DifficultyDeletion {
+    plan: ChartDeletePlan;
+    twins: SmTwinChart[];
+}
+
+function chartFileName(mapPath: string): string {
+    return mapPath.split(/[\\/]/).pop() ?? mapPath;
 }
 
 type LibraryViewOwnedKey =
@@ -187,6 +209,8 @@ export interface UseLibraryResult {
     ) => void;
     syncLibraryFingerprint: (library: LibrarySource) => void;
     recordRecent: (entry: RecentMapEntry) => void;
+    // Hiro wrote (or deleted) these chart files: see core/writtenFolders.ts
+    recordWritten: (libraryId: string, mapPaths: readonly string[]) => void;
     revealSetInExplorer: (libraryId: string, folderName: string | null) => void;
     reshuffleRandomSeed: () => void;
 
@@ -287,6 +311,10 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     const libraryMapsRef = useRef(libraryMaps);
     libraryMapsRef.current = libraryMaps;
 
+    // Not shown anywhere, so it is no state
+    const writtenFoldersRef = useRef<WrittenFolders | null>(null);
+    writtenFoldersRef.current ??= loadSavedWrittenFolders();
+
     const [defaultTargetLibraryId, setDefaultTargetLibraryId] = useState<
         string | null
     >(loadDefaultTargetLibrary);
@@ -353,6 +381,24 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         }
     }
 
+    function writtenFolders(): WrittenFolders {
+        return writtenFoldersRef.current ?? {};
+    }
+
+    function setWrittenFolders(next: WrittenFolders) {
+        if (next === writtenFoldersRef.current) return;
+        writtenFoldersRef.current = next;
+        saveWrittenFoldersToStorage(next);
+    }
+
+    function recordWritten(libraryId: string, mapPaths: readonly string[]) {
+        const lib = librariesRef.current.find((l) => l.id === libraryId);
+        if (!lib) return;
+        setWrittenFolders(
+            recordWrittenMaps(writtenFolders(), lib, mapPaths, Date.now()),
+        );
+    }
+
     function syncLibraryFingerprint(lib: LibrarySource) {
         void getLibraryFingerprint(lib).then((fp) => {
             if (!fp) return;
@@ -379,18 +425,25 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             return;
         }
         const prevMaps = libraryMapsRef.current;
+        const startedMs = Date.now();
         setScanning(true);
         setScanError(null);
         setScanProgress(null);
         try {
-            const [{ maps, errors }, fingerprints] = await Promise.all([
+            const [{ maps, errors, settledFolders }, fingerprints] = await Promise.all([
                 scanAllLibraries(
                     targets,
                     (progress) => setScanProgress(progress),
-                    { hideLazerStableLinks: hideLazerLinks },
+                    {
+                        hideLazerStableLinks: hideLazerLinks,
+                        writtenFolders: writtenFolders(),
+                    },
                 ),
                 getLibraryFingerprints(targets),
             ]);
+            setWrittenFolders(
+                forgetSettledFolders(writtenFolders(), settledFolders, startedMs),
+            );
             // Imports and deletions made while scanning are kept (the list
             // may have changed since `prevMaps`); libraries not scanned are
             // dropped, as a full rescan always did
@@ -431,6 +484,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         scanOptions?: { manual?: boolean },
     ) {
         const prevMaps = libraryMapsRef.current;
+        const startedMs = Date.now();
         setScanning(true);
         setScanError(null);
         setScanProgress({
@@ -441,7 +495,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             maniaFound: 0,
         });
         try {
-            const [{ entries }, fp] = await Promise.all([
+            const [{ entries, settledFolders }, fp] = await Promise.all([
                 scanLibrary(
                     target,
                     (p) =>
@@ -452,10 +506,20 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                             filesChecked: p.filesChecked,
                             maniaFound: p.maniaFound,
                         }),
-                    { hideLazerStableLinks: hideLazerLinks },
+                    {
+                        hideLazerStableLinks: hideLazerLinks,
+                        writtenFolders: writtenFolders(),
+                    },
                 ),
                 getLibraryFingerprint(target),
             ]);
+            setWrittenFolders(
+                forgetSettledFolders(
+                    writtenFolders(),
+                    { [target.id]: settledFolders },
+                    startedMs,
+                ),
+            );
             // Merged into the list as it is now, not as it was when the scan
             // started (imports / deletions meanwhile must survive)
             const nextMaps = mergeRescannedLibraries(
@@ -525,15 +589,26 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         if (stale.length === 0) return;
 
         const prevMaps = libraryMapsRef.current;
+        const startedMs = Date.now();
         const staleIds = new Set(stale.map((l) => l.id));
         setScanning(true);
         setScanError(null);
         setScanProgress(null);
         try {
-            const { maps: rescanned, errors } = await scanAllLibraries(
+            const {
+                maps: rescanned,
+                errors,
+                settledFolders,
+            } = await scanAllLibraries(
                 stale,
                 (progress) => setScanProgress(progress),
-                { hideLazerStableLinks: hideLazerStableLinksRef.current },
+                {
+                    hideLazerStableLinks: hideLazerStableLinksRef.current,
+                    writtenFolders: writtenFolders(),
+                },
+            );
+            setWrittenFolders(
+                forgetSettledFolders(writtenFolders(), settledFolders, startedMs),
             );
             // Merged into the list as it is now (imports / deletions made
             // during the scan must survive)
@@ -652,6 +727,15 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         }
         libraryMapsRef.current = next;
         setLibraryMaps(next);
+        // Entries only come in this way for files Hiro just wrote
+        for (const libraryId of new Set(entries.map((e) => e.libraryId))) {
+            recordWritten(
+                libraryId,
+                entries
+                    .filter((e) => e.libraryId === libraryId)
+                    .map((e) => e.mapPath),
+            );
+        }
         if (upsertOptions?.immediate) {
             void saveLibraryCache(next);
         } else {
@@ -750,6 +834,8 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         setLibraries(nextLibraries);
         if (explorerLibraryId === id) setExplorerLibraryId("all");
         if (defaultTargetLibraryId === id) setDefaultTargetLibraryId(null);
+        // A library added later can get the same id
+        setWrittenFolders(forgetLibraryFolders(writtenFolders(), id));
         const remainingMaps = libraryMaps.filter((m) => m.libraryId !== id);
         setLibraryMaps(remainingMaps);
         await saveLibraryCache(remainingMaps);
@@ -828,6 +914,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             return;
         }
 
+        recordWritten(lib.id, removedPaths);
         // Only once the folder is gone: a refused delete keeps all of this
         setRecentMaps((prev) => removeRecentMapsByPaths(prev, removedPaths));
         setPinnedMaps((prev) =>
@@ -855,18 +942,32 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     // user why) when it cannot be
     async function planDifficultyDeletion(
         diff: LibraryMapEntry,
-    ): Promise<ChartDeletePlan | null> {
-        const fileName = diff.mapPath.split(/[\\/]/).pop() ?? diff.mapPath;
+    ): Promise<DifficultyDeletion | null> {
+        const fileName = chartFileName(diff.mapPath);
         const ext = fileName.slice(fileName.lastIndexOf(".")).toLowerCase();
 
         // A .sm / .ssc file can hold several charts: only this one is cut out
         let plan: ChartDeletePlan = { kind: "file" };
+        let twins: SmTwinChart[] = [];
+        // Files that lose a chart but stay
+        const cutFiles: string[] = [];
         if (ext === ".sm" || ext === ".ssc") {
             try {
                 plan = planSmChartDeletion(
                     await readTextStrict(tauriFs, diff.mapPath),
                     diff,
                 );
+                if (plan.kind === "chart") cutFiles.push(diff.mapPath);
+                if (ext === ".sm") {
+                    twins = twinsToDelete(await findSmTwins([diff.mapPath]), plan);
+                }
+                for (const twin of twins) {
+                    const twinPlan = planSmChartDeletion(
+                        await readTextStrict(tauriFs, twin.mapPath),
+                        twin,
+                    );
+                    if (twinPlan.kind === "chart") cutFiles.push(twin.mapPath);
+                }
             } catch (e) {
                 await message(e instanceof Error ? e.message : String(e), {
                     title: "Hiro",
@@ -878,30 +979,53 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
 
         // Another chart of the same file is open with edits: its in-memory
         // copy of the file would bring the removed chart back on save
-        if (
-            plan.kind === "chart" &&
-            isSessionFile(diff.mapPath) &&
-            optionsRef.current.dirty
-        ) {
+        if (cutFiles.some(isSessionFile) && optionsRef.current.dirty) {
             await message(
                 `Save or close [${optionsRef.current.chart.metadata.diffName}] first: it is stored in the same file as [${diff.diffName}].`,
                 { title: "Hiro", kind: "warning" },
             );
             return null;
         }
-        return plan;
+        return { plan, twins };
     }
 
     // Deletes the difficulty from disk and from the library index (the
-    // caller already confirmed and closed the open map when needed)
+    // caller already confirmed and closed the open map when needed). The
+    // copies in a .ssc go first: if one cannot be removed, the listed
+    // difficulty stays and can be deleted again.
     async function performDifficultyDeletion(
         lib: LibrarySource,
         diff: LibraryMapEntry,
-        plan: ChartDeletePlan,
+        { plan, twins }: DifficultyDeletion,
     ) {
+        for (const twin of twins) {
+            let twinPlan: ChartDeletePlan;
+            try {
+                twinPlan = planSmChartDeletion(
+                    await readTextStrict(tauriFs, twin.mapPath),
+                    twin,
+                );
+            } catch (e) {
+                await message(e instanceof Error ? e.message : String(e), {
+                    title: "Hiro",
+                    kind: "error",
+                });
+                return;
+            }
+            if (!(await deleteChart(lib, twin, twinPlan))) return;
+        }
+        await deleteChart(lib, diff, plan);
+    }
+
+    // Deletes one chart: its file, or its part of a .sm / .ssc. False (after
+    // telling the user why) when it could not be deleted.
+    async function deleteChart(
+        lib: LibrarySource,
+        diff: { mapPath: string; chartIndex?: number },
+        plan: ChartDeletePlan,
+    ): Promise<boolean> {
         if (plan.kind === "chart") {
-            await removeChartFromSmFile(lib, diff.mapPath, plan.chartIndex);
-            return;
+            return removeChartFromSmFile(lib, diff.mapPath, plan.chartIndex);
         }
 
         const prevMaps = libraryMapsRef.current;
@@ -918,14 +1042,16 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 title: "Hiro",
                 kind: "error",
             });
-            return;
+            return false;
         }
 
+        recordWritten(lib.id, [diff.mapPath]);
         setRecentMaps((prev) => removeRecentMapsByPaths(prev, [diff.mapPath]));
         setPinnedMaps((prev) => removePins(prev, [], [mapEntryKey(diff)]));
         invalidateThumbnail(diff.mapPath);
         scheduleSaveLibraryCache(libraryMapsRef.current);
         syncLibraryFingerprint(lib);
+        return true;
     }
 
     async function handleDeleteDifficulty(
@@ -935,19 +1061,30 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         const lib = libraries.find((l) => l.id === set.libraryId);
         if (!lib) return;
 
-        const fileName = diff.mapPath.split(/[\\/]/).pop() ?? diff.mapPath;
+        const fileName = chartFileName(diff.mapPath);
         const ext = fileName.slice(fileName.lastIndexOf(".")).toLowerCase();
 
-        const plan = await planDifficultyDeletion(diff);
-        if (plan === null) return;
-        const sameFileOpen = isSessionFile(diff.mapPath);
+        const deletion = await planDifficultyDeletion(diff);
+        if (deletion === null) return;
+        const { plan, twins } = deletion;
+        const sameFileOpen = [diff, ...twins].some((d) =>
+            isSessionFile(d.mapPath),
+        );
+        const twinFiles = [
+            ...new Set(twins.map((t) => chartFileName(t.mapPath))),
+        ].join(", ");
+        const twinNote =
+            twinFiles !== ""
+                ? `\n\nThe same chart in ${twinFiles} is removed too.`
+                : "";
 
         const confirmed = await ask(
-            plan.kind === "chart"
+            (plan.kind === "chart"
                 ? `Remove the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
                       `It is cut out of ${fileName}; the other charts in that file and the media files are kept, and a backup of the file is saved.`
                 : `Delete the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
-                      `Only this ${ext} file will be moved to the Recycle Bin; other difficulties and media files will be kept.`,
+                      `Only this ${ext} file will be moved to the Recycle Bin; other difficulties and media files will be kept.`) +
+                twinNote,
             { title: "Hiro — Delete Difficulty", kind: "warning" },
         );
         if (!confirmed) return;
@@ -955,11 +1092,11 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         if (sameFileOpen) {
             guardUnsaved(() => {
                 closeActiveMap(false);
-                void performDifficultyDeletion(lib, diff, plan);
+                void performDifficultyDeletion(lib, diff, deletion);
             }, "deleting the difficulty");
             return;
         }
-        await performDifficultyDeletion(lib, diff, plan);
+        await performDifficultyDeletion(lib, diff, deletion);
     }
 
     // Library multi-selection: one confirmation, then every difficulty is
@@ -995,9 +1132,18 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         }
 
         // Validate everything before asking (nothing is changed yet)
+        const touchedPaths = items.map(({ diff }) => diff.mapPath);
+        let withTwins = 0;
         for (const { diff } of items) {
-            if ((await planDifficultyDeletion(diff)) === null) return;
+            const deletion = await planDifficultyDeletion(diff);
+            if (deletion === null) return;
+            if (deletion.twins.length > 0) withTwins++;
+            touchedPaths.push(...deletion.twins.map((t) => t.mapPath));
         }
+        const twinNote =
+            withTwins > 0
+                ? `\n\n${withTwins} of them ${withTwins === 1 ? "is" : "are"} also in a .ssc of the same song, and ${withTwins === 1 ? "is" : "are"} removed from it too.`
+                : "";
 
         const listed = items
             .slice(0, 10)
@@ -1010,12 +1156,13 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             items.length > 10 ? `\n…and ${items.length - 10} more` : "";
         const confirmed = await ask(
             `Delete ${items.length} difficulties?\n\n${listed}${more}\n\n` +
-                `.osu / .qua files are moved to the Recycle Bin; charts inside .sm / .ssc files are cut out of their file (a backup is saved). Media files and other difficulties are kept.`,
+                `.osu / .qua files are moved to the Recycle Bin; charts inside .sm / .ssc files are cut out of their file (a backup is saved). Media files and other difficulties are kept.` +
+                twinNote,
             { title: "Hiro — Delete Difficulties", kind: "warning" },
         );
         if (!confirmed) return;
 
-        if (items.some(({ diff }) => isSessionFile(diff.mapPath))) {
+        if (touchedPaths.some(isSessionFile)) {
             guardUnsaved(() => {
                 closeActiveMap(false);
                 void performDifficultiesDeletion(items);
@@ -1040,9 +1187,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             const lib = libraries.find((l) => l.id === set.libraryId);
             if (!lib) continue;
             // Re-planned: the file may have changed with the previous removal
-            const plan = await planDifficultyDeletion(diff);
-            if (plan === null) continue;
-            await performDifficultyDeletion(lib, diff, plan);
+            const deletion = await planDifficultyDeletion(diff);
+            if (deletion === null) continue;
+            await performDifficultyDeletion(lib, diff, deletion);
         }
     }
 
@@ -1050,7 +1197,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         lib: LibrarySource,
         mapPath: string,
         chartIndex: number,
-    ) {
+    ): Promise<boolean> {
         const prevMaps = libraryMapsRef.current;
         const nextMaps = removeChartFromEntries(prevMaps, mapPath, chartIndex);
         libraryMapsRef.current = nextMaps;
@@ -1075,9 +1222,10 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 title: "Hiro",
                 kind: "error",
             });
-            return;
+            return false;
         }
 
+        recordWritten(lib.id, [mapPath]);
         // The later charts of the file moved down by one index
         setRecentMaps((prev) =>
             removeChartFromEntries(prev, mapPath, chartIndex),
@@ -1088,6 +1236,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         optionsRef.current.onChartRemoved(mapPath, chartIndex);
         scheduleSaveLibraryCache(libraryMapsRef.current);
         syncLibraryFingerprint(lib);
+        return true;
     }
 
     async function loadSiblingMaps(): Promise<SiblingMapInfo[]> {
@@ -1132,6 +1281,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
 
         // Refresh matching cached Library Explorer entries in memory
         if (summary.updatedPaths.length > 0) {
+            recordWritten(library.id, summary.updatedPaths);
             const updatedSet = new Set(
                 summary.updatedPaths.map((p) => p.toLowerCase()),
             );
@@ -1167,22 +1317,47 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         const activePathLower = active?.mapPath.toLowerCase() ?? null;
         const activeIsDirty = optionsRef.current.dirty;
 
+        // The .ssc copies the Library hides get the same metadata: otherwise
+        // the game, which reads the .ssc first, would keep showing the old one
+        const twinPaths = new Map<string, Set<string>>();
+        let twinError: string | null = null;
+        try {
+            const smPaths = editableSets
+                .flatMap((set) => set.difficulties.map((d) => d.mapPath))
+                .filter((p) => p.toLowerCase().endsWith(".sm"));
+            const twins: SmTwin[] = await findSmTwins([...new Set(smPaths)]);
+            for (const { smPath, twin } of twins) {
+                const known = twinPaths.get(smPath);
+                if (known) known.add(twin.mapPath);
+                else twinPaths.set(smPath, new Set([twin.mapPath]));
+            }
+        } catch (e) {
+            twinError = `Could not look for .ssc copies: ${e instanceof Error ? e.message : String(e)}`;
+        }
+
         const targets: BatchLibraryTarget[] = [];
         const touchedLibraryIds = new Set<string>();
 
         for (const set of editableSets) {
             const lib = libraries.find((l) => l.id === set.libraryId);
             if (!lib) continue;
+            const mapPaths = new Set<string>();
             for (const diff of set.difficulties) {
+                mapPaths.add(diff.mapPath);
+                for (const twin of twinPaths.get(diff.mapPath) ?? []) {
+                    mapPaths.add(twin);
+                }
+            }
+            for (const mapPath of mapPaths) {
                 const isReadOnly = lib.kind === "osu-lazer";
                 const isActive =
                     activePathLower !== null &&
-                    diff.mapPath.toLowerCase() === activePathLower;
-                const rel = relativePathInside(lib.rootPath, diff.mapPath);
+                    mapPath.toLowerCase() === activePathLower;
+                const rel = relativePathInside(lib.rootPath, mapPath);
                 if (rel === null) continue;
                 const backupDir = await backupDirFor(lib.id, rel);
                 targets.push({
-                    mapPath: diff.mapPath,
+                    mapPath,
                     backupDir,
                     libraryId: lib.id,
                     readOnly: isReadOnly,
@@ -1210,6 +1385,14 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             );
             for (const f of summary.updatedFiles) {
                 touchedLibraryIds.add(f.libraryId);
+            }
+            for (const libId of touchedLibraryIds) {
+                recordWritten(
+                    libId,
+                    summary.updatedFiles
+                        .filter((f) => f.libraryId === libId)
+                        .map((f) => f.mapPath),
+                );
             }
 
             const nextMaps = libraryMapsRef.current.map((entry) => {
@@ -1244,7 +1427,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             }
         }
 
-        return summary;
+        return twinError === null
+            ? summary
+            : { ...summary, errors: [...summary.errors, twinError] };
     }
 
     const addLibraryModalProps: ComponentProps<typeof AddLibraryModal> | null =
@@ -1358,6 +1543,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         upsertLibraryEntries,
         syncLibraryFingerprint,
         recordRecent,
+        recordWritten,
         revealSetInExplorer,
         reshuffleRandomSeed,
         rescanLibraries: () => void rescanLibraries(libraries),

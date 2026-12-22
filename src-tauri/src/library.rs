@@ -3,7 +3,7 @@ use crate::ext_db;
 use crate::lazer_realm;
 use crate::path_guard::{self, PathGate};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
@@ -91,6 +91,23 @@ impl From<ScannedOsuMap> for ScannedLibraryMap {
             length_ms: m.length_ms,
             background_file: m.background_file,
             modified_ms: m.modified_ms,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryScan {
+    pub maps: Vec<ScannedLibraryMap>,
+    // Folders of `written_folders` the game's database is up to date with
+    pub settled_folders: Vec<String>,
+}
+
+impl From<Vec<ScannedLibraryMap>> for LibraryScan {
+    fn from(maps: Vec<ScannedLibraryMap>) -> Self {
+        Self {
+            maps,
+            settled_folders: Vec::new(),
         }
     }
 }
@@ -1203,12 +1220,146 @@ fn walk_hiro_workspace_dir<F>(
     }
 }
 
+// Path as text to compare folders with (Windows ignores the case)
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+// `rel` ("Pack/Song") inside `root`; None when it is not a plain subfolder
+fn written_dir(root: &Path, rel: &str) -> Option<PathBuf> {
+    let mut dir = root.to_path_buf();
+    for seg in rel.split('/') {
+        let mut parts = Path::new(seg).components();
+        match (parts.next(), parts.next()) {
+            (Some(Component::Normal(name)), None) => dir.push(name),
+            _ => return None,
+        }
+    }
+    Some(dir)
+}
+
+// The charts one song folder holds right now, named like the game's database
+// names them (relative to `songs_dir`)
+fn scan_song_folder(dir: &Path, songs_dir: &Path, library_kind: &str) -> Vec<ScannedLibraryMap> {
+    let mut qua_files = Vec::new();
+    let mut sm_files = Vec::new();
+    let mut ssc_files = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        match ext_lower(&path).as_str() {
+            "qua" => qua_files.push(path),
+            "sm" => sm_files.push(path),
+            "ssc" => ssc_files.push(path),
+            _ => {}
+        }
+    }
+    if library_kind == "quaver" {
+        return qua_files
+            .iter()
+            .filter_map(|path| parse_qua_header(path, &relative_folder_name(path, songs_dir)))
+            .collect();
+    }
+    sm_files.sort();
+    ssc_files.sort();
+    let Some(sample) = sm_files.first().or_else(|| ssc_files.first()) else {
+        return Vec::new();
+    };
+    let folder_name = relative_folder_name(sample, songs_dir);
+    let pack_name = folder_name
+        .split_once('/')
+        .map(|(pack, _)| pack.to_string());
+    scan_sm_song_folder_entries(&sm_files, &ssc_files, &folder_name, pack_name)
+}
+
+// Whether the database lists what the folder holds: the same charts with the
+// same names. BPMs only have to be inside the range of the file, since games
+// may store a single one. Chart indexes are left out: cache.db has its own
+// row order.
+fn same_song_folder(in_db: &[ScannedLibraryMap], on_disk: &[ScannedLibraryMap]) -> bool {
+    fn sorted(maps: &[ScannedLibraryMap]) -> Vec<(String, u8, [&str; 5], f64, f64)> {
+        let mut out: Vec<_> = maps
+            .iter()
+            .map(|m| {
+                (
+                    path_key(Path::new(&m.map_path)),
+                    m.key_count,
+                    [&m.title, &m.subtitle, &m.artist, &m.mapper, &m.diff_name]
+                        .map(|s| s.trim()),
+                    m.min_bpm,
+                    m.max_bpm,
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.0, a.1, &a.2).cmp(&(&b.0, b.1, &b.2)));
+        out
+    }
+    let (db, disk) = (sorted(in_db), sorted(on_disk));
+    db.len() == disk.len()
+        && db.iter().zip(&disk).all(|(a, b)| {
+            (&a.0, a.1, &a.2) == (&b.0, b.1, &b.2) && a.3 >= b.3 - 0.11 && a.4 <= b.4 + 0.11
+        })
+}
+
+// The game writes its database only when it runs, so the folders Hiro wrote
+// to since (`written`, relative to the library root) are read from disk
+// until the database has the same.
+fn reconcile_written_folders(
+    root: &Path,
+    songs_dir: &Path,
+    library_kind: &str,
+    db_maps: Vec<ScannedLibraryMap>,
+    written: &[String],
+) -> LibraryScan {
+    let dirs: Vec<Option<PathBuf>> = written.iter().map(|rel| written_dir(root, rel)).collect();
+    let mut listed: HashMap<String, Vec<ScannedLibraryMap>> = dirs
+        .iter()
+        .flatten()
+        .map(|dir| (path_key(dir), Vec::new()))
+        .collect();
+    if listed.is_empty() {
+        return db_maps.into();
+    }
+
+    let mut maps = Vec::with_capacity(db_maps.len());
+    for map in db_maps {
+        let folder = Path::new(&map.map_path).parent().map(path_key);
+        match folder.and_then(|key| listed.get_mut(&key)) {
+            Some(in_db) => in_db.push(map),
+            None => maps.push(map),
+        }
+    }
+
+    let mut settled_folders = Vec::new();
+    for (rel, dir) in written.iter().zip(dirs) {
+        let in_db = dir.as_ref().and_then(|dir| listed.remove(&path_key(dir)));
+        let (Some(dir), Some(in_db)) = (dir, in_db) else {
+            settled_folders.push(rel.clone());
+            continue;
+        };
+        let on_disk = scan_song_folder(&dir, songs_dir, library_kind);
+        if same_song_folder(&in_db, &on_disk) {
+            settled_folders.push(rel.clone());
+            maps.extend(in_db);
+        } else {
+            maps.extend(on_disk);
+        }
+    }
+    LibraryScan {
+        maps,
+        settled_folders,
+    }
+}
+
 fn scan_library_dir(
     root_path: &str,
     library_kind: &str,
     skip_lazer_hardlinks: bool,
+    written_folders: &[String],
     on_progress: &Channel<RawScanProgress>,
-) -> Result<Vec<ScannedLibraryMap>, String> {
+) -> Result<LibraryScan, String> {
     let root = Path::new(root_path);
     if !root.exists() || !root.is_dir() {
         return Err(format!("Library folder does not exist: {root_path}"));
@@ -1218,20 +1369,38 @@ fn scan_library_dir(
         "quaver" => {
             if let Some(db_path) = ext_db::find_quaver_db(root) {
                 match ext_db::scan_from_quaver_db(root, &db_path, on_progress) {
-                    Ok(maps) => return Ok(maps),
+                    Ok(maps) => {
+                        let songs_dir = ext_db::quaver_songs_dir(root, &db_path);
+                        return Ok(reconcile_written_folders(
+                            root,
+                            &songs_dir,
+                            library_kind,
+                            maps,
+                            written_folders,
+                        ));
+                    }
                     Err(err) => eprintln!("[hiro] quaver.db fallback: {err}"),
                 }
             }
-            Ok(scan_quaver_dir_parallel(root, on_progress))
+            Ok(scan_quaver_dir_parallel(root, on_progress).into())
         }
         "stepmania" => {
             if let Some(db_path) = ext_db::find_etterna_db(root) {
                 match ext_db::scan_from_etterna_db(root, &db_path, on_progress) {
-                    Ok(maps) => return Ok(maps),
+                    Ok(maps) => {
+                        let songs_dir = ext_db::etterna_songs_dir(root, &db_path);
+                        return Ok(reconcile_written_folders(
+                            root,
+                            &songs_dir,
+                            library_kind,
+                            maps,
+                            written_folders,
+                        ));
+                    }
                     Err(err) => eprintln!("[hiro] Etterna cache.db fallback: {err}"),
                 }
             }
-            Ok(scan_stepmania_dir_parallel(root, on_progress))
+            Ok(scan_stepmania_dir_parallel(root, on_progress).into())
         }
         "hiro" => {
             let mut out = Vec::new();
@@ -1262,12 +1431,16 @@ fn scan_library_dir(
                 files_checked,
                 mania_found: out.len(),
             });
-            Ok(out)
+            Ok(out.into())
         }
-        "osu-lazer" => lazer_realm::scan_from_lazer_realm(root, skip_lazer_hardlinks, on_progress),
+        "osu-lazer" => {
+            lazer_realm::scan_from_lazer_realm(root, skip_lazer_hardlinks, on_progress)
+                .map(LibraryScan::from)
+        }
         _ => {
             let osu_maps = scan_osu_dir(root_path, on_progress)?;
-            Ok(osu_maps.into_iter().map(ScannedLibraryMap::from).collect())
+            let maps: Vec<_> = osu_maps.into_iter().map(ScannedLibraryMap::from).collect();
+            Ok(maps.into())
         }
     }
 }
@@ -1798,8 +1971,10 @@ fn parse_sm_or_ssc_file(
             "BPMS" => song_bpms = trimmed.to_string(),
             "STOPS" | "FREEZES" => song_stops = trimmed.to_string(),
             "DELAYS" => song_delays = trimmed.to_string(),
-            "WARPS" => song_warps = trimmed.to_string(),
-            "SCROLLS" => song_scrolls = trimmed.to_string(),
+            // StepMania and Etterna ignore these in .sm files (same rule as
+            // SSC_ONLY_TIMING_TAGS in src/core/formats/sm.ts)
+            "WARPS" if is_ssc => song_warps = trimmed.to_string(),
+            "SCROLLS" if is_ssc => song_scrolls = trimmed.to_string(),
             _ => {}
         }
     }
@@ -1940,14 +2115,93 @@ pub async fn scan_library(
     root_path: String,
     library_kind: String,
     skip_lazer_hardlinks: Option<bool>,
+    written_folders: Option<Vec<String>>,
     on_progress: Channel<RawScanProgress>,
-) -> Result<Vec<ScannedLibraryMap>, String> {
+) -> Result<LibraryScan, String> {
     let skip_links = skip_lazer_hardlinks.unwrap_or(true);
+    let written = written_folders.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        scan_library_dir(&root_path, &library_kind, skip_links, &on_progress)
+        scan_library_dir(&root_path, &library_kind, skip_links, &written, &on_progress)
     })
     .await
     .map_err(|e| format!("Library scan task failed: {e}"))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmTwinChart {
+    pub map_path: String,
+    pub chart_index: usize,
+    pub key_count: u8,
+    pub diff_name: String,
+}
+
+// A .sm chart and the same one in a .ssc next to it, which the scanner hides
+// (scan_sm_song_folder_entries)
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmTwin {
+    pub sm_path: String,
+    pub sm_chart_index: usize,
+    pub twin: SmTwinChart,
+}
+
+fn sm_twins(sm_paths: &[String]) -> Vec<SmTwin> {
+    let mut ssc_by_dir: HashMap<PathBuf, Vec<ParsedSmEntry>> = HashMap::new();
+    let mut out = Vec::new();
+    for sm_path in sm_paths {
+        let path = Path::new(sm_path);
+        let Some(dir) = path.parent().filter(|_| ext_lower(path) == "sm") else {
+            continue;
+        };
+        let ssc_entries = ssc_by_dir.entry(dir.to_path_buf()).or_insert_with(|| {
+            let mut files: Vec<PathBuf> = fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|p| ext_lower(p) == "ssc" && p.is_file())
+                .collect();
+            files.sort();
+            files
+                .iter()
+                .flat_map(|p| parse_sm_or_ssc_file(p, "", None, true))
+                .collect()
+        });
+        if ssc_entries.is_empty() {
+            continue;
+        }
+        for sm in parse_sm_or_ssc_file(path, "", None, true) {
+            for ssc in ssc_entries.iter().filter(|e| e.fingerprint == sm.fingerprint) {
+                out.push(SmTwin {
+                    sm_path: sm_path.clone(),
+                    sm_chart_index: sm.map.chart_index.unwrap_or(0),
+                    twin: SmTwinChart {
+                        map_path: ssc.map.map_path.clone(),
+                        chart_index: ssc.map.chart_index.unwrap_or(0),
+                        key_count: ssc.map.key_count,
+                        diff_name: ssc.map.diff_name.clone(),
+                    },
+                });
+            }
+        }
+    }
+    out
+}
+
+// The hidden .ssc copies of the charts in these .sm files, so deleting or
+// editing a difficulty reaches both
+#[tauri::command]
+pub async fn find_sm_twins(app: AppHandle, sm_paths: Vec<String>) -> Result<Vec<SmTwin>, String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        for path in &sm_paths {
+            gate.check(Path::new(path))?;
+        }
+        Ok(sm_twins(&sm_paths))
+    })
+    .await
+    .map_err(|e| format!("Chart copy lookup failed: {e}"))?
 }
 
 fn file_sig(path: &Path) -> String {
@@ -2720,6 +2974,175 @@ mod tests {
         assert_eq!(kept_ssc[0].map.chart_index, Some(1));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("hiro_{tag}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sm_text(header: &str, slots: &[&str]) -> String {
+        let mut out = format!("#TITLE:T;\n#ARTIST:A;\n#CREDIT:C;\n#OFFSET:0;\n#BPMS:0=180;\n{header}");
+        for (i, slot) in slots.iter().enumerate() {
+            let row = ["1000", "0100", "0010"][i];
+            out.push_str(&format!(
+                "#NOTES:\ndance-single:\n:\n{slot}:\n5:\n0,0,0,0,0:\n{row}\n0000\n0000\n0000\n;\n"
+            ));
+        }
+        out
+    }
+
+    fn ssc_text(header: &str, charts: &[(&str, &str)]) -> String {
+        let mut out = format!("#VERSION:0.83;\n#TITLE:T;\n#ARTIST:A;\n#CREDIT:C;\n#OFFSET:0;\n#BPMS:0=180;\n{header}");
+        for (slot, row) in charts {
+            out.push_str(&format!(
+                "#NOTEDATA:;\n#STEPSTYPE:dance-single;\n#DIFFICULTY:{slot};\n#METER:5;\n#NOTES:\n{row}\n0000\n0000\n0000\n;\n"
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn ssc_only_tags_of_a_sm_do_not_hide_a_different_ssc() {
+        let dir = unique_temp_dir("sm_ignored_tags");
+        let (sm, ssc) = (dir.join("s.sm"), dir.join("s.ssc"));
+        let tags = "#WARPS:4=2;\n#SCROLLS:0=2;\n";
+        let listed = || {
+            scan_sm_song_folder_entries(&[sm.clone()], &[ssc.clone()], "s", None).len()
+        };
+        // The tags work in the .ssc only: the charts play differently
+        fs::write(&sm, sm_text(tags, &["Hard"])).unwrap();
+        fs::write(&ssc, ssc_text(tags, &[("Hard", "1000")])).unwrap();
+        assert_eq!(listed(), 2);
+        // Without them in the .ssc both play the same
+        fs::write(&ssc, ssc_text("", &[("Hard", "1000")])).unwrap();
+        assert_eq!(listed(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_the_ssc_copies_the_scanner_hides() {
+        let dir = unique_temp_dir("sm_twins");
+        let sm = dir.join("s.sm");
+        fs::write(&sm, sm_text("", &["Easy", "Hard"])).unwrap();
+        // Another order, plus a chart only the .ssc has
+        fs::write(
+            dir.join("s.ssc"),
+            ssc_text("", &[("Hard", "0100"), ("Edit", "0001"), ("Easy", "1000")]),
+        )
+        .unwrap();
+        let sm_path = sm.to_string_lossy().to_string();
+        let pairs: Vec<_> = sm_twins(&[sm_path.clone()])
+            .into_iter()
+            .map(|t| {
+                assert_eq!(t.sm_path, sm_path);
+                assert!(t.twin.map_path.ends_with("s.ssc"));
+                (t.sm_chart_index, t.twin.chart_index, t.twin.diff_name)
+            })
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![(0, 2, "Easy 5".to_string()), (1, 0, "Hard 5".to_string())]
+        );
+        // Nothing to look for next to other formats
+        let ssc_path = dir.join("s.ssc").to_string_lossy().to_string();
+        assert!(sm_twins(&[ssc_path]).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn qua_text(title: &str, diff: &str) -> String {
+        format!("AudioFile: a.ogg\nMode: Keys4\nTitle: {title}\nArtist: A\nCreator: C\nDifficultyName: {diff}\nTimingPoints:\n- StartTime: 0\n  Bpm: 150\nHitObjects: []\n")
+    }
+
+    #[test]
+    fn folders_hiro_wrote_to_are_read_from_disk_until_the_db_matches() {
+        let songs = unique_temp_dir("written_folders");
+        let write = |folder: &str, file: &str, text: String| {
+            fs::create_dir_all(songs.join(folder)).unwrap();
+            fs::write(songs.join(folder).join(file), text).unwrap();
+        };
+        write("1", "a.qua", qua_text("Same", "Hard"));
+        write("2", "a.qua", qua_text("Renamed", "Hard"));
+        write("2", "b.qua", qua_text("Renamed", "New"));
+        write("3", "a.qua", qua_text("Imported", "Hard"));
+        write("5", "a.qua", qua_text("Untouched on disk", "Hard"));
+
+        // What the game knew before Hiro wrote to folders 1 to 4
+        let row = |folder: &str, title: &str| {
+            let path = songs.join(folder).join("a.qua");
+            let mut map = parse_qua_header(&songs.join("1").join("a.qua"), folder).unwrap();
+            map.map_path = path.to_string_lossy().to_string();
+            map.title = title.to_string();
+            map.modified_ms = 0;
+            map
+        };
+        let db = || vec![row("1", "Same"), row("2", "Old"), row("4", "Deleted"), row("5", "Db")];
+        let written: Vec<String> = ["1", "2", "3", "4", "../x"].map(String::from).to_vec();
+        let titles = |scan: &LibraryScan| {
+            let mut out: Vec<_> = scan
+                .maps
+                .iter()
+                .map(|m| format!("{}/{}/{}", m.folder_name, m.title, m.diff_name))
+                .collect();
+            out.sort();
+            out
+        };
+
+        let scan = reconcile_written_folders(&songs, &songs, "quaver", db(), &written);
+        assert_eq!(
+            titles(&scan),
+            [
+                "1/Same/Hard",
+                "2/Renamed/Hard",
+                "2/Renamed/New",
+                "3/Imported/Hard",
+                // Not written by Hiro: the db is trusted
+                "5/Db/Hard",
+            ]
+        );
+        assert_eq!(scan.settled_folders, ["1", "../x"]);
+
+        // A different BPM is a difference too
+        let mut slower = db();
+        slower[0].min_bpm = 100.0;
+        slower[0].max_bpm = 100.0;
+        let scan = reconcile_written_folders(&songs, &songs, "quaver", slower, &written);
+        assert!(!scan.settled_folders.contains(&"1".to_string()));
+
+        // Nothing written: exactly what the db has
+        let scan = reconcile_written_folders(&songs, &songs, "quaver", db(), &[]);
+        assert_eq!(scan.maps.len(), 4);
+        let _ = fs::remove_dir_all(&songs);
+    }
+
+    #[test]
+    fn written_stepmania_songs_keep_their_pack() {
+        let songs = unique_temp_dir("written_sm");
+        let song = songs.join("Pack").join("Song");
+        fs::create_dir_all(&song).unwrap();
+        fs::write(song.join("s.sm"), sm_text("", &["Easy", "Hard"])).unwrap();
+        fs::write(song.join("s.ssc"), ssc_text("", &[("Easy", "1000")])).unwrap();
+        let written = ["Pack/Song".to_string()];
+
+        let scan = reconcile_written_folders(&songs, &songs, "stepmania", Vec::new(), &written);
+        assert_eq!(scan.maps.len(), 2);
+        assert!(scan.settled_folders.is_empty());
+        for map in &scan.maps {
+            assert_eq!(map.folder_name, "Pack/Song");
+            assert_eq!(map.pack_name.as_deref(), Some("Pack"));
+        }
+        // Once the db lists the same charts (in its own order), it is used
+        let mut db = scan.maps;
+        db.reverse();
+        let scan = reconcile_written_folders(&songs, &songs, "stepmania", db, &written);
+        assert_eq!(scan.settled_folders, written);
+        assert_eq!(scan.maps.len(), 2);
+        let _ = fs::remove_dir_all(&songs);
     }
 
     #[test]

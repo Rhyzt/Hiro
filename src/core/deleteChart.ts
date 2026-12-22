@@ -39,6 +39,40 @@ export function planSmChartDeletion(
     return { kind: "chart", chartIndex: index };
 }
 
+// A .ssc chart the Library does not list because a .sm of the same folder has
+// the same one (find_sm_twins in library.rs)
+export interface SmTwinChart extends DeletableChartEntry {
+    mapPath: string;
+    chartIndex: number;
+}
+
+export interface SmTwin {
+    smPath: string;
+    smChartIndex: number;
+    twin: SmTwinChart;
+}
+
+// The twins that go with a .sm difficulty (`found`: those of its file). Left
+// behind, they would show up in the Library in place of the deleted one. The
+// later charts of a file come first, so cutting one keeps the other indexes.
+export function twinsToDelete(
+    found: readonly SmTwin[],
+    plan: ChartDeletePlan,
+): SmTwinChart[] {
+    const byKey = new Map<string, SmTwinChart>();
+    for (const { smChartIndex, twin } of found) {
+        if (plan.kind === "chart" && smChartIndex !== plan.chartIndex) continue;
+        byKey.set(`${twin.mapPath}#${twin.chartIndex}`, twin);
+    }
+    return [...byKey.values()].sort((a, b) =>
+        a.mapPath !== b.mapPath
+            ? a.mapPath < b.mapPath
+                ? -1
+                : 1
+            : b.chartIndex - a.chartIndex,
+    );
+}
+
 // Cuts one chart out of a multi-chart .sm / .ssc file on disk. Keeps the
 // [original] copy and a dated backup, writes through a temporary file and
 // checks that every other chart survives unchanged before replacing the file.

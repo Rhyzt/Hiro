@@ -203,6 +203,15 @@ pub fn find_quaver_db(songs_root: &Path) -> Option<PathBuf> {
     None
 }
 
+// The folder the paths of quaver.db are relative to
+pub fn quaver_songs_dir(songs_root: &Path, db_path: &Path) -> PathBuf {
+    if db_path.parent() == Some(songs_root) && songs_root.join("Songs").is_dir() {
+        songs_root.join("Songs")
+    } else {
+        songs_root.to_path_buf()
+    }
+}
+
 fn quaver_mode_key_count(val: ValueRef<'_>, has_scratch: bool) -> Option<u8> {
     let base: u8 = match val {
         ValueRef::Integer(n) => match n {
@@ -276,12 +285,7 @@ pub fn scan_from_quaver_db(
         tbl = quote_ident(&table),
     );
 
-    let effective_root = if db_path.parent() == Some(songs_root) && songs_root.join("Songs").is_dir()
-    {
-        songs_root.join("Songs")
-    } else {
-        songs_root.to_path_buf()
-    };
+    let effective_root = quaver_songs_dir(songs_root, db_path);
 
     let (existing_top_dirs, sample_disk_dir) = read_top_dirs(&effective_root);
     let mut stmt = conn
@@ -440,6 +444,15 @@ pub fn find_etterna_db(songs_root: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+// The folder the paths of cache.db are relative to
+pub fn etterna_songs_dir(songs_root: &Path, db_path: &Path) -> PathBuf {
+    if songs_root.join("Songs").is_dir() && db_path.starts_with(songs_root) {
+        songs_root.join("Songs")
+    } else {
+        songs_root.to_path_buf()
+    }
 }
 
 fn etterna_stepstype_id_key_count(id: i64) -> Option<u8> {
@@ -681,11 +694,7 @@ pub fn scan_from_etterna_db(
         ord = order_col,
     );
 
-    let effective_root = if songs_root.join("Songs").is_dir() && db_path.starts_with(songs_root) {
-        songs_root.join("Songs")
-    } else {
-        songs_root.to_path_buf()
-    };
+    let effective_root = etterna_songs_dir(songs_root, db_path);
 
     let root_name_lower = effective_root
         .file_name()

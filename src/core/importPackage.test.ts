@@ -4,6 +4,7 @@ import { writeOsu } from "./formats/osu";
 import {
     classifyImportPath,
     finalizeExtractedPackage,
+    indexImportedChartSource,
 } from "./importPackage";
 import { parseQua } from "./formats/qua";
 import { parseSmCharts } from "./formats/sm";
@@ -58,6 +59,73 @@ describe("importPackage", () => {
         expect(result.entries).toHaveLength(1);
         expect(result.entries[0].mapPath).toBe(maniaPath);
         expect(result.skippedNonMania).toBe(1);
+    });
+
+    describe("packages with several songs", () => {
+        const sm = (title: string) => `#TITLE:${title};
+#ARTIST:A;
+#CREDIT:C;
+#MUSIC:song.ogg;
+#OFFSET:0;
+#BPMS:0=180;
+#NOTES:
+     dance-single:
+     :
+     Challenge:
+     12:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+;
+`;
+        const paths = ["maps/Pack/Song A/a.sm", "maps/Pack/Song B/b.sm"];
+        function packFs() {
+            const fs = new MemoryFs();
+            fs.files.set(paths[0], sm("First"));
+            fs.files.set(paths[1], sm("Second"));
+            return fs;
+        }
+        const extracted = {
+            folderName: "Pack",
+            folderPath: "maps/Pack",
+            osuPaths: [],
+            quaPaths: [],
+            smPaths: paths,
+            audioFiles: [],
+        };
+
+        it("lists each song in its own folder, like the scanner", async () => {
+            const result = await finalizeExtractedPackage(
+                packFs(),
+                { ...HIRO_LIB, id: "stepmania", kind: "stepmania" },
+                extracted,
+            );
+            // Same difficulty and note count: still two songs
+            expect(
+                result.entries.map((e) => [e.title, e.folderName, e.packName]),
+            ).toEqual([
+                ["First", "Pack/Song A", "Pack"],
+                ["Second", "Pack/Song B", "Pack"],
+            ]);
+            expect(result.folderName).toBe("Pack/Song A");
+        });
+
+        it("has no packs in the Hiro Workspace", async () => {
+            const result = await indexImportedChartSource(packFs(), HIRO_LIB, {
+                ...extracted,
+                importedWholeFolder: true,
+                primaryMapPath: paths[1],
+            });
+            expect(
+                result.entries.map((e) => [e.folderName, e.packName]),
+            ).toEqual([
+                ["Pack/Song B", undefined],
+                ["Pack/Song A", undefined],
+            ]);
+            expect(result.folderName).toBe("Pack/Song B");
+        });
     });
 
     it("preserves native .qua and .sm files inside extracted packages without generating duplicate .osu files", async () => {

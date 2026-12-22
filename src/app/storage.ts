@@ -36,6 +36,7 @@ import {
     serializePinnedMaps,
     type PinnedMaps,
 } from "../core/pinnedMaps";
+import { parseWrittenFolders, type WrittenFolders } from "../core/writtenFolders";
 import {
     emptyUsageTotals,
     parseWorkTimeStore,
@@ -108,6 +109,7 @@ const LEGACY_LIBRARY_KEY = "libraryRoot";
 const LIBRARIES_KEY = "hiro.libraries";
 const RECENT_MAPS_KEY = "hiro.recentMaps";
 const PINNED_MAPS_KEY = "hiro.pinnedMaps";
+const WRITTEN_FOLDERS_KEY = "hiro.writtenFolders";
 const SETTINGS_KEY = "hiro.settings";
 const CHECK_PREFS_KEY = "hiro.checkPrefs";
 const SECTIONS_KEY = "hiro.sections";
@@ -272,6 +274,18 @@ export function loadSavedPinnedMaps(): PinnedMaps {
 
 export function savePinnedMapsToStorage(pins: PinnedMaps): void {
     safeWrite(PINNED_MAPS_KEY, serializePinnedMaps(pins));
+}
+
+export function loadSavedWrittenFolders(): WrittenFolders {
+    try {
+        return parseWrittenFolders(localStorage.getItem(WRITTEN_FOLDERS_KEY));
+    } catch {
+        return {};
+    }
+}
+
+export function saveWrittenFoldersToStorage(folders: WrittenFolders): void {
+    safeWrite(WRITTEN_FOLDERS_KEY, JSON.stringify(folders));
 }
 
 export function loadDefaultTargetLibrary(): string | null {

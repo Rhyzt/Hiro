@@ -18,6 +18,7 @@ import type {
     ImportedChartSource,
 } from "../core/importPackage";
 import { backupFolderName } from "../core/backup";
+import type { SmTwin } from "../core/deleteChart";
 import type { FileOps } from "../core/saveMap";
 import { decodeUtf8Strict } from "../core/textEncoding";
 
@@ -261,6 +262,12 @@ export async function deleteOsuFile(
         libraryRoot,
         mapPath,
     });
+}
+
+// The .ssc charts the Library hides behind the charts of these .sm files
+export async function findSmTwins(smPaths: string[]): Promise<SmTwin[]> {
+    if (smPaths.length === 0) return [];
+    return invoke<SmTwin[]>("find_sm_twins", { smPaths });
 }
 
 export interface ExportPackageResult {

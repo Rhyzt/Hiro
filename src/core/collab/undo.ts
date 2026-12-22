@@ -14,6 +14,7 @@ import { MAX_UNDO_STEPS } from "../history";
 import {
     entityParentKey,
     isParentEntityKey,
+    itemOrder,
     opEntityKey,
     type ChartOp,
 } from "./chartOps";
@@ -122,15 +123,16 @@ function entryFor(
     });
 }
 
-// Rewrites the parts of every entry (null: the part goes; an entry without
-// parts goes too). The same array when nothing changed.
+// Rewrites the parts of every entry, the newest first (null: the part goes;
+// an entry without parts goes too). The same array when nothing changed.
 function mapParts(
     entries: readonly UndoEntry[],
     change: (part: UndoPart) => UndoPart | null,
 ): readonly UndoEntry[] {
     let changed = false;
     const out: UndoEntry[] = [];
-    for (const entry of entries) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
         let touched = false;
         const parts: UndoPart[] = [];
         for (const part of entry.parts) {
@@ -142,7 +144,7 @@ function mapParts(
         if (!touched) out.push(entry);
         else if (parts.length > 0) out.push(entryOf(parts, entry));
     }
-    return changed ? out : entries;
+    return changed ? out.reverse() : entries;
 }
 
 function capped(entries: UndoEntry[]): UndoEntry[] {
@@ -258,6 +260,37 @@ function markPart(part: UndoPart, remote: RemoteKeys): UndoPart {
     return hits !== null ? { ...part, skipped: hits } : part;
 }
 
+// Changing a list item reverts as "remove the new one, add the old one". When
+// the removal is skipped (another mapper changed or deleted that item), the
+// addition that goes with it has to be too, or both items would stay. The
+// n-th removal at a place goes with the n-th addition there.
+function additionsWithoutRemoval(part: UndoPart): string[] {
+    const removals = new Map<string, boolean[]>();
+    const placeOf = (op: ChartOp) =>
+        op.kind === "listAdd" || op.kind === "listRemove"
+            ? `${op.key}@${itemOrder(op.key, op.item)}`
+            : "";
+    for (const op of part.ops) {
+        if (op.kind !== "listRemove") continue;
+        const place = placeOf(op);
+        const skipped = part.skipped.has(opEntityKey(op));
+        const list = removals.get(place);
+        if (list) list.push(skipped);
+        else removals.set(place, [skipped]);
+    }
+    if (removals.size === 0) return [];
+    const out: string[] = [];
+    const seen = new Map<string, number>();
+    for (const op of part.ops) {
+        if (op.kind !== "listAdd") continue;
+        const place = placeOf(op);
+        const n = seen.get(place) ?? 0;
+        seen.set(place, n + 1);
+        if (removals.get(place)?.[n]) out.push(opEntityKey(op));
+    }
+    return out;
+}
+
 // Another mapper's edit (already applied) wrote these entities. `pending`:
 // our batches the sequencer orders after it; they win over it, so what
 // reverts them stays (and is worked out again, see rebaseBatches).
@@ -269,12 +302,27 @@ export function markRemote(
     const set = keys instanceof Set ? (keys as Set<string>) : new Set(keys);
     if (set.size === 0) return stack;
     const remote = remoteKeysOf(set);
-    const mark = (part: UndoPart) =>
-        part.batchId !== undefined && pending?.has(part.batchId)
-            ? part
-            : markPart(part, remote);
-    const undo = mapParts(stack.undo, mark);
-    const redo = mapParts(stack.redo, mark);
+    const markSide = (entries: readonly UndoEntry[]) => {
+        // Grows on the way to the older steps: the item a skipped addition
+        // would have put back is gone for them as well
+        const keys = new Set(set);
+        return mapParts(entries, (part) => {
+            if (part.batchId !== undefined && pending?.has(part.batchId)) {
+                return part;
+            }
+            const marked = markPart(part, { ...remote, keys });
+            if (marked === part) return part;
+            const additions = additionsWithoutRemoval(marked);
+            if (additions.length === 0) return marked;
+            for (const key of additions) keys.add(key);
+            return {
+                ...marked,
+                skipped: new Set([...marked.skipped, ...additions]),
+            };
+        });
+    };
+    const undo = markSide(stack.undo);
+    const redo = markSide(stack.redo);
     if (undo === stack.undo && redo === stack.redo) return stack;
     return { ...stack, undo, redo };
 }

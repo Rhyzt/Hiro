@@ -644,6 +644,8 @@ export default function App() {
             upsertLibraryEntries: (entries, upsertOptions) =>
                 upsertLibraryEntries(entries, upsertOptions),
             recordRecent: (entry) => recordRecent(entry),
+            recordWritten: (libraryId, mapPaths) =>
+                recordWritten(libraryId, mapPaths),
         },
         editor: chartSessionBridge,
         isAutosaveBlocked: () =>
@@ -877,6 +879,7 @@ export default function App() {
         setDefaultTargetLibraryId,
         setSetting,
         addLibraryEntry,
+        recordWritten,
         upsertLibraryEntries,
         syncLibraryFingerprint,
         recordRecent,
