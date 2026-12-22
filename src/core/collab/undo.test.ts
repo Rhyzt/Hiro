@@ -7,8 +7,10 @@ import {
     dropBatch,
     markRemote,
     pushEntry,
+    rebaseBatches,
     recordEdit,
     remapBatchIds,
+    settleBatch,
     takeEntry,
 } from "./undo";
 
@@ -124,6 +126,32 @@ describe("op undo stack", () => {
         const taken = takeEntry(stack, "undo")!;
         expect(taken.ops).toEqual([move(1, 0)]);
         expect(taken.stack.undo).toHaveLength(0);
+    });
+
+    it("works out pending batches again instead of leaving them out", () => {
+        const merge = { mergeKey: "drag", nowMs: 0 };
+        let stack = recordEdit(createOpUndo(), [move(1, 0)], sel, {
+            ...merge,
+            batchId: 1,
+        });
+        stack = recordEdit(stack, [move(1, 1)], sel, { ...merge, batchId: 2 });
+        // Batch 1 is confirmed; the remote edit goes before batch 2
+        stack = markRemote(stack, ["note:1"], new Set([2]));
+        stack = rebaseBatches(stack, new Map([[2, [move(1, 3)]]]));
+        expect(takeEntry(stack, "undo")!.ops).toEqual([move(1, 3)]);
+        // Nothing left to revert in batch 2: only its part goes
+        stack = settleBatch(rebaseBatches(stack, new Map([[2, []]])), 2);
+        expect(stack.undo.map((e) => e.batchIds)).toEqual([[1]]);
+    });
+
+    it("does not merge into the step before one that went", () => {
+        const merge = { mergeKey: "drag", nowMs: 0 };
+        let stack = recordEdit(createOpUndo(), [move(1, 0)], sel, { batchId: 1 });
+        stack = recordEdit(stack, [move(2, 0)], sel, { ...merge, batchId: 2 });
+        stack = settleBatch(rebaseBatches(stack, new Map([[2, []]])), 2);
+        expect(stack.undo).toHaveLength(1);
+        stack = recordEdit(stack, [move(3, 0)], sel, { ...merge, batchId: 3 });
+        expect(stack.undo).toHaveLength(2);
     });
 
     it("relates list items to the whole list another mapper wrote", () => {

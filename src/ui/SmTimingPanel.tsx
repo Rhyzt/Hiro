@@ -36,6 +36,7 @@ interface SmTimingPanelProps {
     onDetectBpm: (
         scope: "full" | "selection",
     ) => Promise<BpmDetectionResult | null>;
+    // Absent: this mapper may not convert (a collab guest)
     onConvertToSsc?: () => void;
     onAddRangeFromSelection?: (field: "warps" | "fakes") => void;
     onToggleSvPreview: (enabled: boolean) => void;
@@ -536,7 +537,9 @@ export function SmTimingPanel({
                         className="check-row"
                         title={
                             lockNeedsSsc
-                                ? "This .sm warps with negative BPMs or stops: turning this on converts it to .ssc (in memory until you save), where they are real #WARPS"
+                                ? onConvertToSsc
+                                    ? "This .sm warps with negative BPMs or stops: turning this on converts it to .ssc (in memory until you save), where they are real #WARPS"
+                                    : "This .sm warps with negative BPMs or stops: the host has to convert it to .ssc first"
                                 : "Keep notes and later BPM changes fixed at their current timestamps (ms) instead of shifting them by beat"
                         }
                     >
@@ -962,9 +965,9 @@ export function SmTimingPanel({
 
                     {format === "sm" && (
                         <div className="panel-hint">
-                            Classic .sm files only support #STOPS. Convert to
-                            .ssc to enable Delays, Warps, Scrolls, Speeds,
-                            Fakes, and split-timing.
+                            {onConvertToSsc
+                                ? "Classic .sm files only support #STOPS. Convert to .ssc to enable Delays, Warps, Scrolls, Speeds, Fakes, and split-timing."
+                                : "Classic .sm files only support #STOPS. Only the host can convert the map to .ssc, which enables the other gimmicks."}
                             {onConvertToSsc && (
                                 <button
                                     className="full-btn"

@@ -328,6 +328,66 @@ describe("two mappers editing SVs at once", () => {
         expect(sameData(host.confirmed, g.confirmed)).toBe(true);
     });
 
+    // Changes the SV at `time` from `from` to `to`
+    const setSv = (time: number, from: number, to: number) => (c: Chart) =>
+        withSvs(
+            c,
+            c.svPoints.map((p) =>
+                p.time === time && p.multiplier === from
+                    ? { ...p, multiplier: to }
+                    : p,
+            ),
+        );
+    const at = (c: Chart, time: number) =>
+        c.svPoints.filter((p) => p.time === time).map((p) => p.multiplier);
+
+    it("keeps one SV, the last change, when both change the same one", () => {
+        const { clock, host, guest: g } = session(withSvs(demoChart, BASE_SVS));
+        host.edit(setSv(2000, 1.5, 2));
+        g.edit(setSv(2000, 1.5, 3));
+        clock.flush();
+        for (const c of [host, g]) {
+            expect(at(c.view, 2000)).toEqual([3]);
+            expect(c.view.svPoints).toHaveLength(3);
+        }
+        // Undo gives back what the host had set, not the first value
+        g.undo();
+        clock.flush();
+        for (const c of [host, g]) expect(at(c.view, 2000)).toEqual([2]);
+    });
+
+    it("keeps SVs stacked on purpose", () => {
+        const stacked: SVPoint[] = [
+            { time: 1000, multiplier: 1 },
+            { time: 1000, multiplier: 0.5 },
+        ];
+        const { clock, host, guest: g } = session(withSvs(demoChart, stacked));
+        // Both change the second one: the first stays
+        host.edit(setSv(1000, 0.5, 2));
+        g.edit(setSv(1000, 0.5, 3));
+        // And a new SV on an occupied time is added, not swapped in
+        g.edit((c) =>
+            withSvs(c, [...c.svPoints, { time: 1000, multiplier: 9 }]),
+        );
+        clock.flush();
+        for (const c of [host, g]) expect(at(c.view, 1000)).toEqual([1, 3, 9]);
+    });
+
+    it("does the same for the lists of a StepMania timing", () => {
+        const chart: Chart = { ...demoChart, smTiming: smTiming() };
+        const { clock, host, guest: g } = session(chart);
+        const setStop = (value: number) => (c: Chart) => ({
+            ...c,
+            smTiming: { ...c.smTiming!, stops: [{ beat: 4, value }] },
+        });
+        host.edit(setStop(1));
+        g.edit(setStop(2));
+        clock.flush();
+        for (const c of [host, g]) {
+            expect(c.view.smTiming?.stops).toEqual([{ beat: 4, value: 2 }]);
+        }
+    });
+
     it("undoes only this mapper's SV", () => {
         const { clock, host, guest: g } = session(withSvs(demoChart, BASE_SVS));
         g.edit(addSv({ time: 500, multiplier: 2 }));

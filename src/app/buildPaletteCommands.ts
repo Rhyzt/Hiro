@@ -1458,7 +1458,8 @@ function buildEditorCommands(
                   },
               ]
             : []),
-        ...(isSm
+        // In a collab session only the host changes the file's format
+        ...(isSm && ctx.collabRole !== "guest"
             ? [
                   {
                       id: "timing.convert-ssc",

@@ -5,6 +5,10 @@
 // revert it. Undo sends those ops as a new edit, minus the ones that write
 // an entity (note, section, list, field) another mapper changed after this
 // edit: their newer change wins. Remote edits never enter this stack.
+//
+// "After" is the order of the sequencer. A remote edit that got there before
+// one of ours still on its way is older than it, even if we saw it later: the
+// ops that revert ours are then worked out again on top of it (rebaseBatches).
 
 import { MAX_UNDO_STEPS } from "../history";
 import {
@@ -16,20 +20,32 @@ import {
 
 const DEFAULT_MERGE_WINDOW_MS = 600;
 
-export interface UndoEntry {
-    // Applied in order to revert the edit
+// What reverts one batch of a step
+export interface UndoPart {
+    // The batch that sent the edit: if the sequencer refuses it (dropBatch),
+    // the edit never happened
+    batchId?: number;
+    // Applied in order to revert it
     ops: readonly ChartOp[];
     // Entities the ops write
     keys: ReadonlySet<string>;
     // Entities another mapper changed since: their ops are left out
     skipped: ReadonlySet<string>;
+}
+
+export interface UndoEntry {
+    // Several when edits merged into one step, the newest first (the order
+    // to revert them in)
+    parts: readonly UndoPart[];
+    // The parts together: their ops, skipped entities, and batches (oldest
+    // first)
+    ops: readonly ChartOp[];
+    skipped: ReadonlySet<string>;
+    batchIds?: readonly number[];
     // Selection to restore with this entry
     selection: ReadonlySet<number>;
     // Name of the edit (History panel)
     label?: string;
-    // Batches that sent the edit this entry reverts: if the sequencer
-    // refuses them (dropBatch), the edit never happened
-    batchIds?: readonly number[];
     // An entry pushed by an Undo / Redo: the entry that Undo / Redo took, to
     // put back where it was if its batch is refused
     restore?: { side: UndoSide; entry: UndoEntry };
@@ -62,21 +78,71 @@ interface EntryLinks {
     restore?: { side: UndoSide; entry: UndoEntry };
 }
 
+function partFor(ops: readonly ChartOp[], batchId?: number): UndoPart {
+    return {
+        ops,
+        keys: new Set(ops.map(opEntityKey)),
+        skipped: EMPTY_KEYS,
+        ...(batchId !== undefined ? { batchId } : {}),
+    };
+}
+
+function entryOf(
+    parts: readonly UndoPart[],
+    rest: Pick<UndoEntry, "selection" | "label" | "restore">,
+): UndoEntry {
+    const { selection, label, restore } = rest;
+    const batchIds = parts
+        .flatMap((p) => (p.batchId !== undefined ? [p.batchId] : []))
+        .reverse();
+    return {
+        parts,
+        ops: parts.length === 1 ? parts[0].ops : parts.flatMap((p) => p.ops),
+        skipped:
+            parts.length === 1
+                ? parts[0].skipped
+                : new Set(parts.flatMap((p) => [...p.skipped])),
+        ...(batchIds.length > 0 ? { batchIds } : {}),
+        selection,
+        ...(label !== undefined ? { label } : {}),
+        ...(restore !== undefined ? { restore } : {}),
+    };
+}
+
 function entryFor(
     ops: readonly ChartOp[],
     selection: ReadonlySet<number>,
     label?: string,
     links?: EntryLinks,
 ): UndoEntry {
-    return {
-        ops,
-        keys: new Set(ops.map(opEntityKey)),
-        skipped: EMPTY_KEYS,
+    return entryOf([partFor(ops, links?.batchId)], {
         selection,
-        ...(label !== undefined ? { label } : {}),
-        ...(links?.batchId !== undefined ? { batchIds: [links.batchId] } : {}),
-        ...(links?.restore !== undefined ? { restore: links.restore } : {}),
-    };
+        label,
+        restore: links?.restore,
+    });
+}
+
+// Rewrites the parts of every entry (null: the part goes; an entry without
+// parts goes too). The same array when nothing changed.
+function mapParts(
+    entries: readonly UndoEntry[],
+    change: (part: UndoPart) => UndoPart | null,
+): readonly UndoEntry[] {
+    let changed = false;
+    const out: UndoEntry[] = [];
+    for (const entry of entries) {
+        let touched = false;
+        const parts: UndoPart[] = [];
+        for (const part of entry.parts) {
+            const next = change(part);
+            if (next !== part) touched = true;
+            if (next !== null) parts.push(next);
+        }
+        if (touched) changed = true;
+        if (!touched) out.push(entry);
+        else if (parts.length > 0) out.push(entryOf(parts, entry));
+    }
+    return changed ? out : entries;
 }
 
 function capped(entries: UndoEntry[]): UndoEntry[] {
@@ -113,19 +179,10 @@ export function recordEdit(
 
     if (canMerge) {
         // The newest edit is reverted first, then the older ones
-        const ops = [...inverse, ...top.ops];
-        const batchIds = [
-            ...(top.batchIds ?? []),
-            ...(options?.batchId !== undefined ? [options.batchId] : []),
-        ];
-        const merged: UndoEntry = {
-            ops,
-            keys: new Set([...top.keys, ...inverse.map(opEntityKey)]),
-            skipped: top.skipped,
-            selection: top.selection,
-            ...(top.label !== undefined ? { label: top.label } : {}),
-            ...(batchIds.length > 0 ? { batchIds } : {}),
-        };
+        const merged = entryOf(
+            [partFor(inverse, options?.batchId), ...top.parts],
+            { selection: top.selection, label: top.label },
+        );
         return {
             undo: [...stack.undo.slice(0, -1), merged],
             redo: [],
@@ -176,55 +233,86 @@ function remoteKeysOf(keys: ReadonlySet<string>): RemoteKeys {
     return { keys, parents, wholes };
 }
 
-function markEntries(
-    entries: readonly UndoEntry[],
-    remote: RemoteKeys,
-): readonly UndoEntry[] {
+function markPart(part: UndoPart, remote: RemoteKeys): UndoPart {
     const { keys, parents, wholes } = remote;
-    let out: UndoEntry[] | null = null;
-    entries.forEach((entry, i) => {
-        let hits: Set<string> | null = null;
-        const hit = (key: string) => {
-            if (!entry.skipped.has(key)) {
-                (hits ??= new Set(entry.skipped)).add(key);
-            }
-        };
-        const [small, large] =
-            entry.keys.size <= keys.size
-                ? [entry.keys, keys]
-                : [keys, entry.keys];
-        for (const key of small) {
-            if (large.has(key)) hit(key);
+    let hits: Set<string> | null = null;
+    const hit = (key: string) => {
+        if (!part.skipped.has(key)) {
+            (hits ??= new Set(part.skipped)).add(key);
         }
-        for (const parent of parents) {
-            if (entry.keys.has(parent)) hit(parent);
+    };
+    const [small, large] =
+        part.keys.size <= keys.size ? [part.keys, keys] : [keys, part.keys];
+    for (const key of small) {
+        if (large.has(key)) hit(key);
+    }
+    for (const parent of parents) {
+        if (part.keys.has(parent)) hit(parent);
+    }
+    if (wholes.size > 0) {
+        for (const key of part.keys) {
+            const parent = entityParentKey(key);
+            if (parent !== null && wholes.has(parent)) hit(key);
         }
-        if (wholes.size > 0) {
-            for (const key of entry.keys) {
-                const parent = entityParentKey(key);
-                if (parent !== null && wholes.has(parent)) hit(key);
-            }
-        }
-        if (hits !== null) {
-            out ??= [...entries];
-            out[i] = { ...entry, skipped: hits };
-        }
-    });
-    return out ?? entries;
+    }
+    return hits !== null ? { ...part, skipped: hits } : part;
 }
 
-// Another mapper's edit (already applied) wrote these entities
+// Another mapper's edit (already applied) wrote these entities. `pending`:
+// our batches the sequencer orders after it; they win over it, so what
+// reverts them stays (and is worked out again, see rebaseBatches).
 export function markRemote(
     stack: OpUndoStack,
     keys: Iterable<string>,
+    pending?: ReadonlySet<number>,
 ): OpUndoStack {
     const set = keys instanceof Set ? (keys as Set<string>) : new Set(keys);
     if (set.size === 0) return stack;
     const remote = remoteKeysOf(set);
-    const undo = markEntries(stack.undo, remote);
-    const redo = markEntries(stack.redo, remote);
+    const mark = (part: UndoPart) =>
+        part.batchId !== undefined && pending?.has(part.batchId)
+            ? part
+            : markPart(part, remote);
+    const undo = mapParts(stack.undo, mark);
+    const redo = mapParts(stack.redo, mark);
     if (undo === stack.undo && redo === stack.redo) return stack;
     return { ...stack, undo, redo };
+}
+
+// Remote edits went in before these pending batches: `inverses` has the ops
+// that revert each one now
+export function rebaseBatches(
+    stack: OpUndoStack,
+    inverses: ReadonlyMap<number, readonly ChartOp[]>,
+): OpUndoStack {
+    if (inverses.size === 0) return stack;
+    const rebase = (part: UndoPart): UndoPart => {
+        const ops =
+            part.batchId !== undefined ? inverses.get(part.batchId) : undefined;
+        return ops === undefined
+            ? part
+            : { ...partFor(ops, part.batchId), skipped: part.skipped };
+    };
+    return {
+        ...stack,
+        undo: mapParts(stack.undo, rebase),
+        redo: mapParts(stack.redo, rebase),
+    };
+}
+
+// Batch `batchId` was sequenced: what reverts it is final. If it ended up
+// changing nothing (others had already made or undone the edit), there is
+// nothing to revert and its part of the step goes.
+export function settleBatch(stack: OpUndoStack, batchId: number): OpUndoStack {
+    const settle = (part: UndoPart) =>
+        part.batchId === batchId && part.ops.length === 0 ? null : part;
+    const undo = mapParts(stack.undo, settle);
+    const redo = mapParts(stack.redo, settle);
+    if (undo === stack.undo && redo === stack.redo) return stack;
+    // A new edit must not merge into the step before the one that went
+    return undo.length < stack.undo.length
+        ? { undo, redo }
+        : { ...stack, undo, redo };
 }
 
 export type UndoSide = "undo" | "redo";
@@ -245,10 +333,11 @@ export function takeEntry(
     const entry = list[list.length - 1];
     if (entry === undefined) return null;
     const rest = list.slice(0, -1);
-    const ops =
-        entry.skipped.size === 0
-            ? [...entry.ops]
-            : entry.ops.filter((op) => !entry.skipped.has(opEntityKey(op)));
+    const ops = entry.parts.flatMap(({ ops: partOps, skipped }) =>
+        skipped.size === 0
+            ? partOps
+            : partOps.filter((op) => !skipped.has(opEntityKey(op))),
+    );
     return {
         stack:
             side === "undo"
@@ -279,7 +368,7 @@ export function pushEntry(
 // The sequencer refused batch `batchId` (this client became a viewer while
 // it was on its way): the edit it sent never happened. Its own entry goes;
 // if it came from an Undo / Redo, the entry that one took goes back. A
-// merged entry stays (reverting the refused part does nothing).
+// merged entry stays without the refused part.
 export function dropBatch(stack: OpUndoStack, batchId: number): OpUndoStack {
     const restored: { side: UndoSide; entry: UndoEntry }[] = [];
     const prune = (entries: readonly UndoEntry[]): readonly UndoEntry[] => {
@@ -296,7 +385,12 @@ export function dropBatch(stack: OpUndoStack, batchId: number): OpUndoStack {
                 if (entry.restore !== undefined) restored.push(entry.restore);
                 continue;
             }
-            out.push({ ...entry, batchIds: ids.filter((id) => id !== batchId) });
+            out.push(
+                entryOf(
+                    entry.parts.filter((p) => p.batchId !== batchId),
+                    entry,
+                ),
+            );
         }
         return changed ? out : entries;
     };
@@ -320,18 +414,18 @@ export function remapBatchIds(
         if (entry.batchIds === undefined && entry.restore === undefined) {
             return entry;
         }
-        const { batchIds: oldIds, restore, ...rest } = entry;
-        const ids = (oldIds ?? []).flatMap((id) => {
-            const next = renamed.get(id);
-            return next === undefined ? [] : [next];
+        const { selection, label, restore } = entry;
+        const parts = entry.parts.map(({ batchId: old, ...part }): UndoPart => {
+            const next = old !== undefined ? renamed.get(old) : undefined;
+            return next !== undefined ? { ...part, batchId: next } : part;
         });
-        return {
-            ...rest,
-            ...(ids.length > 0 ? { batchIds: ids } : {}),
+        return entryOf(parts, {
+            selection,
+            label,
             ...(restore !== undefined
                 ? { restore: { ...restore, entry: remapEntry(restore.entry) } }
                 : {}),
-        };
+        });
     };
     const remap = (entries: readonly UndoEntry[]): readonly UndoEntry[] => {
         let changed = false;

@@ -117,6 +117,30 @@ describe("rejoining after the connection dropped", () => {
         expect(note(host.confirmed, 1)?.lane).toBe(note(demoChart, 1)?.lane);
     });
 
+    it("undoes a resent edit back to what the host did meanwhile", () => {
+        const { clock, sequencer, host, bo } = room();
+        // Sequenced before the drop, but Bo never saw it confirmed
+        bo.edit((c) => moveNote(c, 1, 3, 500));
+        clock.advance(40);
+        host.edit((c) => moveNote(c, 1, 1, 500));
+        host.edit((c) => moveNote(c, 2, 0, 750));
+        clock.advance(40);
+        // Never left Bo; the host moved the same note first
+        bo.edit((c) => moveNote(c, 2, 3, 750));
+        const kept = bo.rejoin(sequencer, BO);
+        expect(kept!.resend).toHaveLength(1);
+        clock.flush();
+        expect(note(host.view, 2)?.lane).toBe(3);
+        bo.undo();
+        clock.flush();
+        expect(note(host.view, 2)?.lane).toBe(0);
+        // The host changed note 1 after Bo's move: that one stays
+        bo.undo();
+        clock.flush();
+        expect(note(host.view, 1)?.lane).toBe(1);
+        expect(sameData(bo.view, host.view)).toBe(true);
+    });
+
     it("starts over when a checkpoint passed what the guest had confirmed", () => {
         const { clock, sequencer, host, bo } = room();
         bo.edit(retitle("Lost"));

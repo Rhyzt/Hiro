@@ -64,6 +64,7 @@ import {
     joinCollabSession,
     kickCollabMember,
     leaveCollabSession,
+    newSessionToken,
     type HostCollabOptions,
 } from "../platform/collabTransport";
 import { pruneSelectedIds } from "./storage";
@@ -358,6 +359,8 @@ interface LiveSession {
     // Guests: what a rejoin needs
     invite?: string;
     sessionDir?: string;
+    // The latest join (what leaveCollabSession ends)
+    token?: string;
     reconnecting?: boolean;
     // A join waits for the host to let this mapper in
     waitingForHost?: boolean;
@@ -768,12 +771,15 @@ export function useCollabSession(
         connectionRef.current = null;
         syncStatus(clientRef.current);
         toastRef.current(`${reason} — reconnecting…`, "warn");
-        await leaveCollabSession();
+        if (live.token !== undefined) await leaveCollabSession(live.token);
         for (const delay of RECONNECT_DELAYS_MS) {
             await wait(delay);
             if (liveRef.current !== live) return;
+            const token = newSessionToken();
+            live.token = token;
             try {
                 const joined = await joinCollabSession(
+                    token,
                     live.invite,
                     optionsRef.current.getProfile(),
                     deliverTo(live),
@@ -818,7 +824,7 @@ export function useCollabSession(
             } catch (e) {
                 if (liveRef.current !== live) return;
                 console.warn("[collab] rejoin failed", e);
-                await leaveCollabSession();
+                await leaveCollabSession(token);
             }
         }
         if (liveRef.current !== live) return;
@@ -972,8 +978,10 @@ export function useCollabSession(
         const live: LiveSession = { role: "guest", early: [], generation: 0, invite };
         liveRef.current = live;
         try {
-            const attempt = () =>
-                joinCollabSession(
+            const attempt = () => {
+                live.token = newSessionToken();
+                return joinCollabSession(
+                    live.token,
                     invite,
                     optionsRef.current.getProfile(),
                     deliverTo(live),
@@ -986,6 +994,7 @@ export function useCollabSession(
                         syncStatus(null);
                     },
                 );
+            };
             // Refused while this mapper's previous connection is still in
             // the session (e.g. Hiro crashed and was opened again): it goes
             // once the host notices, so try again for a while
@@ -1033,8 +1042,10 @@ export function useCollabSession(
         const live = liveRef.current;
         const client = clientRef.current;
         liveRef.current = null;
-        // A join still connecting (or waiting for the host) gives up
-        if (live?.role === "guest" && client === null) void leaveCollabSession();
+        // A join or rejoin still connecting (or waiting for the host) gives up
+        if (live?.token !== undefined && connectionRef.current === null) {
+            void leaveCollabSession(live.token);
+        }
         connectionRef.current?.close();
         connectionRef.current = null;
         clientRef.current = null;

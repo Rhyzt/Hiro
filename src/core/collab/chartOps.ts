@@ -905,8 +905,15 @@ function readItemList(
 // list as it was (then the newest added one); the result keeps the order of
 // the items that stay, adds the new ones after them and sorts by itemOrder
 // (stable), so every client gets the same list from the same ops.
+//
+// Changing an item is a removal plus an addition at the same place. When
+// another mapper changed it first the removal finds nothing, and the addition
+// takes the place of the item that is there now: the last change wins instead
+// of leaving both. An addition without a failed removal never replaces
+// anything, so items stacked on purpose stay.
 class ItemListDraft {
     private readonly base: readonly unknown[];
+    private readonly order: (item: unknown) => number;
     private baseKeys: string[] | null = null;
     // Items of `base` still in the list, and those removed, per key
     private baseLeft: Map<string, number> | null = null;
@@ -915,10 +922,17 @@ class ItemListDraft {
         [];
     // Indexes into `added` of the items still in the list, per key
     private readonly addedAlive = new Map<string, number[]>();
+    // Removals that found nothing, and the indexes of `base`, per place
+    private readonly missed = new Map<number, number>();
+    private baseAt: Map<number, number[]> | null = null;
     changed = false;
 
-    constructor(base: readonly unknown[] | undefined) {
+    constructor(
+        base: readonly unknown[] | undefined,
+        order: (item: unknown) => number,
+    ) {
         this.base = base ?? [];
+        this.order = order;
     }
 
     private left(): Map<string, number> {
@@ -932,7 +946,34 @@ class ItemListDraft {
         return this.baseLeft;
     }
 
+    // Removes the last item of `base` still at `place`, if any
+    private displaceAt(place: number): void {
+        if (this.baseAt === null) {
+            this.baseAt = new Map();
+            for (let i = 0; i < this.base.length; i++) {
+                const at = this.order(this.base[i]);
+                const indexes = this.baseAt.get(at);
+                if (indexes) indexes.push(i);
+                else this.baseAt.set(at, [i]);
+            }
+        }
+        const left = this.left();
+        const indexes = this.baseAt.get(place) ?? [];
+        for (let i = indexes.length - 1; i >= 0; i--) {
+            const item = this.base[indexes[i]];
+            if ((left.get(canonicalItem(item)) ?? 0) === 0) continue;
+            this.remove(item);
+            return;
+        }
+    }
+
     add(item: unknown): void {
+        const place = this.order(item);
+        const missed = this.missed.get(place) ?? 0;
+        if (missed > 0) {
+            this.missed.set(place, missed - 1);
+            this.displaceAt(place);
+        }
         const key = canonicalItem(item);
         const alive = this.addedAlive.get(key);
         if (alive) alive.push(this.added.length);
@@ -953,12 +994,16 @@ class ItemListDraft {
         }
         const alive = this.addedAlive.get(key);
         const index = alive?.pop();
-        if (index === undefined) return;
+        if (index === undefined) {
+            const place = this.order(item);
+            this.missed.set(place, (this.missed.get(place) ?? 0) + 1);
+            return;
+        }
         this.added[index].alive = false;
         this.changed = true;
     }
 
-    result(order: (item: unknown) => number): unknown[] {
+    result(): unknown[] {
         const out: unknown[] = [];
         if (this.removedFromBase.size === 0) {
             out.push(...this.base);
@@ -972,7 +1017,7 @@ class ItemListDraft {
             });
         }
         for (const a of this.added) if (a.alive) out.push(a.item);
-        return sortIfNeeded(out, (a, b) => order(a) - order(b));
+        return sortIfNeeded(out, (a, b) => this.order(a) - this.order(b));
     }
 }
 
@@ -1058,7 +1103,9 @@ export function applyOpsWithReport(
             if (smListOf(key) !== null && current().smTiming === undefined) {
                 return null;
             }
-            d = new ItemListDraft(readItemList(current(), key));
+            d = new ItemListDraft(readItemList(current(), key), (item) =>
+                itemOrder(key, item),
+            );
             itemDrafts.set(key, d);
         }
         return d;
@@ -1068,7 +1115,7 @@ export function applyOpsWithReport(
         if (d === undefined) return;
         itemDrafts.delete(key);
         if (!d.changed) return;
-        const list = d.result((item) => itemOrder(key, item));
+        const list = d.result();
         const sm = smListOf(key);
         if (sm === null) {
             write()[key] = list;
@@ -1348,12 +1395,10 @@ function itemListEdits(
         return null;
     }
     // What every client will build from these ops (applyOps)
-    const draft = new ItemListDraft(prev);
+    const draft = new ItemListDraft(prev, (item) => itemOrder(key, item));
     for (const item of removes) draft.remove(item);
     for (const item of adds) draft.add(item);
-    const built = draft.changed
-        ? draft.result((item) => itemOrder(key, item))
-        : prev;
+    const built = draft.changed ? draft.result() : prev;
     return sameData(built, next) ? { removes, adds } : null;
 }
 

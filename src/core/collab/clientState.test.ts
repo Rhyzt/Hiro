@@ -283,7 +283,10 @@ describe("client state", () => {
         state = result.state;
         expect(state.confirmedSeq).toBe(3);
         expect(note(state.view, 1)?.lane).toBe(3);
-        expect(result.remoteKeys).toEqual(["note:1"]);
+        expect(result.undoChanges[0]).toMatchObject({
+            kind: "remote",
+            keys: ["note:1"],
+        });
 
         // A rejoin over the same backlog does not throw either
         const old = createCollabClient({ ...welcome, backlog: [] });
@@ -440,5 +443,61 @@ describe("collab undo", () => {
         a.undo();
         clock.flush();
         expect(note(b.view, 2)).toEqual(original);
+    });
+
+    // `first` is sequenced before `second`, who had not seen it yet
+    function crossing(
+        first: (c: Chart) => Chart,
+        second: (c: Chart) => Chart,
+    ) {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        a.edit(first);
+        clock.advance(10);
+        b.edit(second);
+        clock.flush();
+        return { clock, a, b };
+    }
+
+    it("goes back to a remote edit that went in just before ours", () => {
+        const { clock, a, b } = crossing(
+            (c) => moveNote(c, 1, 3, 500),
+            (c) => moveNote(c, 1, 2, 500),
+        );
+        expect(note(a.view, 1)?.lane).toBe(2);
+        b.undo();
+        clock.flush();
+        for (const c of [a, b]) expect(note(c.view, 1)?.lane).toBe(3);
+        b.redo();
+        clock.flush();
+        for (const c of [a, b]) expect(note(c.view, 1)?.lane).toBe(2);
+    });
+
+    it("keeps no step for an edit that ended up changing nothing", () => {
+        const { b } = crossing(
+            (c) => removeNote(c, 1),
+            (c) => moveNote(c, 1, 2, 500),
+        );
+        expect(note(b.view, 1)).toBeUndefined();
+        expect(canUndo(b.client)).toBe(false);
+    });
+
+    it("tells the batches of a merged step apart", () => {
+        const { clock, sequencer } = room();
+        const a = new TestClient(sequencer);
+        const b = new TestClient(sequencer);
+        const drag = { mergeKey: "drag", nowMs: 0 };
+        b.edit((c) => moveNote(c, 1, 1, 500), drag);
+        clock.flush();
+        // A's move lands between the two halves of B's drag
+        a.edit((c) => moveNote(c, 1, 3, 500));
+        clock.advance(10);
+        b.edit((c) => moveNote(c, 1, 2, 500), drag);
+        clock.flush();
+        expect(b.client.undo.undo).toHaveLength(1);
+        b.undo();
+        clock.flush();
+        for (const c of [a, b]) expect(note(c.view, 1)?.lane).toBe(3);
     });
 });

@@ -83,6 +83,11 @@ pub fn run() {
             collab::cleanup_on_startup(app.handle());
             Ok(())
         })
+        .on_page_load(|_webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                collab::on_page_start();
+            }
+        })
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_persisted_scope::init())

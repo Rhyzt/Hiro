@@ -48,39 +48,57 @@ impl Active {
     }
 }
 
-static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+// The session and the token the frontend started it with. A late
+// collab_leave of an earlier session carries another token, so it never
+// closes the one that came after.
+static ACTIVE: Mutex<Option<(String, Active)>> = Mutex::new(None);
 
-fn active() -> MutexGuard<'static, Option<Active>> {
+fn active() -> MutexGuard<'static, Option<(String, Active)>> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// Gives up the join in progress (collab_leave while it waits for the host)
-static JOIN_CANCEL: Mutex<Option<tokio::sync::oneshot::Sender<()>>> = Mutex::new(None);
+// Joins in progress by token: sending gives one up (collab_leave while it
+// connects or waits for the host)
+type JoinCancels = Vec<(String, tokio::sync::oneshot::Sender<()>)>;
+static JOIN_CANCEL: Mutex<JoinCancels> = Mutex::new(Vec::new());
 
-fn join_cancel() -> MutexGuard<'static, Option<tokio::sync::oneshot::Sender<()>>> {
+fn join_cancel() -> MutexGuard<'static, JoinCancels> {
     JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// The session of `token`, out of its slot; None when another one is there
+fn take_session<T>(slot: &mut Option<(String, T)>, token: &str) -> Option<T> {
+    match slot {
+        Some((owner, _)) if owner == token => slot.take().map(|(_, session)| session),
+        _ => None,
+    }
+}
+
+fn take_join<T>(joins: &mut Vec<(String, T)>, token: &str) -> Option<T> {
+    let index = joins.iter().position(|(owner, _)| owner == token)?;
+    Some(joins.swap_remove(index).1)
+}
+
 // Stores a session that just started; gives it back if another one won
-fn install(session: Active) -> Result<(), Active> {
+fn install(token: String, session: Active) -> Result<(), Active> {
     let mut slot = active();
     if slot.is_some() {
         return Err(session);
     }
-    *slot = Some(session);
+    *slot = Some((token, session));
     Ok(())
 }
 
 fn hosted() -> Result<net::HostSession, String> {
     match &*active() {
-        Some(Active::Host(session)) => Ok(session.clone()),
+        Some((_, Active::Host(session))) => Ok(session.clone()),
         _ => Err(NOT_HOSTING.to_string()),
     }
 }
 
 fn joined() -> Result<net::GuestSession, String> {
     match &*active() {
-        Some(Active::Guest(session)) => Ok(session.clone()),
+        Some((_, Active::Guest(session))) => Ok(session.clone()),
         _ => Err(NOT_GUEST.to_string()),
     }
 }
@@ -162,9 +180,11 @@ pub struct HostStarted {
 
 // Starts a session from `snapshot` (the chart JSON) and returns the invite.
 // `id_floor` is the first id above every note and section id of the chart.
+// `token` names the session for collab_leave.
 #[tauri::command]
 pub async fn collab_host(
     app: AppHandle,
+    token: String,
     snapshot: String,
     id_floor: u64,
     options: HostOptions,
@@ -207,7 +227,7 @@ pub async fn collab_host(
         id_blocks: started.id_blocks,
         skipped: started.skipped,
     };
-    if let Err(session) = install(Active::Host(started.session)) {
+    if let Err(session) = install(token, Active::Host(started.session)) {
         session.close().await;
         return Err(ALREADY_ACTIVE.to_string());
     }
@@ -280,9 +300,11 @@ fn prepare_session_dir(sessions_root: &Path, reuse: Option<&str>) -> Result<Path
 // Joins the session of `invite`. Resolves once the welcome was sent to
 // `on_message` (always its first message). Download progress of map files
 // goes to `on_asset`. Fails with { message, code? } (net::JoinFailure).
+// `token` names the join, then its session, for collab_leave.
 #[tauri::command]
 pub async fn collab_join(
     app: AppHandle,
+    token: String,
     invite: String,
     profile: wire::Profile,
     reuse_session_dir: Option<String>,
@@ -292,6 +314,44 @@ pub async fn collab_join(
     if active().is_some() {
         return Err(ALREADY_ACTIVE.to_string().into());
     }
+    let (cancel_tx, cancel) = tokio::sync::oneshot::channel();
+    join_cancel().push((token.clone(), cancel_tx));
+    let joined = start_join(
+        app,
+        &invite,
+        profile,
+        reuse_session_dir,
+        on_message,
+        on_asset,
+        cancel,
+    )
+    .await;
+    // Left at the last moment: collab_leave already took the token
+    let left = take_join(&mut join_cancel(), &token).is_none();
+    let session = joined?;
+    if left {
+        session.close().await;
+        return Err(net::JOIN_CANCELLED.to_string().into());
+    }
+    let reply = JoinStarted {
+        session_dir: session.session_dir().to_string_lossy().to_string(),
+    };
+    if let Err(session) = install(token, Active::Guest(session)) {
+        session.close().await;
+        return Err(ALREADY_ACTIVE.to_string().into());
+    }
+    Ok(reply)
+}
+
+async fn start_join(
+    app: AppHandle,
+    invite: &str,
+    profile: wire::Profile,
+    reuse_session_dir: Option<String>,
+    on_message: Channel<String>,
+    on_asset: Channel<String>,
+    cancel: tokio::sync::oneshot::Receiver<()>,
+) -> Result<net::GuestSession, net::JoinFailure> {
     let dirs = dirs(&app)?;
     let sessions = dirs.sessions.clone();
     let identity_app = app.clone();
@@ -310,19 +370,7 @@ pub async fn collab_join(
         key: identity.key,
         profile,
     };
-    let (cancel_tx, cancel) = tokio::sync::oneshot::channel();
-    *join_cancel() = Some(cancel_tx);
-    let joined = net::join(&invite, on_message, config, cancel).await;
-    join_cancel().take();
-    let session = joined?;
-    let reply = JoinStarted {
-        session_dir: session.session_dir().to_string_lossy().to_string(),
-    };
-    if let Err(session) = install(Active::Guest(session)) {
-        session.close().await;
-        return Err(ALREADY_ACTIVE.to_string().into());
-    }
-    Ok(reply)
+    net::join(invite, on_message, config, cancel).await
 }
 
 #[tauri::command]
@@ -348,8 +396,8 @@ pub async fn collab_offer_asset(
 #[tauri::command]
 pub fn collab_send(message: String) -> Result<(), String> {
     match &*active() {
-        Some(Active::Host(session)) => session.send(message),
-        Some(Active::Guest(session)) => session.send(message),
+        Some((_, Active::Host(session))) => session.send(message),
+        Some((_, Active::Guest(session))) => session.send(message),
         None => Err("No collab session is active".to_string()),
     }
 }
@@ -383,13 +431,14 @@ pub fn collab_new_invite() -> Result<String, String> {
     hosted()?.new_invite()
 }
 
-// Leaves the session, or gives up a join still in progress
+// Leaves the session started with `token`, or gives up that join while it is
+// in progress. Any other session stays.
 #[tauri::command]
-pub async fn collab_leave() {
-    if let Some(cancel) = join_cancel().take() {
+pub async fn collab_leave(token: String) {
+    if let Some(cancel) = take_join(&mut join_cancel(), &token) {
         let _ = cancel.send(());
     }
-    let session = active().take();
+    let session = take_session(&mut active(), &token);
     if let Some(session) = session {
         session.close().await;
     }
@@ -435,11 +484,23 @@ pub fn cleanup_on_startup<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+// The page starts over (e.g. reloaded from the crash screen): it no longer
+// knows the token of what the page before it started, so that ends here
+pub fn on_page_start() {
+    for (_, cancel) in join_cancel().drain(..) {
+        let _ = cancel.send(());
+    }
+    let session = active().take();
+    if let Some((_, session)) = session {
+        tauri::async_runtime::spawn(session.close());
+    }
+}
+
 // Leaves the session before the process exits, so guests learn right away
 // that the host is gone
 pub fn shutdown() {
     let session = active().take();
-    if let Some(session) = session {
+    if let Some((_, session)) = session {
         tauri::async_runtime::block_on(async {
             let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, session.close()).await;
         });
@@ -449,6 +510,21 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_leave_only_ends_its_own_session() {
+        let mut slot = Some(("new".to_string(), 7));
+        assert_eq!(take_session(&mut slot, "old"), None);
+        assert!(slot.is_some());
+        assert_eq!(take_session(&mut slot, "new"), Some(7));
+        assert_eq!(take_session(&mut slot, "new"), None);
+
+        // Two joins at once: each token finds its own
+        let mut joins = vec![("a".to_string(), 1), ("b".to_string(), 2)];
+        assert_eq!(take_join(&mut joins, "a"), Some(1));
+        assert_eq!(take_join(&mut joins, "a"), None);
+        assert_eq!(take_join(&mut joins, "b"), Some(2));
+    }
 
     #[test]
     fn session_folders_are_replaced_unless_reused() {

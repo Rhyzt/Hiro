@@ -949,6 +949,20 @@ export default function App() {
     // Collab: Discord shows a party (a random id per session, never the
     // invite) with how many mappers are in it
     const inNetworkCollab = collabRole === "host" || collabRole === "guest";
+    // Only the host may change the format of its file: from a guest just the
+    // timing would go through (gimmicks a .sm cannot hold)
+    const canConvertToSsc = collabRole !== "guest";
+    function convertActiveToSsc() {
+        if (!canConvertToSsc) {
+            showStageToast("Only the host can convert the map to .ssc", "warn");
+            return;
+        }
+        edit((c) => convertSmChartToSsc(c));
+        showStageToast(
+            "Converted to .ssc in memory — Ctrl+S to save as .ssc",
+            "ok",
+        );
+    }
     const collabPartyId = useMemo(
         () => (inNetworkCollab ? crypto.randomUUID() : null),
         [inNetworkCollab],
@@ -1958,13 +1972,7 @@ export default function App() {
                         return addBreak(c, suggested.start, suggested.end);
                     }),
                 autoDetectBreaks: () => edit((c) => autoDetectBreaks(c)),
-                convertToSsc: () => {
-                    edit((c) => convertSmChartToSsc(c));
-                    showStageToast(
-                        "Converted to .ssc in memory — Ctrl+S to save as .ssc",
-                        "ok",
-                    );
-                },
+                convertToSsc: convertActiveToSsc,
                 addSectionAtCursor: () => {
                     const range = suggestSectionRange(
                         chartRef.current,
@@ -3891,13 +3899,9 @@ export default function App() {
                                 if (toast) showStageToast(toast, "ok");
                             },
                             onApplySmTiming: edit,
-                            onConvertToSsc: () => {
-                                edit((c) => convertSmChartToSsc(c));
-                                showStageToast(
-                                    "Converted to .ssc in memory — Ctrl+S to save as .ssc",
-                                    "ok",
-                                );
-                            },
+                            onConvertToSsc: canConvertToSsc
+                                ? convertActiveToSsc
+                                : undefined,
                             onAddSmRangeFromSelection: (field) =>
                                 edit((c) =>
                                     addSmRangeFromSelection(

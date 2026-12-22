@@ -40,8 +40,10 @@ import {
     dropBatch,
     markRemote,
     pushEntry,
+    rebaseBatches,
     remapBatchIds,
     recordEdit,
+    settleBatch,
     takeEntry,
     type OpUndoStack,
 } from "./undo";
@@ -152,17 +154,56 @@ export function localEdit(
     };
 }
 
-function replay(state: ClientState, confirmed: Chart): Chart {
+// `inverses` gets the ops that revert each pending batch where it is now
+function replay(
+    state: ClientState,
+    confirmed: Chart,
+    inverses?: Map<number, readonly ChartOp[]>,
+): Chart {
     const ctx = ownContext(state);
     let view = confirmed;
-    for (const batch of state.pending) view = applyOps(view, batch.ops, ctx);
+    for (const batch of state.pending) {
+        const before = view;
+        view = applyOps(view, batch.ops, ctx);
+        inverses?.set(batch.batchId, diffChart(view, before));
+    }
     return view;
+}
+
+// What the batches applied by one receive call do to the Undo steps, in
+// order
+export type UndoChange =
+    // Another client's batch wrote `keys` before our `pending` batches
+    | { kind: "remote"; keys: string[]; pending: ReadonlySet<number> }
+    // Our batches now revert with these ops
+    | { kind: "rebased"; inverses: ReadonlyMap<number, readonly ChartOp[]> }
+    // Our batch was sequenced
+    | { kind: "sequenced"; batchId: number };
+
+function applyUndoChanges(
+    stack: OpUndoStack,
+    changes: readonly UndoChange[],
+): OpUndoStack {
+    let out = stack;
+    for (const change of changes) {
+        switch (change.kind) {
+            case "remote":
+                out = markRemote(out, change.keys, change.pending);
+                break;
+            case "rebased":
+                out = rebaseBatches(out, change.inverses);
+                break;
+            case "sequenced":
+                out = settleBatch(out, change.batchId);
+                break;
+        }
+    }
+    return out;
 }
 
 export interface ReceiveResult {
     state: ClientState;
-    // Entities written by other clients' batches applied in this call
-    remoteKeys: string[];
+    undoChanges: UndoChange[];
 }
 
 // Takes one batch from the sequencer (any order; duplicates are ignored) and
@@ -172,7 +213,7 @@ export function receive(
     batch: SequencedBatch,
 ): ReceiveResult {
     if (batch.seq <= state.confirmedSeq || state.early.has(batch.seq)) {
-        return { state, remoteKeys: [] };
+        return { state, undoChanges: [] };
     }
     const early = new Map(state.early);
     early.set(batch.seq, batch);
@@ -181,7 +222,7 @@ export function receive(
     let confirmedSeq = state.confirmedSeq;
     let pending = state.pending;
     let mustReplay = false;
-    const remoteKeys: string[] = [];
+    const undoChanges: UndoChange[] = [];
 
     for (;;) {
         const next = early.get(confirmedSeq + 1);
@@ -197,6 +238,18 @@ export function receive(
 
         if (next.clientId === state.clientId) {
             const index = pending.findIndex((p) => p.batchId === next.batchId);
+            if (index > 0 || (index === 0 && mustReplay)) {
+                // The view was not replayed over what came before it yet
+                undoChanges.push({
+                    kind: "rebased",
+                    inverses: new Map([
+                        [next.batchId, diffChart(confirmed, before)],
+                    ]),
+                });
+            }
+            if (index >= 0) {
+                undoChanges.push({ kind: "sequenced", batchId: next.batchId });
+            }
             if (index === 0) {
                 // Our oldest batch came back: the view already has it
                 pending = pending.slice(1);
@@ -206,11 +259,17 @@ export function receive(
             mustReplay = true;
             continue;
         }
+        const keys: string[] = [];
         pushRemoteKeys(
-            remoteKeys,
+            keys,
             next.ops,
             contextFor(state, next.clientId, next.uid),
         );
+        undoChanges.push({
+            kind: "remote",
+            keys,
+            pending: new Set(pending.map((p) => p.batchId)),
+        });
         if (confirmed !== before) mustReplay = true;
     }
 
@@ -223,8 +282,11 @@ export function receive(
     };
     // Without remote changes the view is unchanged: keep the same object so
     // the editor does not redraw (and a saved chart stays saved)
-    const view = mustReplay ? replay(updated, confirmed) : state.view;
-    return { state: { ...updated, view }, remoteKeys };
+    if (!mustReplay) return { state: updated, undoChanges };
+    const inverses = new Map<number, readonly ChartOp[]>();
+    const view = replay(updated, confirmed, inverses);
+    undoChanges.push({ kind: "rebased", inverses });
+    return { state: { ...updated, view }, undoChanges };
 }
 
 // --- One client as the editor uses it: state + local Undo + id blocks ---
@@ -294,40 +356,40 @@ export function rejoinCollabClient(
     // Sequence numbers never go back within a session
     if (lastSeq < prev.confirmedSeq) return null;
 
-    const sequenced = new Set<number>();
-    const remoteKeys: string[] = [];
-    for (const b of welcome.backlog) {
-        if (b.seq <= prev.confirmedSeq) continue;
-        if (b.clientId === prev.clientId) {
-            sequenced.add(b.batchId);
-        } else {
-            pushRemoteKeys(remoteKeys, b.ops, {
-                fromHost: b.clientId === welcome.hostId,
-                uid: b.uid,
-            });
-        }
-    }
+    // What the old connection missed, taken as if it had come through it:
+    // tells which of our batches were sequenced and where, for Undo
+    const missed = welcome.backlog.filter((b) => b.seq > prev.confirmedSeq);
+    const caughtUp: ReceiveResult =
+        missed.length === 0
+            ? { state: prev, undoChanges: [] }
+            : receive(
+                  {
+                      ...prev,
+                      early: new Map(missed.slice(1).map((b) => [b.seq, b])),
+                  },
+                  missed[0],
+              );
+    let undo = applyUndoChanges(old.undo, caughtUp.undoChanges);
 
     let state = createClientState(welcome);
     const resend: PendingBatch[] = [];
     // Resent batches get new ids: Undo entries follow them (dropBatch)
     const renamed = new Map<number, number>();
-    for (const pending of prev.pending) {
-        if (sequenced.has(pending.batchId)) continue;
+    for (const pending of caughtUp.state.pending) {
         const edited = localEdit(state, pending.ops);
         state = edited.state;
         if (edited.batch !== null) {
             resend.push(edited.batch);
             renamed.set(pending.batchId, edited.batch.batchId);
+        } else {
+            // It changes nothing anymore and is not sent again
+            undo = settleBatch(undo, pending.batchId);
         }
     }
     return {
         client: {
             state,
-            undo: remapBatchIds(
-                breakUndoMerge(markRemote(old.undo, remoteKeys)),
-                renamed,
-            ),
+            undo: remapBatchIds(breakUndoMerge(undo), renamed),
             ids: createIdAllocator(welcome.idBlocks),
             idBlockRequested: false,
         },
@@ -535,15 +597,12 @@ export function receiveBatch(
     client: CollabClient,
     batch: SequencedBatch,
 ): CollabClient {
-    const { state, remoteKeys } = receive(client.state, batch);
+    const { state, undoChanges } = receive(client.state, batch);
     if (state === client.state) return client;
     return {
         ...client,
         state,
-        undo:
-            remoteKeys.length > 0
-                ? markRemote(client.undo, remoteKeys)
-                : client.undo,
+        undo: applyUndoChanges(client.undo, undoChanges),
     };
 }
 

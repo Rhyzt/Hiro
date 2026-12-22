@@ -1482,6 +1482,8 @@ impl From<wire::Refusal> for JoinFailure {
     }
 }
 
+pub const JOIN_CANCELLED: &str = "Joining was cancelled";
+
 // `cancel` fires when the guest gives up (collab_leave), e.g. while it
 // waits for the host to let it in
 pub async fn join(
@@ -1499,7 +1501,7 @@ pub async fn join(
     let result = tokio::select! {
         result = connect_and_greet(&endpoint, host, &secret, &frontend, config) => result,
         // A dropped sender is not a cancel (the pattern does not match)
-        Ok(()) = cancel => Err("Joining was cancelled".to_string().into()),
+        Ok(()) = cancel => Err(JOIN_CANCELLED.to_string().into()),
     };
     match result {
         Ok(session) => Ok(session),

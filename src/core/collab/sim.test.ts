@@ -122,6 +122,19 @@ const ACTIONS: readonly Action[] = [
                 svPoints: ch.svPoints.filter((p) => p !== target),
             };
         }),
+    // The same few SVs changed by everyone, often at once
+    (c, rnd) =>
+        c.edit((ch) => {
+            const target = pick(ch.svPoints.slice(0, 3), rnd);
+            if (!target) return ch;
+            const multiplier = Math.round((0.5 + rnd()) * 100) / 100;
+            return {
+                ...ch,
+                svPoints: ch.svPoints.map((p) =>
+                    p === target ? { ...p, multiplier } : p,
+                ),
+            };
+        }),
     (c, rnd) =>
         c.edit((ch) => ({
             ...ch,
@@ -228,6 +241,41 @@ describe("collab simulation", () => {
             ).toBe(false);
         });
     }
+
+    it("never doubles SVs that everyone changes at once", () => {
+        for (const seed of [1, 2, 3, 4, 5]) {
+            const rnd = seededRandom(seed);
+            const clock = new VirtualClock();
+            const svPoints = [0, 1, 2].map((i) => ({
+                time: i * 1000,
+                multiplier: 1,
+            }));
+            const sequencer = new LoopbackSequencer(
+                { ...startChart(), svPoints },
+                {
+                    latencyMs: () => 5 + Math.floor(rnd() * 200),
+                    schedule: clock.schedule,
+                },
+            );
+            const clients = [0, 1, 2].map(() => new TestClient(sequencer));
+            for (let step = 0; step < 200; step++) {
+                const index = Math.floor(rnd() * 3);
+                const multiplier = Math.round(rnd() * 1000) / 100;
+                pick(clients, rnd)!.edit((ch) => ({
+                    ...ch,
+                    svPoints: ch.svPoints.map((p, i) =>
+                        i === index ? { ...p, multiplier } : p,
+                    ),
+                }));
+                clock.advance(Math.floor(rnd() * 60));
+            }
+            clock.flush();
+            expectConverged(clients);
+            expect(clients[0].confirmed.svPoints.map((p) => p.time)).toEqual([
+                0, 1000, 2000,
+            ]);
+        }
+    });
 
     it("converges with a full room of 10 people", () => {
         const { clients, sequencer } = runSession(7, 9, 600);

@@ -100,17 +100,24 @@ function createSender(): Sender {
     return Object.assign(send, { after });
 }
 
-// Resolves once the Rust side closed the session (safe to join again)
-export function leaveCollabSession(): Promise<void> {
-    return invoke<void>("collab_leave").catch(() => {});
+// Names one host or join attempt and its session, so leaving it late never
+// ends the session started after it
+export function newSessionToken(): string {
+    return crypto.randomUUID();
 }
 
-function createCloser(): () => void {
+// Leaves the session of `token`, or gives up that join. Resolves once the
+// Rust side closed it (safe to join again).
+export function leaveCollabSession(token: string): Promise<void> {
+    return invoke<void>("collab_leave", { token }).catch(() => {});
+}
+
+function createCloser(token: string): () => void {
     let closed = false;
     return () => {
         if (closed) return;
         closed = true;
-        void leaveCollabSession();
+        void leaveCollabSession(token);
     };
 }
 
@@ -131,7 +138,9 @@ export async function hostCollabSession(
     options: HostCollabOptions,
     onMessage: (msg: ServerMessage) => void,
 ): Promise<HostedCollabSession> {
+    const token = newSessionToken();
     const started = await invoke<HostStartedPayload>("collab_host", {
+        token,
         snapshot: JSON.stringify(snapshot),
         idFloor: idFloorFor(snapshot),
         options,
@@ -166,7 +175,7 @@ export async function hostCollabSession(
                 chat: [],
             },
             send,
-            close: createCloser(),
+            close: createCloser(token),
             // Queued behind the messages sent so far, like any message
             checkpoint: (seq, chart) => {
                 const text = JSON.stringify(chart);
@@ -182,8 +191,9 @@ export async function hostCollabSession(
 // messages go to `onMessage`, download progress to `onAsset`. A rejoin
 // passes its session folder to keep the files it already has.
 // `onPending`: the host has to let this mapper in first (leaveCollabSession
-// gives up).
+// with `token` gives up).
 export function joinCollabSession(
+    token: string,
     invite: string,
     profile: CollabProfile,
     onMessage: (msg: ServerMessage) => void,
@@ -195,7 +205,7 @@ export function joinCollabSession(
         let connection: CollabConnection | null = null;
         let sessionDir: string | null = null;
         let failed = false;
-        const close = createCloser();
+        const close = createCloser(token);
         const finish = () => {
             if (!failed && connection !== null && sessionDir !== null) {
                 resolve({ connection, sessionDir });
@@ -232,6 +242,7 @@ export function joinCollabSession(
             if (event !== null) onAsset(event);
         };
         invoke<{ sessionDir: string }>("collab_join", {
+            token,
             invite: invite.trim(),
             profile,
             reuseSessionDir: reuseSessionDir ?? null,
