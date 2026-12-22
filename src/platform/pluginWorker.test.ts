@@ -128,6 +128,51 @@ describe("plugin worker script", () => {
         ]);
     });
 
+    it("resizes notes like Hiro's own plugins do", async () => {
+        const { scope, messages } = startWorker(`
+            module.exports = {
+                id: "user.resize",
+                name: "Resize",
+                run({ chart, helpers }, params) {
+                    return params.edits.map(([id, release]) => helpers.resizeNote(chart, id, release).notes);
+                },
+            };
+        `);
+        const chart = {
+            keyCount: 4,
+            notes: [
+                { id: 1, type: "rice", lane: 0, time: 0, hitSound: 2 },
+                { id: 2, type: "ln", lane: 1, time: 100, release: 300 },
+                { id: 3, type: "roll", lane: 2, time: 200, release: 600 },
+                { id: 4, type: "mine", lane: 3, time: 0 },
+                { id: 5, type: "lift", lane: 3, time: 500 },
+                { id: 6, type: "rice", lane: 1, time: 900 },
+            ],
+        } as unknown as Chart;
+        const edits = [
+            [1, 400],
+            [1, 0],
+            [2, 500],
+            [2, 100],
+            [2, 950],
+            [3, 800],
+            [3, 200],
+            [4, 400],
+            [5, 700],
+        ];
+        await scope.onmessage?.({
+            data: { op: "run", ctx: { chart }, params: { edits } },
+        });
+        const msg = messages[0] as { ok: boolean; resultJson: string };
+        expect(msg.ok).toBe(true);
+        const own = createPluginHelpers();
+        expect(JSON.parse(msg.resultJson)).toEqual(
+            edits.map(([id, release]) => own.resizeNote(chart, id, release).notes),
+        );
+        const roll = own.resizeNote(chart, 3, 800).notes[2];
+        expect(roll).toMatchObject({ type: "roll", release: 800 });
+    });
+
     it("does not let plugin code post its own messages", async () => {
         const { scope, messages } = startWorker(`
             module.exports = {

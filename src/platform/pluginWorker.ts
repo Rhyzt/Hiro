@@ -259,13 +259,23 @@ function resizeNote(chart, id, releaseTime) {
     const idx = chart.notes.findIndex((n) => n.id === id);
     if (idx === -1) return chart;
     const note = chart.notes[idx];
+    // Mines and lifts have no length, and a roll stays a roll
+    if (note.type === "mine" || note.type === "lift") return chart;
     if (isNoteLocked(chart.sections, note)) return chart;
-    const end = Math.max(note.time, releaseTime);
-    if (isRangeLocked(chart.sections, note.time, end)) return chart;
-    if (isRangeOccupied(chart.notes, note.lane, note.time, end, [id])) return chart;
-    const updated = end - note.time < EPS
-        ? { id: note.id, type: "rice", lane: note.lane, time: note.time, ...(note.hitSound !== undefined ? { hitSound: note.hitSound } : {}), ...(note.sound !== undefined ? { sound: note.sound } : {}) }
-        : { id: note.id, type: "ln", lane: note.lane, time: note.time, release: end, ...(note.hitSound !== undefined ? { hitSound: note.hitSound } : {}), ...(note.sound !== undefined ? { sound: note.sound } : {}) };
+    const base = { id: note.id, lane: note.lane, time: note.time };
+    for (const key of ["hitSound", "sound", "smBeat"]) {
+        if (note[key] !== undefined) base[key] = note[key];
+    }
+    let updated;
+    if (releaseTime - note.time < EPS) {
+        if (note.type === "rice") return chart;
+        updated = Object.assign(base, { type: "rice" });
+    } else {
+        if (isRangeLocked(chart.sections, note.time, releaseTime)) return chart;
+        const beats = smClock ? { head: noteBeats(chart, note).head, tail: beatOn(undefined, releaseTime) } : undefined;
+        if (isSpotOccupied(chart.notes, note.lane, note.time, releaseTime, [id], beats)) return chart;
+        updated = Object.assign(base, { type: note.type === "roll" ? "roll" : "ln", release: releaseTime });
+    }
     const notes = [...chart.notes];
     notes[idx] = updated;
     return Object.assign({}, chart, { notes });
