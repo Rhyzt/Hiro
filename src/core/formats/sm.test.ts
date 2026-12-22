@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { removeSmBeatValue, setSmSplitTiming } from "../smTimingEdit";
+import {
+    removeSmBeatValue,
+    setSmSplitTiming,
+    updateSmOffset,
+} from "../smTimingEdit";
 import {
     appendSscDifficulty,
+    convertSmChartToSsc,
     exportSscCharts,
     parseSmCharts,
     peekSmMusicFile,
@@ -251,12 +256,12 @@ ${blockTags}#NOTES:
     });
 });
 
+// A .sm warps with negative BPMs: this one skips beats 4 to 6 too
 const WARP_SM = `#TITLE:Warp;
 #ARTIST:Tester;
 #MUSIC:song.ogg;
 #OFFSET:0.000;
-#BPMS:0.000=120.000;
-#WARPS:4.000=2.000;
+#BPMS:0.000=120.000,4.000=-120.000,5.000=120.000;
 
 #NOTES:
      dance-single:
@@ -412,8 +417,264 @@ ${rows}
     });
 });
 
+describe("tags with a missing ;", () => {
+    const body = `#NOTES:
+     dance-single:
+     :
+     Hard:
+     5:
+     0,0,0,0,0:
+1000
+0000
+0000
+0000
+`;
+
+    it("ends the value at the next tag and only adds the ; on save", () => {
+        const sm = `#TITLE:Foo
+#ARTIST:Bar;
+#CREDIT:Stepper
+#MUSIC:song.ogg // the song
+  #OFFSET:0.000
+#BPMS:0.000=120.000;
+${body};
+`;
+        const chart = parseSmCharts(sm)[0].chart;
+        expect(chart.metadata.title).toBe("Foo");
+        expect(chart.metadata.artist).toBe("Bar");
+        expect(chart.audioFile).toBe("song.ogg");
+        expect(peekSmMusicFile(sm)).toBe("song.ogg");
+
+        const saved = writeSm(chart);
+        expect(saved).toContain(
+            "#TITLE:Foo;\n#ARTIST:Bar;\n#CREDIT:Stepper;\n",
+        );
+        expect(saved).toContain("#MUSIC:song.ogg; // the song\n");
+        expect(saved).toContain("  #OFFSET:0.000;\n#BPMS:0.000=120.000;\n");
+        expect(saved).not.toContain("Unknown");
+        expect(writeSm(parseSmCharts(saved)[0].chart)).toBe(saved);
+    });
+
+    it("reads every chart when a #NOTES block is not closed", () => {
+        const sm = `#TITLE:Two;\n#MUSIC:a.ogg;\n#BPMS:0=120;\n${body}//--- next ---\n${body.replace("Hard", "Easy")};\n`;
+        const charts = parseSmCharts(sm);
+        expect(charts.map((c) => c.difficultySlot)).toEqual(["Hard", "Easy"]);
+        expect(charts[0].chart.notes).toHaveLength(1);
+    });
+
+    it("keeps a # that does not start a line", () => {
+        const sm = `#TITLE:#1 Song #2;\n#MUSIC:a.ogg;\n#BPMS:0=120;\n${body};\n`;
+        expect(parseSmCharts(sm)[0].chart.metadata.title).toBe("#1 Song #2");
+    });
+});
+
+describe("holds that take no time", () => {
+    // Hold from beat 4.25 to 4.75, inside the warp from beat 4 to 6
+    const holdInWarp = (text: string) =>
+        text.replace(
+            "1000\n1000\n1000\n1000",
+            [
+                "0000",
+                "2000",
+                "0000",
+                "3000",
+                ...Array.from({ length: 12 }, () => "0000"),
+            ].join("\n"),
+        );
+
+    it.each([
+        ["sm", WARP_SM, writeSm],
+        ["ssc", WARP_SSC, writeSsc],
+    ] as const)("stay holds, with their rows, when saved (.%s)", (_f, text, write) => {
+        const chart = parseSmCharts(holdInWarp(text))[0].chart;
+        expect(chart.notes).toEqual([
+            {
+                id: 1,
+                type: "ln",
+                lane: 0,
+                time: 2000,
+                release: 2000,
+                warped: true,
+                smBeat: 4.25,
+                smEndBeat: 4.75,
+            },
+        ]);
+        const report = { movedNotes: 0 };
+        const saved = write(chart, undefined, report);
+        expect(report.movedNotes).toBe(0);
+        expect(saved).toContain("0000\n2000\n0000\n3000\n");
+        expect(parseSmCharts(saved)[0].chart.notes).toEqual(chart.notes);
+    });
+
+    it("stay without duration when the timing around them changes", () => {
+        const chart = parseSmCharts(holdInWarp(WARP_SSC))[0].chart;
+        const later = updateSmOffset(chart, -1);
+        expect(later.notes[0]).toMatchObject({ time: 3000, release: 3000 });
+        // Without the warp the hold has its real length again
+        expect(removeSmBeatValue(chart, "warps", 0).notes[0]).toMatchObject({
+            time: 2125,
+            release: 2375,
+        });
+    });
+});
+
+describe("negative BPMs and stops", () => {
+    // One note on beat 8
+    const smWith = (timing: string) => `#TITLE:Negative;
+#ARTIST:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+${timing}
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     5:
+     0,0,0,0,0:
+0000
+0000
+0000
+0000
+,
+0000
+0000
+0000
+0000
+,
+1000
+0000
+0000
+0000
+;
+`;
+    const NEGATIVE_BPM = "#BPMS:0=120,4=-120,5=120;";
+    const noteTime = (text: string) =>
+        parseSmCharts(text)[0].chart.notes[0].time;
+
+    it("warp in .sm files and stay as they are on save", () => {
+        const sm = smWith(NEGATIVE_BPM);
+        expect(noteTime(sm)).toBe(3000);
+        expect(noteTime(smWith("#BPMS:0=120;\n#STOPS:4=-0.5;"))).toBe(3500);
+
+        const saved = writeSm(parseSmCharts(sm)[0].chart);
+        expect(saved).toContain(NEGATIVE_BPM);
+        expect(saved).not.toContain("#WARPS");
+        expect(noteTime(saved)).toBe(3000);
+    });
+
+    it("become real #WARPS in a .ssc", () => {
+        const chart = parseSmCharts(smWith(NEGATIVE_BPM))[0].chart;
+        const converted = convertSmChartToSsc(chart);
+        expect(converted.smTiming?.bpms).toEqual([{ beat: 0, value: 120 }]);
+        expect(converted.smTiming?.warps).toEqual([{ beat: 4, value: 2 }]);
+
+        for (const ssc of [
+            writeSsc(converted),
+            // The song keeps the warp when this chart gets its own timing
+            writeSsc(setSmSplitTiming(converted, true)),
+            exportSscCharts([chart]),
+        ]) {
+            const header = ssc.slice(0, ssc.indexOf("#NOTEDATA"));
+            expect(header).toContain("#WARPS:4.000000=2.000000;");
+            expect(ssc).not.toContain("-120");
+            expect(noteTime(ssc)).toBe(3000);
+        }
+    });
+
+    it("are ignored in .ssc files, whose text is kept", () => {
+        const ssc = `#VERSION:0.83;
+#TITLE:Negative;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+${NEGATIVE_BPM}
+#STOPS:2=-1;
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Hard;
+#METER:5;
+#NOTES:
+0000
+0000
+0000
+0000
+,
+1000
+0000
+0000
+0000
+;
+`;
+        const chart = parseSmCharts(ssc)[0].chart;
+        expect(chart.notes[0].time).toBe(2000);
+        expect(chart.smTiming?.bpms.every((b) => b.value > 0)).toBe(true);
+        expect(chart.smTiming?.stops).toEqual([]);
+        const saved = writeSsc(chart);
+        expect(saved).toContain(NEGATIVE_BPM);
+        expect(saved).toContain("#STOPS:2=-1;");
+    });
+});
+
+describe(".ssc timing tags in a .sm file", () => {
+    const tags =
+        "#WARPS:1=2;\n#SCROLLS:0=2;\n#SPEEDS:0=2=0=0;\n#FAKES:0=4;\n#COMBOS:0=5;\n";
+    const sm = (bpms = "#BPMS:0=120;") => `#TITLE:Ignored;
+#ARTIST:Tester;
+#CREDIT:Tester;
+#MUSIC:song.ogg;
+#OFFSET:0.000;
+${bpms}
+#DELAYS:2=0.5;
+${tags}#NOTES:
+     dance-single:
+     :
+     Hard:
+     5:
+     0,0,0,0,0:
+1000
+1000
+1000
+1000
+;
+`;
+    const times = (text: string) =>
+        parseSmCharts(text)[0].chart.notes.map((n) => n.time);
+
+    it("are ignored like in StepMania and keep their text on save", () => {
+        const chart = parseSmCharts(sm())[0].chart;
+        // #DELAYS does work in .sm files
+        expect(chart.notes.map((n) => n.time)).toEqual([0, 500, 1500, 2000]);
+        expect(chart.notes.some((n) => n.warped)).toBe(false);
+        expect(chart.smTiming).toMatchObject({
+            warps: [],
+            scrolls: [],
+            speeds: [],
+            fakes: [],
+            combos: [],
+        });
+        expect(writeSm(chart)).toContain(tags);
+    });
+
+    it("do not start to work when the map becomes a .ssc", () => {
+        const plain = writeSsc(
+            convertSmChartToSsc(parseSmCharts(sm())[0].chart),
+        );
+        expect(times(plain)).toEqual([0, 500, 1500, 2000]);
+        expect(plain).not.toMatch(/#(WARPS|SCROLLS|SPEEDS|FAKES|COMBOS)/);
+
+        // Only the warp of the negative BPM is written
+        const negative = sm("#BPMS:0=120,3=-120,3.25=120;");
+        const converted = writeSsc(
+            convertSmChartToSsc(parseSmCharts(negative)[0].chart),
+        );
+        expect(converted.match(/#WARPS:[^;]*;/g)).toEqual([
+            "#WARPS:3.000000=0.500000;",
+        ]);
+        expect(times(converted)).toEqual(times(negative));
+    });
+});
+
 describe("StepMania warps survive a save", () => {
-    it("keeps the rows of notes inside a #WARPS range in .sm", () => {
+    it("keeps the rows of notes inside a warp in .sm", () => {
         const chart = parseSmCharts(WARP_SM)[0].chart;
         // Every note keeps its beat; the two inside the warp are flagged
         expect(chart.notes.map((n) => n.smBeat)).toEqual([4, 5, 6, 7]);

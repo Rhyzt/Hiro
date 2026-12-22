@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Chart, SmTimingData } from "./model";
+import { noteEnd, type Chart, type SmTimingData } from "./model";
 import { remapChartBpm, resnapChartNotes, shiftChartOffset } from "./resnap";
 import type { ChartSection } from "./sections";
 import { buildSmBeatClock, createEmptySmTiming } from "./smTiming";
@@ -320,6 +320,60 @@ describe("remapChartBpm on StepMania gimmicks", () => {
         });
         expect(res.chart.smTiming?.bpms[1]).toEqual({ beat: 8, value: 360 });
         expectOnBeats(res.chart, [0, 8, 9]);
+    });
+
+    it("keeps the warps made by negative BPMs and stops", () => {
+        const beats = [0, 4, 7, 8, 12, 16];
+        const chart = smChart(
+            {
+                bpms: [
+                    { beat: 0, value: 150 },
+                    { beat: 4, value: -150 },
+                    { beat: 5, value: 150 },
+                ],
+                stops: [{ beat: 10, value: -0.4 }],
+            },
+            beats,
+        );
+        // Beats 4 to 6 and 10 to 11 take no time
+        expect(chart.notes[5].time).toBe(5200);
+        const full = remap(chart);
+        expect(full.chart.smTiming?.bpms.map((b) => b.value)).toEqual([
+            180, -180, 180,
+        ]);
+        expect(full.chart.smTiming?.stops[0].value).toBeCloseTo(-0.4 / 1.2, 5);
+        expectOnBeats(full.chart, beats);
+        expect(full.chart.notes[5].time).toBeCloseTo(5200 / 1.2, 1);
+
+        const fromAnchor = remap(chart, {
+            scope: "fromAnchor",
+            anchorMs: chart.notes[3].time,
+        });
+        expectOnBeats(fromAnchor.chart, beats);
+        expect(fromAnchor.chart.notes[2].time).toBe(chart.notes[2].time);
+    });
+
+    it("does not stretch a hold that takes no time", () => {
+        const base = smChart({ warps: [{ beat: 4, value: 2 }] }, [0]);
+        const chart: Chart = {
+            ...base,
+            notes: [
+                {
+                    id: 1,
+                    type: "ln",
+                    lane: 0,
+                    time: 1600,
+                    release: 1600,
+                    warped: true,
+                    smBeat: 4.25,
+                    smEndBeat: 4.75,
+                },
+            ],
+        };
+        const note = remap(chart).chart.notes[0];
+        expect(note).toMatchObject({ smBeat: 4.25, smEndBeat: 4.75 });
+        expect(note.time).toBeCloseTo(1600 / 1.2, 4);
+        expect(noteEnd(note)).toBe(note.time);
     });
 
     it("pre-quantizes the beats of the chart", () => {

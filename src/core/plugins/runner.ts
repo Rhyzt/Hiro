@@ -505,7 +505,15 @@ function sanitizeNotes(
                     ? orig.release
                     : undefined;
             const rel = keepOrRound(n.release, origRelease);
-            if (rel <= base.time) {
+            // A StepMania hold inside a warp takes beats but no time: one that
+            // already was like that is still a hold
+            const tookNoTime =
+                orig !== undefined &&
+                origRelease === orig.time &&
+                orig.smBeat !== undefined &&
+                orig.smEndBeat !== undefined &&
+                orig.smEndBeat > orig.smBeat;
+            if (rel < base.time || (rel === base.time && !tookNoTime)) {
                 // Collapsed to a tap: a tail beat no longer applies
                 const { smEndBeat: _tail, ...head } = base;
                 clean.push({ ...head, type: "rice" });

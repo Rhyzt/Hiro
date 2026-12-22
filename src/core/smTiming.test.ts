@@ -5,9 +5,11 @@ import {
     buildChartSvTrack,
     buildSmBeatClock,
     buildSmSvTrack,
+    createEmptySmTiming,
     hasSmGimmicks,
     isNoteFake,
     resolveSmGimmickMarkers,
+    resolveSmImplicitWarps,
 } from "./smTiming";
 import { svDeltaPos } from "./svEdit";
 
@@ -139,6 +141,70 @@ describe("StepMania / Etterna gimmick timing & scroll engine", () => {
         expect(svDeltaPos(track, 3750, 4250)).toBeCloseTo(2000, 1);
 
         expect(buildSmSvTrack(chart.smTiming!, 4500).monotonic).toBe(false);
+    });
+
+    // What SMLoader::ProcessBPMsAndStops gives for each case
+    it("turns negative BPMs and stops into the warps StepMania plays", () => {
+        const resolve = (
+            bpms: [number, number][],
+            stops: [number, number][] = [],
+        ) => {
+            const list = (items: [number, number][]) =>
+                items.map(([beat, value]) => ({ beat, value }));
+            const timing = {
+                ...createEmptySmTiming(0, 120),
+                bpms: list(bpms),
+                stops: list(stops),
+            };
+            const pairs = (items: { beat: number; value: number }[]) =>
+                items.map((x) => [x.beat, x.value]);
+            const out = resolveSmImplicitWarps(timing);
+            return {
+                clock: buildSmBeatClock(timing),
+                same: out === timing,
+                bpms: pairs(out.bpms),
+                stops: pairs(out.stops),
+                warps: pairs(out.warps),
+            };
+        };
+
+        const bpm = resolve([[0, 120], [4, -120], [5, 120]]);
+        expect(bpm.warps).toEqual([[4, 2]]);
+        expect(bpm.bpms).toEqual([[0, 120]]);
+        expect(bpm.clock.beatToMs(8)).toBeCloseTo(3000, 6);
+        expect(bpm.clock.isBeatWarped(5)).toBe(true);
+        expect(bpm.clock.isBeatWarped(6)).toBe(false);
+
+        // The BPM after the warp counts from its start
+        const newBpm = resolve([[0, 120], [4, -120], [5, 240]]);
+        expect(newBpm.warps).toEqual([[4, 3]]);
+        expect(newBpm.bpms).toEqual([[0, 120], [4, 240]]);
+        expect(newBpm.clock.beatToMs(8)).toBeCloseTo(2250, 6);
+
+        const stop = resolve([[0, 120]], [[4, -0.5]]);
+        expect(stop.warps).toEqual([[4, 1]]);
+        expect(stop.stops).toEqual([]);
+
+        // A stop longer than what is left of the warp ends it
+        const stopped = resolve([[0, 120]], [[4, -0.5], [4.5, 0.5]]);
+        expect(stopped.warps).toEqual([[4, 0.5]]);
+        expect(stopped.stops).toEqual([[4.5, 0.25]]);
+
+        const plain = resolve([[0, 120], [4, 240]], [[2, 1]]);
+        expect(plain.same).toBe(true);
+    });
+
+    it("keeps the cursor near the song when a warp never ends", () => {
+        const clock = buildSmBeatClock({
+            ...createEmptySmTiming(0, 120),
+            bpms: [
+                { beat: 0, value: 120 },
+                { beat: 4, value: -120 },
+            ],
+        });
+        expect(clock.beatToMs(100)).toBeCloseTo(2000, 6);
+        expect(clock.isBeatWarped(100)).toBe(true);
+        expect(clock.msToBeat(60000)).toBe(4);
     });
 
     it("round-trips explicit F fake notes in .sm and preserves special notes in plugin sanitizer", () => {

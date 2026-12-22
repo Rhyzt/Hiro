@@ -14,10 +14,12 @@ import {
     formatSmCombos,
     formatSmSpeeds,
     formatSmTimeSignatures,
+    hasImplicitSmWarps,
     parseSmBeatValueList,
     parseSmCombos,
     parseSmSpeeds,
     parseSmTimeSignatures,
+    resolveSmImplicitWarps,
     type SmBeatClock,
 } from "../smTiming";
 import { truncateUtf16 } from "../textEncoding";
@@ -56,6 +58,8 @@ interface SmTagSpan {
     start: number;
     end: number;
     value: string;
+    // The ";" is missing: the next tag ended the value
+    unterminated?: true;
 }
 
 interface SongHeader {
@@ -136,7 +140,16 @@ export function defaultSmStepTypeForKeys(keyCount: number): string {
     return DEFAULT_STEPTYPE_BY_KEYS[keyCount] || "dance-single";
 }
 
+// True when only spaces come before `pos` on its line
+function isFirstOnSmLine(text: string, pos: number): boolean {
+    let i = pos - 1;
+    while (i >= 0 && (text[i] === " " || text[i] === "\t")) i--;
+    return i >= 0 && (text[i] === "\n" || text[i] === "\r");
+}
+
 // Scans #TAG:VALUE; spans directly on raw text so edits preserve untouched blocks & comments.
+// Like StepMania, a "#" that starts a line inside a value means the ";" before
+// it is missing: the value (and its span) ends at its last visible character.
 function findSmTagSpans(text: string): SmTagSpan[] {
     const spans: SmTagSpan[] = [];
     const len = text.length;
@@ -179,6 +192,8 @@ function findSmTagSpans(text: string): SmTagSpan[] {
 
         i++; // skip ':'
         let value = "";
+        let visibleEnd = i;
+        let unterminated = false;
         while (i < len) {
             const ch = text[i];
             if (ch === "/" && text[i + 1] === "/") {
@@ -191,6 +206,7 @@ function findSmTagSpans(text: string): SmTagSpan[] {
                 if (next === ":" || next === ";" || next === "\\") {
                     value += next;
                     i += 2;
+                    visibleEnd = i;
                     continue;
                 }
             }
@@ -198,12 +214,27 @@ function findSmTagSpans(text: string): SmTagSpan[] {
                 i++;
                 break;
             }
+            if (ch === "#" && isFirstOnSmLine(text, i)) {
+                unterminated = true;
+                break;
+            }
             value += ch;
             i++;
+            if (ch.trim() !== "") visibleEnd = i;
         }
 
         if (name) {
-            spans.push({ name, start, end: i, value });
+            spans.push(
+                unterminated
+                    ? {
+                          name,
+                          start,
+                          end: visibleEnd,
+                          value: value.trimEnd(),
+                          unterminated,
+                      }
+                    : { name, start, end: i, value },
+            );
         }
     }
 
@@ -327,7 +358,9 @@ function parseNotesBlock(
                     const openWarp = open.warped
                         ? { warped: true as const, smBeat: open.beat }
                         : { smBeat: open.beat };
-                    if (time > open.time) {
+                    // Both ends may share one ms (inside a warp, or before
+                    // 0 ms): the beats still tell it is a hold
+                    if (time >= open.time) {
                         notes.push({
                             id: nextId++,
                             type: open.type,
@@ -464,6 +497,22 @@ function parseSmBgVideo(
     return best;
 }
 
+// Timing tags StepMania and Etterna only read in .ssc files. In a .sm they are
+// ignored and keep their text.
+const SSC_ONLY_TIMING_TAGS = [
+    ["WARPS", "warps"],
+    ["SCROLLS", "scrolls"],
+    ["SPEEDS", "speeds"],
+    ["FAKES", "fakes"],
+    ["COMBOS", "combos"],
+] as const;
+
+// StepMania ignores negative BPMs and stops in .ssc files (they are warps only
+// in .sm, see resolveSmImplicitWarps)
+function dropNegativeValues(items: readonly SmBeatValue[]): SmBeatValue[] {
+    return items.filter((x) => x.value >= 0);
+}
+
 function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
     const header: SongHeader = {
         title: "",
@@ -482,11 +531,15 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
     header.timing.bpms = [];
 
     for (const tag of tags) {
-        if (
-            tag.name === "NOTEDATA" ||
-            tag.name === "NOTES" ||
-            tag.name === "NOTES2"
-        ) {
+        if (tag.name === "NOTEDATA") {
+            // A .ssc file: its negative BPMs and stops mean nothing
+            header.timing.bpms = dropNegativeValues(header.timing.bpms);
+            header.timing.stops = dropNegativeValues(header.timing.stops);
+            break;
+        }
+        if (tag.name === "NOTES" || tag.name === "NOTES2") {
+            // A .sm file: the .ssc tags in it mean nothing
+            for (const [, key] of SSC_ONLY_TIMING_TAGS) header.timing[key] = [];
             break;
         }
         switch (tag.name) {
@@ -714,7 +767,9 @@ export function parseSmCharts(
                     break;
                 }
                 case "BPMS": {
-                    const b = parseSmBeatValueList(tag.value);
+                    const b = dropNegativeValues(
+                        parseSmBeatValueList(tag.value),
+                    );
                     if (b.length > 0) {
                         currentSsc.timing.bpms = b;
                         currentSsc.hasSplitTiming = true;
@@ -723,7 +778,9 @@ export function parseSmCharts(
                 }
                 case "STOPS":
                 case "FREEZES":
-                    currentSsc.timing.stops = parseSmBeatValueList(tag.value);
+                    currentSsc.timing.stops = dropNegativeValues(
+                        parseSmBeatValueList(tag.value),
+                    );
                     if (tag.value.trim()) currentSsc.hasSplitTiming = true;
                     break;
                 case "DELAYS":
@@ -1271,7 +1328,8 @@ function resolveWritableSmTiming(chart: Chart): SmTimingData {
     const hasBeatEvents =
         chart.smTiming.stops.length > 0 ||
         chart.smTiming.delays.length > 0 ||
-        chart.smTiming.warps.length > 0;
+        chart.smTiming.warps.length > 0 ||
+        hasImplicitSmWarps(chart.smTiming);
     if (hasBeatEvents) {
         return chart.smTiming;
     }
@@ -1557,7 +1615,16 @@ function createScopePatcher(
         const existing = scopeSpans.find((sp) => sp.name === name);
         const formatted = `#${name}:${rawValue};`;
         if (existing) {
-            if (isEquivalent?.(existing.value)) return;
+            if (isEquivalent?.(existing.value)) {
+                if (existing.unterminated) {
+                    edits.push({
+                        start: existing.end,
+                        end: existing.end,
+                        replacement: ";",
+                    });
+                }
+                return;
+            }
             if (baseText.slice(existing.start, existing.end) !== formatted) {
                 edits.push({
                     start: existing.start,
@@ -1661,9 +1728,16 @@ function sameList<T>(
 }
 
 function sameBeatValues(existing: string, items: readonly SmBeatValue[]): boolean {
+    return sameBeatLists(parseSmBeatValueList(existing), items);
+}
+
+function sameBeatLists(
+    a: readonly SmBeatValue[],
+    b: readonly SmBeatValue[],
+): boolean {
     return sameList(
-        parseSmBeatValueList(existing),
-        items,
+        a,
+        b,
         (x, y) => near(x.beat, y.beat) && near(x.value, y.value),
     );
 }
@@ -1681,13 +1755,22 @@ function applySmTimingToPatcher(
 ): void {
     const omitIfEmpty = (key: (typeof SSC_TIMING_LIST_TAGS)[number][1]) =>
         !songTiming || songTiming[key].length === 0;
+    // #BPMS and #STOPS as the reader of this format takes them: the negative
+    // values of an untouched .ssc tag are ignored, not a change to write
+    const sameClockValues = (v: string, items: readonly SmBeatValue[]) =>
+        sameBeatLists(
+            includeSscTags
+                ? dropNegativeValues(parseSmBeatValueList(v))
+                : parseSmBeatValueList(v),
+            items,
+        );
 
     patcher.setTag("OFFSET", formatSmOffset(timing.offsetSec), false, (v) => {
         const raw = v.trim();
         return raw !== "" && near(Number(raw), timing.offsetSec);
     });
     patcher.setTag("BPMS", formatSmBpms(timing.bpms), false, (v) =>
-        sameBeatValues(v, timing.bpms),
+        sameClockValues(v, timing.bpms),
     );
     // Only written when Hiro set it (e.g. after a snap BPM segment); an
     // untouched file keeps whatever it had
@@ -1706,13 +1789,14 @@ function applySmTimingToPatcher(
         ? undefined
         : patcher.getTagValue("FREEZES");
     const keepFreezes =
-        freezesValue !== undefined && sameBeatValues(freezesValue, timing.stops);
+        freezesValue !== undefined &&
+        sameClockValues(freezesValue, timing.stops);
     if (!keepFreezes) {
         patcher.setTag(
             "STOPS",
             formatSmBeatValueList(timing.stops),
             omitIfEmpty("stops"),
-            (v) => sameBeatValues(v, timing.stops),
+            (v) => sameClockValues(v, timing.stops),
         );
         if (patcher.hasTag("FREEZES")) {
             patcher.removeTag("FREEZES");
@@ -1723,12 +1807,6 @@ function applySmTimingToPatcher(
         formatSmBeatValueList(timing.delays),
         omitIfEmpty("delays"),
         (v) => sameBeatValues(v, timing.delays),
-    );
-    patcher.setTag(
-        "WARPS",
-        formatSmBeatValueList(timing.warps),
-        omitIfEmpty("warps"),
-        (v) => sameBeatValues(v, timing.warps),
     );
     patcher.setTag(
         "TIMESIGNATURES",
@@ -1746,6 +1824,12 @@ function applySmTimingToPatcher(
     );
 
     if (includeSscTags) {
+        patcher.setTag(
+            "WARPS",
+            formatSmBeatValueList(timing.warps),
+            omitIfEmpty("warps"),
+            (v) => sameBeatValues(v, timing.warps),
+        );
         patcher.setTag(
             "SCROLLS",
             formatSmBeatValueList(timing.scrolls),
@@ -2251,10 +2335,45 @@ export function writeSsc(
 
 // Converts a raw .sm file text into an equivalent .ssc file text, turning every
 // #NOTES block into a #NOTEDATA block while keeping comments and unknown tags.
+// Negative BPMs and stops become real #WARPS: .ssc files cannot warp with them.
+// The .ssc tags the .sm had are removed: they did nothing there and would start
+// to move notes and scroll.
 function convertSmTextToSsc(smText: string): string {
     const eol = smText.includes("\r\n") ? "\r\n" : "\n";
-    const spans = findSmTagSpans(smText);
+    const isIgnoredTag = (sp: SmTagSpan) =>
+        SSC_ONLY_TIMING_TAGS.some(([name]) => name === sp.name);
+    const allSpans = findSmTagSpans(smText);
+    const spans = allSpans.filter((sp) => !isIgnoredTag(sp));
     const edits: RangeEdit[] = [];
+
+    const ignoredPatcher = createScopePatcher(
+        smText,
+        allSpans.filter(isIgnoredTag),
+        0,
+        eol,
+        edits,
+    );
+    for (const [name] of SSC_ONLY_TIMING_TAGS) ignoredPatcher.removeTag(name);
+
+    const songTiming = parseSongHeaderFromTags(spans).timing;
+    const firstNotes = spans.findIndex(
+        (sp) => sp.name === "NOTES" || sp.name === "NOTES2",
+    );
+    if (hasImplicitSmWarps(songTiming) && firstNotes !== -1) {
+        const headerPatcher = createScopePatcher(
+            smText,
+            spans.slice(0, firstNotes),
+            spans[firstNotes].start,
+            eol,
+            edits,
+        );
+        applySmTimingToPatcher(
+            headerPatcher,
+            resolveSmImplicitWarps(songTiming),
+            true,
+        );
+        headerPatcher.flush();
+    }
 
     if (!spans.some((sp) => sp.name === "VERSION")) {
         const bomOffset = smText.startsWith("\uFEFF") ? 1 : 0;
@@ -2316,7 +2435,7 @@ export function convertSmChartToSsc(chart: Chart): Chart {
         : undefined;
 
     const baseTiming = chart.smTiming
-        ? cloneSmTiming(chart.smTiming)
+        ? cloneSmTiming(resolveSmImplicitWarps(chart.smTiming))
         : buildSmTimingFromChart(chart);
     const smTiming: SmTimingData = {
         ...baseTiming,
@@ -2485,7 +2604,7 @@ export function exportSscCharts(charts: readonly Chart[]): string {
     }
     const eol = "\n";
     const first = charts[0];
-    const headerTiming = resolveWritableSmTiming(first);
+    const headerTiming = resolveSmImplicitWarps(resolveWritableSmTiming(first));
     const headerTimingLines = formatSscTimingLines(headerTiming);
     const headerTimingSig = headerTimingLines.join("\n");
 
@@ -2506,7 +2625,9 @@ export function exportSscCharts(charts: readonly Chart[]): string {
 
     charts.forEach((chart, idx) => {
         const meta = resolveExportSmMeta(chart, idx, charts.length);
-        const chartTiming = resolveWritableSmTiming(chart);
+        const chartTiming = resolveSmImplicitWarps(
+            resolveWritableSmTiming(chart),
+        );
         const chartTimingLines = formatSscTimingLines(
             chartTiming,
             headerTiming,

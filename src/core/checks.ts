@@ -370,7 +370,12 @@ export function runChartChecks(
 
         if (isHold) {
             const len = note.release - note.time;
-            if (len <= 0) {
+            // StepMania: a hold inside a warp takes beats but no time
+            const takesBeats =
+                note.smBeat !== undefined &&
+                note.smEndBeat !== undefined &&
+                note.smEndBeat > note.smBeat;
+            if (len < 0 || (len === 0 && !takesBeats)) {
                 issues.push({
                     id: `ln-invalid-${note.id}`,
                     severity: "error",
@@ -380,7 +385,7 @@ export function runChartChecks(
                     message: `Invalid ${holdLabel} in ${laneLabel} (release <= start).`,
                     ignoreKey: `ln-invalid:${note.lane}:${Math.round(note.time)}`,
                 });
-            } else if (len < minLnLen) {
+            } else if (len > 0 && len < minLnLen) {
                 issues.push({
                     id: `ln-short-${note.id}`,
                     severity: "warning",

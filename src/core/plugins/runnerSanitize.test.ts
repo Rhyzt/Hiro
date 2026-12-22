@@ -112,6 +112,26 @@ describe("sanitizePluginChart keeps format fields", () => {
         expect(b.smBeat).toBe(1.2);
     });
 
+    it("keeps StepMania holds that take beats but no time", () => {
+        const hold: Note = {
+            id: 2,
+            type: "ln",
+            lane: 1,
+            time: 600,
+            release: 600,
+            warped: true,
+            smBeat: 1.2,
+            smEndBeat: 1.8,
+        };
+        const chart = { ...baseChart, notes: [hold] };
+        const run = (note: unknown) =>
+            sanitizePluginChart({ ...chart, notes: [note] }, chart, opts).chart
+                .notes[0];
+        expect(run(copyNotes([hold])[0])).toEqual(hold);
+        // An end before the start is still a tap
+        expect(run({ ...hold, release: 500 }).type).toBe("rice");
+    });
+
     it("lets a plugin clear fields explicitly and validates hit sounds", () => {
         const { chart } = sanitizePluginChart(
             {

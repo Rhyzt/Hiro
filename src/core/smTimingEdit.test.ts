@@ -669,6 +669,35 @@ describe("notes inside a warp", () => {
         expect(edited.notes[0]).toMatchObject({ time: 2000, release: 3500 });
     });
 
+    it("remembers the rows of notes placed in Hiro before the warp", () => {
+        const empty = warpSsc
+            .replace("#WARPS:4.000=2.000;\n", "")
+            .replace("1000\n1000\n1000\n1000\n;", "0000\n0000\n0000\n0000\n;");
+        // Beats 4.25 to 4.75, and a note on beat 5
+        let chart = parseSmCharts(empty)[0].chart;
+        chart = addNote(chart, 1, 2125, 2375, undefined, "ln");
+        chart = addNote(chart, 2, 2500, 2500);
+        expect(chart.notes.every((n) => n.smBeat === undefined)).toBe(true);
+
+        const warped = addSmBeatValue(chart, "warps", 4, 2);
+        expect(warped.notes.map((n) => n.time)).toEqual([2000, 2000]);
+        const report = { movedNotes: 0 };
+        const saved = writeSsc(warped, undefined, report);
+        expect(report.movedNotes).toBe(0);
+        const [hold, tap] = parseSmCharts(saved)[0].chart.notes;
+        expect(hold).toMatchObject({
+            type: "ln",
+            smBeat: 4.25,
+            smEndBeat: 4.75,
+        });
+        expect(tap.smBeat).toBe(5);
+
+        // Without the warp they are back where they were placed
+        const back = removeSmBeatValue(warped, "warps", 0);
+        expect(back.notes[0]).toMatchObject({ time: 2125, release: 2375 });
+        expect(back.notes[1].time).toBe(2500);
+    });
+
     it("moves the warped rows with the warp when a BPM edit locks the time", () => {
         const chart = parseSmCharts(warpSsc)[0].chart;
         const edited = addSmBeatValue(chart, "bpms", 2, 240, {

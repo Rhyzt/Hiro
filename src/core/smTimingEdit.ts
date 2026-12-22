@@ -16,6 +16,7 @@ import {
     cloneSmTiming,
     createEmptySmTiming,
     getCachedSmBeatClock,
+    resolveSmImplicitWarps,
     roundSmBeat,
     SM_BEAT_EPS,
     type SmBeatClock,
@@ -51,6 +52,9 @@ export function cursorBeatForChart(chart: Chart, timeMs: number): number {
     return roundSmBeat(Math.round(raw * TICKS_PER_BEAT) / TICKS_PER_BEAT);
 }
 
+// Moves the notes with their beats onto a new clock. Each one keeps the beat it
+// was moved by: notes placed in Hiro have none yet, and inside a warp the time
+// alone no longer tells their row.
 function remapNotesForClock(
     notes: readonly Note[],
     oldClock: SmBeatClock,
@@ -66,13 +70,21 @@ function remapNotesForClock(
 
         if (isHoldNote(note)) {
             const tailBeat = noteBeatOn(oldClock, note.smEndBeat, note.release);
+            // No time passes between the ends of a hold inside a warp
             const release = Math.max(
-                time + 1,
+                tailBeat > headBeat ? time : time + 1,
                 Math.round(newClock.beatToMs(tailBeat)),
             );
-            return { ...rest, ...warpPatch, time, release } as Note;
+            return {
+                ...rest,
+                ...warpPatch,
+                time,
+                release,
+                smBeat: headBeat,
+                smEndBeat: tailBeat,
+            } as Note;
         }
-        return { ...rest, ...warpPatch, time } as Note;
+        return { ...rest, ...warpPatch, time, smBeat: headBeat } as Note;
     });
     remapped.sort((a, b) => a.time - b.time || a.lane - b.lane || a.id - b.id);
     return remapped;
@@ -1014,7 +1026,7 @@ export function planSmSnapBpmSegment(
             reason: `The segment crosses a stop or delay at beat ${formatBeatLabel(stopInside.beat)}. Move the cursor or use fewer measures.`,
         };
     }
-    const warpInside = timing.warps.find(
+    const warpInside = resolveSmImplicitWarps(timing).warps.find(
         (w) =>
             w.value > 0 &&
             w.beat < endBeat - SEG_EPS &&

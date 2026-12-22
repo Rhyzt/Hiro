@@ -167,7 +167,11 @@ function withNoteTiming(
         return {
             ...note,
             time: cleanZero(nextTime),
-            release: cleanZero(Math.max(nextTime + 1, nextEnd)),
+            release: cleanZero(
+                beats && beats.to > beats.from
+                    ? Math.max(nextTime, nextEnd)
+                    : Math.max(nextTime + 1, nextEnd),
+            ),
             ...(beats ? { smBeat: beats.from, smEndBeat: beats.to } : {}),
         };
     }
@@ -282,7 +286,16 @@ function applyNoteProposals(
             continue;
         }
         if (nextTime < 0) nextTime = 0;
-        if (isHoldNote(note) && nextEnd <= nextTime + 0.5) {
+        // A hold that takes beats but no time (inside a warp) stays that way
+        const takesBeats =
+            prop.smBeat !== undefined &&
+            prop.smEndBeat !== undefined &&
+            prop.smEndBeat > prop.smBeat;
+        if (
+            isHoldNote(note) &&
+            nextEnd <= nextTime + 0.5 &&
+            !(takesBeats && nextEnd >= nextTime)
+        ) {
             const origDur = Math.max(1, note.release - note.time);
             nextEnd = nextTime + origDur;
         }
@@ -613,10 +626,17 @@ export function shiftChartOffset(
 
 // #STOPS and #DELAYS are in seconds: they shrink as the BPM grows. Written with
 // 6 decimals like the file, so many short ones do not drift from the audio.
+// Negative ones (.sm warps) keep their sign, so the warp keeps its beats.
 function scaleSmPause(item: SmBeatValue, bpmScale: number): SmBeatValue {
-    if (!(item.value > 0)) return item;
-    const sec = Math.min(600, Math.max(1e-6, item.value / bpmScale));
-    return { ...item, value: Math.round(sec * 1e6) / 1e6 };
+    if (item.value === 0) return item;
+    const sec = Math.min(
+        600,
+        Math.max(1e-6, Math.abs(item.value) / bpmScale),
+    );
+    return {
+        ...item,
+        value: (Math.sign(item.value) * Math.round(sec * 1e6)) / 1e6,
+    };
 }
 
 // The timing of a StepMania remap and the beat where it starts to change
@@ -630,7 +650,14 @@ function remapSmTiming(
     const next = cloneSmTiming(timing);
     const rawAnchorBeat = buildSmBeatClock(timing, 0).msToBeat(anchorMs);
     const scaleBpm = (b: SmBeatValue): SmBeatValue =>
-        b.value > 0 ? { ...b, value: clampSmBpm(b.value * bpmScale) } : b;
+        b.value === 0
+            ? b
+            : {
+                  ...b,
+                  value:
+                      Math.sign(b.value) *
+                      clampSmBpm(Math.abs(b.value) * bpmScale),
+              };
 
     if (scope === "full") {
         next.bpms = next.bpms.map(scaleBpm);

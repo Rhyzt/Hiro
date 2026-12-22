@@ -121,7 +121,9 @@ describe("snap BPM segments", () => {
         expect(planSmSnapBpmSegment(withBpm, 0, 11, 1).ok).toBe(false);
         const withStop = parseSmCharts(smText("#STOPS:2=0.5;\n"))[0].chart;
         expect(planSmSnapBpmSegment(withStop, 0, 11, 1).ok).toBe(false);
-        const withWarp = parseSmCharts(smText("#WARPS:3=2;\n"))[0].chart;
+        const withWarp = parseSmCharts(
+            sscText().replace("#METER:5;", "#METER:5;\n#WARPS:3=2;"),
+        )[0].chart;
         expect(planSmSnapBpmSegment(withWarp, 0, 11, 1).ok).toBe(false);
         // A whole divisor is required
         expect(planSmSnapBpmSegment(withStop, 0, 2.5, 1).ok).toBe(false);

@@ -1298,6 +1298,17 @@ fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
+// True when only spaces come before `pos` on its line. Like StepMania, a "#"
+// there inside a value means the ";" before it is missing (same rule as
+// findSmTagSpans in src/core/formats/sm.ts).
+fn is_first_on_line(bytes: &[u8], pos: usize) -> bool {
+    bytes[..pos]
+        .iter()
+        .rev()
+        .find(|&&b| b != b' ' && b != b'\t')
+        .is_some_and(|&b| b == b'\n' || b == b'\r')
+}
+
 fn parse_msd_tags_fast(
     text: &str,
     is_ssc: bool,
@@ -1367,6 +1378,9 @@ fn parse_msd_tags_fast(
                     i += 1;
                     break;
                 }
+                if b == b'#' && is_first_on_line(bytes, i) {
+                    break;
+                }
                 i += 1;
             }
             if !norm_key.is_empty() {
@@ -1407,6 +1421,9 @@ fn parse_msd_tags_fast(
                 chunk_start = i;
                 break;
             }
+            if b == b'#' && is_first_on_line(bytes, i) {
+                break;
+            }
             if skip_notes_body && b == b':' {
                 colons_seen += 1;
                 if colons_seen == 5 {
@@ -1427,6 +1444,9 @@ fn parse_msd_tags_fast(
                         }
                         if nb == b';' {
                             i += 1;
+                            break;
+                        }
+                        if nb == b'#' && is_first_on_line(bytes, i) {
                             break;
                         }
                         i += 1;
@@ -2422,6 +2442,34 @@ mod tests {
         let b = hash_sm_notedata("\n1000\n0100\n,\n0000\n", 4);
         assert_eq!(a, b);
         assert_ne!(a, hash_sm_notedata("\n0100\n1000\n,\n0000\n", 4));
+    }
+
+    #[test]
+    fn msd_tags_end_at_the_next_tag_when_the_semicolon_is_missing() {
+        let find = |tags: &[(String, String)], key: &str| -> Vec<String> {
+            tags.iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_string())
+                .collect()
+        };
+        let sm = "#TITLE:Foo\n#ARTIST:#1 Bar;\r\n#MUSIC:a.ogg // x\r\n  #BPMS:0=120\n\
+            #NOTES:\n dance-single:\n :\n Hard:\n 5:\n 0:\n1000\n//--- next ---\n\
+            #NOTES:\n dance-single:\n :\n Easy:\n 5:\n 0:\n0100\n;\n";
+        for include_notes in [false, true] {
+            let tags = parse_msd_tags_fast(sm, false, include_notes);
+            assert_eq!(find(&tags, "TITLE"), ["Foo"]);
+            assert_eq!(find(&tags, "ARTIST"), ["#1 Bar"]);
+            assert_eq!(find(&tags, "MUSIC"), ["a.ogg"]);
+            assert_eq!(find(&tags, "BPMS"), ["0=120"]);
+            assert_eq!(find(&tags, "NOTES").len(), 2);
+        }
+
+        let ssc = "#NOTEDATA:;\n#NOTES:\n1000\n#NOTEDATA:;\n#DIFFICULTY:Hard;\n";
+        for include_notes in [false, true] {
+            let tags = parse_msd_tags_fast(ssc, true, include_notes);
+            assert_eq!(find(&tags, "NOTEDATA").len(), 2);
+            assert_eq!(find(&tags, "DIFFICULTY"), ["Hard"]);
+        }
     }
 
     fn db_str(out: &mut Vec<u8>, s: &str) {

@@ -215,7 +215,7 @@ interface NoteBase {
     id: number;
     fake?: boolean; // StepMania explicit fake tap note ('F')
     warped?: boolean; // StepMania note inside a #WARPS beat range
-    smBeat?: number; // StepMania head beat as read, reused on save while the time still matches
+    smBeat?: number; // StepMania head beat as read (or as last retimed), reused on save while the time still matches
     smEndBeat?: number; // StepMania tail beat as read (hold tails), same rule
     hitSound?: number; // which sounds play (whistle, finish, clap...)
     sound?: string; // sample data of the .osu line, without the release time

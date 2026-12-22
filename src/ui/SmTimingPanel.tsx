@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { usePlaybackTime } from "../app/playbackTime";
 import type { Chart, SmTimingData } from "../core/model";
-import { getCachedSmBeatClock } from "../core/smTiming";
+import { getCachedSmBeatClock, hasImplicitSmWarps } from "../core/smTiming";
 import * as smEdit from "../core/smTimingEdit";
 import { computeTapBpm } from "../core/timingEdit";
 import type { BpmDetectionResult } from "../core/bpmDetector";
@@ -132,7 +132,14 @@ export function SmTimingPanel({
     const [selectedGimmickIdx, setSelectedGimmickIdx] = useState(0);
     const [taps, setTaps] = useState<number[]>([]);
 
-    const [lockBpmTime, setLockBpmTime] = useState(false);
+    // Keeping the times rebuilds the timing around its warps, and a .sm with
+    // negative BPMs or stops can only hold those once it is a .ssc
+    const lockNeedsSsc = useMemo(
+        () => format === "sm" && hasImplicitSmWarps(smTiming),
+        [format, smTiming],
+    );
+    const [lockBpmTimeOn, setLockBpmTime] = useState(false);
+    const lockBpmTime = lockBpmTimeOn && !lockNeedsSsc;
     const bpmOpts = lockBpmTime ? { lockTimeMs: true } : undefined;
     const clock = useMemo(() => getCachedSmBeatClock(smTiming), [smTiming]);
     const currentBeat = Math.max(0, clock.msToBeat(currentTime));
@@ -527,14 +534,22 @@ export function SmTimingPanel({
 
                     <label
                         className="check-row"
-                        title="Keep notes and later BPM changes fixed at their current timestamps (ms) instead of shifting them by beat"
+                        title={
+                            lockNeedsSsc
+                                ? "This .sm warps with negative BPMs or stops: turning this on converts it to .ssc (in memory until you save), where they are real #WARPS"
+                                : "Keep notes and later BPM changes fixed at their current timestamps (ms) instead of shifting them by beat"
+                        }
                     >
                         <input
                             type="checkbox"
                             checked={lockBpmTime}
-                            onChange={(e) =>
-                                setLockBpmTime(e.target.checked)
-                            }
+                            disabled={lockNeedsSsc && !onConvertToSsc}
+                            onChange={(e) => {
+                                if (e.target.checked && lockNeedsSsc) {
+                                    onConvertToSsc?.();
+                                }
+                                setLockBpmTime(e.target.checked);
+                            }}
                         />
                         <span>Lock notes &amp; later BPMs (ms)</span>
                     </label>

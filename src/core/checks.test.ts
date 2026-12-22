@@ -7,7 +7,7 @@ import {
     runChartChecks,
     serializeCheckPrefsStore,
 } from "./checks";
-import type { Chart } from "./model";
+import type { Chart, Note } from "./model";
 
 describe("runChartChecks", () => {
     it("passes cleanly on a well-formed snapped chart", () => {
@@ -62,6 +62,22 @@ describe("runChartChecks", () => {
         expect(issues.some((i) => i.id === "ln-short-2")).toBe(true);
         expect(issues.some((i) => i.id === "ln-gap-3-4")).toBe(true);
         expect(issues.some((i) => i.id === "meta-missing")).toBe(true);
+    });
+
+    it("accepts holds that take beats but no time (inside a warp)", () => {
+        const hold = {
+            id: 1,
+            type: "ln" as const,
+            lane: 0,
+            time: 1000,
+            release: 1000,
+        };
+        const idsOf = (note: Note) =>
+            runChartChecks({ ...demoChart, breaks: [], notes: [note] }).map(
+                (i) => i.id,
+            );
+        expect(idsOf({ ...hold, smBeat: 4.25, smEndBeat: 4.75 })).toEqual([]);
+        expect(idsOf(hold)).toContain("ln-invalid-1");
     });
 
     it("accepts notes snapped to custom extraDivisors", () => {

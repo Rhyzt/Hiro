@@ -286,14 +286,146 @@ function rangeMembership(
     };
 }
 
+// --- Negative BPMs and stops (.sm) ---
+
+// StepMania's own limits: a BPM above the first one takes no time at all, and
+// a warp that never ends gets the second one as its end
+const SM_FAST_BPM_WARP = 9_999_999;
+const SM_ENDLESS_WARP_BEAT = 99_999_999;
+
+// True when the timing holds negative BPMs or stops: old .sm files warp with
+// them. StepMania ignores them in .ssc files, so the .ssc reader drops them.
+export function hasImplicitSmWarps(
+    timing: Pick<SmTimingData, "bpms" | "stops">,
+): boolean {
+    return (
+        timing.bpms.some((b) => b.value < 0) ||
+        timing.stops.some((s) => s.value < 0)
+    );
+}
+
+// The timing StepMania plays for a .sm: its negative BPMs and stops turned
+// into #WARPS (SMLoader::ProcessBPMsAndStops). Any other timing is returned
+// as is.
+export function resolveSmImplicitWarps(timing: SmTimingData): SmTimingData {
+    if (!hasImplicitSmWarps(timing)) return timing;
+
+    const byBeat = (a: SmBeatValue, b: SmBeatValue) => a.beat - b.beat;
+    const bpms = timing.bpms.filter((b) => b.value !== 0).sort(byBeat);
+    const stops = timing.stops.filter((s) => s.value !== 0).sort(byBeat);
+    const outBpms = new Map<number, number>();
+    const outStops = new Map<number, number>();
+    const outWarps = timing.warps.map((w) => ({ ...w }));
+    const addWarp = (beat: number, end: number) => {
+        outWarps.push({
+            beat,
+            value: Math.round((end - beat) * 1e6) / 1e6,
+        });
+    };
+
+    let offsetSec = timing.offsetSec;
+    let stopIdx = 0;
+    while (stopIdx < stops.length && stops[stopIdx].beat < 0) {
+        offsetSec -= stops[stopIdx++].value;
+    }
+    let bpmIdx = 0;
+    let bpm = 0;
+    while (bpmIdx < bpms.length && bpms[bpmIdx].beat <= 0) {
+        bpm = bpms[bpmIdx++].value;
+    }
+    if (bpm === 0) bpm = bpms[bpmIdx]?.value ?? 120;
+    if (bpm > 0 && bpm <= SM_FAST_BPM_WARP) outBpms.set(0, bpm);
+
+    let prevBeat = 0;
+    let warpStart: number | null = null;
+    let preWarpBpm = 0;
+    // Seconds since the warp started: it ends once they are positive again
+    let elapsedSec = 0;
+
+    while (bpmIdx < bpms.length || stopIdx < stops.length) {
+        // BPMs go first when both fall on the same beat
+        const isBpm =
+            stopIdx >= stops.length ||
+            (bpmIdx < bpms.length &&
+                bpms[bpmIdx].beat <= stops[stopIdx].beat);
+        const change = isBpm ? bpms[bpmIdx++] : stops[stopIdx++];
+
+        if (bpm <= SM_FAST_BPM_WARP) {
+            elapsedSec += ((change.beat - prevBeat) * 60) / bpm;
+            if (warpStart !== null && bpm > 0 && elapsedSec > 0) {
+                addWarp(warpStart, change.beat - (elapsedSec * bpm) / 60);
+                // A BPM that changed during the warp counts from its start
+                if (bpm !== preWarpBpm) outBpms.set(warpStart, bpm);
+                warpStart = null;
+            }
+        }
+        prevBeat = change.beat;
+
+        if (isBpm) {
+            if (warpStart === null) {
+                if (change.value < 0 || change.value > SM_FAST_BPM_WARP) {
+                    warpStart = change.beat;
+                    preWarpBpm = bpm;
+                    elapsedSec = 0;
+                } else {
+                    outBpms.set(change.beat, change.value);
+                }
+            }
+            bpm = change.value;
+        } else if (warpStart === null) {
+            if (change.value < 0) {
+                warpStart = change.beat;
+                preWarpBpm = bpm;
+                elapsedSec = change.value;
+            } else {
+                outStops.set(change.beat, change.value);
+            }
+        } else {
+            elapsedSec += change.value;
+            if (change.value > 0 && elapsedSec > 0) {
+                // The stop outlasts the warp: what is left of it is a stop
+                addWarp(warpStart, change.beat);
+                outStops.set(change.beat, elapsedSec);
+                if (bpm < 0 || bpm > SM_FAST_BPM_WARP) {
+                    warpStart = change.beat;
+                    elapsedSec = 0;
+                } else {
+                    if (bpm !== preWarpBpm) outBpms.set(warpStart, bpm);
+                    warpStart = null;
+                }
+            }
+        }
+    }
+
+    if (warpStart !== null) {
+        const endless = bpm < 0 || bpm > SM_FAST_BPM_WARP;
+        addWarp(
+            warpStart,
+            endless ? SM_ENDLESS_WARP_BEAT : prevBeat - (elapsedSec * bpm) / 60,
+        );
+        if (!endless && bpm !== preWarpBpm) outBpms.set(warpStart, bpm);
+    }
+
+    const toList = (map: ReadonlyMap<number, number>): SmBeatValue[] =>
+        [...map].map(([beat, value]) => ({ beat, value })).sort(byBeat);
+    return {
+        ...cloneSmTiming(timing),
+        offsetSec,
+        bpms: toList(outBpms),
+        stops: toList(outStops),
+        warps: outWarps.sort(byBeat),
+    };
+}
+
 // --- Beat <-> Millisecond clock ---
 
 // Builds an exact piecewise-linear beat <-> ms mapper honoring StepMania's
 // #OFFSET, #BPMS, #STOPS, #DELAYS, #WARPS, and #FAKES, plus Hiro TimingPoints.
 export function buildSmBeatClock(
-    timing: SmTimingData,
+    rawTiming: SmTimingData,
     offsetMs: number = 0,
 ): SmBeatClock {
+    const timing = resolveSmImplicitWarps(rawTiming);
     const bpms = timing.bpms.filter((b) => b.value > 0);
     if (bpms.length === 0) {
         bpms.push({ beat: 0, value: 120 });
@@ -324,7 +456,10 @@ export function buildSmBeatClock(
     for (const d of delays) pointSet.add(d.beat);
     for (const w of warps) {
         pointSet.add(w.beat);
-        pointSet.add(roundSmBeat(w.beat + w.value));
+        // An endless warp has no end to resume from: every later time stays
+        // on its first beat instead of jumping to a beat far past the song
+        const end = roundSmBeat(w.beat + w.value);
+        if (end < SM_ENDLESS_WARP_BEAT) pointSet.add(end);
     }
     const knots = [...pointSet].sort((a, b) => a - b);
 
@@ -714,9 +849,10 @@ export function isNoteFake(note: Note, clock?: SmBeatClock): boolean {
 
 // Projects StepMania gimmicks into ms-space markers for playfield/minimap overlays.
 export function resolveSmGimmickMarkers(
-    timing: SmTimingData,
+    rawTiming: SmTimingData,
     offsetMs: number = 0,
 ): SmGimmickMarker[] {
+    const timing = resolveSmImplicitWarps(rawTiming);
     const clock = buildSmBeatClock(timing, offsetMs);
     const markers: SmGimmickMarker[] = [];
 
