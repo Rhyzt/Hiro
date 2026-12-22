@@ -8,6 +8,8 @@ import {
     type Note,
     type NoteType,
 } from "./model";
+import { smBeatsApart, smWarpClock } from "./smNotes";
+import { smNoteBeats } from "./smScroll";
 import { snapTime } from "./timing";
 
 export type IssueSeverity = "error" | "warning";
@@ -458,8 +460,22 @@ export function runChartChecks(
     }
 
     // 4. Same-lane overlaps and tight LN release gaps
+    // Notes on different rows of a StepMania warp share a time, not a place
+    const warpClock = smWarpClock(chart.smTiming);
+    const onOtherRows = (a: Note, b: Note) =>
+        warpClock !== null &&
+        smBeatsApart(
+            warpClock,
+            smNoteBeats(warpClock, a),
+            smNoteBeats(warpClock, b),
+        );
     for (const [lane, laneNotes] of byLane) {
-        const sorted = [...laneNotes].sort((a, b) => a.time - b.time);
+        const sorted = [...laneNotes].sort((a, b) =>
+            warpClock
+                ? smNoteBeats(warpClock, a).head -
+                      smNoteBeats(warpClock, b).head || a.time - b.time
+                : a.time - b.time,
+        );
         const laneLabel = `K${lane + 1}`;
         for (let i = 1; i < sorted.length; i++) {
             const prev = sorted[i - 1];
@@ -468,6 +484,7 @@ export function runChartChecks(
             const gap = curr.time - prevEnd;
 
             if (gap <= OVERLAP_EPS_MS) {
+                if (onOtherRows(prev, curr)) continue;
                 issues.push({
                     id: `overlap-${prev.id}-${curr.id}`,
                     severity: "error",

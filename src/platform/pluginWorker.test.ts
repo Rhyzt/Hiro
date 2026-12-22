@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import showcaseSample from "../../src-tauri/src/samples/showcase-difficulty.js?raw";
 import type { Chart } from "../core/model";
 import type { PluginMeta } from "../core/plugins/types";
+import { createPluginHelpers } from "../core/plugins/helpers";
+import { parseSmCharts, writeSsc } from "../core/formats/sm";
 import {
     buildPluginWorkerSource,
     executeUserPlugin,
@@ -159,6 +161,120 @@ function installFakeWorker() {
     });
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
 }
+
+describe("StepMania beats in user plugins", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    const chart = parseSmCharts(`#TITLE:Plugin Beats;
+#MUSIC:song.ogg;
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Challenge;
+#METER:1;
+#OFFSET:0.1;
+#BPMS:0=170,9=200;
+#STOPS:1.333=0.5,6=0.25;
+#DELAYS:2.667=0.3;
+#WARPS:4=4;
+#NOTES:
+1000
+0100
+0010
+0001
+,
+1000
+0100
+0010
+0001
+,
+1000
+0000
+0000
+0000
+;
+`)[0].chart;
+    const run = async (code: string) => {
+        const meta: PluginMeta = await inspectUserPlugin("x.js", code);
+        return executeUserPlugin(
+            code,
+            meta,
+            {
+                chart,
+                selectedIds: [],
+                currentTime: 0,
+                snapDivisor: 4,
+                maxTime: 30000,
+                playbackRate: 1,
+            },
+            {},
+        );
+    };
+
+    it("converts beats like Hiro does", async () => {
+        installFakeWorker();
+        const result = await run(`module.exports = {
+            kind: "analysis",
+            run({ chart, helpers }) {
+                const ms = [], beats = [];
+                for (let row = -24; row < 600; row++) ms.push(helpers.beatToMs(chart, row / 48));
+                for (let t = -500; t < 6000; t += 37) beats.push(helpers.msToBeat(chart, t));
+                const notes = chart.notes.map((n) => helpers.noteBeats(chart, n).head);
+                return { type: "analysis", summary: JSON.stringify({ ms, beats, notes }).slice(0, 3900), blocks: [
+                    { type: "table", columns: ["a"], rows: [{ cells: [JSON.stringify(ms.slice(0, 200))] }, { cells: [JSON.stringify(ms.slice(200, 400))] }, { cells: [JSON.stringify(beats)] }, { cells: [JSON.stringify(notes)] }] },
+                ] };
+            },
+        };`);
+        expect(result.type).toBe("analysis");
+        if (result.type !== "analysis") return;
+        const block = result.blocks[0];
+        if (block.type !== "table") throw new Error("no table");
+        const [msA, msB, beats, notes] = block.rows.map(
+            (r) => JSON.parse(r.cells[0]) as number[],
+        );
+        const own = createPluginHelpers();
+        [...msA, ...msB].forEach((ms, i) => {
+            expect(ms).toBeCloseTo(own.beatToMs(chart, (i - 24) / 48)!, 6);
+        });
+        beats.forEach((beat, i) => {
+            expect(beat).toBeCloseTo(own.msToBeat(chart, -500 + i * 37)!, 6);
+        });
+        expect(notes).toEqual(
+            chart.notes.map((n) => own.noteBeats(chart, n)!.head),
+        );
+    });
+
+    it("places notes on the rows of a warp, and keeps them there", async () => {
+        installFakeWorker();
+        const result = await run(`module.exports = {
+            kind: "transform",
+            run({ chart, helpers }) {
+                let c = helpers.addNoteAtBeat(chart, 0, 4.5);
+                c = helpers.addNoteAtBeat(c, 3, 4.25, 4.75);
+                // Taken: there is a note on that row
+                c = helpers.addNoteAtBeat(c, 0, 4);
+                return { type: "chart", chart: c, summary: "ok" };
+            },
+        };`);
+        expect(result.type).toBe("chart");
+        if (result.type !== "chart") return;
+        expect(result.chart.notes).toHaveLength(chart.notes.length + 2);
+        const saved = parseSmCharts(writeSsc(result.chart))[0].chart.notes;
+        const beatsIn = (lane: number) =>
+            saved
+                .filter((n) => n.lane === lane)
+                .map((n) => n.smBeat)
+                .sort((a, b) => a! - b!);
+        expect(beatsIn(0)).toEqual([0, 4, 4.5, 8]);
+        expect(saved.find((n) => n.type === "ln")).toMatchObject({
+            lane: 3,
+            smBeat: 4.25,
+            smEndBeat: 4.75,
+        });
+    });
+});
 
 describe("ctx.difficulty in user plugins", () => {
     afterEach(() => {

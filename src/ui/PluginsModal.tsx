@@ -304,6 +304,9 @@ export function PluginsModal({
     //   timingPointAt, snapStep, snapTime, stepSnap, beatGrid, addTimingPoint,
     //   dominantBpm, activeSvAt, roundSv, clampSv, buildSvTrack, svTimeToPos, svPosToTime,
     //   addSvPoint, setSvRange, addBookmark, addBreak, isNoteLocked, isRangeLocked, filterUnlockedNotes
+    // StepMania charts: beatToMs(chart, beat), msToBeat(chart, ms), noteBeats(chart, note) -> { head, tail },
+    //   addNoteAtBeat(chart, lane, beat, endBeat?). Notes inside a warp share one time: "smBeat" / "smEndBeat"
+    //   on a note say its row, and are kept while they match its time
     // Editable chart fields: notes, timingPoints, svPoints, breaks, bookmarks, sections, metadata, difficulty
     // difficulty (open chart; use "await" in an async run). calculator: "auto" | "osu-mania" | "quaver" | "sunny" | "etterna"
     //   await ctx.difficulty.rating({ calculator, rate })            -> { rating, unit, rate, calculator }

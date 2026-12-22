@@ -220,7 +220,7 @@ export function copyReferenceSelection(
     selectedIds: ReadonlySet<number>,
 ): ClipboardNote[] {
     if (selectedIds.size === 0) return [];
-    return copyNotes(refChart.notes, selectedIds);
+    return copyNotes(refChart.notes, selectedIds, refChart.smTiming);
 }
 
 function isSupportedReferenceFile(fileName: string): boolean {

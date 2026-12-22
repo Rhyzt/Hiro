@@ -9,6 +9,11 @@ import {
     type TimingPoint,
 } from "../model";
 import { isNoteLocked, type ChartSection } from "../sections";
+import {
+    getCachedSmBeatClock,
+    noteBeatOn,
+    type SmBeatClock,
+} from "../smTiming";
 import { clampSv } from "../svEdit";
 import { createPluginDifficultyApi } from "./difficultyApi";
 import { createPluginHelpers } from "./helpers";
@@ -410,6 +415,42 @@ function preservedNoteFields(
     };
 }
 
+// StepMania beats of a note a plugin returned: its own, or the ones it had
+// before when the plugin does not mention them, as long as they match its times
+// (a note moved by time leaves its beats behind)
+function pluginNoteBeats(
+    clock: SmBeatClock,
+    n: { smBeat?: unknown; smEndBeat?: unknown },
+    orig: Note | undefined,
+    time: number,
+    release: number | undefined,
+): PreservedNoteFields {
+    const pick = (key: "smBeat" | "smEndBeat", ms: number | undefined) => {
+        const beat: unknown = key in n ? n[key] : orig?.[key];
+        if (
+            typeof beat !== "number" ||
+            !Number.isFinite(beat) ||
+            ms === undefined
+        ) {
+            return undefined;
+        }
+        const beatMs = clock.beatToMs(beat);
+        // Read before 0 ms and clamped to it: still that beat
+        return Math.abs(beatMs - ms) <= 1 || (ms <= 0 && beatMs < 0)
+            ? beat
+            : undefined;
+    };
+    const smBeat = pick("smBeat", time);
+    const smEndBeat = pick("smEndBeat", release);
+    return {
+        ...(clock.isBeatWarped(noteBeatOn(clock, smBeat, time))
+            ? { warped: true }
+            : {}),
+        ...(smBeat !== undefined ? { smBeat } : {}),
+        ...(smEndBeat !== undefined ? { smEndBeat } : {}),
+    };
+}
+
 // A time the plugin left untouched keeps its exact (float) original value;
 // anything new is rounded to whole ms as before
 function keepOrRound(value: number, original: number | undefined): number {
@@ -429,6 +470,7 @@ function sanitizeNotes(
     keyCount: number,
     warnings: string[],
     originals: readonly Note[] = [],
+    clock?: SmBeatClock,
 ): Note[] {
     if (!Array.isArray(raw)) return [];
     const byId = new Map<number, Note>();
@@ -485,10 +527,29 @@ function sanitizeNotes(
         const fake = "fake" in n ? Boolean(n.fake) : Boolean(orig?.fake);
         const isHold = n.type === "ln" || n.type === "roll";
 
+        const time = keepOrRound(n.time, orig?.time);
+        const origRelease =
+            orig && (orig.type === "ln" || orig.type === "roll")
+                ? orig.release
+                : undefined;
+        const rel =
+            isHold && typeof n.release === "number"
+                ? keepOrRound(n.release, origRelease)
+                : undefined;
+        const { warped, smBeat, smEndBeat, ...otherFields } =
+            preservedNoteFields(orig, isHold);
+        const beats: PreservedNoteFields = clock
+            ? pluginNoteBeats(clock, n, orig, time, rel)
+            : {
+                  ...(warped ? { warped } : {}),
+                  ...(smBeat !== undefined ? { smBeat } : {}),
+                  ...(smEndBeat !== undefined ? { smEndBeat } : {}),
+              };
         const base = {
-            ...preservedNoteFields(orig, isHold),
+            ...otherFields,
+            ...beats,
             id,
-            time: keepOrRound(n.time, orig?.time),
+            time,
             lane: n.lane,
             ...(fake ? { fake: true } : {}),
             ...(hitSound !== undefined ? { hitSound } : {}),
@@ -496,24 +557,22 @@ function sanitizeNotes(
         };
 
         if (n.type === "ln" || n.type === "roll") {
-            if (typeof n.release !== "number" || !Number.isFinite(n.release)) {
+            if (rel === undefined || !Number.isFinite(rel)) {
                 dropped++;
                 continue;
             }
-            const origRelease =
-                orig && (orig.type === "ln" || orig.type === "roll")
-                    ? orig.release
-                    : undefined;
-            const rel = keepOrRound(n.release, origRelease);
             // A StepMania hold inside a warp takes beats but no time: one that
-            // already was like that is still a hold
-            const tookNoTime =
-                orig !== undefined &&
-                origRelease === orig.time &&
-                orig.smBeat !== undefined &&
-                orig.smEndBeat !== undefined &&
-                orig.smEndBeat > orig.smBeat;
-            if (rel < base.time || (rel === base.time && !tookNoTime)) {
+            // already was like that, or comes with its beats, is still a hold
+            const takesBeats = clock
+                ? beats.smBeat !== undefined &&
+                  beats.smEndBeat !== undefined &&
+                  beats.smEndBeat > beats.smBeat
+                : orig !== undefined &&
+                  origRelease === orig.time &&
+                  orig.smBeat !== undefined &&
+                  orig.smEndBeat !== undefined &&
+                  orig.smEndBeat > orig.smBeat;
+            if (rel < base.time || (rel === base.time && !takesBeats)) {
                 // Collapsed to a tap: a tail beat no longer applies
                 const { smEndBeat: _tail, ...head } = base;
                 clean.push({ ...head, type: "rice" });
@@ -577,7 +636,15 @@ export function sanitizePluginChart(
 
     let notes =
         raw.notes !== undefined
-            ? sanitizeNotes(raw.notes, keyCount, warnings, fallback.notes)
+            ? sanitizeNotes(
+                  raw.notes,
+                  keyCount,
+                  warnings,
+                  fallback.notes,
+                  fallback.smTiming
+                      ? getCachedSmBeatClock(fallback.smTiming)
+                      : undefined,
+              )
             : [...fallback.notes];
 
     const sections = opts.allowKeyCountChange ? undefined : fallback.sections;

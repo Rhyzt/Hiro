@@ -6,6 +6,9 @@ import {
     sanitizeParamValues,
     validatePluginResult,
 } from "../core/plugins/runner";
+import type { Chart } from "../core/model";
+import { warpSpans } from "../core/smNotes";
+import { getCachedSmBeatClock } from "../core/smTiming";
 import type {
     PluginCategory,
     PluginKind,
@@ -19,6 +22,13 @@ const INSPECT_TIMEOUT_MS = 2500;
 const RUN_TIMEOUT_MS = 6000;
 // ctx.difficulty calls one run may make
 const MAX_PLUGIN_CALLS = 32;
+
+// Beat clock of a StepMania chart as plain data, for the helpers below
+export function pluginClockData(chart: Pick<Chart, "smTiming">) {
+    if (!chart.smTiming) return null;
+    const clock = getCachedSmBeatClock(chart.smTiming);
+    return { states: clock.states, warps: warpSpans(clock) };
+}
 
 // Pure helper runtime injected into the isolated Web Worker for user plugins.
 const WORKER_HELPERS_SOURCE = `
@@ -93,11 +103,104 @@ function filterUnlockedNotes(notes, sections) {
     if (!Array.isArray(sections) || !sections.some((s) => s.locked)) return [...(notes || [])];
     return (notes || []).filter((n) => !isNoteLocked(sections, n));
 }
+// StepMania beat clock of the open chart (see pluginClockData): the same maths
+// as Hiro's own, over its knots
+const ROWS = 48;
+const BEAT_EPS = 1e-6;
+let smClock = null;
+function setSmClock(data) {
+    smClock = data && data.states && data.states.length > 0 ? data : null;
+}
+function lastIndex(n, pred) {
+    let lo = 0, hi = n - 1, res = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (pred(mid)) { res = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return res;
+}
+function beatToMs(chart, beat) {
+    if (!smClock) return undefined;
+    const states = smClock.states;
+    const i = lastIndex(states.length, (k) => states[k].beat <= beat + BEAT_EPS);
+    if (i < 0) return (states[0].arriveSec + ((beat - states[0].beat) * 60) / states[0].bpmAfter) * 1000;
+    const st = states[i];
+    let sec;
+    if (Math.abs(beat - st.beat) <= BEAT_EPS) sec = st.noteSec;
+    else if (st.warpedAfter) sec = st.departSec;
+    else sec = st.departSec + ((beat - st.beat) * 60) / st.bpmAfter;
+    // A row comes after its own delay and before its own stop, also when their
+    // beat is rounded (1.3333 for 4/3)
+    const row = Math.round(beat * ROWS);
+    if (Math.abs(beat * ROWS - row) <= 0.01) {
+        const sameRow = (st) => st && Math.round(st.beat * ROWS) === row;
+        for (let k = i; sameRow(states[k]); k--) {
+            if (states[k].beat < beat - BEAT_EPS) sec -= states[k].departSec - states[k].noteSec;
+        }
+        for (let k = i + 1; sameRow(states[k]); k++) sec += states[k].noteSec - states[k].arriveSec;
+    }
+    return sec * 1000;
+}
+function msToBeat(chart, ms) {
+    if (!smClock) return undefined;
+    const states = smClock.states;
+    const sec = ms / 1000;
+    const first = states[0];
+    if (sec <= first.arriveSec + BEAT_EPS) return first.beat + ((sec - first.arriveSec) * first.bpmAfter) / 60;
+    const i = Math.max(0, lastIndex(states.length, (k) => states[k].arriveSec <= sec + BEAT_EPS));
+    const st = states[i];
+    if (sec <= st.departSec + BEAT_EPS || st.warpedAfter) return st.beat;
+    const beat = st.beat + ((sec - st.departSec) * st.bpmAfter) / 60;
+    return i + 1 < states.length ? Math.min(beat, states[i + 1].beat) : beat;
+}
+function beatOn(savedBeat, ms) {
+    if (savedBeat !== undefined && Math.abs(beatToMs(null, savedBeat) - ms) <= 1) return savedBeat;
+    const beat = msToBeat(null, ms);
+    const rowBeat = Math.round(beat * ROWS) / ROWS;
+    return Math.abs(beatToMs(null, rowBeat) - ms) <= 1 ? rowBeat : beat;
+}
+function noteBeats(chart, note) {
+    if (!smClock) return undefined;
+    const head = beatOn(note.smBeat, note.time);
+    return { head, tail: note.type === "ln" || note.type === "roll" ? beatOn(note.smEndBeat, note.release) : head };
+}
+function touchesWarp(from, to) {
+    const warps = smClock.warps;
+    const i = lastIndex(warps.length, (k) => warps[k].start <= to + BEAT_EPS);
+    return i >= 0 && warps[i].end > from + BEAT_EPS;
+}
+// isRangeOccupied, but notes on different rows of a warp do not collide
+function isSpotOccupied(notes, lane, startMs, endMs, ignored, beats) {
+    if (!smClock || smClock.warps.length === 0) return isRangeOccupied(notes, lane, startMs, endMs, ignored);
+    const span = beats || noteBeats(null, { type: "ln", time: startMs, release: endMs });
+    const free = new Set(ignored || []);
+    const rowOf = (b) => Math.round(b * ROWS);
+    for (const n of notes || []) {
+        if (n.lane !== lane) continue;
+        const o = noteBeats(null, n);
+        const apart = rowOf(o.tail) < rowOf(span.head) || rowOf(span.tail) < rowOf(o.head);
+        if (apart && (touchesWarp(o.head, o.tail) || touchesWarp(span.head, span.tail))) free.add(n.id);
+    }
+    return isRangeOccupied(notes, lane, startMs, endMs, free);
+}
+function addNoteAtBeat(chart, lane, beat, endBeat) {
+    if (!smClock || !Number.isFinite(beat) || beat < 0 || lane < 0 || lane >= chart.keyCount) return chart;
+    const tail = Math.max(beat, Number.isFinite(endBeat) ? endBeat : beat);
+    const time = Math.round(beatToMs(chart, beat)), release = Math.round(beatToMs(chart, tail));
+    if (time < 0 || isRangeLocked(chart.sections, time, release)) return chart;
+    if (isSpotOccupied(chart.notes, lane, time, release, null, { head: beat, tail })) return chart;
+    const id = nextNoteId(chart.notes);
+    const note = Math.round(tail * ROWS) > Math.round(beat * ROWS)
+        ? { id, type: "ln", lane, time, release, smBeat: beat, smEndBeat: tail }
+        : { id, type: "rice", lane, time, smBeat: beat };
+    const notes = [...chart.notes, note].sort((a, b) => a.time - b.time || a.lane - b.lane);
+    return Object.assign({}, chart, { notes });
+}
 function addNote(chart, lane, startMs, endMs) {
     const end = endMs === undefined ? startMs : endMs;
     if (lane < 0 || lane >= chart.keyCount || startMs < 0) return chart;
     if (isRangeLocked(chart.sections, startMs, end)) return chart;
-    if (isRangeOccupied(chart.notes, lane, startMs, end)) return chart;
+    if (isSpotOccupied(chart.notes, lane, startMs, end)) return chart;
     const id = nextNoteId(chart.notes);
     const note = end - startMs < EPS
         ? { id, type: "rice", lane, time: startMs }
@@ -125,7 +228,7 @@ function moveNotes(chart, ids, deltaLane, deltaTime) {
         const ne = noteEnd(n) + deltaTime;
         if (nl < 0 || nl >= chart.keyCount || nt < 0) return chart;
         if (isRangeLocked(chart.sections, nt, ne)) return chart;
-        if (isRangeOccupied(chart.notes, nl, nt, ne, movable)) return chart;
+        if (isSpotOccupied(chart.notes, nl, nt, ne, movable, deltaTime === 0 ? noteBeats(chart, n) : undefined)) return chart;
     }
     const notes = chart.notes.map((n) => {
         if (!movable.has(n.id)) return n;
@@ -145,7 +248,7 @@ function mirrorNotes(chart, ids) {
     for (const n of chart.notes) {
         if (!movable.has(n.id)) continue;
         const nl = chart.keyCount - 1 - n.lane;
-        if (isRangeOccupied(chart.notes, nl, n.time, noteEnd(n), movable)) return chart;
+        if (isSpotOccupied(chart.notes, nl, n.time, noteEnd(n), movable, noteBeats(chart, n))) return chart;
     }
     const notes = chart.notes.map((n) =>
         movable.has(n.id) ? Object.assign({}, n, { lane: chart.keyCount - 1 - n.lane }) : n
@@ -413,6 +516,7 @@ const HIRO_HELPERS = {
     noteEnd, nextNoteId, selectedNotes, notesInRange, notesByLane, groupByTime, isRangeOccupied,
     addNote, removeNotes, moveNotes, mirrorNotes, resizeNote,
     timingPointAt, snapStep, snapTime, stepSnap, beatGrid, addTimingPoint,
+    beatToMs, msToBeat, noteBeats, addNoteAtBeat,
     dominantBpm, activeSvAt, roundSv, clampSv, buildSvTrack, svTimeToPos, svPosToTime, addSvPoint, setSvRange,
     addBookmark, addBreak, isNoteLocked, isRangeLocked, isTimeLocked, filterUnlockedNotes,
     sampleWaveformAt, spectralPositionFromBands, spectralPositionAt,
@@ -515,6 +619,7 @@ self.onmessage = async (event) => {
             if (typeof plugin.run !== "function") {
                 throw new Error("Plugin does not export a run(ctx, params) function.");
             }
+            setSmClock(msg.smClock);
             const ctx = Object.assign({}, msg.ctx, { helpers: HIRO_HELPERS, difficulty: HIRO_DIFFICULTY });
             const result = await plugin.run(ctx, msg.params);
             // Sent as text: the editor measures it before parsing anything
@@ -929,7 +1034,12 @@ export async function executeUserPlugin(
         );
         const res = await runWorkerRequest<{ result: unknown }>(
             code,
-            { op: "run", ctx: input, params },
+            {
+                op: "run",
+                ctx: input,
+                params,
+                smClock: pluginClockData(input.chart),
+            },
             RUN_TIMEOUT_MS,
             (method, options) =>
                 callPluginDifficultyApi(difficulty, method, options),

@@ -233,7 +233,7 @@ export function useEditorActions(
         const ids = selectedIdsRef.current;
         if (ids.size === 0) return;
         const notes = chartRef.current.notes;
-        setClipboard(copyNotes(notes, ids));
+        setClipboard(copyNotes(notes, ids, chartRef.current.smTiming));
         void writeClipboardText(
             formatModTimestamp(
                 notes.filter((n) => ids.has(n.id)),
@@ -269,7 +269,9 @@ export function useEditorActions(
         if (isEditingLocked()) return;
         const ids = selectedIdsRef.current;
         if (ids.size === 0) return;
-        setClipboard(copyNotes(chartRef.current.notes, ids));
+        setClipboard(
+            copyNotes(chartRef.current.notes, ids, chartRef.current.smTiming),
+        );
         edit((c) => removeNotes(c, ids, c.sections), undefined, new Set());
     }
 

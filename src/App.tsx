@@ -243,7 +243,7 @@ import {
     stepRateOnGrid,
     type Settings,
 } from "./core/settings";
-import { buildSmScrollTrack } from "./core/smScroll";
+import { buildSmScrollTrack, buildSmWarpTrack } from "./core/smScroll";
 import { buildChartSvTrack } from "./core/smTiming";
 import {
     convertSmChartToSsc,
@@ -1200,8 +1200,11 @@ export default function App() {
     );
     const smScroll = useMemo(
         () =>
-            svPreview && chart.smTiming
-                ? buildSmScrollTrack(chart.smTiming, maxTime)
+            // With the preview off only the warps show as in the game
+            chart.smTiming
+                ? svPreview
+                    ? buildSmScrollTrack(chart.smTiming, maxTime)
+                    : buildSmWarpTrack(chart.smTiming, maxTime)
                 : undefined,
         [svPreview, chart.smTiming, maxTime],
     );
@@ -3275,7 +3278,7 @@ export default function App() {
                                                 (sideMode === "playtest" &&
                                                     session !== null)
                                             }
-                                            onPlace={(lane, start, end, noteType) => {
+                                            onPlace={(lane, start, end, noteType, at) => {
                                                 recordActiveSnapIfCustom();
                                                 edit((c) =>
                                                     addNote(
@@ -3285,22 +3288,24 @@ export default function App() {
                                                         end,
                                                         c.sections,
                                                         noteType,
+                                                        at,
                                                     ),
                                                 );
                                             }}
-                                            onPlaceRices={(lanes, times, noteType) => {
+                                            onPlaceRices={(lanes, spots, noteType) => {
                                                 recordActiveSnapIfCustom();
                                                 edit((c) =>
                                                     addRiceGrid(
                                                         c,
                                                         lanes,
-                                                        times,
+                                                        spots.map((s) => s.time),
                                                         c.sections,
                                                         noteType,
+                                                        spots.map((s) => s.beat),
                                                     ),
                                                 );
                                             }}
-                                            onResize={(id, release, holdType) => {
+                                            onResize={(id, release, holdType, beat) => {
                                                 recordActiveSnapIfCustom();
                                                 edit((c) =>
                                                     resizeNote(
@@ -3309,6 +3314,7 @@ export default function App() {
                                                         release,
                                                         c.sections,
                                                         holdType,
+                                                        beat,
                                                     ),
                                                 );
                                             }}
@@ -3316,6 +3322,7 @@ export default function App() {
                                                 origins,
                                                 deltaLane,
                                                 deltaTime,
+                                                deltaBeats,
                                             ) => {
                                                 recordActiveSnapIfCustom();
                                                 edit((c) =>
@@ -3325,6 +3332,7 @@ export default function App() {
                                                         deltaLane,
                                                         deltaTime,
                                                         c.sections,
+                                                        deltaBeats,
                                                     ),
                                                 );
                                             }}

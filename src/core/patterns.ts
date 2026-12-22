@@ -6,7 +6,12 @@ import {
     type TimingPoint,
 } from "./model";
 import { timingPointAt } from "./timing";
-import { getLaneIndex, isRangeOccupied, isRangeOccupiedIndexed } from "./edit";
+import {
+    getLaneIndex,
+    isRangeOccupied,
+    isRangeOccupiedIndexed,
+    noteRows,
+} from "./edit";
 import {
     filterUnlockedIds,
     isRangeLocked,
@@ -66,6 +71,7 @@ export function rotateNotes(
                 note.time,
                 noteEnd(note),
                 editable,
+                noteRows(chart, note),
             )
         ) {
             return chart;
@@ -117,6 +123,7 @@ export function swapLanes(
                 note.time,
                 noteEnd(note),
                 ids,
+                noteRows(chart, note),
             )
         ) {
             return chart;

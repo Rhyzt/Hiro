@@ -34,6 +34,8 @@ import {
     svPosToTime,
     svTimeToPos,
 } from "../svEdit";
+import { smNoteBeats } from "../smScroll";
+import { getCachedSmBeatClock } from "../smTiming";
 import { snapStep, snapTime, stepSnap, timingPointAt } from "../timing";
 import type { NoteChordGroup, PluginHelpers } from "./types";
 
@@ -222,6 +224,31 @@ export function setSvRangeOnChart(
     return { ...chart, svPoints };
 }
 
+function addNoteAtBeat(
+    chart: Chart,
+    lane: number,
+    beat: number,
+    endBeat: number = beat,
+): Chart {
+    if (!chart.smTiming || !Number.isFinite(beat) || !Number.isFinite(endBeat)) {
+        return chart;
+    }
+    if (lane < 0 || lane >= chart.keyCount || beat < 0) return chart;
+    const clock = getCachedSmBeatClock(chart.smTiming);
+    const end = Math.max(beat, endBeat);
+    const startMs = Math.round(clock.beatToMs(beat));
+    if (startMs < 0) return chart;
+    return addChartNote(
+        chart,
+        lane,
+        startMs,
+        Math.round(clock.beatToMs(end)),
+        chart.sections,
+        undefined,
+        { beat, endBeat: end },
+    );
+}
+
 function addBookmarkToChart(chart: Chart, time: number): Chart {
     if (!Number.isFinite(time) || time < 0) return chart;
     const rounded = Math.round(time);
@@ -280,6 +307,20 @@ export function createPluginHelpers(): PluginHelpers {
         stepSnap,
         beatGrid,
         addTimingPoint: addTimingPointToChart,
+
+        beatToMs: (chart, beat) =>
+            chart.smTiming
+                ? getCachedSmBeatClock(chart.smTiming).beatToMs(beat)
+                : undefined,
+        msToBeat: (chart, ms) =>
+            chart.smTiming
+                ? getCachedSmBeatClock(chart.smTiming).msToBeat(ms)
+                : undefined,
+        noteBeats: (chart, note) =>
+            chart.smTiming
+                ? smNoteBeats(getCachedSmBeatClock(chart.smTiming), note)
+                : undefined,
+        addNoteAtBeat,
 
         dominantBpm,
         activeSvAt,

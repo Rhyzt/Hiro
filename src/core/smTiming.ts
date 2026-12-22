@@ -29,6 +29,8 @@ export interface SmBeatClock {
     beatToMs: (beat: number) => number;
     msToBeat: (ms: number) => number;
     isBeatWarped: (beat: number) => boolean;
+    // On a row of a warp, even one with a stop or delay (which is judged)
+    isBeatInWarp: (beat: number) => boolean;
     isBeatFake: (beat: number) => boolean;
     isBeatUnjudgeable: (beat: number) => boolean;
     timingPoints: TimingPoint[];
@@ -708,6 +710,7 @@ export function buildSmBeatClock(
         beatToMs,
         msToBeat,
         isBeatWarped,
+        isBeatInWarp: isInsideWarp,
         isBeatFake,
         isBeatUnjudgeable: (beat: number) =>
             isBeatWarped(beat) || isBeatFake(beat),

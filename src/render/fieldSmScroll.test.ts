@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseSmCharts } from "../core/formats/sm";
 import type { Chart, Note } from "../core/model";
-import { buildSmScrollTrack } from "../core/smScroll";
+import { buildSmScrollTrack, buildSmWarpTrack } from "../core/smScroll";
 import {
     drawField,
     fieldVisibleTimeRanges,
@@ -203,7 +203,38 @@ describe("editor field of StepMania charts", () => {
         ).toEqual(all);
     });
 
-    it("draws nothing by beats with the preview off", () => {
+    it("only opens the warps with the preview off", () => {
+        const chart = chartWith(
+            "#BPMS:0=120;\n#STOPS:2=0.5;\n#WARPS:4=2;\n#SPEEDS:0=2=0=0;",
+            [EVERY_BEAT, EVERY_BEAT],
+        );
+        const view = {
+            smScroll: buildSmWarpTrack(chart.smTiming!, 60_000),
+            // A ghost over beat 5, whose time is the one of beat 6
+            ghosts: [{ lane: 1, time: 2500, beat: 5, noteType: "rice" as const }],
+        };
+        const { notes, bands, lines } = draw(chart, 0, view);
+        // The stop takes its time (one beat here) and the warp its beats
+        expect(notes).toEqual([0, 1, 2, 4, 5, 6, 7, 8]);
+        expect(bands).toContainEqual({
+            from: 2,
+            to: 3,
+            color: "rgba(245, 159, 0, 0.14)",
+        });
+        expect(bands).toContainEqual({
+            from: 5,
+            to: 7,
+            color: "rgba(177, 151, 252, 0.14)",
+        });
+        const grid = lines
+            .filter((l) => l.width === 2 || l.width === 4)
+            .map((l) => l.beat);
+        for (const beat of [0, 1, 2, 4, 5, 6, 7, 8]) expect(grid).toContain(beat);
+        // Past the warp as soon as the song reaches it
+        expect(draw(chart, 2500, view).notes).toEqual([-3, -2, -1, 0, 1]);
+    });
+
+    it("draws nothing by beats without a StepMania scroll", () => {
         const chart = chartWith("#BPMS:0=120;\n#WARPS:4=2;", [
             EVERY_BEAT,
             EVERY_BEAT,

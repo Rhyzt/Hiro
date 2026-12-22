@@ -174,6 +174,22 @@ export interface PluginHelpers {
         meter?: number,
     ) => Chart;
 
+    // StepMania beats (.sm / .ssc charts; undefined, or the chart as it was,
+    // for the others). The rows of a warp share one time: only the beat tells
+    // them apart, and `smBeat` / `smEndBeat` on a returned note keep it there.
+    beatToMs: (chart: Chart, beat: number) => number | undefined;
+    msToBeat: (chart: Chart, ms: number) => number | undefined;
+    noteBeats: (
+        chart: Chart,
+        note: Note,
+    ) => { head: number; tail: number } | undefined;
+    addNoteAtBeat: (
+        chart: Chart,
+        lane: number,
+        beat: number,
+        endBeat?: number,
+    ) => Chart;
+
     // Scroll velocity (SV)
     dominantBpm: (points: readonly TimingPoint[], songEndMs: number) => number;
     activeSvAt: (

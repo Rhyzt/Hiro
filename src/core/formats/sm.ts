@@ -1439,7 +1439,8 @@ function formatSmMeasures(
     for (let lane = 0; lane < keyCount; lane++) {
         const laneNotes = byLane[lane]
             .map((n) => ({ n, tick: toTick(n.smBeat, n.time) }))
-            .sort((a, b) => a.n.time - b.n.time || a.tick - b.tick);
+            // By row: the rounded times of a warp's notes may not be in order
+            .sort((a, b) => a.tick - b.tick || a.n.time - b.n.time);
         let prevEndTick = -1;
 
         for (const { n, tick } of laneNotes) {

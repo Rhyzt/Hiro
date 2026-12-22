@@ -10,7 +10,8 @@ import {
 import {
     addNote,
     isRangeOccupied,
-    noteAt,
+    rangeRows,
+    noteAtTime,
     removeNote,
     toggleNote,
     type ClipboardNote,
@@ -284,7 +285,14 @@ export function useEditorShortcuts(
             const invalid =
                 start < 0 ||
                 isRangeLocked(sections, start, end) ||
-                isRangeOccupied(chart.notes, lane, start, end);
+                isRangeOccupied(
+                    chart.notes,
+                    lane,
+                    start,
+                    end,
+                    undefined,
+                    rangeRows(chart, start, end),
+                );
             return {
                 lane,
                 time: start,
@@ -294,7 +302,14 @@ export function useEditorShortcuts(
                 invalid,
             };
         });
-    }, [heldLaneEntries, snappedNow, sections, chart.notes, mode]);
+    }, [
+        heldLaneEntries,
+        snappedNow,
+        sections,
+        chart.notes,
+        chart.smTiming,
+        mode,
+    ]);
     const activeLanes = useMemo(
         () =>
             heldLaneEntries.length === 0
@@ -564,7 +579,7 @@ export function useEditorShortcuts(
                     return;
                 }
 
-                const existing = noteAt(chartRef.current.notes, lane, t, 1);
+                const existing = noteAtTime(chartRef.current, lane, t);
                 if (existing) {
                     if (!isNoteLocked(chartRef.current.sections, existing)) {
                         edit((c) => removeNote(c, existing.id, c.sections));

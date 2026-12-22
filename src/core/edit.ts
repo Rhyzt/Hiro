@@ -14,6 +14,25 @@ import {
     type Note,
     type NoteType,
 } from "./model";
+import {
+    smBeatsApart,
+    smMoveTouchesWarp,
+    smSpanBeats,
+    smSpotBeat,
+    smStepSpot,
+    smTouchesWarp,
+    smWarpClock,
+    withoutSmBeats,
+    withSmBeats,
+    type SmPlacedBeats,
+} from "./smNotes";
+import { smNoteBeats, type SmNoteBeats } from "./smScroll";
+import {
+    beatToRow,
+    getCachedSmBeatClock,
+    type SmBeatClock,
+} from "./smTiming";
+import { SM_ROWS_PER_BEAT } from "./snaps";
 import { snapStep, snapTime, stepSnap, timingPointAt } from "./timing";
 
 const EPS = 1; // ms tolerance for time comparisons
@@ -23,6 +42,8 @@ export type ClipboardNote =
           type: "rice" | "mine" | "lift";
           lane: number;
           offsetMs: number;
+          offsetBeats?: number;
+          fromWarp?: boolean;
           fake?: boolean;
           hitSound?: number;
           sound?: string;
@@ -32,6 +53,11 @@ export type ClipboardNote =
           lane: number;
           offsetMs: number;
           durationMs: number;
+          // StepMania: the same in beats
+          offsetBeats?: number;
+          durationBeats?: number;
+          // The copied notes touch a warp: only their beats tell them apart
+          fromWarp?: boolean;
           hitSound?: number;
           sound?: string;
       };
@@ -121,6 +147,42 @@ export function removeNotes(
     return { ...chart, notes };
 }
 
+// Rows of the range being checked, on a chart with StepMania warps: notes that
+// only share its time do not occupy it (see smBeatsApart)
+export interface RangeRows {
+    clock: SmBeatClock;
+    beats: SmNoteBeats;
+}
+
+// The rows of a range given by time (and by beat on a warp); undefined when the
+// chart has no warps
+export function rangeRows(
+    chart: Pick<Chart, "smTiming">,
+    start: number,
+    end: number,
+    at?: SmPlacedBeats,
+): RangeRows | undefined {
+    const clock = smWarpClock(chart.smTiming);
+    return clock
+        ? { clock, beats: smSpanBeats(clock, start, end, at) }
+        : undefined;
+}
+
+export function noteRows(
+    chart: Pick<Chart, "smTiming">,
+    note: Note,
+): RangeRows | undefined {
+    const clock = smWarpClock(chart.smTiming);
+    return clock ? { clock, beats: smNoteBeats(clock, note) } : undefined;
+}
+
+function isOnOtherRows(note: Note, rows: RangeRows | undefined): boolean {
+    return (
+        rows !== undefined &&
+        smBeatsApart(rows.clock, rows.beats, smNoteBeats(rows.clock, note))
+    );
+}
+
 // True if any note in that lane overlaps the range [start, end] (ms).
 // Pass `excludeIds` to ignore one or more notes currently being moved or resized.
 export function isRangeOccupied(
@@ -129,6 +191,7 @@ export function isRangeOccupied(
     start: number,
     end: number,
     excludeIds?: number | ReadonlySet<number>,
+    rows?: RangeRows,
 ): boolean {
     return notes.some((n) => {
         if (excludeIds !== undefined) {
@@ -139,7 +202,10 @@ export function isRangeOccupied(
             }
         }
         return (
-            n.lane === lane && n.time - EPS <= end && start <= noteEnd(n) + EPS
+            n.lane === lane &&
+            n.time - EPS <= end &&
+            start <= noteEnd(n) + EPS &&
+            !isOnOtherRows(n, rows)
         );
     });
 }
@@ -185,6 +251,7 @@ export function isRangeOccupiedIndexed(
     start: number,
     end: number,
     excludeIds?: ReadonlySet<number>,
+    rows?: RangeRows,
 ): boolean {
     const entry = index.lanes.get(lane);
     if (!entry) return false;
@@ -201,7 +268,7 @@ export function isRangeOccupiedIndexed(
         const n = list[i];
         if (n.time - EPS > end) break;
         if (excludeIds !== undefined && excludeIds.has(n.id)) continue;
-        if (start <= noteEnd(n) + EPS) return true;
+        if (start <= noteEnd(n) + EPS && !isOnOtherRows(n, rows)) return true;
     }
     return false;
 }
@@ -211,7 +278,12 @@ export function isRangeOccupiedIndexed(
 // collides with an earlier one of the same batch, as the previous scan over
 // the growing notes array did.
 interface BatchOccupancy {
-    isOccupied(lane: number, start: number, end: number): boolean;
+    isOccupied(
+        lane: number,
+        start: number,
+        end: number,
+        rows?: RangeRows,
+    ): boolean;
     add(note: Note): void;
 }
 
@@ -219,9 +291,9 @@ function createBatchOccupancy(notes: readonly Note[]): BatchOccupancy {
     const base = getLaneIndex(notes);
     const added: LaneIndex = { lanes: new Map() };
     return {
-        isOccupied: (lane, start, end) =>
-            isRangeOccupiedIndexed(base, lane, start, end) ||
-            isRangeOccupiedIndexed(added, lane, start, end),
+        isOccupied: (lane, start, end, rows) =>
+            isRangeOccupiedIndexed(base, lane, start, end, undefined, rows) ||
+            isRangeOccupiedIndexed(added, lane, start, end, undefined, rows),
         add: (note) => {
             let entry = added.lanes.get(note.lane);
             if (!entry) {
@@ -244,7 +316,9 @@ function createBatchOccupancy(notes: readonly Note[]): BatchOccupancy {
 }
 
 // Adds a note covering [start, end]. Single-point types (mine/lift) always
-// ignore `end`; hold types become a rice if shorter than EPS.
+// ignore `end`; hold types become a rice if shorter than EPS. `at` gives the
+// beats of the ends that are on a StepMania warp (a hold there may take beats
+// but no time).
 export function addNote(
     chart: Chart,
     lane: number,
@@ -252,17 +326,40 @@ export function addNote(
     end: number,
     sections?: readonly ChartSection[],
     noteType?: NoteType,
+    at?: SmPlacedBeats,
 ): Chart {
     const isSinglePoint = noteType === "mine" || noteType === "lift";
     const effectiveEnd = isSinglePoint ? start : end;
     if (isRangeLocked(sections, start, effectiveEnd)) return chart;
-    if (isRangeOccupied(chart.notes, lane, start, effectiveEnd)) return chart;
+    const rows = rangeRows(
+        chart,
+        start,
+        effectiveEnd,
+        isSinglePoint ? { beat: at?.beat, endBeat: at?.beat } : at,
+    );
+    if (
+        isRangeOccupied(
+            chart.notes,
+            lane,
+            start,
+            effectiveEnd,
+            undefined,
+            rows,
+        )
+    ) {
+        return chart;
+    }
+    const onWarp =
+        rows !== undefined &&
+        (at?.beat !== undefined || at?.endBeat !== undefined);
+    const takesBeats =
+        onWarp && beatToRow(rows.beats.tail) > beatToRow(rows.beats.head);
 
     const id = chart.notes.reduce((max, n) => Math.max(max, n.id), 0) + 1;
     let note: Note;
     if (noteType === "mine" || noteType === "lift") {
         note = { id, type: noteType, lane, time: start };
-    } else if (effectiveEnd - start < EPS) {
+    } else if (onWarp ? !takesBeats : effectiveEnd - start < EPS) {
         note = { id, type: "rice", lane, time: start };
     } else {
         note = {
@@ -273,6 +370,7 @@ export function addNote(
             release: effectiveEnd,
         };
     }
+    if (onWarp) note = withSmBeats(rows.clock, note, rows.beats);
 
     const notes = [...chart.notes, note].sort((a, b) => a.time - b.time);
     return { ...chart, notes };
@@ -297,7 +395,8 @@ export function addRices(
     for (const time of times) {
         if (time < 0) continue;
         if (isTimeLocked(sections, time)) continue;
-        if (occupancy.isOccupied(lane, time, time)) continue;
+        const rows = rangeRows(chart, time, time);
+        if (occupancy.isOccupied(lane, time, time, rows)) continue;
         const note: Note = { id: nextId++, type: noteType, lane, time };
         notes.push(note);
         occupancy.add(note);
@@ -310,13 +409,15 @@ export function addRices(
 }
 
 // Ctrl+drag fill across several columns: a single-point note at every free,
-// unlocked (lane, time) pair of the grid, as one edit (one undo step)
+// unlocked (lane, time) pair of the grid, as one edit (one undo step).
+// `beats[i]` is the beat of `times[i]` when it is on a StepMania warp.
 export function addRiceGrid(
     chart: Chart,
     lanes: readonly number[],
     times: readonly number[],
     sections?: readonly ChartSection[],
     noteType: "rice" | "mine" | "lift" = "rice",
+    beats?: readonly (number | undefined)[],
 ): Chart {
     const validLanes = lanes.filter((l) => l >= 0 && l < chart.keyCount);
     if (validLanes.length === 0 || times.length === 0) return chart;
@@ -327,11 +428,17 @@ export function addRiceGrid(
     let added = false;
 
     for (const lane of validLanes) {
-        for (const time of times) {
+        for (let i = 0; i < times.length; i++) {
+            const time = times[i];
+            const beat = beats?.[i];
             if (time < 0) continue;
             if (isTimeLocked(sections, time)) continue;
-            if (occupancy.isOccupied(lane, time, time)) continue;
-            const note: Note = { id: nextId++, type: noteType, lane, time };
+            const rows = rangeRows(chart, time, time, { beat });
+            if (occupancy.isOccupied(lane, time, time, rows)) continue;
+            let note: Note = { id: nextId++, type: noteType, lane, time };
+            if (rows && beat !== undefined) {
+                note = withSmBeats(rows.clock, note, rows.beats);
+            }
             notes.push(note);
             occupancy.add(note);
             added = true;
@@ -346,12 +453,15 @@ export function addRiceGrid(
 // Changes the release time of an existing note (rice -> LN/roll, hold -> hold,
 // or hold -> rice when released at or before its start). Mines and lifts cannot
 // be stretched. Preserves sound data and ignores overlapping ranges.
+// `releaseBeat` is the beat of the new end when it is on a StepMania warp; a
+// head that is on one keeps its beat.
 export function resizeNote(
     chart: Chart,
     id: number,
     releaseTime: number,
     sections?: readonly ChartSection[],
     holdType?: "ln" | "roll",
+    releaseBeat?: number,
 ): Chart {
     const index = chart.notes.findIndex((n) => n.id === id);
     if (index === -1) return chart;
@@ -359,9 +469,27 @@ export function resizeNote(
     if (note.type === "mine" || note.type === "lift") return chart;
     if (isNoteLocked(sections, note)) return chart;
 
-    if (releaseTime - note.time < EPS) {
+    const clock = smWarpClock(chart.smTiming);
+    let beats: SmNoteBeats | null = null;
+    if (clock) {
+        const { head } = smNoteBeats(clock, note);
+        const tail =
+            releaseBeat ??
+            (releaseTime - note.time < EPS
+                ? head
+                : smSpotBeat(clock, { time: releaseTime }));
+        // Away from warps the times decide, as in any other chart
+        if (smTouchesWarp(clock, head, Math.max(head, tail))) {
+            beats = { head, tail };
+        }
+    }
+    const isTap = beats
+        ? beatToRow(beats.tail) <= beatToRow(beats.head)
+        : releaseTime - note.time < EPS;
+
+    if (isTap) {
         if (note.type === "rice") return chart;
-        const asRice: Note = {
+        let asRice: Note = {
             id: note.id,
             type: "rice",
             lane: note.lane,
@@ -369,6 +497,12 @@ export function resizeNote(
             ...(note.hitSound !== undefined ? { hitSound: note.hitSound } : {}),
             ...(note.sound !== undefined ? { sound: note.sound } : {}),
         };
+        if (clock && beats) {
+            asRice = withSmBeats(clock, asRice, {
+                head: beats.head,
+                tail: beats.head,
+            });
+        }
         const notes = [...chart.notes];
         notes[index] = asRice;
         return { ...chart, notes };
@@ -379,7 +513,10 @@ export function resizeNote(
 
     if (
         note.type === targetHoldType &&
-        Math.abs(note.release - releaseTime) < 1e-6
+        Math.abs(note.release - releaseTime) < 1e-6 &&
+        (!clock ||
+            !beats ||
+            beatToRow(smNoteBeats(clock, note).tail) === beatToRow(beats.tail))
     ) {
         return chart;
     }
@@ -387,12 +524,21 @@ export function resizeNote(
     if (isRangeLocked(sections, note.time, releaseTime)) return chart;
 
     if (
-        isRangeOccupied(chart.notes, note.lane, note.time, releaseTime, note.id)
+        isRangeOccupied(
+            chart.notes,
+            note.lane,
+            note.time,
+            releaseTime,
+            note.id,
+            clock && beats
+                ? { clock, beats }
+                : rangeRows(chart, note.time, releaseTime),
+        )
     ) {
         return chart;
     }
 
-    const asHold: Note = {
+    let asHold: Note = {
         id: note.id,
         type: targetHoldType,
         lane: note.lane,
@@ -401,6 +547,7 @@ export function resizeNote(
         ...(note.hitSound !== undefined ? { hitSound: note.hitSound } : {}),
         ...(note.sound !== undefined ? { sound: note.sound } : {}),
     };
+    if (clock && beats) asHold = withSmBeats(clock, asHold, beats);
     const notes = [...chart.notes];
     notes[index] = asHold;
     return { ...chart, notes };
@@ -486,30 +633,90 @@ export function removeFakeNotes(
     };
 }
 
+// What a move does to each note (also for the ghosts that preview it). `deltaBeats` (StepMania) replaces the time
+// when the move starts, ends or passes on a warp, for the whole group: it keeps
+// the shape it has on the field.
+export function noteMover(
+    chart: Chart,
+    movable: ReadonlySet<number>,
+    deltaLane: number,
+    deltaTime: number,
+    deltaBeats: number | undefined,
+): (note: Note) => Note {
+    const clock = smWarpClock(chart.smTiming);
+    const byTime = (note: Note): Note => {
+        const lane = note.lane + deltaLane;
+        const time = note.time + deltaTime;
+        return isHoldNote(note)
+            ? { ...note, lane, time, release: note.release + deltaTime }
+            : { ...note, lane, time };
+    };
+    if (!clock) return byTime;
+
+    const byBeats =
+        deltaBeats !== undefined &&
+        Math.abs(deltaBeats) > 1e-6 &&
+        smMoveTouchesWarp(
+            clock,
+            chart.notes.filter((n) => movable.has(n.id)),
+            deltaBeats,
+        );
+    if (byBeats) {
+        const shift = (beat: number) =>
+            beatToRow(beat + deltaBeats) / SM_ROWS_PER_BEAT;
+        return (note) => {
+            const { head, tail } = smNoteBeats(clock, note);
+            return withSmBeats(
+                clock,
+                { ...note, lane: note.lane + deltaLane },
+                { head: shift(head), tail: shift(tail) },
+            );
+        };
+    }
+    // The beats of the old place do not apply to the new one
+    return (note) =>
+        Math.abs(deltaTime) < 1e-6
+            ? byTime(note)
+            : byTime(note.smBeat !== undefined ? withoutSmBeats(note) : note);
+}
+
 // True if every unlocked note in `ids` can shift by (deltaLane, deltaTime)
 // without leaving the field, entering a locked section, or colliding.
+// `deltaBeats`: see noteMover.
 export function canMoveNotes(
     chart: Chart,
     ids: ReadonlySet<number>,
     deltaLane: number,
     deltaTime: number,
     sections?: readonly ChartSection[],
+    deltaBeats?: number,
 ): boolean {
     const movable = filterUnlockedIds(chart.notes, ids, sections);
     if (movable.size === 0) return false;
     let found = false;
     const index = getLaneIndex(chart.notes);
+    const move = noteMover(chart, movable, deltaLane, deltaTime, deltaBeats);
 
     for (const note of chart.notes) {
         if (!movable.has(note.id)) continue;
         found = true;
-        const newLane = note.lane + deltaLane;
-        const newTime = note.time + deltaTime;
-        const newEnd = noteEnd(note) + deltaTime;
+        const moved = move(note);
+        const newLane = moved.lane;
+        const newTime = moved.time;
+        const newEnd = noteEnd(moved);
         if (newLane < 0 || newLane >= chart.keyCount || newTime < 0)
             return false;
         if (isRangeLocked(sections, newTime, newEnd)) return false;
-        if (isRangeOccupiedIndexed(index, newLane, newTime, newEnd, movable)) {
+        if (
+            isRangeOccupiedIndexed(
+                index,
+                newLane,
+                newTime,
+                newEnd,
+                movable,
+                noteRows(chart, moved),
+            )
+        ) {
             return false;
         }
     }
@@ -524,23 +731,27 @@ export function moveNotes(
     deltaLane: number,
     deltaTime: number,
     sections?: readonly ChartSection[],
+    deltaBeats?: number,
 ): Chart {
     const movable = filterUnlockedIds(chart.notes, ids, sections);
-    if (movable.size === 0 || (deltaLane === 0 && Math.abs(deltaTime) < 1e-6)) {
+    if (
+        movable.size === 0 ||
+        (deltaLane === 0 &&
+            Math.abs(deltaTime) < 1e-6 &&
+            Math.abs(deltaBeats ?? 0) < 1e-6)
+    ) {
         return chart;
     }
-    if (!canMoveNotes(chart, movable, deltaLane, deltaTime, sections)) {
+    if (
+        !canMoveNotes(chart, movable, deltaLane, deltaTime, sections, deltaBeats)
+    ) {
         return chart;
     }
 
-    const notes = chart.notes.map((note) => {
-        if (!movable.has(note.id)) return note;
-        const lane = note.lane + deltaLane;
-        const time = note.time + deltaTime;
-        return isHoldNote(note)
-            ? { ...note, lane, time, release: note.release + deltaTime }
-            : { ...note, lane, time };
-    });
+    const move = noteMover(chart, movable, deltaLane, deltaTime, deltaBeats);
+    const notes = chart.notes.map((note) =>
+        movable.has(note.id) ? move(note) : note,
+    );
     notes.sort((a, b) => a.time - b.time);
     return { ...chart, notes };
 }
@@ -556,7 +767,9 @@ export function moveNotesFrom(
     deltaLane: number,
     deltaTime: number,
     sections?: readonly ChartSection[],
+    deltaBeats?: number,
 ): Chart {
+    const clock = smWarpClock(chart.smTiming);
     const originById = new Map(origins.map((n) => [n.id, n]));
     const ids = new Set(originById.keys());
     let rebased = false;
@@ -564,11 +777,27 @@ export function moveNotesFrom(
         const origin = originById.get(note.id);
         if (
             origin === undefined ||
-            (origin.time === note.time && origin.lane === note.lane)
+            (origin.time === note.time &&
+                origin.lane === note.lane &&
+                (!clock || origin.smBeat === note.smBeat))
         ) {
             return note;
         }
         rebased = true;
+        if (clock) {
+            const from = smNoteBeats(clock, origin);
+            const now = smNoteBeats(clock, note);
+            if (
+                smTouchesWarp(clock, from.head, from.tail) ||
+                smTouchesWarp(clock, now.head, now.tail)
+            ) {
+                return withSmBeats(
+                    clock,
+                    { ...note, lane: origin.lane },
+                    { head: from.head, tail: from.head + now.tail - now.head },
+                );
+            }
+        }
         const shift = origin.time - note.time;
         return isHoldNote(note)
             ? {
@@ -579,9 +808,11 @@ export function moveNotesFrom(
               }
             : { ...note, lane: origin.lane, time: origin.time };
     });
-    if (!rebased) return moveNotes(chart, ids, deltaLane, deltaTime, sections);
+    const moveFrom = (c: Chart) =>
+        moveNotes(c, ids, deltaLane, deltaTime, sections, deltaBeats);
+    if (!rebased) return moveFrom(chart);
     const atOrigin: Chart = { ...chart, notes };
-    const moved = moveNotes(atOrigin, ids, deltaLane, deltaTime, sections);
+    const moved = moveFrom(atOrigin);
     // Refused (or no move at all): the notes stay where they are now
     return moved === atOrigin ? chart : moved;
 }
@@ -594,6 +825,7 @@ const NUDGE_GRID_TOLERANCE = 0.5; // ms: treat anchor as snapped when within hal
 //   grid line (eliminating float drift and respecting BPM boundaries).
 // - If the anchor is off-grid (e.g. a 1/6 pattern nudged by 1/4), shifts by
 //   one local beat/divisor step so relative timing and phase are preserved.
+// StepMania warps are stepped through line by line.
 export function nudgeNotesBySnap(
     chart: Chart,
     ids: ReadonlySet<number>,
@@ -612,6 +844,34 @@ export function nudgeNotesBySnap(
         }
     }
     if (!Number.isFinite(anchorTime)) return chart;
+
+    const clock = smWarpClock(chart.smTiming);
+    if (clock && chart.timingPoints.length > 0) {
+        const moving = chart.notes.filter((n) => movable.has(n.id));
+        const anchor = moving.reduce(
+            (min, n) => Math.min(min, smNoteBeats(clock, n).head),
+            Infinity,
+        );
+        const target = smStepSpot(
+            clock,
+            chart.timingPoints,
+            divisor,
+            anchor,
+            direction,
+        );
+        const deltaBeats = smSpotBeat(clock, target) - anchor;
+        if (smMoveTouchesWarp(clock, moving, deltaBeats)) {
+            const from = clock.beatToMs(anchor);
+            return moveNotes(
+                chart,
+                movable,
+                0,
+                target.time - from,
+                sections,
+                deltaBeats,
+            );
+        }
+    }
 
     let deltaTime: number;
     if (chart.timingPoints.length === 0) {
@@ -685,6 +945,7 @@ export function mirrorNotes(
                 note.time,
                 noteEnd(note),
                 editable,
+                noteRows(chart, note),
             )
         ) {
             return chart;
@@ -700,10 +961,12 @@ export function mirrorNotes(
     return { ...chart, notes };
 }
 
-// Copies the notes in `ids` into a relative clipboard starting at 0 ms.
+// Copies the notes in `ids` into a relative clipboard starting at 0 ms (and,
+// from a StepMania chart, at beat 0).
 export function copyNotes(
     notes: Note[],
     ids: ReadonlySet<number>,
+    smTiming?: Chart["smTiming"],
 ): ClipboardNote[] {
     const selected = notes.filter((n) => ids.has(n.id));
     if (selected.length === 0) return [];
@@ -712,7 +975,28 @@ export function copyNotes(
         (min, n) => Math.min(min, n.time),
         Infinity,
     );
+    const clock = smTiming ? getCachedSmBeatClock(smTiming) : null;
+    const beatsOf = new Map<Note, SmNoteBeats>();
+    let baseBeat = Infinity;
+    let lastBeat = -Infinity;
+    if (clock) {
+        for (const n of selected) {
+            const beats = smNoteBeats(clock, n);
+            beatsOf.set(n, beats);
+            baseBeat = Math.min(baseBeat, beats.head);
+            lastBeat = Math.max(lastBeat, beats.tail);
+        }
+    }
+    const fromWarp =
+        clock !== null && smTouchesWarp(clock, baseBeat, lastBeat);
     return selected.map((n) => {
+        const beats = beatsOf.get(n);
+        const beatFields = beats
+            ? {
+                  offsetBeats: beats.head - baseBeat,
+                  ...(fromWarp ? { fromWarp: true } : {}),
+              }
+            : {};
         const soundFields = {
             ...(n.hitSound !== undefined ? { hitSound: n.hitSound } : {}),
             ...(n.sound !== undefined ? { sound: n.sound } : {}),
@@ -723,6 +1007,8 @@ export function copyNotes(
                 lane: n.lane,
                 offsetMs: n.time - baseTime,
                 durationMs: n.release - n.time,
+                ...beatFields,
+                ...(beats ? { durationBeats: beats.tail - beats.head } : {}),
                 ...soundFields,
             };
         }
@@ -730,6 +1016,7 @@ export function copyNotes(
             type: n.type,
             lane: n.lane,
             offsetMs: n.time - baseTime,
+            ...beatFields,
             ...(n.type === "rice" && n.fake ? { fake: true } : {}),
             ...soundFields,
         };
@@ -743,7 +1030,8 @@ export interface PasteOptions {
 // Pastes clipboard notes starting at `targetTime`, adapting to the destination
 // chart format (omitting unsupported mines/lifts, and degrading rolls to LNs
 // or stripping fake flags only when `smartAdapt` is enabled) while skipping
-// out-of-bounds, locked, or occupied spots.
+// out-of-bounds, locked, or occupied spots. In a StepMania chart, notes copied
+// from a warp or landing on one keep their beats instead of their times.
 export function pasteNotes(
     chart: Chart,
     clipboard: readonly ClipboardNote[],
@@ -762,6 +1050,31 @@ export function pasteNotes(
     const notes = [...chart.notes];
     const occupancy = createBatchOccupancy(chart.notes);
     const pastedIds: number[] = [];
+    const clock =
+        chart.smTiming &&
+        clipboard.every((item) => item.offsetBeats !== undefined)
+            ? getCachedSmBeatClock(chart.smTiming)
+            : null;
+    const targetBeat = clock ? smSpotBeat(clock, { time: targetTime }) : 0;
+    const byBeats =
+        clock !== null &&
+        (clipboard.some((item) => item.fromWarp) ||
+            smTouchesWarp(
+                clock,
+                targetBeat,
+                clipboard.reduce(
+                    (max, item) =>
+                        Math.max(
+                            max,
+                            targetBeat +
+                                (item.offsetBeats ?? 0) +
+                                ("durationBeats" in item
+                                    ? (item.durationBeats ?? 0)
+                                    : 0),
+                        ),
+                    targetBeat,
+                ),
+            ));
 
     for (const item of clipboard) {
         if (item.lane < 0 || item.lane >= chart.keyCount) continue;
@@ -783,11 +1096,26 @@ export function pasteNotes(
         }
 
         const isHold = item.type === "ln" || item.type === "roll";
-        const start = targetTime + item.offsetMs;
-        const end = isHold ? start + item.durationMs : start;
+        let start = targetTime + item.offsetMs;
+        let end = isHold ? start + item.durationMs : start;
+        let beats: SmNoteBeats | null = null;
+        if (byBeats) {
+            const toRow = (beat: number) => beatToRow(beat) / SM_ROWS_PER_BEAT;
+            const head = targetBeat + (item.offsetBeats ?? 0);
+            const length = isHold ? (item.durationBeats ?? 0) : 0;
+            beats = { head: toRow(head), tail: toRow(head + length) };
+            start = clock.beatToMs(beats.head);
+            end = clock.beatToMs(beats.tail);
+        }
         if (start < 0) continue;
         if (isRangeLocked(sections, start, end)) continue;
-        if (occupancy.isOccupied(item.lane, start, end)) continue;
+        const rows = rangeRows(
+            chart,
+            start,
+            end,
+            beats ? { beat: beats.head, endBeat: beats.tail } : undefined,
+        );
+        if (occupancy.isOccupied(item.lane, start, end, rows)) continue;
 
         const id = nextId++;
         const soundFields = {
@@ -796,7 +1124,10 @@ export function pasteNotes(
         };
 
         let note: Note;
-        if (isHold && end - start >= EPS) {
+        if (
+            isHold &&
+            (beats ? beats.tail > beats.head : end - start >= EPS)
+        ) {
             const holdType: "ln" | "roll" =
                 item.type === "roll" && isNoteTypeSupported(format, "roll")
                     ? "roll"
@@ -830,6 +1161,7 @@ export function pasteNotes(
             };
         }
 
+        if (clock && beats) note = withSmBeats(clock, note, beats);
         notes.push(note);
         occupancy.add(note);
         pastedIds.push(id);
@@ -838,6 +1170,23 @@ export function pasteNotes(
     if (pastedIds.length === 0) return { chart, pastedIds: [] };
     notes.sort((a, b) => a.time - b.time);
     return { chart: { ...chart, notes }, pastedIds };
+}
+
+// Note of the lane at that exact time (within EPS). Where a StepMania warp puts
+// several there, the one on the row the song is on.
+export function noteAtTime(
+    chart: Chart,
+    lane: number,
+    time: number,
+): Note | undefined {
+    const rows = rangeRows(chart, time, time);
+    if (!rows) return noteAt(chart.notes, lane, time, EPS);
+    return noteAt(
+        chart.notes.filter((n) => n.lane === lane && !isOnOtherRows(n, rows)),
+        lane,
+        time,
+        EPS,
+    );
 }
 
 // Toggles a note at `time` in `lane`: removes any note covering that exact
@@ -850,7 +1199,7 @@ export function toggleNote(
     noteType: "rice" | "mine" | "lift" = "rice",
 ): Chart {
     if (lane < 0 || lane >= chart.keyCount || time < 0) return chart;
-    const existing = noteAt(chart.notes, lane, time, EPS);
+    const existing = noteAtTime(chart, lane, time);
     if (existing) return removeNote(chart, existing.id, sections);
     return addNote(chart, lane, time, time, sections, noteType);
 }

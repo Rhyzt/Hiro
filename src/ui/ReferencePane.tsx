@@ -30,11 +30,13 @@ import {
 import { buildChartSvTrack } from "../core/smTiming";
 import {
     buildSmScrollTrack,
+    buildSmWarpTrack,
     createSmScrollFrame,
+    smAxisToY,
     smBeatToY,
     smNotesInBox,
     smTimeToY,
-    smTrackNoteBeats,
+    smTrackNoteAxis,
     smYToBeat,
     smYToTime,
 } from "../core/smScroll";
@@ -757,8 +759,11 @@ export function ReferencePane({
     );
     const smScroll = useMemo(
         () =>
-            chart?.smTiming && svOn && refMap
-                ? buildSmScrollTrack(chart.smTiming, refMap.maxTimeMs)
+            // With SV off only the warps show as in the game
+            chart?.smTiming && refMap
+                ? svOn
+                    ? buildSmScrollTrack(chart.smTiming, refMap.maxTimeMs)
+                    : buildSmWarpTrack(chart.smTiming, refMap.maxTimeMs)
                 : undefined,
         [chart, svOn, refMap],
     );
@@ -867,10 +872,10 @@ export function ReferencePane({
                     nowMs,
                 );
             }
-            const beats = smTrackNoteBeats(frame.track, n);
-            return smBeatToY(
+            const axis = smTrackNoteAxis(frame.track, n);
+            return smAxisToY(
                 frame,
-                end ? beats.tail : beats.head,
+                end ? axis.tail : axis.head,
                 pxPerMs,
                 layout.hitY,
                 upscroll,

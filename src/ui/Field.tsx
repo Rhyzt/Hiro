@@ -59,14 +59,27 @@ import {
     getLaneIndex,
     isRangeOccupied,
     isRangeOccupiedIndexed,
+    noteMover,
     notesInBox,
+    rangeRows,
 } from "../core/edit";
 import {
+    smSnapSpot,
+    smSnapSpotsInRange,
+    smSpotBeat,
+    smTouchesWarp,
+    smWarpClock,
+    type SmPlacedBeats,
+    type SmSpot,
+} from "../core/smNotes";
+import {
     createSmScrollFrame,
+    smAxisToY,
     smBeatToY,
+    smNoteBeats,
     smNotesInBox,
     smTimeToY,
-    smTrackNoteBeats,
+    smTrackNoteAxis,
     smYToBeat,
     smYToTime,
     type SmScrollFrame,
@@ -106,6 +119,8 @@ function sameGhosts(
             x.lane !== y.lane ||
             x.time !== y.time ||
             x.release !== y.release ||
+            x.beat !== y.beat ||
+            x.releaseBeat !== y.releaseBeat ||
             x.noteType !== y.noteType ||
             Boolean(x.invalid) !== Boolean(y.invalid)
         ) {
@@ -136,12 +151,14 @@ type DragState =
           notes: Note[];
           ids: Set<number>;
           grabOffsetMs: number;
+          // The same in beats, on a chart with StepMania warps
+          grabOffsetBeats?: number;
           startX: number;
           startY: number;
           moved: boolean;
           narrowOnClick: boolean;
           // Last previewed offset: an unchanged offset skips the collision check
-          lastDelta?: { lane: number; time: number };
+          lastDelta?: { lane: number; time: number; beats?: number };
       }
     | {
           kind: "boxSelect";
@@ -159,13 +176,13 @@ type DragState =
           lane: number;
           // Last lane under the pointer with Ctrl held (grid fill)
           endLane: number;
-          startTime: number;
+          start: SmSpot;
           noteType: "rice" | "mine" | "lift";
       }
     | {
           kind: "newHold";
           lane: number;
-          startTime: number;
+          start: SmSpot;
           holdType: "ln" | "roll";
       }
     | {
@@ -206,7 +223,8 @@ interface FieldProps {
     sections?: readonly ChartSection[];
     sectionLabelFontSize?: number;
     svTrack?: SvScrollTrack;
-    // StepMania charts scroll by beats instead (svTrack is not used then)
+    // StepMania charts: by beats, or by time with their warps open (svTrack is
+    // not used then)
     smScroll?: SmScrollTrack;
     skin?: SkinRenderContext;
     waveform?: WaveformRenderState;
@@ -222,17 +240,21 @@ interface FieldProps {
         start: number,
         end: number,
         noteType?: NoteType,
+        // Beats of the ends, when one is on a StepMania warp
+        at?: SmPlacedBeats,
     ) => void;
     // One or more columns (Ctrl+drag grid fill) × the snapped times
     onPlaceRices: (
         lanes: number[],
-        times: number[],
+        spots: SmSpot[],
         noteType?: "rice" | "mine" | "lift",
     ) => void;
     onResize: (
         id: number,
         releaseTime: number,
         holdType?: "ln" | "roll",
+        // Beat of the new end, on a chart with StepMania warps
+        releaseBeat?: number,
     ) => void;
     // `origins`: the moved notes as they were when the drag started (the
     // move lands relative to them, see moveNotesFrom)
@@ -240,6 +262,8 @@ interface FieldProps {
         origins: readonly Note[],
         deltaLane: number,
         deltaTime: number,
+        // The same shift in beats, on a chart with StepMania warps
+        deltaBeats?: number,
     ) => void;
     // Collab: the other mappers' cursors and selections, drawn every frame
     presence?: PresenceStore;
@@ -261,22 +285,29 @@ interface FieldProps {
     onDraggingChange?: (dragging: boolean) => void;
 }
 
-// Ghost covering the range between two snapped times, in any order.
-// If both are the same time, it is a plain single-note ghost.
+// Two snapped spots in order. `at` is set when one is on a StepMania warp.
+interface SpotRange {
+    start: number;
+    end: number;
+    isTap: boolean;
+    at?: SmPlacedBeats;
+}
+
+// Ghost covering the range between two snapped spots. If both are the same
+// one, it is a plain single-note ghost.
 function rangeGhost(
     lane: number,
-    a: number,
-    b: number,
+    range: SpotRange,
     invalid: boolean,
     holdType: "ln" | "roll" = "ln",
 ): FieldGhost {
-    const time = Math.min(a, b);
-    const release = Math.max(a, b);
     return {
         lane,
-        time,
-        release: release - time < EPS ? undefined : release,
-        noteType: release - time < EPS ? "rice" : holdType,
+        time: range.start,
+        release: range.isTap ? undefined : range.end,
+        beat: range.at?.beat,
+        releaseBeat: range.isTap ? undefined : range.at?.endBeat,
+        noteType: range.isTap ? "rice" : holdType,
         invalid,
     };
 }
@@ -423,10 +454,10 @@ export function Field({
     ): { head: number; tail: number } => {
         const end = isHoldNote(note) ? note.release : note.time;
         if (!frame) return { head: mapTimeToY(note.time), tail: mapTimeToY(end) };
-        const beats = smTrackNoteBeats(frame.track, note);
-        const toY = (beat: number) =>
-            smBeatToY(frame, beat, pxPerMs, layout.hitY, upscroll);
-        return { head: toY(beats.head), tail: toY(beats.tail) };
+        const axis = smTrackNoteAxis(frame.track, note);
+        const toY = (pos: number) =>
+            smAxisToY(frame, pos, pxPerMs, layout.hitY, upscroll);
+        return { head: toY(axis.head), tail: toY(axis.tail) };
     };
 
     function pointerAtPx(px: { x: number; y: number }): FieldPointer {
@@ -1152,8 +1183,90 @@ export function Field({
         return onTailSideOfHead || distTail < distHead;
     }
 
-    function snappedTimeAt(e: MouseEv): number {
-        return snapTime(chart.timingPoints, timeAt(e), snapDivisor);
+    // Null without StepMania warps: the time says it all then
+    const warpClock = smWarpClock(chart.smTiming);
+
+    // Snap line closest to a height of the canvas
+    function snappedSpotAtY(y: number): SmSpot {
+        const time = mapYToTime(y);
+        const beat = warpClock ? mapYToBeat(y) : undefined;
+        return warpClock && beat !== undefined
+            ? smSnapSpot(warpClock, chart.timingPoints, snapDivisor, time, beat)
+            : { time: snapTime(chart.timingPoints, time, snapDivisor) };
+    }
+
+    function snappedSpotAt(e: MouseEv): SmSpot {
+        return snappedSpotAtY(mouseYAt(e));
+    }
+
+    // Range between two spots, in any order
+    function spotRange(a: SmSpot, b: SmSpot): SpotRange {
+        if (!warpClock || (a.beat === undefined && b.beat === undefined)) {
+            const start = Math.min(a.time, b.time);
+            const end = Math.max(a.time, b.time);
+            return { start, end, isTap: end - start < EPS };
+        }
+        const beatA = smSpotBeat(warpClock, a);
+        const beatB = smSpotBeat(warpClock, b);
+        const [first, last] = beatA <= beatB ? [a, b] : [b, a];
+        return {
+            start: first.time,
+            end: Math.max(first.time, last.time),
+            isTap: Math.abs(beatA - beatB) < 1e-3,
+            at: {
+                beat: Math.min(beatA, beatB),
+                endBeat: Math.max(beatA, beatB),
+            },
+        };
+    }
+
+    function isSpotRangeOccupied(
+        lane: number,
+        range: SpotRange,
+        excludeId?: number,
+    ): boolean {
+        return isRangeOccupied(
+            chart.notes,
+            lane,
+            range.start,
+            range.end,
+            excludeId,
+            rangeRows(chart, range.start, range.end, range.at),
+        );
+    }
+
+    // How far a drag moves its notes: the snapped place of the grabbed one
+    function dragDelta(
+        drag: Extract<DragState, { kind: "moveGroup" }>,
+        e: MouseEv,
+    ): { time: number; beats?: number } {
+        const beat = warpClock ? mapYToBeat(mouseYAt(e)) : undefined;
+        if (
+            !warpClock ||
+            beat === undefined ||
+            drag.grabOffsetBeats === undefined
+        ) {
+            const target = snapTime(
+                chart.timingPoints,
+                timeAt(e) - drag.grabOffsetMs,
+                snapDivisor,
+            );
+            return { time: target - drag.anchor.time };
+        }
+        const raw = beat - drag.grabOffsetBeats;
+        const spot = smSnapSpot(
+            warpClock,
+            chart.timingPoints,
+            snapDivisor,
+            warpClock.beatToMs(raw),
+            raw,
+        );
+        return {
+            time: spot.time - drag.anchor.time,
+            beats:
+                smSpotBeat(warpClock, spot) -
+                smNoteBeats(warpClock, drag.anchor).head,
+        };
     }
 
     // Lane under the mouse, or -1 if outside the field
@@ -1175,11 +1288,30 @@ export function Field({
 
     // Painting several notes along a column requires Ctrl held while dragging;
     // without it the drag places a single note where the press happened
-    function singleDragEndTime(
+    function singleDragEnd(
         drag: Extract<DragState, { kind: "singleDrag" }>,
         e: MouseEv,
-    ): number {
-        return e.ctrlKey || e.metaKey ? snappedTimeAt(e) : drag.startTime;
+    ): SmSpot {
+        return e.ctrlKey || e.metaKey ? snappedSpotAt(e) : drag.start;
+    }
+
+    // Every snap line between two spots
+    function spotsBetween(a: SmSpot, b: SmSpot): SmSpot[] {
+        if (warpClock) {
+            return smSnapSpotsInRange(
+                warpClock,
+                chart.timingPoints,
+                snapDivisor,
+                a,
+                b,
+            );
+        }
+        return snapTimesInRange(
+            chart.timingPoints,
+            a.time,
+            b.time,
+            snapDivisor,
+        ).map((time) => ({ time }));
     }
 
     // With Ctrl held the fill also spreads sideways: every lane between the
@@ -1201,26 +1333,28 @@ export function Field({
 
     function singleDragGhosts(
         lanes: readonly number[],
-        start: number,
-        end: number,
+        start: SmSpot,
+        end: SmSpot,
         noteType: "rice" | "mine" | "lift",
     ): FieldGhost[] {
-        const times = snapTimesInRange(
-            chart.timingPoints,
-            start,
-            end,
-            snapDivisor,
-        );
+        const spots = spotsBetween(start, end);
         const index = getLaneIndex(chart.notes);
         const ghosts: FieldGhost[] = [];
         for (const lane of lanes) {
-            for (const t of times) {
+            for (const { time: t, beat } of spots) {
                 if (
                     t >= 0 &&
                     !isTimeLocked(sections, t) &&
-                    !isRangeOccupiedIndexed(index, lane, t, t)
+                    !isRangeOccupiedIndexed(
+                        index,
+                        lane,
+                        t,
+                        t,
+                        undefined,
+                        rangeRows(chart, t, t, { beat }),
+                    )
                 ) {
-                    ghosts.push({ lane, time: t, noteType });
+                    ghosts.push({ lane, time: t, beat, noteType });
                 }
             }
         }
@@ -1229,28 +1363,37 @@ export function Field({
 
     function resizeGhost(
         note: Note,
-        targetTime: number,
+        target: SmSpot,
         holdType: "ln" | "roll",
     ): FieldGhost {
-        if (targetTime - note.time < EPS) {
-            return { lane: note.lane, time: note.time, noteType: "rice" };
+        const head = warpClock ? smNoteBeats(warpClock, note).head : 0;
+        const targetBeat = warpClock ? smSpotBeat(warpClock, target) : 0;
+        const onWarp =
+            warpClock !== null &&
+            smTouchesWarp(warpClock, head, Math.max(head, targetBeat));
+        const beat = onWarp ? head : undefined;
+        if (onWarp ? targetBeat <= head : target.time - note.time < EPS) {
+            return { lane: note.lane, time: note.time, beat, noteType: "rice" };
         }
-        const invalid =
-            isRangeLocked(sections, note.time, targetTime) ||
-            isRangeOccupied(
-                chart.notes,
-                note.lane,
-                note.time,
-                targetTime,
-                note.id,
-            );
-        return {
-            lane: note.lane,
-            time: note.time,
-            release: targetTime,
-            noteType: holdType,
-            invalid,
+        const range: SpotRange = {
+            start: note.time,
+            end: Math.max(note.time, target.time),
+            isTap: false,
+            ...(onWarp ? { at: { beat: head, endBeat: targetBeat } } : {}),
         };
+        const invalid =
+            isRangeLocked(sections, range.start, range.end) ||
+            isSpotRangeOccupied(note.lane, range, note.id);
+        return rangeGhost(note.lane, range, invalid, holdType);
+    }
+
+    function resizeTo(id: number, spot: SmSpot, holdType: "ln" | "roll") {
+        onResize(
+            id,
+            spot.time,
+            holdType,
+            warpClock ? smSpotBeat(warpClock, spot) : undefined,
+        );
     }
 
     function updateHover(e: MouseEv) {
@@ -1275,7 +1418,6 @@ export function Field({
             return;
         }
 
-        const rawTime = mapYToTime(px.y);
         const mouseY = px.y;
         const existing = hitTestNote(lane, mouseY);
 
@@ -1295,13 +1437,14 @@ export function Field({
             if (existing) {
                 setGhosts([]);
             } else {
-                const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
+                const { time: t, beat } = snappedSpotAtY(mouseY);
                 setGhosts(
                     t >= 0
                         ? [
                               {
                                   lane,
                                   time: t,
+                                  beat,
                                   noteType: mode,
                                   invalid: isTimeLocked(sections, t),
                               },
@@ -1321,13 +1464,14 @@ export function Field({
             setGhosts([]);
             setCursor(canResize ? "ns-resize" : "default");
         } else {
-            const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
+            const { time: t, beat } = snappedSpotAtY(mouseY);
             setGhosts(
                 t >= 0
                     ? [
                           {
                               lane,
                               time: t,
+                              beat,
                               noteType: mode,
                               invalid: isTimeLocked(sections, t),
                           },
@@ -1424,12 +1568,20 @@ export function Field({
 
                 const notes = chart.notes.filter((n) => movableIds.has(n.id));
                 const grabOffsetMs = rawTime - existing.time;
+                const grabBeat = warpClock ? mapYToBeat(mouseY) : undefined;
                 setDrag({
                     kind: "moveGroup",
                     anchor: existing,
                     notes,
                     ids: movableIds,
                     grabOffsetMs,
+                    ...(warpClock && grabBeat !== undefined
+                        ? {
+                              grabOffsetBeats:
+                                  grabBeat -
+                                  smNoteBeats(warpClock, existing).head,
+                          }
+                        : {}),
                     startX: e.clientX,
                     startY: e.clientY,
                     moved: false,
@@ -1462,17 +1614,17 @@ export function Field({
 
         if (mode === "rice" || mode === "mine" || mode === "lift") {
             if (existing) return;
-            const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
-            if (t < 0) return;
-            if (isTimeLocked(sections, t)) return;
+            const start = snappedSpotAtY(mouseY);
+            if (start.time < 0) return;
+            if (isTimeLocked(sections, start.time)) return;
             setDrag({
                 kind: "singleDrag",
                 lane,
                 endLane: lane,
-                startTime: t,
+                start,
                 noteType: mode,
             });
-            setGhosts(singleDragGhosts([lane], t, t, mode));
+            setGhosts(singleDragGhosts([lane], start, start, mode));
             return;
         }
 
@@ -1488,22 +1640,22 @@ export function Field({
                     : activeHoldType;
                 setDrag({ kind: "resize", note: existing, holdType });
                 setDimNoteIds(new Set([existing.id]));
-                setGhosts([resizeGhost(existing, snappedTimeAt(e), holdType)]);
+                setGhosts([resizeGhost(existing, snappedSpotAt(e), holdType)]);
                 setCursor("ns-resize");
             }
             return;
         }
 
-        const t = snapTime(chart.timingPoints, rawTime, snapDivisor);
-        if (t < 0) return;
-        if (isTimeLocked(sections, t)) return;
+        const start = snappedSpotAtY(mouseY);
+        if (start.time < 0) return;
+        if (isTimeLocked(sections, start.time)) return;
         setDrag({
             kind: "newHold",
             lane,
-            startTime: t,
+            start,
             holdType: activeHoldType,
         });
-        setGhosts([{ lane, time: t, noteType: activeHoldType }]);
+        setGhosts([{ lane, ...start, noteType: activeHoldType }]);
     }
 
     function handleMouseMove(e: MouseEv) {
@@ -1559,37 +1711,58 @@ export function Field({
                 setGhosts([]);
                 return;
             }
-            const newAnchorTime = snapTime(
-                chart.timingPoints,
-                timeAt(e) - drag.grabOffsetMs,
-                snapDivisor,
-            );
             const deltaLane = targetLane - drag.anchor.lane;
-            const deltaTime = newAnchorTime - drag.anchor.time;
+            const { time: deltaTime, beats: deltaBeats } = dragDelta(drag, e);
             if (
                 drag.lastDelta &&
                 drag.lastDelta.lane === deltaLane &&
-                drag.lastDelta.time === deltaTime
+                drag.lastDelta.time === deltaTime &&
+                drag.lastDelta.beats === deltaBeats
             ) {
                 return;
             }
-            drag.lastDelta = { lane: deltaLane, time: deltaTime };
+            drag.lastDelta = {
+                lane: deltaLane,
+                time: deltaTime,
+                beats: deltaBeats,
+            };
             const invalid = !canMoveNotes(
                 chart,
                 drag.ids,
                 deltaLane,
                 deltaTime,
                 sections,
+                deltaBeats,
             );
 
+            const move = noteMover(
+                chart,
+                drag.ids,
+                deltaLane,
+                deltaTime,
+                deltaBeats,
+            );
             setGhosts(
-                drag.notes.map((n) => ({
-                    lane: n.lane + deltaLane,
-                    time: n.time + deltaTime,
-                    release: isHoldNote(n) ? n.release + deltaTime : undefined,
-                    noteType: n.type,
-                    invalid,
-                })),
+                drag.notes.map((n) => {
+                    const moved = move(n);
+                    const beats = warpClock
+                        ? smNoteBeats(warpClock, moved)
+                        : null;
+                    const onWarp =
+                        warpClock !== null &&
+                        beats !== null &&
+                        smTouchesWarp(warpClock, beats.head, beats.tail);
+                    return {
+                        lane: moved.lane,
+                        time: moved.time,
+                        release: isHoldNote(moved) ? moved.release : undefined,
+                        ...(onWarp
+                            ? { beat: beats.head, releaseBeat: beats.tail }
+                            : {}),
+                        noteType: n.type,
+                        invalid,
+                    };
+                }),
             );
             return;
         }
@@ -1598,8 +1771,8 @@ export function Field({
             setGhosts(
                 singleDragGhosts(
                     singleDragLanes(drag, e),
-                    drag.startTime,
-                    singleDragEndTime(drag, e),
+                    drag.start,
+                    singleDragEnd(drag, e),
                     drag.noteType,
                 ),
             );
@@ -1615,22 +1788,18 @@ export function Field({
                 setDimNoteIds(new Set([drag.note.id]));
             }
             setGhosts([
-                resizeGhost(drag.note, snappedTimeAt(e), drag.holdType),
+                resizeGhost(drag.note, snappedSpotAt(e), drag.holdType),
             ]);
             return;
         }
 
         // newHold
-        const t = snappedTimeAt(e);
-        const start = Math.min(drag.startTime, t);
-        const end = Math.max(drag.startTime, t);
+        const range = spotRange(drag.start, snappedSpotAt(e));
         const invalid =
-            start < 0 ||
-            isRangeLocked(sections, start, end) ||
-            isRangeOccupied(chart.notes, drag.lane, start, end);
-        setGhosts([
-            rangeGhost(drag.lane, drag.startTime, t, invalid, drag.holdType),
-        ]);
+            range.start < 0 ||
+            isRangeLocked(sections, range.start, range.end) ||
+            isSpotRangeOccupied(drag.lane, range);
+        setGhosts([rangeGhost(drag.lane, range, invalid, drag.holdType)]);
     }
 
     function handleMouseUp(e: MouseEv) {
@@ -1669,14 +1838,9 @@ export function Field({
             if (drag.moved) {
                 const targetLane = laneAt(e);
                 if (targetLane !== -1) {
-                    const newAnchorTime = snapTime(
-                        chart.timingPoints,
-                        timeAt(e) - drag.grabOffsetMs,
-                        snapDivisor,
-                    );
                     const deltaLane = targetLane - drag.anchor.lane;
-                    const deltaTime = newAnchorTime - drag.anchor.time;
-                    onMoveNotes(drag.notes, deltaLane, deltaTime);
+                    const delta = dragDelta(drag, e);
+                    onMoveNotes(drag.notes, deltaLane, delta.time, delta.beats);
                 }
             } else if (drag.narrowOnClick) {
                 onSelect(new Set([drag.anchor.id]));
@@ -1685,16 +1849,11 @@ export function Field({
             return;
         }
 
-        const t = snappedTimeAt(e);
+        const spot = snappedSpotAt(e);
 
         if (drag.kind === "singleDrag") {
-            const times = snapTimesInRange(
-                chart.timingPoints,
-                drag.startTime,
-                singleDragEndTime(drag, e),
-                snapDivisor,
-            );
-            onPlaceRices(singleDragLanes(drag, e), times, drag.noteType);
+            const spots = spotsBetween(drag.start, singleDragEnd(drag, e));
+            onPlaceRices(singleDragLanes(drag, e), spots, drag.noteType);
             updateHover(e);
             return;
         }
@@ -1703,16 +1862,23 @@ export function Field({
             if (drag.selectOnClick && !drag.moved) {
                 onSelect(new Set([drag.note.id]));
             } else {
-                onResize(drag.note.id, t, drag.holdType);
+                resizeTo(drag.note.id, spot, drag.holdType);
             }
             updateHover(e);
             return;
         }
 
         // newHold
-        const start = Math.min(drag.startTime, t);
-        const end = Math.max(drag.startTime, t);
-        if (start >= 0) onPlace(drag.lane, start, end, drag.holdType);
+        const range = spotRange(drag.start, spot);
+        if (range.start >= 0) {
+            onPlace(
+                drag.lane,
+                range.start,
+                range.end,
+                drag.holdType,
+                range.at,
+            );
+        }
         updateHover(e);
     }
 
