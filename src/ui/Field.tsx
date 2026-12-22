@@ -61,6 +61,17 @@ import {
     isRangeOccupiedIndexed,
     notesInBox,
 } from "../core/edit";
+import {
+    createSmScrollFrame,
+    smBeatToY,
+    smNotesInBox,
+    smTimeToY,
+    smTrackNoteBeats,
+    smYToBeat,
+    smYToTime,
+    type SmScrollFrame,
+    type SmScrollTrack,
+} from "../core/smScroll";
 import { svTimeToY, svYToTime, type SvScrollTrack } from "../core/svEdit";
 import { selectionContextAction } from "../core/selectionMenu";
 
@@ -110,6 +121,9 @@ export interface FieldPointer {
     lane: number;
     time: number;
     halfMs: number;
+    // The same in StepMania beats, when the field scrolls by them
+    beat?: number;
+    halfBeats?: number;
 }
 
 type MouseEv = React.MouseEvent<HTMLCanvasElement>;
@@ -134,6 +148,8 @@ type DragState =
           startX: number;
           startY: number;
           startTime: number;
+          // Set when the field scrolls by beats
+          startBeat?: number;
           additive: boolean;
           baseSelection: Set<number>;
           moved: boolean;
@@ -190,6 +206,8 @@ interface FieldProps {
     sections?: readonly ChartSection[];
     sectionLabelFontSize?: number;
     svTrack?: SvScrollTrack;
+    // StepMania charts scroll by beats instead (svTrack is not used then)
+    smScroll?: SmScrollTrack;
     skin?: SkinRenderContext;
     waveform?: WaveformRenderState;
     selectionAnchor?: SelectionAnchor;
@@ -233,7 +251,7 @@ interface FieldProps {
     pings?: PingStore;
     // Color of the selected notes (collab: this mapper's own color)
     selectionColor?: string;
-    onRemove: (lane: number, time: number, halfMs: number) => void;
+    onRemove: (id: number) => void;
     onScroll: (direction: 1 | -1) => void;
     onZoom: (direction: 1 | -1) => void;
     onBeginAnchorSelect?: (point: FieldPointer) => void;
@@ -276,6 +294,7 @@ export function Field({
     keyLabels,
     activeLanes,
     svTrack,
+    smScroll,
     selectionAnchor,
     rangeSelectArmed = false,
     waveform,
@@ -368,17 +387,46 @@ export function Field({
         liveTimeRef.current = currentTime;
     }
 
+    const liveNow = () =>
+        playing && player ? player.visualTimeMs() : liveTimeRef.current;
+    const smFrameNow = (): SmScrollFrame | null =>
+        smScroll ? createSmScrollFrame(smScroll, liveNow()) : null;
+
     const mapTimeToY = (t: number) => {
-        const now = playing && player ? player.visualTimeMs() : liveTimeRef.current;
+        const now = liveNow();
+        const frame = smFrameNow();
+        if (frame) return smTimeToY(frame, t, pxPerMs, layout.hitY, upscroll);
         return svTrack
             ? svTimeToY(svTrack, t, now, pxPerMs, layout.hitY, upscroll)
             : timeToY(t, now, pxPerMs, layout.hitY, upscroll);
     };
     const mapYToTime = (y: number) => {
-        const now = playing && player ? player.visualTimeMs() : liveTimeRef.current;
+        const now = liveNow();
+        const frame = smFrameNow();
+        if (frame) return smYToTime(frame, y, pxPerMs, layout.hitY, upscroll);
         return svTrack
             ? svYToTime(svTrack, y, now, pxPerMs, layout.hitY, upscroll)
             : yToTime(y, now, pxPerMs, layout.hitY, upscroll);
+    };
+
+    const mapYToBeat = (y: number): number | undefined => {
+        const frame = smFrameNow();
+        return frame
+            ? smYToBeat(frame, y, pxPerMs, layout.hitY, upscroll)
+            : undefined;
+    };
+    // Where a note's head and end are drawn: the notes of a warp share one
+    // time, but not their beats
+    const noteYs = (
+        note: Note,
+        frame: SmScrollFrame | null = smFrameNow(),
+    ): { head: number; tail: number } => {
+        const end = isHoldNote(note) ? note.release : note.time;
+        if (!frame) return { head: mapTimeToY(note.time), tail: mapTimeToY(end) };
+        const beats = smTrackNoteBeats(frame.track, note);
+        const toY = (beat: number) =>
+            smBeatToY(frame, beat, pxPerMs, layout.hitY, upscroll);
+        return { head: toY(beats.head), tail: toY(beats.tail) };
     };
 
     function pointerAtPx(px: { x: number; y: number }): FieldPointer {
@@ -396,7 +444,15 @@ export function Field({
             ),
         );
         const time = mapYToTime(px.y);
-        return { lane, time, halfMs };
+        const beat = mapYToBeat(px.y);
+        return {
+            lane,
+            time,
+            halfMs,
+            ...(smScroll && beat !== undefined
+                ? { beat, halfBeats: halfMs / smScroll.msPerBeat }
+                : {}),
+        };
     }
 
     useEffect(() => {
@@ -460,6 +516,7 @@ export function Field({
         selectionAnchor,
         pointerSpot,
         svTrack,
+        smScroll,
         waveform,
         upscroll,
         sections,
@@ -493,6 +550,7 @@ export function Field({
         showTimingLines,
         pointerSpot,
         svTrack,
+        smScroll,
         waveform,
         upscroll,
         sections,
@@ -511,22 +569,34 @@ export function Field({
         px: { x: number; y: number },
         timeMs: number,
     ): { box: SelectionBox; ids: Set<number> } {
-        const y1 = st.svTrack
-            ? svTimeToY(
-                  st.svTrack,
-                  drag.startTime,
-                  timeMs,
+        const smFrame = st.smScroll
+            ? createSmScrollFrame(st.smScroll, timeMs)
+            : null;
+        const y1 = smFrame
+            ? smBeatToY(
+                  smFrame,
+                  drag.startBeat ??
+                      smFrame.track.clock.msToBeat(drag.startTime),
                   st.pxPerMs,
                   st.layout.hitY,
                   st.upscroll,
               )
-            : timeToY(
-                  drag.startTime,
-                  timeMs,
-                  st.pxPerMs,
-                  st.layout.hitY,
-                  st.upscroll,
-              );
+            : st.svTrack
+              ? svTimeToY(
+                    st.svTrack,
+                    drag.startTime,
+                    timeMs,
+                    st.pxPerMs,
+                    st.layout.hitY,
+                    st.upscroll,
+                )
+              : timeToY(
+                    drag.startTime,
+                    timeMs,
+                    st.pxPerMs,
+                    st.layout.hitY,
+                    st.upscroll,
+                );
         const tNow = st.svTrack
             ? svYToTime(
                   st.svTrack,
@@ -561,21 +631,43 @@ export function Field({
             Math.ceil((maxX - x0) / st.layout.laneWidth) - 1,
         );
         const half = st.layout.noteHeight / 2 / st.pxPerMs;
-        const inside =
-            minLane <= maxLane
-                ? notesInBox(
-                      st.chart.notes,
-                      minLane,
-                      maxLane,
-                      Math.min(drag.startTime, tNow) - half,
-                      Math.max(drag.startTime, tNow) - half,
-                      half,
-                  )
-                : [];
+        const notesInside = (): Note[] => {
+            if (minLane > maxLane) return [];
+            if (smFrame) {
+                const { clock, msPerBeat } = smFrame.track;
+                const beatA =
+                    drag.startBeat ?? clock.msToBeat(drag.startTime);
+                const beatB = smYToBeat(
+                    smFrame,
+                    px.y,
+                    st.pxPerMs,
+                    st.layout.hitY,
+                    st.upscroll,
+                );
+                const halfBeats = half / msPerBeat;
+                return smNotesInBox(
+                    clock,
+                    st.chart.notes,
+                    minLane,
+                    maxLane,
+                    Math.min(beatA, beatB) - halfBeats,
+                    Math.max(beatA, beatB) - halfBeats,
+                    halfBeats,
+                );
+            }
+            return notesInBox(
+                st.chart.notes,
+                minLane,
+                maxLane,
+                Math.min(drag.startTime, tNow) - half,
+                Math.max(drag.startTime, tNow) - half,
+                half,
+            );
+        };
         const ids = drag.additive
             ? new Set(drag.baseSelection)
             : new Set<number>();
-        for (const n of inside) ids.add(n.id);
+        for (const n of notesInside()) ids.add(n.id);
         return { box, ids };
     }
 
@@ -659,6 +751,7 @@ export function Field({
                 selectionAnchor: st.selectionAnchor,
                 pointerSpot: st.pointerSpot,
                 svTrack: st.svTrack,
+                smScroll: st.smScroll,
                 waveform: st.waveform,
                 spectrogram: st.spectrogram,
                 upscroll: st.upscroll,
@@ -811,6 +904,7 @@ export function Field({
         layout.noteHeight,
         pointerSpot?.lane,
         pointerSpot?.time,
+        pointerSpot?.beat,
         breakConflictIndices,
         dimNoteIds,
         selectionBox,
@@ -835,6 +929,7 @@ export function Field({
         selectionAnchor,
         upscroll,
         svTrack,
+        smScroll,
         remoteLabelMode,
         selectionColor,
         waveform,
@@ -965,9 +1060,9 @@ export function Field({
         let best: Note | undefined;
         let bestScore = Infinity;
 
+        const frame = smFrameNow();
         const ranges = fieldVisibleTimeRanges({
-            currentTime:
-                playing && player ? player.visualTimeMs() : liveTimeRef.current,
+            currentTime: liveNow(),
             pxPerMs,
             hitY: layout.hitY,
             height: size.height,
@@ -975,10 +1070,11 @@ export function Field({
             laneWidth: layout.laneWidth,
             upscroll,
             svTrack,
+            smScroll,
         });
         forEachNoteInRanges(chart.notes, ranges, (n) => {
             if (n.lane !== lane) return;
-            const yHead = mapTimeToY(n.time);
+            const { head: yHead, tail: yTail } = noteYs(n, frame);
             if (!Number.isFinite(yHead)) return;
 
             const headH = visualHeadHeight(lane, n.type);
@@ -991,7 +1087,6 @@ export function Field({
             let tailMetrics: ReturnType<typeof lnTailHitMetrics> | null = null;
 
             if (isHoldNote(n)) {
-                const yTail = mapTimeToY(n.release);
                 if (Number.isFinite(yTail)) {
                     tailMetrics = lnTailHitMetrics(n, yHead, yTail);
                     visualMinY = Math.min(visualMinY, tailMetrics.capTop);
@@ -1038,8 +1133,7 @@ export function Field({
 
     function isOnLnTailPx(note: Note, mouseY: number): boolean {
         if (!isHoldNote(note)) return false;
-        const yHead = mapTimeToY(note.time);
-        const yTail = mapTimeToY(note.release);
+        const { head: yHead, tail: yTail } = noteYs(note);
         if (!Number.isFinite(yHead) || !Number.isFinite(yTail)) return false;
 
         const headH = visualHeadHeight(note.lane, note.type);
@@ -1355,6 +1449,7 @@ export function Field({
                 startX,
                 startY,
                 startTime: rawTime,
+                startBeat: mapYToBeat(startY),
                 additive: e.shiftKey || e.ctrlKey || e.metaKey,
                 baseSelection: new Set(selectedIds),
                 moved: false,
@@ -1633,7 +1728,7 @@ export function Field({
             selectedCount: selectedIds.size,
         });
         if (action === "delete-note" && existing) {
-            onRemove(lane, existing.time, 1);
+            onRemove(existing.id);
         } else if (action === "open-toolbar") {
             onOpenSelectionToolbar?.(e.clientX, e.clientY);
         }

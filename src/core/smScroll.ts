@@ -5,12 +5,18 @@
 // screen and the field jumps on reaching it. #SPEEDS scales the whole field by
 // its ratio at the current moment.
 
-import { isHoldNote, type Note, type SmTimingData } from "./model";
+import {
+    isHoldNote,
+    type Note,
+    type SmBeatValue,
+    type SmTimingData,
+} from "./model";
 import {
     beatToRow,
     getCachedSmBeatClock,
     lastIndexWhere,
     noteBeatOn,
+    resolveSmImplicitWarps,
     type SmBeatClock,
 } from "./smTiming";
 import { SM_ROWS_PER_BEAT } from "./snaps";
@@ -41,6 +47,9 @@ export interface SmScrollTrack {
     // ms at the reference BPM, so px per ms means the same as in an SV track
     scroll: SvScrollTrack;
     msPerBeat: number;
+    // #BPMS as played, on their own beats (a timing point only has a time,
+    // which every beat of a warp shares)
+    bpms: readonly SmBeatValue[];
     speeds: readonly SmSpeedRamp[];
     // Beats of the notes drawn so far (see smTrackNoteBeats)
     noteBeats: WeakMap<Note, SmNoteBeats>;
@@ -117,6 +126,7 @@ export function buildSmScrollTrack(
         // The first ratio also covers the beats before it
         scroll: buildSvTrackFromSpeedSegments(segments[0]?.speed ?? 1, segments),
         msPerBeat,
+        bpms: resolveSmImplicitWarps(timing).bpms.filter((b) => b.value > 0),
         speeds: buildSpeedRamps(timing, clock),
         noteBeats: new WeakMap(),
     };
@@ -218,6 +228,19 @@ export function smBeatToY(
     );
 }
 
+// Spot of a moment of the song: what is there on its beat (a warp's last one)
+export function smTimeToY(
+    frame: SmScrollFrame,
+    ms: number,
+    pxPerMs: number,
+    hitY: number,
+    upscroll: boolean = false,
+    cursor?: SvSegmentCursor,
+): number {
+    const beat = frame.track.clock.msToBeat(ms);
+    return smBeatToY(frame, beat, pxPerMs, hitY, upscroll, cursor);
+}
+
 // Beat drawn at `y`: the nearest one to the song beat when the scroll folds.
 // With a speed of 0 every beat is on the receptors: the song beat is returned.
 export function smYToBeat(
@@ -240,6 +263,35 @@ export function smYToBeat(
             speed < 0 ? !upscroll : upscroll,
         ) / track.msPerBeat
     );
+}
+
+export function smYToTime(
+    frame: SmScrollFrame,
+    y: number,
+    pxPerMs: number,
+    hitY: number,
+    upscroll: boolean = false,
+): number {
+    return frame.track.clock.beatToMs(
+        smYToBeat(frame, y, pxPerMs, hitY, upscroll),
+    );
+}
+
+// notesInBox by beats: tells apart the notes of a warp, which share one time
+export function smNotesInBox(
+    clock: SmBeatClock,
+    notes: readonly Note[],
+    minLane: number,
+    maxLane: number,
+    minBeat: number,
+    maxBeat: number,
+    padBeats: number = 0,
+): Note[] {
+    return notes.filter((n) => {
+        if (n.lane < minLane || n.lane > maxLane) return false;
+        const { head, tail } = smNoteBeats(clock, n);
+        return head - padBeats <= maxBeat && tail + padBeats >= minBeat;
+    });
 }
 
 // Beats drawn between `minPx` and `maxPx` from the receptors (positive = not

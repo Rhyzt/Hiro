@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SmBeatValue, SmTimingData } from "./model";
-import { buildSmBeatClock, buildSmSvTrack } from "./smTiming";
+import { buildSmScrollTrack } from "./smScroll";
+import { buildSmBeatClock } from "./smTiming";
 
 function emptyTiming(): SmTimingData {
     return {
@@ -65,7 +66,7 @@ describe("StepMania clock on huge gimmick charts", () => {
         }
         const start = performance.now();
         const clock = buildSmBeatClock(timing);
-        buildSmSvTrack(timing, clock.beatToMs(10_000));
+        buildSmScrollTrack(timing, clock.beatToMs(10_000));
         const elapsed = performance.now() - start;
         // Quadratic scans took tens of seconds here
         expect(elapsed).toBeLessThan(3_000);

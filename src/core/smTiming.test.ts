@@ -2,9 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseSmCharts, writeSm } from "./formats/sm";
 import { sanitizePluginChart } from "./plugins/runner";
 import {
-    buildChartSvTrack,
     buildSmBeatClock,
-    buildSmSvTrack,
     comboHitAtBeat,
     createEmptySmTiming,
     hasSmGimmicks,
@@ -13,7 +11,7 @@ import {
     resolveSmGimmickMarkers,
     resolveSmImplicitWarps,
 } from "./smTiming";
-import { svDeltaPos } from "./svEdit";
+import { buildSmScrollTrack, createSmScrollFrame, smBeatToY } from "./smScroll";
 
 const GIMMICK_SSC = `#TITLE:Gimmick Lab;
 #ARTIST:Stepper;
@@ -125,24 +123,30 @@ describe("StepMania / Etterna gimmick timing & scroll engine", () => {
         expect(markers.map((m) => m.kind)).toContain("fake");
     });
 
-    it("integrates stops, delays, negative/zero scrolls, and speed ramps in buildSmSvTrack", () => {
+    it("scrolls stops, delays, a warp, negative/zero scrolls and a speed ramp", () => {
         const { chart } = parseSmCharts(GIMMICK_SSC)[0];
-        const track = buildChartSvTrack(chart, 4500);
+        const track = buildSmScrollTrack(chart.smTiming!, 4500);
+        // Beats (500 ms each) from the receptors to `beat` at `ms`
+        const ahead = (ms: number, beat: number) =>
+            -smBeatToY(createSmScrollFrame(track, ms), beat, 1, 0) / 500;
 
-        // 0..500ms: 1x scroll
-        expect(svDeltaPos(track, 0, 500)).toBeCloseTo(500, 1);
+        expect(ahead(0, 1)).toBeCloseTo(1, 6);
         // 500..1000ms: #STOP freezes scroll completely
-        expect(svDeltaPos(track, 500, 1000)).toBeCloseTo(0, 3);
+        expect(ahead(500, 2)).toBeCloseTo(1, 6);
+        expect(ahead(1000, 2)).toBeCloseTo(1, 6);
         // 1500..1750ms: #DELAY freezes scroll completely before beat 2
-        expect(svDeltaPos(track, 1500, 1750)).toBeCloseTo(0, 3);
-        // 2250..3250ms (beats 4..6): scroll = -1, speed ramps 1 -> 2 over 1s (avg 1.5) => -1500
-        expect(svDeltaPos(track, 2250, 3250)).toBeCloseTo(-1500, 1);
-        // 3250..3750ms (beats 6..7): scroll = 0 => frozen
-        expect(svDeltaPos(track, 3250, 3750)).toBeCloseTo(0, 3);
-        // 3750..4250ms (beat 7+): scroll = 2, speed = 2 => 4x => +2000
-        expect(svDeltaPos(track, 3750, 4250)).toBeCloseTo(2000, 1);
-
-        expect(buildSmSvTrack(chart.smTiming!, 4500).monotonic).toBe(false);
+        expect(ahead(1500, 3)).toBeCloseTo(1, 6);
+        expect(ahead(1750, 3)).toBeCloseTo(1, 6);
+        // Beats 3..4 are a warp: still there before it, gone right after
+        expect(ahead(2249, 4)).toBeCloseTo(1.002, 6);
+        expect(ahead(2250, 4)).toBeCloseTo(0, 6);
+        // From beat 4 the scroll is -1, and the speed goes 1 -> 2 over 1s
+        expect(ahead(2250, 6)).toBeCloseTo(-2, 6);
+        expect(ahead(2750, 6)).toBeCloseTo(-1.5, 6);
+        // Beats 6..7: 0x, then 2x with a speed of 2
+        expect(ahead(3250, 7)).toBeCloseTo(0, 6);
+        expect(ahead(3750, 8)).toBeCloseTo(4, 6);
+        expect(track.scroll.monotonic).toBe(false);
     });
 
     // What SMLoader::ProcessBPMsAndStops gives for each case

@@ -16,7 +16,12 @@ import {
     toggleHoldType,
     type ClipboardNote,
 } from "../core/edit";
-import { chartFormat, isNoteTypeSupported, type Chart } from "../core/model";
+import {
+    chartFormat,
+    isNoteTypeSupported,
+    type Chart,
+    type Note,
+} from "../core/model";
 import { formatModTimestamp } from "../core/modTimestamp";
 import { writeClipboardText } from "../platform/clipboard";
 import {
@@ -24,6 +29,8 @@ import {
     type LoadedReferenceMap,
 } from "../core/reference";
 import type { Settings } from "../core/settings";
+import { smNotesInBox } from "../core/smScroll";
+import { getCachedSmBeatClock } from "../core/smTiming";
 import { snapTime } from "../core/timing";
 import type { SelectionAnchor } from "../render/field";
 import type { FieldPointer } from "../ui/Field";
@@ -77,6 +84,49 @@ export interface UseEditorActionsResult {
     completeAnchorSelect: (point: FieldPointer) => void;
     referenceRangeSelectPoint: (point: FieldPointer) => void;
     selectAllReferenceNotes: () => boolean;
+}
+
+function anchorOf(point: FieldPointer): SelectionAnchor {
+    return {
+        lane: point.lane,
+        time: point.time,
+        ...(point.beat !== undefined ? { beat: point.beat } : {}),
+    };
+}
+
+// Notes between the two clicks of a range select: by beats when both have one
+// (the notes of a warp share one time)
+function notesBetween(
+    chart: Chart,
+    anchor: SelectionAnchor,
+    point: FieldPointer,
+): Note[] {
+    const minLane = Math.min(anchor.lane, point.lane);
+    const maxLane = Math.max(anchor.lane, point.lane);
+    if (
+        chart.smTiming &&
+        anchor.beat !== undefined &&
+        point.beat !== undefined
+    ) {
+        const halfBeats = point.halfBeats ?? 0;
+        return smNotesInBox(
+            getCachedSmBeatClock(chart.smTiming),
+            chart.notes,
+            minLane,
+            maxLane,
+            Math.min(anchor.beat, point.beat) - halfBeats,
+            Math.max(anchor.beat, point.beat) - halfBeats,
+            halfBeats,
+        );
+    }
+    return notesInBox(
+        chart.notes,
+        minLane,
+        maxLane,
+        Math.min(anchor.time, point.time) - point.halfMs,
+        Math.max(anchor.time, point.time) - point.halfMs,
+        point.halfMs,
+    );
 }
 
 export function useEditorActions(
@@ -249,18 +299,7 @@ export function useEditorActions(
     function completeAnchorSelect(point: FieldPointer) {
         const anchor = selectAnchorRef.current;
         if (anchor === null) return;
-        const minLane = Math.min(anchor.lane, point.lane);
-        const maxLane = Math.max(anchor.lane, point.lane);
-        const minTime = Math.min(anchor.time, point.time);
-        const maxTime = Math.max(anchor.time, point.time);
-        const inside = notesInBox(
-            chartRef.current.notes,
-            minLane,
-            maxLane,
-            minTime - point.halfMs,
-            maxTime - point.halfMs,
-            point.halfMs,
-        );
+        const inside = notesBetween(chartRef.current, anchor, point);
         changeSelection(new Set(inside.map((n) => n.id)));
         cancelRangeSelect();
     }
@@ -268,7 +307,7 @@ export function useEditorActions(
     // First click of an armed two-click range select
     function beginAnchorSelect(point: FieldPointer) {
         setRefSelectAnchor(null);
-        setSelectAnchor({ lane: point.lane, time: point.time });
+        setSelectAnchor(anchorOf(point));
     }
 
     // Range select inside the reference pane: the first click sets the
@@ -280,21 +319,10 @@ export function useEditorActions(
         const anchor = refSelectAnchorRef.current;
         if (anchor === null) {
             setSelectAnchor(null);
-            setRefSelectAnchor({ lane: point.lane, time: point.time });
+            setRefSelectAnchor(anchorOf(point));
             return;
         }
-        const minLane = Math.min(anchor.lane, point.lane);
-        const maxLane = Math.max(anchor.lane, point.lane);
-        const minTime = Math.min(anchor.time, point.time);
-        const maxTime = Math.max(anchor.time, point.time);
-        const inside = notesInBox(
-            loaded.chart.notes,
-            minLane,
-            maxLane,
-            minTime - point.halfMs,
-            maxTime - point.halfMs,
-            point.halfMs,
-        );
+        const inside = notesBetween(loaded.chart, anchor, point);
         selectReferenceNotes(new Set(inside.map((n) => n.id)));
         cancelRangeSelect();
     }

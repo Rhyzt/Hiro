@@ -195,7 +195,6 @@ import {
     addNote,
     addRiceGrid,
     moveNotesFrom,
-    noteAt,
     removeNote,
     resizeNote,
 } from "./core/edit";
@@ -244,6 +243,7 @@ import {
     stepRateOnGrid,
     type Settings,
 } from "./core/settings";
+import { buildSmScrollTrack } from "./core/smScroll";
 import { buildChartSvTrack } from "./core/smTiming";
 import {
     convertSmChartToSsc,
@@ -1186,7 +1186,10 @@ export default function App() {
     ]);
 
     const svTrack = useMemo(
-        () => (svPreview ? buildChartSvTrack(chart, maxTime) : undefined),
+        () =>
+            svPreview && !chart.smTiming
+                ? buildChartSvTrack(chart, maxTime)
+                : undefined,
         [
             svPreview,
             chart.timingPoints,
@@ -1194,6 +1197,13 @@ export default function App() {
             chart.smTiming,
             maxTime,
         ],
+    );
+    const smScroll = useMemo(
+        () =>
+            svPreview && chart.smTiming
+                ? buildSmScrollTrack(chart.smTiming, maxTime)
+                : undefined,
+        [svPreview, chart.smTiming, maxTime],
     );
 
     const {
@@ -3219,6 +3229,7 @@ export default function App() {
                                             rangeSelectArmed={rangeSelectArmed}
                                             background={background?.image}
                                             svTrack={svTrack}
+                                            smScroll={smScroll}
                                             preferredLaneWidth={editorLaneWidth}
                                             fieldAnchor={editorFieldAnchor}
                                             interactionLocked={uiLayoutState.customizing}
@@ -3317,22 +3328,10 @@ export default function App() {
                                                     ),
                                                 );
                                             }}
-                                            onRemove={(lane, t, halfMs) =>
-                                                edit((c) => {
-                                                    const note = noteAt(
-                                                        c.notes,
-                                                        lane,
-                                                        t,
-                                                        halfMs,
-                                                    );
-                                                    return note
-                                                        ? removeNote(
-                                                              c,
-                                                              note.id,
-                                                              c.sections,
-                                                          )
-                                                        : c;
-                                                })
+                                            onRemove={(id) =>
+                                                edit((c) =>
+                                                    removeNote(c, id, c.sections),
+                                                )
                                             }
                                             onBeginAnchorSelect={beginAnchorSelect}
                                             onCompleteAnchorSelect={

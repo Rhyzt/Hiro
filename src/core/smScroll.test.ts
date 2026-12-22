@@ -6,12 +6,13 @@ import {
     smBeatToY,
     smLastDrawnBeat,
     smNoteBeats,
+    smNotesInBox,
     smSpeedAt,
     smVisibleBeatRanges,
     smYToBeat,
 } from "./smScroll";
-import { buildSmBeatClock, buildSmSvTrack, createEmptySmTiming } from "./smTiming";
-import { svDeltaPos } from "./svEdit";
+import { buildSmBeatClock, createEmptySmTiming } from "./smTiming";
+import { buildSvTrack, svDeltaPos } from "./svEdit";
 
 const SONG_END = 20_000;
 
@@ -204,17 +205,15 @@ describe("StepMania scroll by beats", () => {
         }
     });
 
-    it("scrolls charts with only BPM changes, stops and delays as before", () => {
+    it("scrolls charts with only BPM changes like osu! ones", () => {
         const t = timing({
             bpms: [
                 { beat: 0, value: 120 },
                 { beat: 8, value: 180 },
             ],
-            stops: [{ beat: 4, value: 0.5 }],
-            delays: [{ beat: 6, value: 0.25 }],
         });
-        const sv = buildSmSvTrack(t, SONG_END);
         const track = buildSmScrollTrack(t, SONG_END);
+        const sv = buildSvTrack(track.clock.timingPoints, [], SONG_END);
         for (const now of [0, 1900, 2300, 3300, 6000]) {
             const frame = createSmScrollFrame(track, now);
             for (const beat of [0, 3, 4, 5, 6, 7.5, 8, 12, 20]) {
@@ -312,6 +311,28 @@ describe("StepMania scroll by beats", () => {
         );
         expect(lastOf(speed(0.5), 1e6)).toBe(18);
         expect(lastOf(speed(0.5), 2000)).toBeCloseTo(10, 3);
+    });
+
+    it("selects the notes of a warp by beat", () => {
+        const clock = buildSmBeatClock(timing({ warps: [{ beat: 4, value: 4 }] }));
+        const tap = (id: number, lane: number, smBeat: number): Note => ({
+            id,
+            type: "rice",
+            lane,
+            time: 2000,
+            smBeat,
+        });
+        const notes: Note[] = [
+            tap(1, 0, 4),
+            tap(2, 0, 5),
+            tap(3, 1, 6),
+            { ...tap(4, 0, 5.5), type: "ln", release: 2000, smEndBeat: 7 },
+        ];
+        const ids = (lanes: [number, number], beats: [number, number]) =>
+            smNotesInBox(clock, notes, ...lanes, ...beats).map((n) => n.id);
+        expect(ids([0, 3], [4.5, 5.2])).toEqual([2]);
+        expect(ids([0, 3], [5.8, 6.2])).toEqual([3, 4]);
+        expect(ids([1, 3], [0, 9])).toEqual([3]);
     });
 
     it("reads the beats of a note from what it saved, else from its time", () => {

@@ -9,18 +9,11 @@ import type {
     TimingPoint,
 } from "./model";
 import { SM_ROWS_PER_BEAT } from "./snaps";
-import {
-    buildSvTrack,
-    buildSvTrackFromSpeedSegments,
-    dominantBpm,
-    type SvScrollTrack,
-} from "./svEdit";
+import { buildSvTrack, type SvScrollTrack } from "./svEdit";
 
 export const SM_BEAT_EPS = 1e-6;
 // How far from a row (in rows) a beat rounded to 4 decimals can be
 const ROW_ROUNDING_TOLERANCE = 0.01;
-const SPEED_RAMP_STEP_MS = 25;
-const MAX_RAMP_STEPS = 32;
 
 export interface SmKnotState {
     beat: number;
@@ -722,180 +715,12 @@ export function buildSmBeatClock(
     };
 }
 
-// --- Scroll track integration (#BPMS, #STOPS, #DELAYS, #SCROLLS, #SPEEDS) ---
-
-interface ResolvedSpeedRamp {
-    startMs: number;
-    endMs: number;
-    fromRatio: number;
-    toRatio: number;
-}
-
-function buildSpeedRamps(
-    speeds: readonly SmSpeedSegment[],
-    beatToMs: (beat: number) => number,
-): ResolvedSpeedRamp[] {
-    if (speeds.length === 0) return [];
-    const sorted = [...speeds].sort((a, b) => a.beat - b.beat);
-    const ramps: ResolvedSpeedRamp[] = [];
-    let prevRatio = 1;
-
-    for (const seg of sorted) {
-        const startMs = beatToMs(seg.beat);
-        const endMs =
-            seg.duration <= 0
-                ? startMs
-                : seg.unit === "seconds"
-                  ? startMs + seg.duration * 1000
-                  : beatToMs(seg.beat + seg.duration);
-        ramps.push({
-            startMs,
-            endMs: Math.max(startMs, endMs),
-            fromRatio: prevRatio,
-            toRatio: seg.ratio,
-        });
-        prevRatio = seg.ratio;
-    }
-    return ramps;
-}
-
-// Only the last ramp that started by `ms` decides the ratio (ramps start in
-// beat order, so their start times never decrease): found by binary search
-function speedRatioAtMs(
-    ramps: readonly ResolvedSpeedRamp[],
-    ms: number,
-): number {
-    const i = lastIndexWhere(ramps.length, (k) => ms >= ramps[k].startMs - 1e-4);
-    if (i < 0) return 1;
-    const r = ramps[i];
-    if (r.endMs <= r.startMs + 1e-4 || ms >= r.endMs - 1e-4) {
-        return r.toRatio;
-    }
-    const frac = (ms - r.startMs) / (r.endMs - r.startMs);
-    return r.fromRatio + (r.toRatio - r.fromRatio) * frac;
-}
-
-function scrollMultAtBeat(
-    scrolls: readonly SmBeatValue[],
-    beat: number,
-): number {
-    const i = lastIndexWhere(
-        scrolls.length,
-        (k) => scrolls[k].beat <= beat + SM_BEAT_EPS,
-    );
-    return i < 0 ? 1 : scrolls[i].value;
-}
-
-// Builds a Hiro SvScrollTrack from StepMania/Etterna timing data, honoring
-// #BPMS, #STOPS (freeze after beat), #DELAYS (freeze before beat), #SCROLLS
-// (instant multipliers including 0x and negative), and #SPEEDS (instant or
-// linear ramps in beats/seconds).
-export function buildSmSvTrack(
-    timing: SmTimingData,
-    songEndMs: number,
-    offsetMs: number = 0,
-): SvScrollTrack {
-    const clock = buildSmBeatClock(timing, offsetMs);
-    const baseBpm = dominantBpm(clock.timingPoints, songEndMs);
-    const scrolls = [...timing.scrolls].sort((a, b) => a.beat - b.beat);
-    const speedRamps = buildSpeedRamps(timing.speeds, clock.beatToMs);
-
-    // Collect all time boundaries in ms where effective scroll speed can change
-    const timeKnots = new Set<number>();
-    for (const st of clock.states) {
-        timeKnots.add(st.arriveSec * 1000);
-        timeKnots.add(st.noteSec * 1000);
-        timeKnots.add(st.departSec * 1000);
-    }
-    for (const sc of scrolls) {
-        timeKnots.add(clock.beatToMs(sc.beat));
-    }
-    for (const ramp of speedRamps) {
-        timeKnots.add(ramp.startMs);
-        timeKnots.add(ramp.endMs);
-        const span = ramp.endMs - ramp.startMs;
-        if (span > 1) {
-            const steps = Math.min(
-                MAX_RAMP_STEPS,
-                Math.max(4, Math.ceil(span / SPEED_RAMP_STEP_MS)),
-            );
-            for (let s = 1; s < steps; s++) {
-                timeKnots.add(ramp.startMs + (span * s) / steps);
-            }
-        }
-    }
-
-    const sortedTimes = [...timeKnots].sort((a, b) => a - b);
-    const dedupTimes: number[] = [];
-    for (const t of sortedTimes) {
-        if (
-            dedupTimes.length === 0 ||
-            t - dedupTimes[dedupTimes.length - 1] > 1e-4
-        ) {
-            dedupTimes.push(t);
-        }
-    }
-
-    // Knot times never decrease (arrive <= note <= depart <= next arrive),
-    // so the pause windows are disjoint and sorted: only the last one that
-    // starts before `midSec` can contain it. Binary searches instead of
-    // scanning every knot for every boundary.
-    const states = clock.states;
-    const isPausedInterval = (midSec: number): boolean => {
-        const i = lastIndexWhere(
-            states.length,
-            (k) => states[k].arriveSec + 1e-6 < midSec,
-        );
-        if (i < 0) return false;
-        const st = states[i];
-        return st.departSec > st.arriveSec + 1e-6 && midSec < st.departSec - 1e-6;
-    };
-
-    const bpmAtTimeMs = (midMs: number): number => {
-        const midSec = midMs / 1000;
-        const i = lastIndexWhere(
-            states.length,
-            (k) => states[k].departSec <= midSec + 1e-6,
-        );
-        return i < 0 ? (states[0]?.bpmAfter ?? baseBpm) : states[i].bpmAfter;
-    };
-
-    const effectiveSpeedAtMid = (midMs: number): number => {
-        if (isPausedInterval(midMs / 1000)) return 0;
-        const bpm = bpmAtTimeMs(midMs);
-        const beat = clock.msToBeat(midMs);
-        const scrollMult = scrollMultAtBeat(scrolls, beat);
-        const speedMult = speedRatioAtMs(speedRamps, midMs);
-        return (bpm / baseBpm) * scrollMult * speedMult;
-    };
-
-    const firstMs = dedupTimes[0] ?? 0;
-    const initialSpeed = effectiveSpeedAtMid(firstMs - 10);
-
-    const rawSegs: { startTime: number; speed: number }[] = [];
-    for (let i = 0; i < dedupTimes.length; i++) {
-        const t0 = dedupTimes[i];
-        const midMs =
-            i + 1 < dedupTimes.length ? (t0 + dedupTimes[i + 1]) / 2 : t0 + 10;
-        const speed = effectiveSpeedAtMid(midMs);
-        const prev = rawSegs[rawSegs.length - 1];
-        if (!prev || Math.abs(prev.speed - speed) > 1e-9) {
-            rawSegs.push({ startTime: t0, speed });
-        }
-    }
-
-    return buildSvTrackFromSpeedSegments(initialSpeed, rawSegs);
-}
-
-// Unified entry point: uses StepMania gimmick scroll when `chart.smTiming` is
-// present, otherwise uses standard osu!/Quaver timingPoints + svPoints.
+// Scroll of an osu! / Quaver chart, from its timingPoints and svPoints. The
+// ones with `smTiming` scroll by beats instead (buildSmScrollTrack).
 export function buildChartSvTrack(
     chart: Chart,
     songEndMs: number,
 ): SvScrollTrack {
-    if (chart.smTiming) {
-        return buildSmSvTrack(chart.smTiming, songEndMs, 0);
-    }
     return buildSvTrack(chart.timingPoints, chart.svPoints, songEndMs);
 }
 

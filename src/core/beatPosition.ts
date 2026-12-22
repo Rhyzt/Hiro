@@ -67,7 +67,14 @@ export function smBeatPositionAt(
     timing: SmTimingData,
     ms: number,
 ): BeatPosition {
-    const beat = Math.max(0, getCachedSmBeatClock(timing).msToBeat(ms));
+    return smBeatPositionOf(timing, getCachedSmBeatClock(timing).msToBeat(ms));
+}
+
+export function smBeatPositionOf(
+    timing: SmTimingData,
+    rawBeat: number,
+): BeatPosition {
+    const beat = Math.max(0, rawBeat);
     const sigs = [...timing.timeSignatures]
         .filter((s) => s.beat >= 0 && s.numerator > 0 && s.denominator > 0)
         .sort((a, b) => a.beat - b.beat);

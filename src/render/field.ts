@@ -5,7 +5,12 @@ import {
     type NoteType,
 } from "../core/model";
 import { coverRect, fieldLeft, timeToY, yToTime } from "../core/view";
-import { detailedGridLines } from "../core/grid";
+import {
+    detailedGridLines,
+    resolveGridLineDivisor,
+    type GridKind,
+} from "../core/grid";
+import { smBeatPositionOf } from "../core/beatPosition";
 import { ACCENT_HI, ACCENT_RGB } from "../ui/theme";
 import {
     drawFieldSpectrogram,
@@ -24,8 +29,20 @@ import type { RemoteCursor } from "../core/collab/presence";
 import {
     isChartNoteUnjudgeable,
     getCachedSmGimmickMarkers,
+    type SmBeatClock,
     type SmGimmickMarkerKind,
 } from "../core/smTiming";
+import {
+    createSmScrollFrame,
+    smBeatToY,
+    smTimeToY,
+    smTrackNoteBeats,
+    smVisibleBeatRanges,
+    smYToBeat,
+    type SmBeatRange,
+    type SmScrollFrame,
+    type SmScrollTrack,
+} from "../core/smScroll";
 import {
     applyGainAndThreshold,
     filterSolidColor,
@@ -118,6 +135,8 @@ export interface SelectionBox {
 export interface SelectionAnchor {
     lane: number;
     time: number;
+    // StepMania beat, when the point was set on a field that scrolls by beats
+    beat?: number;
 }
 
 export interface WaveformRenderState {
@@ -157,6 +176,8 @@ export interface FieldView {
     selectionAnchor?: SelectionAnchor; // first point of Ctrl+A two-point selection
     pointerSpot?: SelectionAnchor; // live mouse position while selectionAnchor is active
     svTrack?: SvScrollTrack;
+    // StepMania charts scroll by beats instead (svTrack is not used then)
+    smScroll?: SmScrollTrack;
     waveform?: WaveformRenderState;
     sections?: readonly ChartSection[];
     // Font size (px) of the section labels (default 10)
@@ -645,6 +666,38 @@ export interface FieldVisibleRangeParams {
     laneWidth: number;
     upscroll: boolean;
     svTrack?: SvScrollTrack;
+    smScroll?: SmScrollTrack;
+}
+
+// Beats in view of a field that scrolls by beats, cull margin included
+function fieldVisibleBeatRanges(
+    p: FieldVisibleRangeParams,
+    frame: SmScrollFrame,
+): SmBeatRange[] {
+    const cullMargin = Math.max(p.noteHeight * 3, p.laneWidth * 3);
+    return smVisibleBeatRanges(
+        frame,
+        (p.upscroll ? -p.hitY : p.hitY - p.height) - cullMargin,
+        (p.upscroll ? p.height - p.hitY : p.hitY) + cullMargin,
+        p.pxPerMs,
+    );
+}
+
+// Those beats as times. Beats apart can share a time (a warp): ranges that
+// touch become one, so no note is visited twice.
+function beatRangesToTimes(
+    clock: SmBeatClock,
+    ranges: readonly SmBeatRange[],
+): SvTimeRange[] {
+    const out: SvTimeRange[] = [];
+    for (const r of ranges) {
+        const start = clock.beatToMs(r.start);
+        const end = clock.beatToMs(r.end);
+        const last = out[out.length - 1];
+        if (last && start <= last.end + 3) last.end = Math.max(last.end, end);
+        else out.push({ start, end });
+    }
+    return out;
 }
 
 // Time ranges the playfield draws notes for, including the off-screen cull
@@ -652,6 +705,13 @@ export interface FieldVisibleRangeParams {
 export function fieldVisibleTimeRanges(
     p: FieldVisibleRangeParams,
 ): SvTimeRange[] {
+    if (p.smScroll) {
+        const frame = createSmScrollFrame(p.smScroll, p.currentTime);
+        return beatRangesToTimes(
+            p.smScroll.clock,
+            fieldVisibleBeatRanges(p, frame),
+        );
+    }
     const cullMargin = Math.max(p.noteHeight * 3, p.laneWidth * 3);
     const padDelta = cullMargin / Math.max(0.05, p.pxPerMs);
     if (p.svTrack) {
@@ -717,6 +777,8 @@ interface TimingLabelCacheEntry {
     // The track the points were placed with when it folds (null otherwise:
     // the order is then plain time order, whatever the track)
     foldTrack: SvScrollTrack | null;
+    // Set when the points were placed by beats
+    smScroll: SmScrollTrack | undefined;
     // Zoom-independent part: placement order and the label of each point
     prepared: PreparedTimingLabels;
     toLabel: (kind: number, index: number) => FieldLabel;
@@ -737,11 +799,14 @@ const timingLabelCache = new WeakMap<
     TimingLabelCacheEntry
 >();
 
-// BPM, SV and gimmick labels of the whole chart, thinned for this zoom
+// BPM, SV and gimmick labels of the whole chart, thinned for this zoom. With
+// `smScroll`, `svTrack` is its scroll and the row times are on that axis
+// (beat * msPerBeat).
 function timingLabelRows(
     chart: Chart,
     pxPerMs: number,
     svTrack: SvScrollTrack | undefined,
+    smScroll?: SmScrollTrack,
 ): readonly TimedLabelRow[] {
     const foldTrack =
         svTrack !== undefined && !svTrack.monotonic ? svTrack : null;
@@ -750,9 +815,10 @@ function timingLabelRows(
         !data ||
         data.svPoints !== chart.svPoints ||
         data.smTiming !== chart.smTiming ||
-        data.foldTrack !== foldTrack
+        data.foldTrack !== foldTrack ||
+        data.smScroll !== smScroll
     ) {
-        data = buildTimingLabelData(chart, svTrack, foldTrack);
+        data = buildTimingLabelData(chart, svTrack, foldTrack, smScroll);
         timingLabelCache.set(chart.timingPoints, data);
     }
     const zooms = data.zooms;
@@ -799,6 +865,7 @@ function buildTimingLabelData(
     chart: Chart,
     svTrack: SvScrollTrack | undefined,
     foldTrack: SvScrollTrack | null,
+    smScroll: SmScrollTrack | undefined,
 ): TimingLabelCacheEntry {
     const tps = chart.timingPoints;
     const svs = chart.svPoints;
@@ -810,7 +877,7 @@ function buildTimingLabelData(
         if (kind === 0) {
             return {
                 ...base,
-                text: `${formatBpm(tps[index].bpm)} BPM`,
+                text: `${formatBpm(smScroll ? smScroll.bpms[index].value : tps[index].bpm)} BPM`,
                 color: "#ff8585",
             };
         }
@@ -834,14 +901,22 @@ function buildTimingLabelData(
             color: GIMMICK_STYLES[mk.kind].text,
         };
     };
+    const atBeat = (beat: number) => ({
+        time: beat * (smScroll?.msPerBeat ?? 1),
+    });
+    const kinds = smScroll
+        ? [
+              smScroll.bpms.map((b) => atBeat(b.beat)),
+              svs.map((sv) => atBeat(smScroll.clock.msToBeat(sv.time))),
+              markers.map((mk) => atBeat(mk.beat)),
+          ]
+        : [tps, svs, markers.map((mk) => ({ time: mk.timeMs }))];
     return {
         svPoints: svs,
         smTiming: chart.smTiming,
         foldTrack,
-        prepared: prepareTimingLabelEvents(
-            [tps, svs, markers.map((mk) => ({ time: mk.timeMs }))],
-            svTrack,
-        ),
+        smScroll,
+        prepared: prepareTimingLabelEvents(kinds, svTrack),
         toLabel,
         labels: new Map(),
         zooms: [],
@@ -965,32 +1040,68 @@ export function drawField(
         ? createSvAnchor(view.svTrack, view.currentTime)
         : null;
 
+    const smFrame = view.smScroll
+        ? createSmScrollFrame(view.smScroll, view.currentTime)
+        : null;
+    const beatToY = (
+        beat: number,
+        frame: SmScrollFrame,
+        cursor?: SvSegmentCursor,
+    ) => smBeatToY(frame, beat, view.pxPerMs, view.hitY, upscroll, cursor);
+
     const toY = (t: number) =>
-        svAnchor
-            ? svTimeToYAnchored(svAnchor, t, view.pxPerMs, view.hitY, upscroll)
-            : timeToY(t, view.currentTime, view.pxPerMs, view.hitY, upscroll);
+        smFrame
+            ? smTimeToY(smFrame, t, view.pxPerMs, view.hitY, upscroll)
+            : svAnchor
+              ? svTimeToYAnchored(
+                    svAnchor,
+                    t,
+                    view.pxPerMs,
+                    view.hitY,
+                    upscroll,
+                )
+              : timeToY(t, view.currentTime, view.pxPerMs, view.hitY, upscroll);
     const toYWithCursor = (t: number, cursor: SvSegmentCursor) =>
-        svAnchor
-            ? svTimeToYAnchored(
-                  svAnchor,
-                  t,
-                  view.pxPerMs,
-                  view.hitY,
-                  upscroll,
-                  cursor,
-              )
-            : timeToY(t, view.currentTime, view.pxPerMs, view.hitY, upscroll);
+        smFrame
+            ? smTimeToY(smFrame, t, view.pxPerMs, view.hitY, upscroll, cursor)
+            : svAnchor
+              ? svTimeToYAnchored(
+                    svAnchor,
+                    t,
+                    view.pxPerMs,
+                    view.hitY,
+                    upscroll,
+                    cursor,
+                )
+              : timeToY(t, view.currentTime, view.pxPerMs, view.hitY, upscroll);
+    // Song time drawn at `y`, for the audio behind the lanes. The beats of a
+    // warp take no time, so they have no audio: NaN.
+    const smAudioTimeAt = (y: number, frame: SmScrollFrame) => {
+        const beat = smYToBeat(frame, y, view.pxPerMs, view.hitY, upscroll);
+        const { clock } = frame.track;
+        const after = clock.beatToMs(beat + 1e-3);
+        return after - clock.beatToMs(beat - 1e-3) < 1e-6
+            ? NaN
+            : clock.beatToMs(beat);
+    };
     const toTime = (y: number) =>
-        view.svTrack
-            ? svYToTime(
-                  view.svTrack,
-                  y,
-                  view.currentTime,
-                  view.pxPerMs,
-                  view.hitY,
-                  upscroll,
-              )
-            : yToTime(y, view.currentTime, view.pxPerMs, view.hitY, upscroll);
+        smFrame
+            ? smAudioTimeAt(y, smFrame)
+            : view.svTrack
+              ? svYToTime(
+                    view.svTrack,
+                    y,
+                    view.currentTime,
+                    view.pxPerMs,
+                    view.hitY,
+                    upscroll,
+                )
+              : yToTime(y, view.currentTime, view.pxPerMs, view.hitY, upscroll);
+
+    // The audio is only drawn while the scroll goes forward
+    const audioScrolls = smFrame
+        ? smFrame.track.scroll.monotonic && smFrame.speed > 0
+        : !view.svTrack || view.svTrack.monotonic;
 
     // Lane field backdrop and separators
     const fieldAlpha = Math.min(1, Math.max(0, view.fieldOpacity ?? 0.84));
@@ -1003,7 +1114,7 @@ export function drawField(
     if (
         view.spectrogram &&
         view.spectrogram.data.frameCount > 0 &&
-        (!view.svTrack || view.svTrack.monotonic)
+        audioScrolls
     ) {
         drawFieldSpectrogram(
             ctx,
@@ -1015,7 +1126,7 @@ export function drawField(
             view.pxPerMs,
             view.hitY,
             upscroll,
-            view.svTrack ? toTime : undefined,
+            view.svTrack || smFrame ? toTime : undefined,
         );
     }
 
@@ -1023,7 +1134,7 @@ export function drawField(
     if (
         view.waveform &&
         view.waveform.data.peaks.length > 0 &&
-        (!view.svTrack || view.svTrack.monotonic)
+        audioScrolls
     ) {
         const wf = view.waveform;
         const cx = x0 + fieldWidth / 2;
@@ -1040,7 +1151,7 @@ export function drawField(
         ensureWfScratch(maxRows);
 
         let rowCount = 0;
-        const hasSv = Boolean(view.svTrack);
+        const hasSv = Boolean(view.svTrack || smFrame);
         const invPxPerMs = 1 / view.pxPerMs;
         const baseT = view.currentTime + wf.audioOffsetMs;
 
@@ -1133,7 +1244,7 @@ export function drawField(
     }
 
     const cullMargin = Math.max(view.noteHeight * 3, view.laneWidth * 3);
-    const visibleRanges: SvTimeRange[] = fieldVisibleTimeRanges({
+    const rangeParams: FieldVisibleRangeParams = {
         currentTime: view.currentTime,
         pxPerMs: view.pxPerMs,
         hitY: view.hitY,
@@ -1142,12 +1253,21 @@ export function drawField(
         laneWidth: view.laneWidth,
         upscroll,
         svTrack: view.svTrack,
-    });
+    };
+    // Only used when the field scrolls by beats
+    const beatRanges = smFrame
+        ? fieldVisibleBeatRanges(rangeParams, smFrame)
+        : [];
+    const visibleRanges: SvTimeRange[] = smFrame
+        ? beatRangesToTimes(smFrame.track.clock, beatRanges)
+        : fieldVisibleTimeRanges(rangeParams);
 
     const timeVisible = (t: number) =>
         visibleRanges.some((r) => t >= r.start - 1 && t <= r.end + 1);
     const spanVisible = (start: number, end: number) =>
         visibleRanges.some((r) => end >= r.start && start <= r.end);
+    const beatsVisible = (start: number, end: number) =>
+        beatRanges.some((r) => end >= r.start && start <= r.end);
 
     // Every label beside the field is collected here and placed in one pass
     // at the end, so labels of different kinds never overlap: breaks and
@@ -1299,6 +1419,33 @@ export function drawField(
     const gridCursor: SvSegmentCursor = { segIdx: -1 };
     const MAX_GRID_LINES_FRAME = 1500;
     let totalGridEmitted = 0;
+    const addGridLine = (y: number, kind: GridKind, lineDivisor: number) => {
+        if (!Number.isFinite(y) || y < -2 || y > height + 2) return;
+        const rowKey = Math.round(y);
+        if (drawnGridRows.has(rowKey)) return;
+        drawnGridRows.add(rowKey);
+        totalGridEmitted++;
+
+        if (kind === "measure") {
+            measureYs.push(y);
+        } else if (kind === "beat") {
+            beatYs.push(y);
+        } else {
+            const color = resolveSnapLineColor(snapColors, "sub", lineDivisor);
+            let batch = subBatches.get(color);
+            if (!batch) {
+                batch = [];
+                subBatches.set(color, batch);
+            }
+            batch.push(y);
+        }
+    };
+    // Lines are this far apart where #SCROLLS is 1x
+    const smLinesFit = smFrame
+        ? (Math.abs(smFrame.speed) * smFrame.track.msPerBeat * view.pxPerMs) /
+              view.snapDivisor >=
+          1.5
+        : false;
 
     for (
         let rIdx = 0;
@@ -1336,14 +1483,18 @@ export function drawField(
                 continue;
             }
 
-            const ySampleA = toYWithCursor(spanStart, gridCursor);
-            const ySampleB = toYWithCursor(spanStart + step, gridCursor);
-            if (
-                !Number.isFinite(ySampleA) ||
-                !Number.isFinite(ySampleB) ||
-                Math.abs(ySampleB - ySampleA) < 1.5
-            ) {
-                continue;
+            if (smFrame) {
+                if (!smLinesFit) continue;
+            } else {
+                const ySampleA = toYWithCursor(spanStart, gridCursor);
+                const ySampleB = toYWithCursor(spanStart + step, gridCursor);
+                if (
+                    !Number.isFinite(ySampleA) ||
+                    !Number.isFinite(ySampleB) ||
+                    Math.abs(ySampleB - ySampleA) < 1.5
+                ) {
+                    continue;
+                }
             }
 
             const singleSection = [{ ...tp, bpm: absBpm }];
@@ -1353,30 +1504,49 @@ export function drawField(
                 spanEnd,
                 view.snapDivisor,
             )) {
-                const y = toYWithCursor(line.time, gridCursor);
-                if (!Number.isFinite(y) || y < -2 || y > height + 2) continue;
-                const rowKey = Math.round(y);
-                if (drawnGridRows.has(rowKey)) continue;
-                drawnGridRows.add(rowKey);
+                addGridLine(
+                    toYWithCursor(line.time, gridCursor),
+                    line.kind,
+                    line.snapDivisor,
+                );
+                if (totalGridEmitted >= MAX_GRID_LINES_FRAME) break;
+            }
+        }
+    }
 
-                if (line.kind === "measure") {
-                    measureYs.push(y);
-                } else if (line.kind === "beat") {
-                    beatYs.push(y);
-                } else {
-                    const color = resolveSnapLineColor(
-                        snapColors,
-                        "sub",
-                        line.snapDivisor,
+    // Beats inside a warp: no time passes there, so the lines above, which come
+    // from the timing points, skip them
+    if (smFrame && smLinesFit && chart.smTiming) {
+        const divisor = view.snapDivisor;
+        for (const mk of getCachedSmGimmickMarkers(chart.smTiming)) {
+            if (mk.kind !== "warp") continue;
+            const warpEnd = mk.beat + mk.value;
+            for (const r of beatRanges) {
+                const first = Math.ceil(Math.max(mk.beat, r.start) * divisor - 1e-3);
+                const last = Math.min(warpEnd * divisor - 1e-3, r.end * divisor);
+                for (
+                    let n = first;
+                    n <= last && totalGridEmitted < MAX_GRID_LINES_FRAME;
+                    n++
+                ) {
+                    const lineDivisor = resolveGridLineDivisor(n, divisor);
+                    const kind: GridKind =
+                        lineDivisor !== 1
+                            ? "sub"
+                            : Math.abs(
+                                    smBeatPositionOf(
+                                        chart.smTiming,
+                                        n / divisor,
+                                    ).beat - 1,
+                                ) < 1e-3
+                              ? "measure"
+                              : "beat";
+                    addGridLine(
+                        beatToY(n / divisor, smFrame, gridCursor),
+                        kind,
+                        lineDivisor,
                     );
-                    let batch = subBatches.get(color);
-                    if (!batch) {
-                        batch = [];
-                        subBatches.set(color, batch);
-                    }
-                    batch.push(y);
                 }
-                if (++totalGridEmitted >= MAX_GRID_LINES_FRAME) break;
             }
         }
     }
@@ -1403,16 +1573,25 @@ export function drawField(
 
     if (view.showTimingLines ?? true) {
         // Red-line BPM section markers
-        for (const tp of chart.timingPoints) {
-            if (!timeVisible(tp.time)) continue;
-            const y = toY(tp.time);
-            if (!Number.isFinite(y) || y < -20 || y > height + 20) continue;
+        const drawRedLine = (y: number) => {
+            if (!Number.isFinite(y) || y < -20 || y > height + 20) return;
             ctx.strokeStyle = "#e05252";
             ctx.lineWidth = 2;
             ctx.beginPath();
             ctx.moveTo(x0, y);
             ctx.lineTo(x0 + fieldWidth, y);
             ctx.stroke();
+        };
+        if (smFrame) {
+            for (const b of smFrame.track.bpms) {
+                if (beatsVisible(b.beat, b.beat)) {
+                    drawRedLine(beatToY(b.beat, smFrame));
+                }
+            }
+        } else {
+            for (const tp of chart.timingPoints) {
+                if (timeVisible(tp.time)) drawRedLine(toY(tp.time));
+            }
         }
         ctx.lineWidth = 1;
 
@@ -1512,17 +1691,33 @@ export function drawField(
 
                 for (const mk of markers) {
                     const endMs = mk.endTimeMs ?? mk.timeMs;
-                    if (!spanVisible(mk.timeMs, endMs)) continue;
+                    // By beats, warps and fakes cover theirs, a speed ramp
+                    // goes on until its time is over, and a stop or delay
+                    // takes no room
+                    const endBeat =
+                        mk.kind === "warp" || mk.kind === "fake"
+                            ? mk.beat + mk.value
+                            : smFrame && mk.kind === "speed"
+                              ? smFrame.track.clock.msToBeat(endMs)
+                              : mk.beat;
+                    if (
+                        smFrame
+                            ? !beatsVisible(mk.beat, endBeat)
+                            : !spanVisible(mk.timeMs, endMs)
+                    ) {
+                        continue;
+                    }
 
                     const style = GIMMICK_STYLES[mk.kind];
-                    const yStart = toY(mk.timeMs);
+                    const yStart = smFrame
+                        ? beatToY(mk.beat, smFrame)
+                        : toY(mk.timeMs);
                     if (!Number.isFinite(yStart)) continue;
 
-                    if (
-                        mk.endTimeMs !== undefined &&
-                        mk.endTimeMs > mk.timeMs
-                    ) {
-                        const yEnd = toY(mk.endTimeMs);
+                    if (smFrame ? endBeat > mk.beat : endMs > mk.timeMs) {
+                        const yEnd = smFrame
+                            ? beatToY(endBeat, smFrame)
+                            : toY(endMs);
                         if (Number.isFinite(yEnd)) {
                             const topY = Math.max(0, Math.min(yStart, yEnd));
                             const botY = Math.min(
@@ -1552,15 +1747,36 @@ export function drawField(
         }
 
         // BPM / SV / gimmick labels: rows fixed to the chart, only moved
-        const rows = timingLabelRows(chart, view.pxPerMs, view.svTrack);
         const labelCursor: SvSegmentCursor = { segIdx: -1 };
-        for (const range of visibleRanges) {
+        // A #SPEEDS ratio under 1 brings the rows closer: they are thinned for
+        // the next lower power of two, so a ramp does not regroup every frame
+        const smSqueeze = smFrame
+            ? Math.min(1, 2 ** Math.floor(Math.log2(Math.abs(smFrame.speed))))
+            : 1;
+        const rows = smFrame
+            ? timingLabelRows(
+                  chart,
+                  view.pxPerMs * smSqueeze,
+                  smFrame.track.scroll,
+                  smFrame.track,
+              )
+            : timingLabelRows(chart, view.pxPerMs, view.svTrack);
+        const msPerBeat = smFrame?.track.msPerBeat ?? 1;
+        const rowRanges = smFrame
+            ? beatRanges.map((r) => ({
+                  start: r.start * msPerBeat,
+                  end: r.end * msPerBeat,
+              }))
+            : visibleRanges;
+        for (const range of rowRanges) {
             for (
                 let i = lowerBoundTime(rows, range.start - 1);
                 i < rows.length && rows[i].time <= range.end + 1;
                 i++
             ) {
-                const y = toYWithCursor(rows[i].time, labelCursor);
+                const y = smFrame
+                    ? beatToY(rows[i].time / msPerBeat, smFrame, labelCursor)
+                    : toYWithCursor(rows[i].time, labelCursor);
                 if (!Number.isFinite(y) || y < -20 || y > height + 20) continue;
                 timingRows.push({
                     y: y - 2,
@@ -1588,9 +1804,23 @@ export function drawField(
         const skinCtx = view.skin ?? DEFAULT_SKIN_RENDER_CONTEXT;
         const notePart = getNotePartition(chart.notes);
         const { nonHolds, holds } = notePart;
-        const nonMonotonic = Boolean(view.svTrack && !view.svTrack.monotonic);
+        const nonMonotonic = smFrame
+            ? !smFrame.track.scroll.monotonic || smFrame.speed === 0
+            : Boolean(view.svTrack && !view.svTrack.monotonic);
         const drawnRiceCells = nonMonotonic ? new Set<number>() : null;
         const noteCursor: SvSegmentCursor = { segIdx: -1 };
+        const headY = (note: Note) =>
+            smFrame
+                ? beatToY(
+                      smTrackNoteBeats(smFrame.track, note).head,
+                      smFrame,
+                      noteCursor,
+                  )
+                : toYWithCursor(note.time, noteCursor);
+        const tailY = (note: Note, release: number) =>
+            smFrame
+                ? beatToY(smTrackNoteBeats(smFrame.track, note).tail, smFrame)
+                : toY(release);
 
         const drawVisibleNote = (note: Note, yHead: number, yTail?: number) => {
             const minY = yTail !== undefined ? Math.min(yHead, yTail) : yHead;
@@ -1647,8 +1877,10 @@ export function drawField(
         if (holds.length > 0) {
             for (const i of holdIndicesInRanges(notePart, visibleRanges)) {
                 const note = holds[i];
-                const yHead = toYWithCursor(note.time, noteCursor);
-                const yTail = isHoldNote(note) ? toY(note.release) : undefined;
+                const yHead = headY(note);
+                const yTail = isHoldNote(note)
+                    ? tailY(note, note.release)
+                    : undefined;
                 if (
                     !Number.isFinite(yHead) ||
                     (yTail !== undefined && !Number.isFinite(yTail))
@@ -1667,7 +1899,7 @@ export function drawField(
             for (let i = startIdx; i < nonHolds.length; i++) {
                 const note = nonHolds[i];
                 if (note.time > nr.end + 1) break;
-                const yHead = toYWithCursor(note.time, noteCursor);
+                const yHead = headY(note);
                 if (!Number.isFinite(yHead)) continue;
                 drawVisibleNote(note, yHead);
             }
@@ -1719,7 +1951,11 @@ export function drawField(
 
         // Two-point Ctrl+A selection anchor and live preview
         if (view.selectionAnchor) {
-            const anchorY = toY(view.selectionAnchor.time);
+            const spotY = (spot: SelectionAnchor) =>
+                smFrame && spot.beat !== undefined
+                    ? beatToY(spot.beat, smFrame)
+                    : toY(spot.time);
+            const anchorY = spotY(view.selectionAnchor);
             const anchorX =
                 x0 + (view.selectionAnchor.lane + 0.5) * view.laneWidth;
 
@@ -1732,7 +1968,7 @@ export function drawField(
                     view.selectionAnchor.lane,
                     view.pointerSpot.lane,
                 );
-                const pointerY = toY(view.pointerSpot.time);
+                const pointerY = spotY(view.pointerSpot);
                 const bx = x0 + minLane * view.laneWidth;
                 const bw = (maxLane - minLane + 1) * view.laneWidth;
                 const by = Math.min(anchorY, pointerY);

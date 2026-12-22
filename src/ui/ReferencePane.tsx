@@ -28,6 +28,16 @@ import {
     type ReferenceSyncState,
 } from "../core/reference";
 import { buildChartSvTrack } from "../core/smTiming";
+import {
+    buildSmScrollTrack,
+    createSmScrollFrame,
+    smBeatToY,
+    smNotesInBox,
+    smTimeToY,
+    smTrackNoteBeats,
+    smYToBeat,
+    smYToTime,
+} from "../core/smScroll";
 import { svTimeToY, svYToTime } from "../core/svEdit";
 import {
     computeFieldLayout,
@@ -647,6 +657,9 @@ interface ReferencePaneProps {
         lane: number;
         time: number;
         halfMs: number;
+        // The same in StepMania beats, when the field scrolls by them
+        beat?: number;
+        halfBeats?: number;
     }) => void;
     // Marks the reference as the active pane for keyboard selection
     onPaneMouseDown?: () => void;
@@ -662,6 +675,8 @@ interface RefDragState {
     startX: number;
     startY: number;
     startTime: number;
+    // Set when the field scrolls by beats
+    startBeat?: number;
     clickedNote: Note | undefined;
     additive: boolean;
     moved: boolean;
@@ -735,8 +750,15 @@ export function ReferencePane({
 
     const svTrack = useMemo(
         () =>
-            chart && svOn && refMap
+            chart && svOn && refMap && !chart.smTiming
                 ? buildChartSvTrack(chart, refMap.maxTimeMs)
+                : undefined,
+        [chart, svOn, refMap],
+    );
+    const smScroll = useMemo(
+        () =>
+            chart?.smTiming && svOn && refMap
+                ? buildSmScrollTrack(chart.smTiming, refMap.maxTimeMs)
                 : undefined,
         [chart, svOn, refMap],
     );
@@ -789,12 +811,26 @@ export function ReferencePane({
     }
 
     function mapTimeToYAt(t: number, nowMs: number): number {
+        if (smScroll) {
+            const frame = createSmScrollFrame(smScroll, nowMs);
+            return smTimeToY(frame, t, pxPerMs, layout.hitY, upscroll);
+        }
         return svTrack
             ? svTimeToY(svTrack, t, nowMs, pxPerMs, layout.hitY, upscroll)
             : timeToY(t, nowMs, pxPerMs, layout.hitY, upscroll);
     }
 
+    function mapYToBeatAt(y: number, nowMs: number): number | undefined {
+        if (!smScroll) return undefined;
+        const frame = createSmScrollFrame(smScroll, nowMs);
+        return smYToBeat(frame, y, pxPerMs, layout.hitY, upscroll);
+    }
+
     function mapYToTimeAt(y: number, nowMs: number): number {
+        if (smScroll) {
+            const frame = createSmScrollFrame(smScroll, nowMs);
+            return smYToTime(frame, y, pxPerMs, layout.hitY, upscroll);
+        }
         return svTrack
             ? svYToTime(svTrack, y, nowMs, pxPerMs, layout.hitY, upscroll)
             : yToTime(y, nowMs, pxPerMs, layout.hitY, upscroll);
@@ -822,9 +858,28 @@ export function ReferencePane({
         let best: Note | undefined;
         let bestScore = Infinity;
 
+        // The notes of a warp share one time, but not their beats
+        const frame = smScroll ? createSmScrollFrame(smScroll, nowMs) : null;
+        const yOf = (n: Note, end: boolean): number => {
+            if (!frame) {
+                return mapTimeToYAt(
+                    end && isHoldNote(n) ? n.release : n.time,
+                    nowMs,
+                );
+            }
+            const beats = smTrackNoteBeats(frame.track, n);
+            return smBeatToY(
+                frame,
+                end ? beats.tail : beats.head,
+                pxPerMs,
+                layout.hitY,
+                upscroll,
+            );
+        };
+
         for (const n of chart.notes) {
             if (n.lane !== lane) continue;
-            const yHead = mapTimeToYAt(n.time, nowMs);
+            const yHead = yOf(n, false);
             if (!Number.isFinite(yHead)) continue;
 
             const headH = visualHeadHeight(lane, n.type);
@@ -834,7 +889,7 @@ export function ReferencePane({
             let minY = headTop;
             let maxY = headBot;
             if (isHoldNote(n)) {
-                const yTail = mapTimeToYAt(n.release, nowMs);
+                const yTail = yOf(n, true);
                 if (Number.isFinite(yTail)) {
                     minY = Math.min(minY, yTail);
                     maxY = Math.max(maxY, yTail);
@@ -871,6 +926,7 @@ export function ReferencePane({
         selectionBox,
         fieldOpacity,
         svTrack,
+        smScroll,
         breakConflicts,
         skin,
         size,
@@ -890,6 +946,7 @@ export function ReferencePane({
         selectionBox,
         fieldOpacity,
         svTrack,
+        smScroll,
         breakConflicts,
         skin,
         size,
@@ -919,22 +976,34 @@ export function ReferencePane({
         const drag = dragRef.current;
         const ptr = livePointerRef.current;
         if (drag && drag.moved && ptr) {
-            const startYNow = st.svTrack
-                ? svTimeToY(
-                      st.svTrack,
-                      drag.startTime,
-                      nowMs,
+            const smFrame = st.smScroll
+                ? createSmScrollFrame(st.smScroll, nowMs)
+                : null;
+            const startYNow = smFrame
+                ? smBeatToY(
+                      smFrame,
+                      drag.startBeat ??
+                          smFrame.track.clock.msToBeat(drag.startTime),
                       st.pxPerMs,
                       st.layout.hitY,
                       st.upscroll,
                   )
-                : timeToY(
-                      drag.startTime,
-                      nowMs,
-                      st.pxPerMs,
-                      st.layout.hitY,
-                      st.upscroll,
-                  );
+                : st.svTrack
+                  ? svTimeToY(
+                        st.svTrack,
+                        drag.startTime,
+                        nowMs,
+                        st.pxPerMs,
+                        st.layout.hitY,
+                        st.upscroll,
+                    )
+                  : timeToY(
+                        drag.startTime,
+                        nowMs,
+                        st.pxPerMs,
+                        st.layout.hitY,
+                        st.upscroll,
+                    );
             activeBox = {
                 x1: drag.startX,
                 y1: startYNow,
@@ -959,6 +1028,7 @@ export function ReferencePane({
                 selectionBox: activeBox,
                 fieldOpacity: st.fieldOpacity,
                 svTrack: st.svTrack,
+                smScroll: st.smScroll,
                 breakConflicts: st.breakConflicts,
                 transparentBackdrop: true,
                 skin: st.skin,
@@ -987,6 +1057,7 @@ export function ReferencePane({
         fieldAnchor,
         selectionBox,
         svTrack,
+        smScroll,
         size.width,
         size.height,
         fieldOpacity,
@@ -1070,6 +1141,25 @@ export function ReferencePane({
         }
         const minLane = Math.max(0, laneA);
         const maxLane = Math.min(chart.keyCount - 1, laneB);
+        const curBeat = mapYToBeatAt(y, nowMs);
+        if (
+            smScroll &&
+            curBeat !== undefined &&
+            drag.startBeat !== undefined
+        ) {
+            const halfBeats = halfMs / smScroll.msPerBeat;
+            const inside = smNotesInBox(
+                smScroll.clock,
+                chart.notes,
+                minLane,
+                maxLane,
+                Math.min(drag.startBeat, curBeat) - halfBeats,
+                Math.max(drag.startBeat, curBeat) - halfBeats,
+                halfBeats,
+            );
+            onSelect(new Set(inside.map((n) => n.id)));
+            return;
+        }
         const curTime = mapYToTimeAt(y, nowMs);
         const inside = notesInBox(
             chart.notes,
@@ -1095,7 +1185,15 @@ export function ReferencePane({
             0,
             Math.min(keyCount - 1, Math.floor((x - x0) / layout.laneWidth)),
         );
-        return { lane, time: mapYToTimeAt(y, nowMs), halfMs };
+        const beat = mapYToBeatAt(y, nowMs);
+        return {
+            lane,
+            time: mapYToTimeAt(y, nowMs),
+            halfMs,
+            ...(smScroll && beat !== undefined
+                ? { beat, halfBeats: halfMs / smScroll.msPerBeat }
+                : {}),
+        };
     }
 
     function handleMouseDown(e: React.MouseEvent<HTMLCanvasElement>) {
@@ -1108,7 +1206,7 @@ export function ReferencePane({
         // Armed Ctrl+A range select: clicks set the first and second points
         if (rangeSelectArmed && onRangeSelectPoint) {
             const point = rangePointAt(x, y, nowMs);
-            setAnchorPointer({ lane: point.lane, time: point.time });
+            setAnchorPointer(point);
             onRangeSelectPoint(point);
             return;
         }
@@ -1129,6 +1227,7 @@ export function ReferencePane({
             startX: x,
             startY: y,
             startTime: rawTime,
+            startBeat: mapYToBeatAt(y, nowMs),
             clickedNote,
             additive: e.shiftKey || e.ctrlKey || e.metaKey,
             moved: false,
@@ -1144,7 +1243,7 @@ export function ReferencePane({
 
         if (rangeSelectAnchor) {
             const point = rangePointAt(x, y, getActiveTimeMs());
-            setAnchorPointer({ lane: point.lane, time: point.time });
+            setAnchorPointer(point);
         }
         if (!drag) return;
         livePointerRef.current = { x, y };
@@ -1158,7 +1257,16 @@ export function ReferencePane({
         }
 
         const nowMs = getActiveTimeMs();
-        const startYNow = mapTimeToYAt(drag.startTime, nowMs);
+        const startYNow =
+            smScroll && drag.startBeat !== undefined
+                ? smBeatToY(
+                      createSmScrollFrame(smScroll, nowMs),
+                      drag.startBeat,
+                      pxPerMs,
+                      layout.hitY,
+                      upscroll,
+                  )
+                : mapTimeToYAt(drag.startTime, nowMs);
         setSelectionBox({ x1: drag.startX, y1: startYNow, x2: x, y2: y });
         updateBoxSelection(drag, x, y, nowMs);
     }
