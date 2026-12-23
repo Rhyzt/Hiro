@@ -87,8 +87,8 @@ export function TimelineOverview({
     );
 
     const density = useMemo(
-        () => buildDensityGraph(chart.notes, maxTime, bucketCount),
-        [chart.notes, maxTime, bucketCount],
+        () => buildDensityGraph(chart, maxTime, bucketCount),
+        [chart.notes, chart.smTiming, maxTime, bucketCount],
     );
 
     // Pre-render static unplayed & played bar layers only when chart/density/size changes

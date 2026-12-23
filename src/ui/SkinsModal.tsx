@@ -85,6 +85,8 @@ interface SkinsModalProps {
     upscroll: boolean;
     loadedAtlases: ReadonlyMap<string, LoadedSkinAtlas>;
     skinColumnWidths: Readonly<SkinColumnWidthMap>;
+    // Column width (px) the playfield uses for a keymode set to Auto
+    autoColumnWidth: (keyCount: number) => number;
     onChangeSkinColumnWidth: (
         skinId: string,
         keyCount: number,
@@ -120,6 +122,7 @@ export function SkinsModal({
     upscroll,
     loadedAtlases,
     skinColumnWidths,
+    autoColumnWidth,
     onChangeSkinColumnWidth,
     onAssignEditor,
     onAssignPlaytest,
@@ -605,7 +608,7 @@ export function SkinsModal({
                 min={MIN_COLUMN_WIDTH}
                 max={MAX_COLUMN_WIDTH}
                 step={1}
-                value={activeColumnWidth ?? 56}
+                value={activeColumnWidth ?? autoColumnWidth(previewKeys)}
                 onChange={(e) =>
                     onChangeSkinColumnWidth(
                         previewSkin.id,

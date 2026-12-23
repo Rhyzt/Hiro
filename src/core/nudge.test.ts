@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nudgeNotesBySnap } from "./edit";
+import { osuTimeMs, osuWholeMsNotes } from "./formats/osu";
 import type { Chart } from "./model";
 import type { ChartSection } from "./sections";
 
@@ -70,6 +71,35 @@ describe("nudgeNotesBySnap", () => {
         const back = nudgeNotesBySnap(fwd, new Set([1, 2]), 4, -1);
         expect(back.notes[0].time).toBeCloseTo(t1, 6);
         expect(back.notes[1].time).toBeCloseTo(t2, 6);
+    });
+
+    it("keeps whole-ms notes (.osu / .qua) on their snap lines", () => {
+        const timingPoints = [{ time: 0, bpm: 185, meter: 4 }]; // 81.08 ms
+        for (const format of ["osu", "qua"] as const) {
+            let chart = makeChart({
+                original: { format } as Chart["original"],
+                timingPoints,
+                notes: [{ id: 1, type: "rice", lane: 0, time: 0 }],
+            });
+            const step = 60000 / 185 / 4;
+            const nudge = (direction: 1 | -1) => {
+                chart = osuWholeMsNotes(
+                    nudgeNotesBySnap(chart, new Set([1]), 4, direction),
+                );
+            };
+            for (let i = 1; i <= 100; i++) {
+                nudge(1);
+                expect(chart.notes[0].time, `${format} +${i}`).toBe(
+                    osuTimeMs(i * step),
+                );
+            }
+            for (let i = 99; i >= 0; i--) {
+                nudge(-1);
+                expect(chart.notes[0].time, `${format} -${i}`).toBe(
+                    osuTimeMs(i * step),
+                );
+            }
+        }
     });
 
     it("respects BPM boundaries when stepping forward and backward", () => {

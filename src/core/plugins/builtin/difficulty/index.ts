@@ -14,7 +14,7 @@ import type {
     DifficultyCalculator,
     DifficultyReport,
 } from "./types";
-import { unsupportedDifficultyReport } from "./types";
+import { playableChartNotes, unsupportedDifficultyReport } from "./types";
 
 // Add future VSRG difficulty calculators (BMS, o2jam, etc.) here.
 export const DIFFICULTY_CALCULATORS: readonly DifficultyCalculator[] = [
@@ -301,10 +301,7 @@ export const difficultyCalculatorPlugin: HiroPlugin = {
         ],
     },
     async run(ctx, params) {
-        const playableCount = ctx.chart.notes.reduce(
-            (count, n) => (n.type === "mine" ? count : count + 1),
-            0,
-        );
+        const playableCount = playableChartNotes(ctx.chart).length;
         if (playableCount < 2) {
             return {
                 type: "analysis",

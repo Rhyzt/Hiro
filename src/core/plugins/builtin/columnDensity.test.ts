@@ -42,6 +42,28 @@ function makeChart(): Chart {
 }
 
 describe("Per-Column Density plugin", () => {
+    it("leaves out fake notes", () => {
+        const chart = makeChart();
+        const options = {
+            windowBeats: 4,
+            stepBeats: 1,
+            scope: "all",
+            noteMode: "all",
+            metric: "perWindow",
+        } as const;
+        const withFakes: Chart = {
+            ...chart,
+            notes: [
+                ...chart.notes,
+                { id: 20, type: "rice", lane: 1, time: 500, fake: true },
+                { id: 21, type: "rice", lane: 1, time: 2500, warped: true },
+            ],
+        };
+        expect(analyzeColumnDensity(withFakes, options)).toEqual(
+            analyzeColumnDensity(chart, options),
+        );
+    });
+
     it("measures exact half-open 1/1 beat windows across BPM changes and builds movable per-window column frames", () => {
         const chart = makeChart();
         const report = analyzeColumnDensity(chart, {

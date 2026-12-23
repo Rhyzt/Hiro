@@ -2,6 +2,8 @@ export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 2.5;
 export const DEFAULT_ZOOM = 0.5;
 
+const MAX_AUTO_LANE_WIDTH = 70; // px
+
 export interface FieldLayout {
     laneWidth: number; // px
     hitY: number; // y of the judgment line
@@ -45,7 +47,7 @@ export function computeFieldLayout(
     const margin = Math.min(32, Math.floor(width * 0.08));
     const available = Math.max(safeKeys * 8, width - margin);
     const maxFit = Math.max(8, Math.floor(available / safeKeys));
-    const autoWidth = Math.max(8, Math.min(70, maxFit));
+    const autoWidth = Math.max(8, Math.min(MAX_AUTO_LANE_WIDTH, maxFit));
     const laneWidth =
         preferredLaneWidth !== undefined &&
         Number.isFinite(preferredLaneWidth) &&
@@ -60,6 +62,16 @@ export function computeFieldLayout(
     const noteHeight = Math.max(10, Math.min(20, Math.round(laneWidth * 0.4)));
 
     return { laneWidth, hitY, noteHeight };
+}
+
+// Lane width of a keymode with no width set, in a pane `paneWidth` px wide
+// (undefined: no pane has been shown yet)
+export function autoLaneWidth(
+    paneWidth: number | undefined,
+    keyCount: number,
+): number {
+    if (paneWidth === undefined) return MAX_AUTO_LANE_WIDTH;
+    return computeFieldLayout(paneWidth, 0, keyCount).laneWidth;
 }
 
 // Destination rectangle that fills [dstW, dstH] while keeping the image aspect

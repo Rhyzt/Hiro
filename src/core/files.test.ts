@@ -133,6 +133,17 @@ describe("openMap", () => {
         );
     });
 
+    it("says that the map has no audio and cannot be opened", () => {
+        const missing = new MissingAudioError("song.mp3").message;
+        expect(missing).toContain("has no audio");
+        expect(missing).toContain('"song.mp3"');
+        expect(missing).toContain("cannot open a map from the library");
+        // A map that names no file does not show empty quotes
+        const unnamed = new MissingAudioError("").message;
+        expect(unnamed).toContain("has no audio");
+        expect(unnamed).not.toContain('""');
+    });
+
     it("opens with a black background when the image is missing", async () => {
         const fs = disk();
         fs.files.set("songs/set/audio.mp3", "audio");

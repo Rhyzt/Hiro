@@ -5,6 +5,7 @@ import {
     type Note,
     type TimingPoint,
 } from "../../model";
+import { isChartNoteUnjudgeable } from "../../smTiming";
 import type {
     AnalysisBlock,
     AnalysisTableRow,
@@ -217,7 +218,7 @@ export function analyzeColumnDensity(
 
     for (const n of sourceNotes) {
         if (n.lane < 0 || n.lane >= keyCount) continue;
-        if (n.type === "mine") continue;
+        if (n.type === "mine" || isChartNoteUnjudgeable(chart, n)) continue;
         if (opts.noteMode === "rice" && isHoldNote(n)) continue;
         if (opts.noteMode === "ln" && !isHoldNote(n)) continue;
 

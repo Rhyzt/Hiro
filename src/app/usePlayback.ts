@@ -109,6 +109,9 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
     // Latest toast callback for the player's stalled-output handler
     const showStageToastRef = useRef(showStageToast);
     showStageToastRef.current = showStageToast;
+    // Read when seeking: some callers keep a seek from an older render
+    const maxTimeRef = useRef(maxTime);
+    maxTimeRef.current = maxTime;
     const {
         sideModeRef,
         chartRef,
@@ -144,13 +147,21 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         }
     }
 
+    // The song (or the notes, while there is no audio) is as far as the
+    // position goes: past it the player stops at its end, so the editor and
+    // the sound would no longer be at the same moment
+    function clampPosition(ms: number): number {
+        return Math.min(Math.max(ms, 0), maxTimeRef.current);
+    }
+
     // Moves the editor and the sound to the same moment
-    function seek(ms: number) {
+    function seek(target: number) {
+        const ms = clampPosition(target);
         clock.publish(ms);
         setSeekVersion((v) => v + 1);
         if (sideModeRef.current === "playtest") {
             setPlaytestRun((prev) => ({
-                startTimeMs: Math.max(0, ms),
+                startTimeMs: ms,
                 runId: prev.runId + 1,
             }));
             return;
@@ -160,14 +171,15 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         metronome.reset();
     }
 
-    // Moves to `ms` and stays paused there: stops the preview, and in
-    // playtest restarts the run at `ms` without playing it (Play resumes)
-    function seekAndPause(ms: number) {
+    // Moves to `target` and stays paused there: stops the preview, and in
+    // playtest restarts the run at `target` without playing it (Play resumes)
+    function seekAndPause(target: number) {
+        const ms = clampPosition(target);
         if (sideModeRef.current === "playtest") {
             clock.publish(ms);
             setSeekVersion((v) => v + 1);
             setPlaytestRun((prev) => ({
-                startTimeMs: Math.max(0, ms),
+                startTimeMs: ms,
                 runId: prev.runId + 1,
                 startPaused: true,
             }));

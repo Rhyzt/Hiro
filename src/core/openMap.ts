@@ -31,8 +31,10 @@ export class MissingAudioError extends Error {
         details?: { mapPath?: string; title?: string; diffName?: string },
     ) {
         super(
-            `The audio file "${fileName}" was not found next to the map. ` +
-                "A map cannot be edited without its audio.",
+            (fileName === ""
+                ? "This map has no audio: its file does not name one. "
+                : `This map has no audio: the file "${fileName}" was not found next to it. `) +
+                "Hiro cannot open a map from the library without its audio.",
         );
         this.name = "MissingAudioError";
         this.fileName = fileName;

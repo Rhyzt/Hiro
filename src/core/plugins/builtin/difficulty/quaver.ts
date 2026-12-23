@@ -15,7 +15,7 @@ import type {
     DifficultyReport,
     HardestSection,
 } from "./types";
-import { buildTimeline } from "./types";
+import { buildTimeline, playableChartNotes } from "./types";
 
 const SECONDS_TO_MILLISECONDS = 1000;
 const BIN_SIZE_MS = 1000;
@@ -718,8 +718,8 @@ export function calculateQuaverDifficulty(
     const rate = Math.min(3, Math.max(0.1, options.rate || 1));
     const keyCount = Math.max(1, chart.keyCount);
 
-    const playableNotes = chart.notes.filter(
-        (n) => n.lane >= 0 && n.lane < keyCount && n.type !== "mine",
+    const playableNotes = playableChartNotes(chart).filter(
+        (n) => n.lane >= 0 && n.lane < keyCount,
     );
 
     const prepared: PreparedNote[] = [...playableNotes]

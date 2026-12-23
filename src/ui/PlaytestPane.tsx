@@ -516,6 +516,7 @@ export function PlaytestPane({
 
     const liveRef = useRef({
         chart,
+        maxTime,
         pxPerMs,
         rateIndependent,
         upscroll,
@@ -544,6 +545,7 @@ export function PlaytestPane({
     });
     liveRef.current = {
         chart,
+        maxTime,
         pxPerMs,
         rateIndependent,
         upscroll,
@@ -705,7 +707,10 @@ export function PlaytestPane({
             if (hasAudio) return player.visualTimeMs();
             const rate = liveRef.current.playbackRate;
             const { anchorPerf, anchorSong } = demoClockRef.current;
-            return anchorSong + (nowPerf - anchorPerf) * rate;
+            return Math.min(
+                anchorSong + (nowPerf - anchorPerf) * rate,
+                liveRef.current.maxTime,
+            );
         }
 
         // Song time at which a key event happened (its timeStamp), not when

@@ -11,7 +11,7 @@ import type {
     DifficultyReport,
     DifficultyTimelineBin,
 } from "./types";
-import { unsupportedDifficultyReport } from "./types";
+import { playableChartNotes, unsupportedDifficultyReport } from "./types";
 
 export const MINACALC_MIN_RATE = 0.7;
 export const MINACALC_MAX_RATE = 2.0;
@@ -201,7 +201,8 @@ export async function calculateEtternaBlocks(
 
     const blockSec = blockMs / 1000;
     const byBlock = new Map<number, MinaCalcRow[]>();
-    for (const row of buildMinaCalcRows(chart.notes, chart.keyCount)) {
+    const played = playableChartNotes(chart);
+    for (const row of buildMinaCalcRows(played, chart.keyCount)) {
         const block = Math.floor(row.time / blockSec + 1e-9);
         const local = {
             notes: row.notes,
@@ -246,7 +247,7 @@ export async function calculateEtternaWindows(
     if (reason) throw new Error(reason);
     if (!blocksBackend) throw new Error(NO_BACKEND_REASON);
 
-    const rows = buildMinaCalcRows(chart.notes, chart.keyCount);
+    const rows = buildMinaCalcRows(playableChartNotes(chart), chart.keyCount);
     const windowSec = windowMs / 1000;
     const rated: number[] = [];
     const windows: MinaCalcRow[][] = [];
@@ -317,7 +318,10 @@ export async function calculateEtternaDifficulty(
         );
     }
 
-    const rows = buildMinaCalcRows(chart.notes, keyCount);
+    const playable = playableChartNotes(chart).filter(
+        (n) => n.lane >= 0 && n.lane < keyCount,
+    );
+    const rows = buildMinaCalcRows(playable, keyCount);
     if (rows.length < 2) {
         return unsupportedDifficultyReport(
             etternaCalculator,
@@ -330,9 +334,6 @@ export async function calculateEtternaDifficulty(
     if (!scores) {
         throw new Error("MinaCalc returned no result.");
     }
-    const playable = chart.notes.filter(
-        (n) => n.type !== "mine" && n.lane >= 0 && n.lane < keyCount,
-    );
     const activeSec = Math.max(
         0,
         rows[rows.length - 1].time - rows[0].time,

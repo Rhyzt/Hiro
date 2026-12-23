@@ -5,6 +5,7 @@ import {
     useState,
     type ComponentProps,
     type Dispatch,
+    type RefObject,
     type SetStateAction,
 } from "react";
 import {
@@ -22,6 +23,7 @@ import {
     resolveContextSkin,
     type HiroSkin,
 } from "../core/skin";
+import { autoLaneWidth } from "../core/view";
 import {
     deleteUserSkin,
     listUserSkins,
@@ -37,6 +39,8 @@ export interface UseSkinsOptions {
     setSettings: Dispatch<SetStateAction<Settings>>;
     activeKeyCount: number;
     referenceKeyCount?: number;
+    // Last width (px) of the editor's playfield pane (undefined: not shown yet)
+    editorPaneWidthRef: RefObject<number | undefined>;
 }
 
 export function useSkins({
@@ -44,6 +48,7 @@ export function useSkins({
     setSettings,
     activeKeyCount,
     referenceKeyCount,
+    editorPaneWidthRef,
 }: UseSkinsOptions) {
     const [skinsOpen, setSkinsOpen] = useState(false);
     const skinsOpenRef = useRef(skinsOpen);
@@ -288,6 +293,8 @@ export function useSkins({
         upscroll: settings.upscroll,
         loadedAtlases: skinAtlases,
         skinColumnWidths: settings.skinColumnWidths,
+        autoColumnWidth: (keyCount) =>
+            autoLaneWidth(editorPaneWidthRef.current, keyCount),
         onChangeSkinColumnWidth: (skinId, keyCount, widthPx) =>
             setSettings((prev) => ({
                 ...prev,

@@ -1,4 +1,5 @@
 import type { Chart, ChartFormat, Note } from "../../../model";
+import { isChartNoteUnjudgeable } from "../../../smTiming";
 import type { AnalysisSeriesPoint } from "../../types";
 
 export interface DifficultyCalcOptions {
@@ -85,6 +86,16 @@ export interface DifficultyCalculator {
         chart: Chart,
         options: DifficultyCalcOptions,
     ): DifficultyReport | Promise<DifficultyReport>;
+}
+
+// The notes a player hits: mines and fake notes (see isChartNoteUnjudgeable)
+// do not count towards the difficulty
+export function playableChartNotes(
+    chart: Pick<Chart, "notes" | "smTiming">,
+): Note[] {
+    return chart.notes.filter(
+        (n) => n.type !== "mine" && !isChartNoteUnjudgeable(chart, n),
+    );
 }
 
 // Timeline of a calculator's grid; stretches without notes are left out

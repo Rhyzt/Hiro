@@ -4,6 +4,7 @@ import { gridLines, snapTimesInRange } from "./grid";
 import { noteTimesInWindow } from "./schedule";
 import { snapStep, snapTime, stepSnap, timingPointAt } from "./timing";
 import {
+    autoLaneWidth,
     clampZoom,
     computeFieldLayout,
     coverRect,
@@ -155,6 +156,19 @@ describe("screen conversions", () => {
             expect(layout.hitY).toBeGreaterThan(0);
             expect(layout.hitY).toBeLessThan(500);
         }
+    });
+
+    it("tells the automatic lane width of a keymode in a pane", () => {
+        expect(autoLaneWidth(1200, 4)).toBe(70);
+        expect(autoLaneWidth(1200, 7)).toBe(70);
+        expect(autoLaneWidth(900, 18)).toBe(48);
+        for (let k = 1; k <= 18; k++) {
+            expect(autoLaneWidth(777, k)).toBe(
+                computeFieldLayout(777, 600, k).laneWidth,
+            );
+        }
+        // No pane shown yet
+        expect(autoLaneWidth(undefined, 18)).toBe(70);
     });
 
     it("computes cover-fit rectangles without distorting aspect ratio and clamps zoom", () => {

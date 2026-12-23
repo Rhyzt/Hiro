@@ -4,6 +4,7 @@ import {
     type Note,
     type NoteType,
 } from "../core/model";
+import { osuTimeMs, usesWholeMsNotes } from "../core/formats/osu";
 import { coverRect, fieldLeft, timeToY, yToTime } from "../core/view";
 import {
     detailedGridLines,
@@ -1258,6 +1259,12 @@ export function drawField(
         ? axisRangesToTimes(smFrame.track, axisRanges)
         : fieldVisibleTimeRanges(rangeParams);
 
+    // .osu / .qua notes sit on whole ms: their snap, BPM and SV lines are drawn
+    // there too, so a line goes through the notes placed on it
+    const lineTimeMs = usesWholeMsNotes(chart)
+        ? osuTimeMs
+        : (t: number) => t;
+
     const timeVisible = (t: number) =>
         visibleRanges.some((r) => t >= r.start - 1 && t <= r.end + 1);
     const spanVisible = (start: number, end: number) =>
@@ -1501,7 +1508,7 @@ export function drawField(
                 view.snapDivisor,
             )) {
                 addGridLine(
-                    toYWithCursor(line.time, gridCursor),
+                    toYWithCursor(lineTimeMs(line.time), gridCursor),
                     line.kind,
                     line.snapDivisor,
                 );
@@ -1593,7 +1600,7 @@ export function drawField(
             }
         } else {
             for (const tp of chart.timingPoints) {
-                if (timeVisible(tp.time)) drawRedLine(toY(tp.time));
+                if (timeVisible(tp.time)) drawRedLine(toY(lineTimeMs(tp.time)));
             }
         }
         ctx.lineWidth = 1;
@@ -1634,7 +1641,7 @@ export function drawField(
                     const { start, end } = svSpans[s];
                     for (let idx = start; idx < end; idx += svStride) {
                         const sv = svs[idx];
-                        const y = toYWithCursor(sv.time, svCursor);
+                        const y = toYWithCursor(lineTimeMs(sv.time), svCursor);
                         if (!Number.isFinite(y) || y < -20 || y > height + 20) {
                             continue;
                         }

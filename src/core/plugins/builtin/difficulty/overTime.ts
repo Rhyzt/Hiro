@@ -11,6 +11,7 @@ import type {
     DifficultyCalculator,
     DifficultyTimelineBin,
 } from "./types";
+import { playableChartNotes } from "./types";
 
 export const MIN_BLOCK_MS = 1000;
 export const MAX_BLOCK_MS = 30000;
@@ -52,7 +53,7 @@ export function overTimeWindowStarts(
     if (step.stepSnap === undefined && step.stepMs === undefined) return null;
     let first = Infinity;
     let last = -Infinity;
-    for (const note of chart.notes) {
+    for (const note of playableChartNotes(chart)) {
         if (note.time < first) first = note.time;
         if (note.time > last) last = note.time;
     }

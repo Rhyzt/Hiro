@@ -817,7 +817,9 @@ export function moveNotesFrom(
     return moved === atOrigin ? chart : moved;
 }
 
-const NUDGE_GRID_TOLERANCE = 0.5; // ms: treat anchor as snapped when within half a ms
+// ms: treat the anchor as snapped when this close to a line. .osu / .qua notes
+// are truncated to whole ms (see osuTimeMs), up to 1 ms before their line.
+const NUDGE_GRID_TOLERANCE = 1;
 
 // Shifts all unlocked notes in `ids` forward (direction = 1) or backward (-1)
 // by one step of the active snap divisor. Anchors to the earliest movable note:

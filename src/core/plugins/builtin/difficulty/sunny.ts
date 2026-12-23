@@ -9,9 +9,9 @@
  * grants no license to it (see THIRD-PARTY-NOTICES.md).
  *
  * Deviations, all required to run inside an editor:
- * - Notes come from the Hiro chart instead of a .osu file (mines ignored,
- *   rolls count as long notes, lifts as taps). Times are floored to whole ms
- *   exactly like the reference parser does, after applying the rate.
+ * - Notes come from the Hiro chart instead of a .osu file (mines and fakes
+ *   ignored, rolls count as long notes, lifts as taps). Times are floored to
+ *   whole ms exactly like the reference parser does, after applying the rate.
  * - Columns without notes are treated as idle (the reference crashes).
  * - Charts above 10K are reported as unsupported (no cross-column matrix).
  */
@@ -31,7 +31,7 @@ import type {
     DifficultyReport,
     HardestSection,
 } from "./types";
-import { unsupportedDifficultyReport } from "./types";
+import { playableChartNotes, unsupportedDifficultyReport } from "./types";
 
 export const SUNNY_DEFAULT_OD = 8;
 export const SUNNY_MAX_KEYS = 10;
@@ -909,7 +909,8 @@ export function calculateSunnyDifficulty(
     }
 
     const { od, source } = resolveSunnyOd(chart, options);
-    const input = buildSunnyInput(chart.notes, keyCount, rate);
+    const playable = playableChartNotes(chart);
+    const input = buildSunnyInput(playable, keyCount, rate);
     if (input.length < 2) {
         return unsupportedDifficultyReport(
             sunnyCalculator,
@@ -957,7 +958,6 @@ export function calculateSunnyDifficulty(
     const peakStrain = n > 0 ? core.D[peakIdx] : 0;
     const avgStrain = weightedMeanOf(core.D, core.weights);
 
-    const playable = chart.notes.filter((nt) => nt.type !== "mine");
     let firstTime = Infinity;
     let lastTime = 0;
     for (const nt of playable) {

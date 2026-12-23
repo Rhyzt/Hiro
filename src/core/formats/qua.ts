@@ -13,6 +13,7 @@ import { dominantBpm, MAX_ABS_SV } from "../svEdit";
 import { timingPointAt } from "../timing";
 import { roundBpm, sanitizeBpm } from "../timingEdit";
 import { singleLine } from "./fileText";
+import { osuTimeMs } from "./osu";
 
 interface QuaTimingPoint {
     startTime: number;
@@ -1038,10 +1039,13 @@ export function writeQua(chart: Chart): string {
     } else {
         lines.push("HitObjects:");
         for (const n of writableNotes) {
-            lines.push(`- StartTime: ${Math.round(n.time)}`);
+            // Truncated like Quaver's own editor does (see usesWholeMsNotes)
+            const time = osuTimeMs(n.time);
+            lines.push(`- StartTime: ${time}`);
             lines.push(`  Lane: ${n.lane + 1}`);
             if (isHoldNote(n)) {
-                lines.push(`  EndTime: ${Math.round(n.release)}`);
+                const release = Math.max(time + 1, osuTimeMs(n.release));
+                lines.push(`  EndTime: ${release}`);
             }
             if (n.type === "mine") {
                 lines.push("  Type: Mine");

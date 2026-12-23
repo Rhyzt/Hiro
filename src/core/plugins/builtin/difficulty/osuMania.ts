@@ -10,7 +10,7 @@ import type {
     DifficultyReport,
     HardestSection,
 } from "./types";
-import { buildTimeline } from "./types";
+import { buildTimeline, playableChartNotes } from "./types";
 
 const DIFFICULTY_MULTIPLIER = 0.018;
 const INDIVIDUAL_DECAY_BASE = 0.125;
@@ -402,7 +402,7 @@ export function calculateOsuManiaDifficulty(
     const rate = Math.min(3, Math.max(0.1, options.rate || 1));
     const keyCount = Math.max(1, chart.keyCount);
 
-    const playableNotes = chart.notes.filter((n) => n.type !== "mine");
+    const playableNotes = playableChartNotes(chart);
     const core = computeOsuManiaCore(playableNotes, keyCount, rate, false);
     const hasLns = playableNotes.some((n) => isHoldNote(n));
     const riceCore = hasLns

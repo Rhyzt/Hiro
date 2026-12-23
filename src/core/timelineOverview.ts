@@ -1,4 +1,5 @@
-import type { Chart, Note } from "./model";
+import type { Chart } from "./model";
+import { isChartNoteUnjudgeable } from "./smTiming";
 
 export const OVERVIEW_PAD_X = 6;
 const BOOKMARK_MATCH_MS = 20;
@@ -73,15 +74,20 @@ export interface DensityGraph {
 
 // Computes true notes-per-second (NPS) across `bucketCount` evenly spaced
 // sample positions using a 1000 ms sliding window centered on each sample.
-// Assumes `notes` are sorted by ascending `time`.
+// Assumes the notes are sorted by ascending `time`. Mines and fake notes are
+// not played, so they do not count.
 export function buildDensityGraph(
-    notes: readonly Note[],
+    chart: Pick<Chart, "notes" | "smTiming">,
     maxTime: number,
     bucketCount: number,
 ): DensityGraph {
     if (maxTime <= 0 || bucketCount <= 0) {
         return { points: [], maxNps: 0, avgNps: 0 };
     }
+
+    const notes = chart.notes.filter(
+        (n) => n.type !== "mine" && !isChartNoteUnjudgeable(chart, n),
+    );
 
     const halfWindow = 500; // 1000 ms window -> count equals notes per second
     const points: DensityPoint[] = new Array(bucketCount);

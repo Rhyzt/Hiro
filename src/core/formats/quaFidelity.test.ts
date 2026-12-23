@@ -80,6 +80,23 @@ describe(".qua round-trip fidelity", () => {
         );
     });
 
+    it("truncates note times to whole ms like Quaver's editor", () => {
+        const chart = parseQua(QUA);
+        const [first, second] = chart.notes;
+        const out = writeQua({
+            ...chart,
+            notes: [
+                { ...first, time: 567.9 },
+                { ...second, type: "ln", time: 600.7, release: 729.73 },
+                // A tail never lands on its head
+                { ...second, id: 90, type: "ln", time: 800.2, release: 800.9 },
+            ],
+        });
+        expect(out).toContain("- StartTime: 567\n  Lane: 1\n");
+        expect(out).toContain("- StartTime: 600\n  Lane: 2\n  EndTime: 729\n");
+        expect(out).toContain("- StartTime: 800\n  Lane: 2\n  EndTime: 801\n");
+    });
+
     it("keeps empty metadata empty instead of writing the placeholder", () => {
         const chart = parseQua(QUA);
         expect(chart.metadata.title).toBe("Untitled");

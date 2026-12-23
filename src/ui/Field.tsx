@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
-    chartFormat,
     isHoldNote,
     type Chart,
     type Note,
     type NoteType,
 } from "../core/model";
-import { osuTimeMs } from "../core/formats/osu";
+import { osuTimeMs, usesWholeMsNotes } from "../core/formats/osu";
+import {
+    isPastSongEnd,
+    lastHoldEndInSong,
+    movesPastSongEnd,
+} from "../core/songEnd";
 import type { SnapColorConfig } from "../core/snapColors";
 import {
     drawField,
@@ -103,6 +107,28 @@ function osuWholeMsGhosts(ghosts: FieldGhost[]): FieldGhost[] {
         return time === g.time && release === g.release
             ? g
             : { ...g, time, release };
+    });
+}
+
+// Where the notes of these ghosts will land: on the whole ms of a .osu / .qua
+// (see usesWholeMsNotes) and inside the song (see keepNotesInSong)
+function ghostsAsPlaced(
+    raw: FieldGhost[],
+    chart: Chart,
+    songEndMs: number,
+): FieldGhost[] {
+    const ghosts = usesWholeMsNotes(chart) ? osuWholeMsGhosts(raw) : raw;
+    if (
+        !ghosts.some((g) => isPastSongEnd(g.release ?? g.time, songEndMs))
+    ) {
+        return ghosts;
+    }
+    return ghosts.map((g) => {
+        if (isPastSongEnd(g.time, songEndMs)) return { ...g, invalid: true };
+        if (g.release === undefined || !isPastSongEnd(g.release, songEndMs)) {
+            return g;
+        }
+        return { ...g, release: lastHoldEndInSong(chart, songEndMs) };
     });
 }
 
@@ -212,6 +238,10 @@ interface FieldProps {
     // Blocks pointer editing (layout customize mode) without hiding notes
     interactionLocked?: boolean;
     preferredLaneWidth?: number;
+    // Kept at the current width (px) of the pane
+    paneWidthRef?: RefObject<number | undefined>;
+    // Length of the song (0: no song): ghosts past it show as not placeable
+    songEndMs?: number;
     // Field center as a fraction of the pane width (0.5 = centered)
     fieldAnchor?: number;
     player?: Player;
@@ -321,7 +351,7 @@ export function Field({
     selectedIds,
     background,
     backgroundDim,
-    extraGhosts,
+    extraGhosts: rawExtraGhosts,
     keyLabels,
     activeLanes,
     svTrack,
@@ -337,6 +367,8 @@ export function Field({
     hideNotes,
     interactionLocked = false,
     preferredLaneWidth,
+    paneWidthRef,
+    songEndMs = 0,
     fieldAnchor,
     player,
     playing = false,
@@ -382,14 +414,18 @@ export function Field({
     // Ghost previews live outside React state: hovering redraws the canvas
     // directly, and only when the ghosts actually changed
     const ghostsRef = useRef<FieldGhost[]>(NO_GHOSTS);
-    function setGhosts(raw: FieldGhost[]) {
-        // .osu: the preview sits on the whole ms the note will get (see
-        // osuWholeMsNotes), so it shows exactly where the note lands
-        const next = chartFormat(chart) === "osu" ? osuWholeMsGhosts(raw) : raw;
+    // `endMs`: 0 for a group being moved, which is refused as a whole
+    function setGhosts(raw: FieldGhost[], endMs: number = songEndMs) {
+        const next = ghostsAsPlaced(raw, chart, endMs);
         if (sameGhosts(ghostsRef.current, next)) return;
         ghostsRef.current = next;
         requestCanvasRedraw();
     }
+    const extraGhosts = useMemo(
+        () =>
+            rawExtraGhosts && ghostsAsPlaced(rawExtraGhosts, chart, songEndMs),
+        [rawExtraGhosts, chart, songEndMs],
+    );
     const [dimNoteIds, setDimNoteIds] = useState<
         ReadonlySet<number> | undefined
     >(undefined);
@@ -501,6 +537,7 @@ export function Field({
             const width = Math.floor(el.clientWidth);
             const height = Math.floor(el.clientHeight);
             if (width > 0 && height > 0) {
+                if (paneWidthRef) paneWidthRef.current = width;
                 setSize((prev) =>
                     prev.width === width && prev.height === height
                         ? prev
@@ -1726,15 +1763,6 @@ export function Field({
                 time: deltaTime,
                 beats: deltaBeats,
             };
-            const invalid = !canMoveNotes(
-                chart,
-                drag.ids,
-                deltaLane,
-                deltaTime,
-                sections,
-                deltaBeats,
-            );
-
             const move = noteMover(
                 chart,
                 drag.ids,
@@ -1742,6 +1770,16 @@ export function Field({
                 deltaTime,
                 deltaBeats,
             );
+            const invalid =
+                !canMoveNotes(
+                    chart,
+                    drag.ids,
+                    deltaLane,
+                    deltaTime,
+                    sections,
+                    deltaBeats,
+                ) || movesPastSongEnd(drag.notes, move, songEndMs);
+
             setGhosts(
                 drag.notes.map((n) => {
                     const moved = move(n);
@@ -1763,6 +1801,7 @@ export function Field({
                         invalid,
                     };
                 }),
+                0,
             );
             return;
         }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { demoChart } from "../demo";
-import type { Note } from "./model";
+import type { Note, SmTimingData } from "./model";
 import {
     buildDensityGraph,
     densityColorAt,
@@ -69,7 +69,7 @@ describe("timelineOverview", () => {
             { id: 4, type: "rice", lane: 3, time: 1600 },
         ];
         // 10 buckets across 10,000 ms -> bucket 1 center is 1500 ms (window 1000..2000)
-        const graph = buildDensityGraph(notes, 10000, 10);
+        const graph = buildDensityGraph({ notes }, 10000, 10);
         expect(graph.points).toHaveLength(10);
         expect(graph.points[1]).toMatchObject({
             riceNps: 3,
@@ -79,6 +79,47 @@ describe("timelineOverview", () => {
         expect(graph.maxNps).toBe(4);
         // Farther bucket (center 8500 ms) is empty
         expect(graph.points[8].totalNps).toBe(0);
+    });
+
+    it("only counts the notes that are played", () => {
+        const notes: Note[] = [
+            { id: 1, type: "rice", lane: 0, time: 1000 },
+            { id: 2, type: "rice", lane: 1, time: 1200, fake: true },
+            { id: 3, type: "ln", lane: 2, time: 1300, release: 1700, fake: true },
+            { id: 4, type: "rice", lane: 2, time: 1400, warped: true },
+            { id: 5, type: "mine", lane: 3, time: 1600 },
+        ];
+        const graph = buildDensityGraph({ notes }, 10000, 10);
+        expect(graph.points[1]).toMatchObject({
+            riceNps: 1,
+            lnNps: 0,
+            totalNps: 1,
+        });
+        expect(graph.maxNps).toBe(1);
+        // The window leaves the skipped notes behind without going negative
+        expect(graph.points[8].totalNps).toBe(0);
+    });
+
+    it("skips notes inside a #FAKES range", () => {
+        const smTiming: SmTimingData = {
+            offsetSec: 0,
+            bpms: [{ beat: 0, value: 120 }],
+            stops: [],
+            delays: [],
+            warps: [],
+            scrolls: [],
+            speeds: [],
+            fakes: [{ beat: 4, value: 4 }],
+            tickcounts: [],
+            combos: [],
+            timeSignatures: [],
+        };
+        const notes: Note[] = [
+            { id: 1, type: "rice", lane: 0, time: 1000 },
+            { id: 2, type: "rice", lane: 1, time: 2500 },
+        ];
+        const graph = buildDensityGraph({ notes, smTiming }, 5000, 5);
+        expect(graph.points.map((p) => p.totalNps)).toEqual([1, 1, 0, 0, 0]);
     });
 
     it("round-trips X <-> time coordinates and clamps out of bounds", () => {

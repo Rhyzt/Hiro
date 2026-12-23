@@ -494,6 +494,8 @@ export default function App() {
         [],
     );
     const [fieldDragging, setFieldDragging] = useState(false);
+    // Last width of the editor's playfield pane, for the Auto column width
+    const editorPaneWidthRef = useRef<number | undefined>(undefined);
     const [seekVersion, setSeekVersion] = useState(0);
 
     // Sound: the player is the master clock; the editor follows its time
@@ -551,6 +553,13 @@ export default function App() {
         onEntryKeyChanged: (fromKey, toKey) =>
             workTimer.renameKey(fromKey, toKey),
         onAudioReady: () => {
+            // While the song decoded, the position could go as far as the
+            // notes do: bring it back inside the song
+            if (clock.getNow() > player.durationMs) {
+                clock.publish(player.durationMs);
+                player.seek(player.durationMs);
+                setSeekVersion((v) => v + 1);
+            }
             clicker.reset(clock.getNow());
             metronome.reset();
             setDuration(player.durationMs);
@@ -586,6 +595,7 @@ export default function App() {
         openingPath,
         audioLoading,
         edit,
+        editNotes,
         changeSelection,
         undoHistory,
         redoHistory,
@@ -779,6 +789,7 @@ export default function App() {
         referenceLaneWidth,
         skinsModalProps,
     } = useSkins({
+        editorPaneWidthRef,
         settings,
         setSettings,
         activeKeyCount: chart.keyCount,
@@ -1233,7 +1244,7 @@ export default function App() {
         clock,
         settings,
         isEditingLocked,
-        edit,
+        edit: editNotes,
         changeSelection,
         undoHistory,
         redoHistory,
@@ -1741,7 +1752,7 @@ export default function App() {
             setRefSelectedIds,
             isEditingLocked,
             requestNewChart,
-            edit,
+            edit: editNotes,
             changeSelection,
             recordActiveSnapIfCustom,
             deleteSelected,
@@ -3234,6 +3245,8 @@ export default function App() {
                                             svTrack={svTrack}
                                             smScroll={smScroll}
                                             preferredLaneWidth={editorLaneWidth}
+                                            paneWidthRef={editorPaneWidthRef}
+                                            songEndMs={duration}
                                             fieldAnchor={editorFieldAnchor}
                                             interactionLocked={uiLayoutState.customizing}
                                             backgroundDim={settings.backgroundDim}
@@ -3280,7 +3293,7 @@ export default function App() {
                                             }
                                             onPlace={(lane, start, end, noteType, at) => {
                                                 recordActiveSnapIfCustom();
-                                                edit((c) =>
+                                                editNotes((c) =>
                                                     addNote(
                                                         c,
                                                         lane,
@@ -3294,7 +3307,7 @@ export default function App() {
                                             }}
                                             onPlaceRices={(lanes, spots, noteType) => {
                                                 recordActiveSnapIfCustom();
-                                                edit((c) =>
+                                                editNotes((c) =>
                                                     addRiceGrid(
                                                         c,
                                                         lanes,
@@ -3307,7 +3320,7 @@ export default function App() {
                                             }}
                                             onResize={(id, release, holdType, beat) => {
                                                 recordActiveSnapIfCustom();
-                                                edit((c) =>
+                                                editNotes((c) =>
                                                     resizeNote(
                                                         c,
                                                         id,
@@ -3325,7 +3338,7 @@ export default function App() {
                                                 deltaBeats,
                                             ) => {
                                                 recordActiveSnapIfCustom();
-                                                edit((c) =>
+                                                editNotes((c) =>
                                                     moveNotesFrom(
                                                         c,
                                                         origins,

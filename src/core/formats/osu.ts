@@ -1,4 +1,5 @@
 import {
+    chartFormat,
     isHoldNote,
     type BreakPeriod,
     type Chart,
@@ -273,11 +274,18 @@ export function osuTimeMs(time: number): number {
     return Math.floor(time + OSU_TIME_EPS_MS);
 }
 
-// Every note of a .osu chart on the whole ms osu! itself would use (heads
-// and LN tails truncated, see osuTimeMs). Keeps notes placed in Hiro on the
-// exact same time as osu!'s notes on that snap line, instead of up to 1 ms
-// after them. LN tails stay at least 1 ms after their head. Returns the same
-// chart when every time is already whole.
+// True for the formats whose own editor truncates note times to whole ms:
+// osu! (see osuTimeMs) and Quaver, which casts the snap time to an int
+export function usesWholeMsNotes(chart: Pick<Chart, "original">): boolean {
+    const format = chartFormat(chart);
+    return format === "osu" || format === "qua";
+}
+
+// Every note of a .osu / .qua chart on the whole ms the game's own editor
+// would use (heads and LN tails truncated, see osuTimeMs). Keeps notes placed
+// in Hiro on the exact same time as the game's notes on that snap line,
+// instead of up to 1 ms after them. LN tails stay at least 1 ms after their
+// head. Returns the same chart when every time is already whole.
 export function osuWholeMsNotes(chart: Chart): Chart {
     let changed = false;
     const notes = chart.notes.map((n) => {

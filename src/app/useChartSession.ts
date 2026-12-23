@@ -48,7 +48,7 @@ import {
     parseSmCharts,
     replaceSmExtensionWithSsc,
 } from "../core/formats/sm";
-import { osuWholeMsNotes } from "../core/formats/osu";
+import { osuWholeMsNotes, usesWholeMsNotes } from "../core/formats/osu";
 import {
     breakMerge,
     commitChart,
@@ -78,6 +78,11 @@ import {
 } from "../core/library";
 import { estimateDecodeLagMs } from "../core/decodeParity";
 import { removeFakeNotes } from "../core/edit";
+import {
+    countNotesPastSongEnd,
+    keepNotesInSong,
+    trimNotesPastSongEnd,
+} from "../core/songEnd";
 import {
     chartFormat,
     isHoldNote,
@@ -438,6 +443,9 @@ export interface UseChartSessionResult {
         nextSelectedIds?: ReadonlySet<number>,
         label?: string,
     ) => void;
+    // `edit` for placing, resizing and moving notes: nothing new lands after
+    // the end of the song
+    editNotes: UseChartSessionResult["edit"];
     changeSelection: (nextIds: ReadonlySet<number>) => void;
     undoHistory: () => void;
     redoHistory: () => void;
@@ -732,6 +740,60 @@ export function useChartSession(
             locked > 0
                 ? `Removed ${removed} fake ${removed === 1 ? "note" : "notes"} (${locked} in locked sections kept) — Ctrl+Z to undo`
                 : `Removed ${removed} fake ${removed === 1 ? "note" : "notes"} — Ctrl+Z to undo`,
+            "ok",
+        );
+    }
+
+    // Notes after the end of the song can never be played: say so once the
+    // song is loaded and offer to remove them (nothing changes until then)
+    function warnNotesPastSongEnd(opened: Chart) {
+        const count = countNotesPastSongEnd(opened, player.durationMs);
+        if (count === 0) return;
+        const token = shownMapTokenRef.current;
+        showStageToast(
+            `${count} ${count === 1 ? "note is" : "notes are"} after the end of the song`,
+            "warn",
+            {
+                label: "Remove",
+                run: () => {
+                    // The toast can outlive its map for a moment
+                    if (token === shownMapTokenRef.current) {
+                        removeNotesPastSongEnd();
+                    }
+                },
+            },
+        );
+    }
+
+    function removeNotesPastSongEnd() {
+        const active = sessionRef.current;
+        if (!active || active.readOnly) return;
+        const songEndMs = player.durationMs;
+        const current = chartRef.current;
+        const { removed, shortened, locked } = trimNotesPastSongEnd(
+            current,
+            songEndMs,
+            current.sections,
+        );
+        const kept =
+            locked > 0
+                ? `${locked} ${locked === 1 ? "note" : "notes"} in locked sections kept`
+                : "";
+        if (removed + shortened === 0) {
+            if (kept !== "") showStageToast(kept, "warn");
+            return;
+        }
+        edit((c) => trimNotesPastSongEnd(c, songEndMs, c.sections).chart);
+        const done = [
+            ...(removed > 0
+                ? [`removed ${removed} ${removed === 1 ? "note" : "notes"}`]
+                : []),
+            ...(shortened > 0
+                ? [`shortened ${shortened} long ${shortened === 1 ? "note" : "notes"}`]
+                : []),
+        ].join(", ");
+        showStageToast(
+            `${done[0].toUpperCase()}${done.slice(1)}${kept !== "" ? ` (${kept})` : ""} — Ctrl+Z to undo`,
             "ok",
         );
     }
@@ -1995,10 +2057,11 @@ export function useChartSession(
         );
     }
 
-    // .osu charts keep every note on the whole ms osu! uses, so notes placed,
-    // moved or pasted in Hiro line up exactly with the map's own notes
+    // .osu and .qua charts keep every note on the whole ms the game uses, so
+    // notes placed, moved or pasted in Hiro line up exactly with the map's own
+    // notes
     function wholeMsForOsu(c: Chart): Chart {
-        return chartFormat(c) === "osu" ? osuWholeMsNotes(c) : c;
+        return usesWholeMsNotes(c) ? osuWholeMsNotes(c) : c;
     }
 
     // Read-only maps (osu!lazer, non-UTF-8 files) can't be saved, so edits are
@@ -2081,6 +2144,21 @@ export function useChartSession(
             pruneSelection: true,
             skipUnchanged: true,
         });
+    }
+
+    function editNotes(
+        change: (c: Chart) => Chart,
+        mergeKey?: string,
+        nextSelectedIds?: ReadonlySet<number>,
+        label?: string,
+    ) {
+        const songEndMs = player.durationMs;
+        edit(
+            (c) => keepNotesInSong(c, wholeMsForOsu(change(c)), songEndMs),
+            mergeKey,
+            nextSelectedIds,
+            label,
+        );
     }
 
     function changeSelection(nextIds: ReadonlySet<number>) {
@@ -3150,6 +3228,9 @@ export function useChartSession(
         );
         setAudioLoading(false);
         editor.onAudioReady();
+        if (!sessionRef.current?.readOnly && !collab.isGuest()) {
+            warnNotesPastSongEnd(chartRef.current);
+        }
     }
 
     async function openMapByPath(
@@ -3374,6 +3455,8 @@ export function useChartSession(
                           : "Read-only (.ssc) — saving disabled to preserve gimmicks",
                     "warn",
                 );
+            } else if (readySong !== null) {
+                warnNotesPastSongEnd(initialChart);
             }
             return opened.chart;
         } catch (e) {
@@ -3658,9 +3741,21 @@ export function useChartSession(
         nextSelectedIds: ReadonlySet<number>,
     ) {
         if (blockReadOnlyEdit()) return;
-        const nextChart = wholeMsForOsu(rawChart);
+        const nextChart = keepNotesInSong(
+            chartRef.current,
+            wholeMsForOsu(rawChart),
+            player.durationMs,
+        );
+        const left = rawChart.notes.length - nextChart.notes.length;
+        if (left > 0) {
+            showStageToast(
+                `${left} ${left === 1 ? "note" : "notes"} after the end of the song ${left === 1 ? "was" : "were"} left out`,
+                "warn",
+            );
+        }
+        if (nextChart === chartRef.current) return;
         commitEdit(() => nextChart, {
-            selectedIds: nextSelectedIds,
+            selectedIds: pruneSelectedIds(nextChart, nextSelectedIds),
             pruneSelection: false,
             skipUnchanged: false,
             base: chartRef.current,
@@ -3821,6 +3916,7 @@ export function useChartSession(
         openingPath,
         audioLoading,
         edit,
+        editNotes,
         changeSelection,
         undoHistory,
         redoHistory,
