@@ -11,6 +11,7 @@ import {
     addNote,
     isRangeOccupied,
     rangeRows,
+    stackedNote,
     noteAtTime,
     removeNote,
     toggleNote,
@@ -55,6 +56,8 @@ import type { UseChartSessionResult } from "./useChartSession";
 
 export interface UseEditorShortcutsOptions {
     settings: Settings;
+    // Rices can go on top of LN bodies (setting on, and the format allows it)
+    riceOnLn: boolean;
     chart: Chart;
     sections: readonly ChartSection[];
     clock: PlaybackClock;
@@ -137,6 +140,8 @@ export interface UseEditorShortcutsOptions {
         togglePreservePitch: () => void;
         // Minimap of the editor pane in use (alone / split)
         toggleEditorMinimap: () => void;
+        toggleRiceOnLn: () => void;
+        toggleFreeGhost: () => void;
         seek: (ms: number) => void;
         seekToEnd: () => void;
         jumpTimingPoint: (direction: -1 | 1) => void;
@@ -165,6 +170,7 @@ export function useEditorShortcuts(
 ): UseEditorShortcutsResult {
     const {
         settings,
+        riceOnLn,
         chart,
         sections,
         clock,
@@ -234,6 +240,8 @@ export function useEditorShortcuts(
         setPlaybackRate,
         togglePreservePitch,
         toggleEditorMinimap,
+        toggleRiceOnLn,
+        toggleFreeGhost,
         seek,
         seekToEnd,
         jumpTimingPoint,
@@ -282,6 +290,8 @@ export function useEditorShortcuts(
             const lane = Number(laneKey);
             const start = Math.min(startTime, snappedNow);
             const end = Math.max(startTime, snappedNow);
+            const noteType =
+                end - start < 1 ? "rice" : mode === "roll" ? "roll" : "ln";
             const invalid =
                 start < 0 ||
                 isRangeLocked(sections, start, end) ||
@@ -292,13 +302,13 @@ export function useEditorShortcuts(
                     end,
                     undefined,
                     rangeRows(chart, start, end),
+                    stackedNote(noteType, riceOnLn),
                 );
             return {
                 lane,
                 time: start,
                 release: end - start < 1 ? undefined : end,
-                noteType:
-                    end - start < 1 ? "rice" : mode === "roll" ? "roll" : "ln",
+                noteType,
                 invalid,
             };
         });
@@ -309,6 +319,7 @@ export function useEditorShortcuts(
         chart.notes,
         chart.smTiming,
         mode,
+        riceOnLn,
     ]);
     const activeLanes = useMemo(
         () =>
@@ -467,6 +478,20 @@ export function useEditorShortcuts(
             e.preventDefault();
             target.blur();
             toggleEditorMinimap();
+            return;
+        }
+
+        if (match("toggleRiceOnLn")) {
+            e.preventDefault();
+            target.blur();
+            toggleRiceOnLn();
+            return;
+        }
+
+        if (match("toggleFreeGhost")) {
+            e.preventDefault();
+            target.blur();
+            toggleFreeGhost();
             return;
         }
 
@@ -973,7 +998,18 @@ export function useEditorShortcuts(
         if (start >= 0) {
             const holdType = modeRef.current === "roll" ? "roll" : undefined;
             recordActiveSnapIfCustom();
-            edit((c) => addNote(c, lane, start, end, c.sections, holdType));
+            edit((c) =>
+                addNote(
+                    c,
+                    lane,
+                    start,
+                    end,
+                    c.sections,
+                    holdType,
+                    undefined,
+                    riceOnLn,
+                ),
+            );
         }
     }
 

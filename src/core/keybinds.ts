@@ -335,6 +335,8 @@ export const SHORTCUT_ACTIONS = [
     "toggleFake",
     "toggleKeyboardMode",
     "toggleHideNotes",
+    "toggleRiceOnLn",
+    "toggleFreeGhost",
     "undo",
     "redo",
     "selectRange",
@@ -568,6 +570,18 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         label: "Hide / show notes",
         category: "tools",
         defaultCombo: { code: "Tab" },
+    },
+    {
+        action: "toggleRiceOnLn",
+        label: "Allow / block rice on LN bodies (.osu/.qua)",
+        category: "tools",
+        defaultCombo: null,
+    },
+    {
+        action: "toggleFreeGhost",
+        label: "Free / snapped placement ghost",
+        category: "tools",
+        defaultCombo: null,
     },
     {
         action: "toggleHidePlayfield",

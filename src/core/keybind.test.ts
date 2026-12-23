@@ -124,6 +124,7 @@ describe("configurable editor shortcuts", () => {
 
         const seen = new Set<string>();
         for (const combo of Object.values(defaults)) {
+            if (combo === null) continue; // no key by default
             const key = formatShortcut(combo);
             expect(seen.has(key)).toBe(false);
             seen.add(key);

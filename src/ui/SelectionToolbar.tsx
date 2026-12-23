@@ -15,10 +15,13 @@ interface SelectionToolbarProps {
     supportsRolls: boolean;
     hasSelectedHolds: boolean;
     hasSelectedRices: boolean;
+    // The two lanes of the selection (null: it takes any other number)
+    lanePair: readonly [number, number] | null;
     shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
     onToggleHoldType: () => void;
     onToggleFake: () => void;
     onMirror: () => void;
+    onSwap: (laneA: number, laneB: number) => void;
     onDelete: () => void;
     onClose: () => void;
 }
@@ -31,10 +34,12 @@ export function SelectionToolbar({
     supportsRolls,
     hasSelectedHolds,
     hasSelectedRices,
+    lanePair,
     shortcuts,
     onToggleHoldType,
     onToggleFake,
     onMirror,
+    onSwap,
     onDelete,
     onClose,
 }: SelectionToolbarProps) {
@@ -114,6 +119,19 @@ export function SelectionToolbar({
             >
                 ⇄ Mirror
             </button>
+
+            {lanePair && (
+                <button
+                    className="btn-compact"
+                    title={`Swap the selected notes of K${lanePair[0] + 1} and K${lanePair[1] + 1}`}
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onSwap(lanePair[0], lanePair[1]);
+                    }}
+                >
+                    Swap
+                </button>
+            )}
 
             <button
                 className="btn-compact danger-text"

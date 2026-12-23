@@ -477,9 +477,17 @@ export function runChartChecks(
                 : a.time - b.time,
         );
         const laneLabel = `K${lane + 1}`;
+        // Note that ends last so far: an LN goes on after the rices on its body
+        let longest = sorted[0];
         for (let i = 1; i < sorted.length; i++) {
-            const prev = sorted[i - 1];
+            const before = sorted[i - 1];
             const curr = sorted[i];
+            if (noteEnd(before) >= noteEnd(longest)) longest = before;
+            const prev =
+                curr.time - noteEnd(before) > OVERLAP_EPS_MS &&
+                !onOtherRows(longest, curr)
+                    ? longest
+                    : before;
             const prevEnd = noteEnd(prev);
             const gap = curr.time - prevEnd;
 

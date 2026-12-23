@@ -283,6 +283,12 @@ export function isNoteTypeSupported(
     return supportedNoteTypes(format).includes(type);
 }
 
+// Formats that can store a rice on top of an LN body. StepMania cannot: a tap
+// before the tail makes it drop the whole hold when it loads the file.
+export function supportsRiceOnLn(format: ChartFormat): boolean {
+    return format === "osu" || format === "qua";
+}
+
 // A rest period without notes.
 export interface BreakPeriod {
     start: number; // ms

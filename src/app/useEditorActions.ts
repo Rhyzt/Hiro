@@ -23,6 +23,7 @@ import {
     type Note,
 } from "../core/model";
 import { formatModTimestamp } from "../core/modTimestamp";
+import { swapLanes } from "../core/patterns";
 import { writeClipboardText } from "../platform/clipboard";
 import {
     copyReferenceSelection,
@@ -40,6 +41,8 @@ import type { UseChartSessionResult } from "./useChartSession";
 export interface UseEditorActionsOptions {
     clock: PlaybackClock;
     settings: Settings;
+    // Rices can go on top of LN bodies (setting on, and the format allows it)
+    riceOnLn: boolean;
     isEditingLocked: () => boolean;
     edit: UseChartSessionResult["edit"];
     changeSelection: (nextIds: ReadonlySet<number>) => void;
@@ -71,6 +74,7 @@ export interface UseEditorActionsResult {
     handleRedo: () => void;
     deleteSelected: () => void;
     mirrorSelected: () => void;
+    swapSelectedLanes: (laneA: number, laneB: number) => void;
     nudgeSelectedBySnap: (direction: 1 | -1) => void;
     toggleSelectedHoldType: () => void;
     toggleSelectedFake: () => void;
@@ -135,6 +139,7 @@ export function useEditorActions(
     const {
         clock,
         settings,
+        riceOnLn,
         isEditingLocked,
         edit,
         changeSelection,
@@ -183,10 +188,22 @@ export function useEditorActions(
         const ids = selectedIdsRef.current;
         if (ids.size === 0) return;
         edit(
-            (c) => mirrorNotes(c, ids, c.sections),
+            (c) => mirrorNotes(c, ids, c.sections, riceOnLn),
             undefined,
             undefined,
             `Mirror ${ids.size} ${ids.size === 1 ? "note" : "notes"}`,
+        );
+    }
+
+    function swapSelectedLanes(laneA: number, laneB: number) {
+        if (isEditingLocked()) return;
+        const ids = selectedIdsRef.current;
+        if (ids.size === 0) return;
+        edit(
+            (c) => swapLanes(c, ids, laneA, laneB, c.sections, riceOnLn),
+            undefined,
+            undefined,
+            `Swap K${laneA + 1} and K${laneB + 1}`,
         );
     }
 
@@ -202,12 +219,15 @@ export function useEditorActions(
                 d,
                 direction,
                 chartRef.current.sections,
+                riceOnLn,
             ) === chartRef.current
         ) {
             return;
         }
         recordActiveSnapIfCustom(d);
-        edit((c) => nudgeNotesBySnap(c, ids, d, direction, c.sections));
+        edit((c) =>
+            nudgeNotesBySnap(c, ids, d, direction, c.sections, riceOnLn),
+        );
     }
 
     function toggleSelectedHoldType() {
@@ -291,7 +311,7 @@ export function useEditorActions(
             items,
             target,
             chartRef.current.sections,
-            { smartAdapt: settings.smartPasteAdapt },
+            { smartAdapt: settings.smartPasteAdapt, riceOnLn },
         );
         if (pastedIds.length === 0) return;
         recordActiveSnapIfCustom();
@@ -344,6 +364,7 @@ export function useEditorActions(
         handleRedo,
         deleteSelected,
         mirrorSelected,
+        swapSelectedLanes,
         nudgeSelectedBySnap,
         toggleSelectedHoldType,
         toggleSelectedFake,

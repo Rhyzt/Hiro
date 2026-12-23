@@ -157,6 +157,7 @@ import {
     isHoldNote,
     noteEnd,
     supportedNoteTypes,
+    supportsRiceOnLn,
     type NoteType,
 } from "./core/model";
 import { PlaytestBar, PlaytestPane } from "./ui/PlaytestPane";
@@ -199,6 +200,7 @@ import {
     moveNotesFrom,
     removeNote,
     resizeNote,
+    holdToRice,
 } from "./core/edit";
 import { addSvPoint, removeSvPoint, updateSvPoint } from "./core/svEdit";
 import {
@@ -269,6 +271,7 @@ import {
     shortenLns,
     shuffleNotes,
     swapLanes,
+    selectedLanePair,
 } from "./core/patterns";
 
 export default function App() {
@@ -768,6 +771,9 @@ export default function App() {
         [activeFormat],
     );
 
+    const riceOnLnSupported = supportsRiceOnLn(activeFormat);
+    const riceOnLn = settings.riceOnLn && riceOnLnSupported;
+
     const isPendingSscUpgrade =
         session !== null && session.format === "sm" && activeFormat === "ssc";
 
@@ -827,6 +833,11 @@ export default function App() {
             (n) => validSelectedIds.has(n.id) && n.type === "rice",
         );
     }, [validSelectedIds, chart.notes]);
+
+    const selectedLanes = useMemo(
+        () => selectedLanePair(chart.notes, validSelectedIds),
+        [validSelectedIds, chart.notes],
+    );
 
     useEffect(() => {
         if (mode !== "edit" && !allowedNoteTypes.includes(mode)) {
@@ -1234,6 +1245,7 @@ export default function App() {
         handleRedo,
         deleteSelected,
         mirrorSelected,
+        swapSelectedLanes,
         nudgeSelectedBySnap,
         toggleSelectedHoldType,
         toggleSelectedFake,
@@ -1250,6 +1262,7 @@ export default function App() {
     } = useEditorActions({
         clock,
         settings,
+        riceOnLn,
         isEditingLocked,
         edit: editNotes,
         changeSelection,
@@ -1709,6 +1722,7 @@ export default function App() {
         activeLanes,
     } = useEditorShortcuts({
         settings,
+        riceOnLn,
         chart,
         sections,
         clock,
@@ -1786,6 +1800,29 @@ export default function App() {
                 uiLayoutState.toggleMinimapHidden(
                     sideModeRef.current === "none" ? "editor" : "editorSplit",
                 ),
+            toggleRiceOnLn: () => {
+                if (!riceOnLnSupported) {
+                    showStageToast(
+                        "Rice on LN bodies only works in .osu and .qua",
+                        "warn",
+                    );
+                    return;
+                }
+                const next = !settings.riceOnLn;
+                setSetting("riceOnLn", next);
+                showStageToast(
+                    `Rice on LN bodies: ${next ? "ON" : "OFF"}`,
+                    "ok",
+                );
+            },
+            toggleFreeGhost: () => {
+                const next = !settings.freeGhost;
+                setSetting("freeGhost", next);
+                showStageToast(
+                    `Placement ghost: ${next ? "free" : "snapped"}`,
+                    "ok",
+                );
+            },
             seek,
             seekToEnd,
             jumpTimingPoint,
@@ -1959,6 +1996,7 @@ export default function App() {
                             selectedIdsRef.current,
                             delta,
                             c.sections,
+                            riceOnLn,
                         ),
                     ),
                 shuffleSelected: () =>
@@ -1966,7 +2004,11 @@ export default function App() {
                         shuffleNotes(
                             c,
                             selectedIdsRef.current,
-                            { avoidMinijacks: true, minJackDivisor: 4 },
+                            {
+                                avoidMinijacks: true,
+                                minJackDivisor: 4,
+                                riceOnLn,
+                            },
                             c.sections,
                         ),
                     ),
@@ -2718,6 +2760,7 @@ export default function App() {
             activeKeyCount={chart.keyCount}
             defaultHitsound={defaultHitsound}
             collabActive={collabRole !== null}
+            riceOnLnSupported={session === null || riceOnLnSupported}
             onChange={setSetting}
             onToggleClicks={(enabled) => {
                 setSetting("clicksOn", enabled);
@@ -3325,6 +3368,8 @@ export default function App() {
                                             player={player}
                                             snapColors={settings.snapColors}
                                             showTimingLines={settings.showTimingLines}
+                                            riceOnLn={riceOnLn}
+                                            freeGhost={settings.freeGhost}
                                             playing={
                                                 playing ||
                                                 (sideMode === "playtest" &&
@@ -3341,6 +3386,7 @@ export default function App() {
                                                         c.sections,
                                                         noteType,
                                                         at,
+                                                        riceOnLn,
                                                     ),
                                                 );
                                             }}
@@ -3354,6 +3400,7 @@ export default function App() {
                                                         c.sections,
                                                         noteType,
                                                         spots.map((s) => s.beat),
+                                                        riceOnLn,
                                                     ),
                                                 );
                                             }}
@@ -3367,9 +3414,15 @@ export default function App() {
                                                         c.sections,
                                                         holdType,
                                                         beat,
+                                                        riceOnLn,
                                                     ),
                                                 );
                                             }}
+                                            onConvertToRice={(id) =>
+                                                editNotes((c) =>
+                                                    holdToRice(c, id, c.sections),
+                                                )
+                                            }
                                             onMoveNotes={(
                                                 origins,
                                                 deltaLane,
@@ -3385,6 +3438,7 @@ export default function App() {
                                                         deltaTime,
                                                         c.sections,
                                                         deltaBeats,
+                                                        riceOnLn,
                                                     ),
                                                 );
                                             }}
@@ -4153,6 +4207,7 @@ export default function App() {
                                         selectedIdsRef.current,
                                         delta,
                                         c.sections,
+                                        riceOnLn,
                                     ),
                                 ),
                             onSwapLanes: (a, b) =>
@@ -4163,6 +4218,7 @@ export default function App() {
                                         a,
                                         b,
                                         c.sections,
+                                        riceOnLn,
                                     ),
                                 ),
                             onShuffle: (avoidMinijacks, minJackDivisor) =>
@@ -4173,6 +4229,7 @@ export default function App() {
                                         {
                                             avoidMinijacks,
                                             minJackDivisor,
+                                            riceOnLn,
                                         },
                                         c.sections,
                                     ),
@@ -4270,10 +4327,12 @@ export default function App() {
                     supportsRolls={allowedNoteTypes.includes("roll")}
                     hasSelectedHolds={selectedHasHold}
                     hasSelectedRices={selectedHasRice}
+                    lanePair={selectedLanes}
                     shortcuts={shortcuts}
                     onToggleHoldType={toggleSelectedHoldType}
                     onToggleFake={toggleSelectedFake}
                     onMirror={mirrorSelected}
+                    onSwap={swapSelectedLanes}
                     onDelete={deleteSelected}
                     onClose={closeSelectionToolbar}
                 />

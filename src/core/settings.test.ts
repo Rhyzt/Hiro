@@ -123,6 +123,8 @@ describe("settings", () => {
             metronomeOn: true,
             masterVolume: 0.75,
             showTimingLines: false,
+            riceOnLn: true,
+            freeGhost: true,
             rateIndependentScroll: true,
             densityColorMode: "type",
             snapColors: {

@@ -128,6 +128,8 @@ export interface FieldGhost {
     releaseBeat?: number;
     noteType?: NoteType;
     invalid?: boolean;
+    // Drawn centered on this canvas point instead of on its lane and time
+    at?: { x: number; y: number };
 }
 
 export interface SelectionBox {
@@ -1908,7 +1910,7 @@ export function drawField(
                     smFrame && beat !== undefined
                         ? beatToY(beat, smFrame)
                         : toY(ms);
-                const yHead = spotY(time, ghost.beat);
+                const yHead = ghost.at?.y ?? spotY(time, ghost.beat);
                 const yTail =
                     release !== undefined
                         ? spotY(release, ghost.releaseBeat)
@@ -1924,7 +1926,9 @@ export function drawField(
                     skinCtx,
                     keyCount: chart.keyCount,
                     lane,
-                    x0,
+                    x0: ghost.at
+                        ? ghost.at.x - (lane + 0.5) * view.laneWidth
+                        : x0,
                     laneWidth: view.laneWidth,
                     baseNoteHeight: view.noteHeight,
                     yHead,

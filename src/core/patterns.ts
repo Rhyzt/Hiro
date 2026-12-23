@@ -11,6 +11,8 @@ import {
     isRangeOccupied,
     isRangeOccupiedIndexed,
     noteRows,
+    noteSoundFields,
+    stackedNote,
 } from "./edit";
 import {
     filterUnlockedIds,
@@ -23,6 +25,7 @@ const EPS = 1; // ms tolerance for time comparisons
 export interface ShuffleOptions {
     avoidMinijacks?: boolean;
     minJackDivisor?: number; // default 4 (avoid gaps shorter than 1/4 snap)
+    riceOnLn?: boolean; // see StackedNote (only where no lane is free)
     rng?: () => number;
 }
 
@@ -37,20 +40,15 @@ function stepMsAt(
     return 60000 / bpm / divisor;
 }
 
-function soundFields(note: Note): { hitSound?: number; sound?: string } {
-    return {
-        ...(note.hitSound !== undefined ? { hitSound: note.hitSound } : {}),
-        ...(note.sound !== undefined ? { sound: note.sound } : {}),
-    };
-}
-
 // Cyclically shifts all selected notes by `delta` lanes (wrapping around keyCount).
 // Ignores the edit if any target collides with an unselected note.
+// `riceOnLn`: see StackedNote.
 export function rotateNotes(
     chart: Chart,
     ids: ReadonlySet<number>,
     delta: number,
     sections?: readonly ChartSection[],
+    riceOnLn: boolean = false,
 ): Chart {
     const k = chart.keyCount;
     const editable = filterUnlockedIds(chart.notes, ids, sections);
@@ -72,6 +70,7 @@ export function rotateNotes(
                 noteEnd(note),
                 editable,
                 noteRows(chart, note),
+                stackedNote(note.type, riceOnLn),
             )
         ) {
             return chart;
@@ -89,12 +88,14 @@ export function rotateNotes(
 
 // Swaps `laneA` and `laneB` on all selected notes.
 // Ignores the edit if any swapped note collides with an unselected note.
+// `riceOnLn`: see StackedNote.
 export function swapLanes(
     chart: Chart,
     ids: ReadonlySet<number>,
     laneA: number,
     laneB: number,
     sections?: readonly ChartSection[],
+    riceOnLn: boolean = false,
 ): Chart {
     const editable = filterUnlockedIds(chart.notes, ids, sections);
     if (
@@ -124,6 +125,7 @@ export function swapLanes(
                 noteEnd(note),
                 ids,
                 noteRows(chart, note),
+                stackedNote(note.type, riceOnLn),
             )
         ) {
             return chart;
@@ -138,6 +140,21 @@ export function swapLanes(
         return note;
     });
     return { ...chart, notes };
+}
+
+// The two lanes a selection takes, or null when it takes any other number
+export function selectedLanePair(
+    notes: readonly Note[],
+    ids: ReadonlySet<number>,
+): [number, number] | null {
+    const lanes = new Set<number>();
+    for (const n of notes) {
+        if (ids.has(n.id)) lanes.add(n.lane);
+        if (lanes.size > 2) return null;
+    }
+    if (lanes.size !== 2) return null;
+    const [a, b] = lanes;
+    return a < b ? [a, b] : [b, a];
 }
 
 // Randomly reassigns lanes of selected notes chord-by-chord while preserving
@@ -156,6 +173,7 @@ export function shuffleNotes(
     const avoidMinijacks = options.avoidMinijacks ?? true;
     const minJackDivisor = options.minJackDivisor ?? 4;
     const rng = options.rng ?? Math.random;
+    const riceOnLn = options.riceOnLn ?? false;
 
     const selected = chart.notes
         .filter((n) => editable.has(n.id))
@@ -177,6 +195,8 @@ export function shuffleNotes(
 
     const assignedLane = new Map<number, number>();
     const laneBusyUntil = new Array<number>(k).fill(-Infinity);
+    // Selected notes already given a lane
+    const placed: Note[] = [];
 
     for (const chord of chords) {
         // Place longer LNs first so they have the most lane choices
@@ -196,11 +216,34 @@ export function shuffleNotes(
             const end = noteEnd(note);
             const clean: number[] = [];
             const fallback: { lane: number; gap: number }[] = [];
+            const stackable: number[] = [];
+            const stacked = stackedNote(note.type, riceOnLn);
+            const fitsStacked = (notes: Note[], lane: number) =>
+                !isRangeOccupied(
+                    notes,
+                    lane,
+                    start,
+                    end,
+                    undefined,
+                    undefined,
+                    stacked,
+                );
 
             for (let lane = 0; lane < k; lane++) {
                 if (usedInChord.has(lane)) continue;
-                if (laneBusyUntil[lane] + EPS >= start) continue;
-                if (isRangeOccupied(unselected, lane, start, end)) continue;
+                if (
+                    laneBusyUntil[lane] + EPS >= start ||
+                    isRangeOccupied(unselected, lane, start, end)
+                ) {
+                    if (
+                        stacked &&
+                        fitsStacked(unselected, lane) &&
+                        fitsStacked(placed, lane)
+                    ) {
+                        stackable.push(lane);
+                    }
+                    continue;
+                }
 
                 const gapFromPrev = start - laneBusyUntil[lane];
                 const hitsUnselectedJack =
@@ -231,6 +274,8 @@ export function shuffleNotes(
                 const bestGap = Math.max(...fallback.map((f) => f.gap));
                 const best = fallback.filter((f) => f.gap >= bestGap - EPS);
                 chosen = best[Math.floor(rng() * best.length)].lane;
+            } else if (stackable.length > 0) {
+                chosen = stackable[Math.floor(rng() * stackable.length)];
             } else {
                 chordFailed = true;
                 break;
@@ -243,6 +288,7 @@ export function shuffleNotes(
         if (chordFailed) {
             for (const note of chord) {
                 assignedLane.set(note.id, note.lane);
+                placed.push(note);
                 laneBusyUntil[note.lane] = Math.max(
                     laneBusyUntil[note.lane],
                     noteEnd(note),
@@ -252,6 +298,7 @@ export function shuffleNotes(
             for (const note of chord) {
                 const lane = chordPlan.get(note.id) ?? note.lane;
                 assignedLane.set(note.id, lane);
+                placed.push({ ...note, lane });
                 laneBusyUntil[lane] = Math.max(
                     laneBusyUntil[lane],
                     noteEnd(note),
@@ -334,7 +381,7 @@ export function convertToFullLn(
                 type: "rice" as const,
                 lane: note.lane,
                 time: note.time,
-                ...soundFields(note),
+                ...noteSoundFields(note),
             };
         }
 
@@ -352,7 +399,7 @@ export function convertToFullLn(
             lane: note.lane,
             time: note.time,
             release: targetRelease,
-            ...soundFields(note),
+            ...noteSoundFields(note),
         };
     });
 
@@ -376,7 +423,7 @@ export function convertToRice(
             type: "rice" as const,
             lane: note.lane,
             time: note.time,
-            ...soundFields(note),
+            ...noteSoundFields(note),
         };
     });
 
@@ -406,7 +453,7 @@ export function shortenLns(
                 type: "rice" as const,
                 lane: note.lane,
                 time: note.time,
-                ...soundFields(note),
+                ...noteSoundFields(note),
             };
         }
         return { ...note, release: nextRelease };

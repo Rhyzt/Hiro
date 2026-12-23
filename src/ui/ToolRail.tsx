@@ -88,7 +88,7 @@ const MODES: readonly {
     },
 ];
 
-// Selection actions (LN/Roll, Fake, Mirror, Delete) live in SelectionToolbar
+// Selection actions (LN/Roll, Fake, Mirror, Swap, Delete) live in SelectionToolbar
 export function ToolRail({
     mode,
     supportedTypes,

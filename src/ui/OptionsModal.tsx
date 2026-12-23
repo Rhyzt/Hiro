@@ -114,6 +114,8 @@ interface OptionsModalProps {
     defaultHitsound: DefaultHitsoundControls;
     // A collab session is active (the collab ID cannot be reset then)
     collabActive: boolean;
+    // False while a StepMania map is open (see supportsRiceOnLn)
+    riceOnLnSupported: boolean;
     onChange: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
     onToggleClicks: (enabled: boolean) => void;
     onToggleMetronome: (enabled: boolean) => void;
@@ -145,6 +147,7 @@ export function OptionsModal({
     activeKeyCount,
     defaultHitsound,
     collabActive,
+    riceOnLnSupported,
     onChange,
     onToggleClicks,
     onToggleMetronome,
@@ -1456,6 +1459,48 @@ export function OptionsModal({
                                         }
                                     />
                                     <span>Show timing lines</span>
+                                </label>
+
+                                <label
+                                    className={`check-row${riceOnLnSupported ? "" : " is-disabled"}`}
+                                    title={
+                                        riceOnLnSupported
+                                            ? "Rices can go on the body of an LN, and an LN can cross rices, never on its head or tail (.osu and .qua)"
+                                            : "Only for .osu and .qua: StepMania drops an LN that has a rice on it"
+                                    }
+                                >
+                                    <input
+                                        type="checkbox"
+                                        disabled={!riceOnLnSupported}
+                                        checked={
+                                            riceOnLnSupported &&
+                                            settings.riceOnLn
+                                        }
+                                        onChange={(e) =>
+                                            onChange(
+                                                "riceOnLn",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Allow rice on LN bodies</span>
+                                </label>
+
+                                <label
+                                    className="check-row"
+                                    title="The preview of the note to place follows the mouse; the note still lands on the closest snap line"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={settings.freeGhost}
+                                        onChange={(e) =>
+                                            onChange(
+                                                "freeGhost",
+                                                e.target.checked,
+                                            )
+                                        }
+                                    />
+                                    <span>Free placement ghost</span>
                                 </label>
 
                                 <label className="check-row">

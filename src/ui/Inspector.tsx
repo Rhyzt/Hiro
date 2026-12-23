@@ -6,7 +6,12 @@ import {
 } from "../core/settings";
 import type { NoteHitsoundPatch } from "../core/hitsounds";
 import type { BpmDetectionResult } from "../core/bpmDetector";
-import type { Chart, ChartFormat, Difficulty } from "../core/model";
+import {
+    supportsRiceOnLn,
+    type Chart,
+    type ChartFormat,
+    type Difficulty,
+} from "../core/model";
 import type { DifficultyPatch, MetadataPatch } from "../core/mapMeta";
 import type { TimingPatch } from "../core/timingEdit";
 import type { SvPatch } from "../core/svEdit";
@@ -699,6 +704,7 @@ export function Inspector({
     }
 
     function renderView() {
+        const riceOnLnSupported = supportsRiceOnLn(editor.chartFormat);
         return (
             <>
                 <section className="panel-section">
@@ -741,6 +747,42 @@ export function Inspector({
                             }
                         />
                         <span>Show timing lines</span>
+                    </label>
+
+                    <label
+                        className={`check-row${riceOnLnSupported ? "" : " is-disabled"}`}
+                        title={
+                            riceOnLnSupported
+                                ? "Rices can go on the body of an LN, and an LN can cross rices (never on its head or tail)"
+                                : "Only for .osu and .qua: StepMania drops an LN that has a rice on it"
+                        }
+                    >
+                        <input
+                            type="checkbox"
+                            disabled={!riceOnLnSupported}
+                            checked={riceOnLnSupported && view.settings.riceOnLn}
+                            onChange={(e) =>
+                                view.onChangeSetting("riceOnLn", e.target.checked)
+                            }
+                        />
+                        <span>Allow rice on LN bodies</span>
+                    </label>
+
+                    <label
+                        className="check-row"
+                        title="The preview of the note to place follows the mouse; the note still lands on the closest snap line"
+                    >
+                        <input
+                            type="checkbox"
+                            checked={view.settings.freeGhost}
+                            onChange={(e) =>
+                                view.onChangeSetting(
+                                    "freeGhost",
+                                    e.target.checked,
+                                )
+                            }
+                        />
+                        <span>Free placement ghost</span>
                     </label>
 
                     <label

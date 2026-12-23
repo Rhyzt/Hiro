@@ -6,7 +6,12 @@ import {
 } from "../core/keybinds";
 import type { LibrarySource } from "../core/library";
 import { LAYOUT_PRESET_ID_PREFIX } from "../core/menuBar";
-import type { Chart, ChartFormat, NoteType } from "../core/model";
+import {
+    supportsRiceOnLn,
+    type Chart,
+    type ChartFormat,
+    type NoteType,
+} from "../core/model";
 import { mapJudgmentPreset } from "../core/playtest";
 import type { PluginCatalogEntry } from "../core/plugins/types";
 import type { LoadedReferenceMap, ReferenceSyncState } from "../core/reference";
@@ -2046,6 +2051,28 @@ function buildEditorCommands(
             badgeTone: settings.smartPasteAdapt ? "ok" : "default",
             run: () =>
                 actions.setSetting("smartPasteAdapt", !settings.smartPasteAdapt),
+        },
+        {
+            id: "edit.rice-on-ln",
+            title: "Toggle Rice on LN Bodies",
+            category: "Edit",
+            keywords: ["overlap", "stack", "long note", "place"],
+            badge: settings.riceOnLn ? "ON" : "OFF",
+            badgeTone: settings.riceOnLn ? "ok" : "default",
+            shortcut: sc("toggleRiceOnLn"),
+            disabled: !supportsRiceOnLn(activeFormat),
+            disabledReason: "StepMania drops an LN with a rice on it",
+            run: () => actions.setSetting("riceOnLn", !settings.riceOnLn),
+        },
+        {
+            id: "edit.free-ghost",
+            title: "Toggle Free Placement Ghost",
+            category: "Edit",
+            keywords: ["snap", "mouse", "cursor", "preview", "place"],
+            badge: settings.freeGhost ? "Free" : "Snapped",
+            badgeTone: settings.freeGhost ? "accent" : "default",
+            shortcut: sc("toggleFreeGhost"),
+            run: () => actions.setSetting("freeGhost", !settings.freeGhost),
         },
         ...discordCommands(settings, actions),
         ...updateCommands(actions),

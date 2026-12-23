@@ -219,6 +219,10 @@ export interface Settings {
     customDefaultHitsound: boolean;
     showFpsCounter: boolean;
     showTimingLines: boolean;
+    // Rices can go on top of LN bodies (.osu / .qua only)
+    riceOnLn: boolean;
+    // The placement ghost follows the mouse; notes still land on the snap
+    freeGhost: boolean;
     // Scroll speed and playtest judgment windows stay as at 1.00x in real
     // time when the playback rate changes (as when playing a rate in game)
     rateIndependentScroll: boolean;
@@ -369,6 +373,8 @@ export const DEFAULT_SETTINGS: Settings = {
     fastScrollOnPlay: true,
     showFpsCounter: false,
     showTimingLines: true,
+    riceOnLn: false,
+    freeGhost: false,
     rateIndependentScroll: false,
     densityColorMode: "nps",
     audioVisualMode: "waveform",
@@ -1032,6 +1038,12 @@ export function parseSettings(raw: string | null): Settings {
                 obj,
                 "showTimingLines",
                 DEFAULT_SETTINGS.showTimingLines,
+            ),
+            riceOnLn: readBoolean(obj, "riceOnLn", DEFAULT_SETTINGS.riceOnLn),
+            freeGhost: readBoolean(
+                obj,
+                "freeGhost",
+                DEFAULT_SETTINGS.freeGhost,
             ),
             rateIndependentScroll: readBoolean(
                 obj,

@@ -61,11 +61,14 @@ import { snapTimesInRange } from "../core/grid";
 import {
     canMoveNotes,
     getLaneIndex,
+    isInsideBody,
     isRangeOccupied,
     isRangeOccupiedIndexed,
     noteMover,
     notesInBox,
     rangeRows,
+    stackedNote,
+    type StackedNote,
 } from "../core/edit";
 import {
     smSnapSpot,
@@ -93,6 +96,8 @@ import { svTimeToY, svYToTime, type SvScrollTrack } from "../core/svEdit";
 import { selectionContextAction } from "../core/selectionMenu";
 
 const EPS = 1;
+// Extra px around a drawn note that still count as clicking it
+const CLICK_PAD_PX = 3;
 const NO_GHOSTS: FieldGhost[] = [];
 
 // Same truncation osuWholeMsNotes applies to the note once it is placed
@@ -148,6 +153,8 @@ function sameGhosts(
             x.beat !== y.beat ||
             x.releaseBeat !== y.releaseBeat ||
             x.noteType !== y.noteType ||
+            x.at?.x !== y.at?.x ||
+            x.at?.y !== y.at?.y ||
             Boolean(x.invalid) !== Boolean(y.invalid)
         ) {
             return false;
@@ -168,7 +175,7 @@ export interface FieldPointer {
 }
 
 type MouseEv = React.MouseEvent<HTMLCanvasElement>;
-type CursorKind = "default" | "grab" | "grabbing" | "ns-resize";
+type CursorKind = "default" | "grab" | "grabbing" | "ns-resize" | "pointer";
 
 type DragState =
     | {
@@ -248,6 +255,11 @@ interface FieldProps {
     playing?: boolean;
     snapColors?: SnapColorConfig;
     showTimingLines?: boolean;
+    // Rices can go on top of LN bodies
+    riceOnLn?: boolean;
+    // The placement ghost follows the mouse instead of the snap (only the
+    // ghost: notes land on the snap either way)
+    freeGhost?: boolean;
     fieldOpacity?: number;
     spectrogram?: SpectrogramRenderState;
     sections?: readonly ChartSection[];
@@ -286,6 +298,8 @@ interface FieldProps {
         // Beat of the new end, on a chart with StepMania warps
         releaseBeat?: number,
     ) => void;
+    // Rice tool: click on the head of a hold
+    onConvertToRice: (id: number) => void;
     // `origins`: the moved notes as they were when the drag started (the
     // move lands relative to them, see moveNotesFrom)
     onMoveNotes: (
@@ -374,6 +388,8 @@ export function Field({
     playing = false,
     snapColors,
     showTimingLines = true,
+    riceOnLn = false,
+    freeGhost = false,
     fieldOpacity = 0.84,
     spectrogram,
     breakConflictIndices,
@@ -381,6 +397,7 @@ export function Field({
     onPlace,
     onPlaceRices,
     onResize,
+    onConvertToRice,
     onMoveNotes,
     onRemove,
     onScroll,
@@ -1022,6 +1039,12 @@ export function Field({
         renderCanvasAt(currentTime);
     }, [currentTime, playing, player]);
 
+    // So does an edit (the note just placed is under the mouse) and toggling
+    // these with a key
+    useEffect(() => {
+        refreshHover();
+    }, [chart, riceOnLn, freeGhost]);
+
     // Dedicated zero-React-render canvas loop synced to display refresh rate
     useEffect(() => {
         if (!playing || !player) return;
@@ -1121,10 +1144,14 @@ export function Field({
     }
 
     // Pixel-accurate hit-test against the exact drawn note head/body/tail in `lane`.
-    // Only notes inside the ranges drawField draws can be under the mouse
-    function hitTestNote(lane: number, mouseY: number): Note | undefined {
+    // Only notes inside the ranges drawField draws can be under the mouse.
+    // `riceFirst`: a rice right under the mouse goes before the LN it is on.
+    function hitTestNote(
+        lane: number,
+        mouseY: number,
+        riceFirst: boolean = false,
+    ): Note | undefined {
         if (lane < 0 || lane >= chart.keyCount) return undefined;
-        const clickPadPx = 3;
         let best: Note | undefined;
         let bestScore = Infinity;
 
@@ -1174,7 +1201,7 @@ export function Field({
                 mouseY >= tailMetrics.hitTop &&
                 mouseY <= tailMetrics.hitBot;
 
-            if (visualOutDist > clickPadPx && !inTailZone) return;
+            if (visualOutDist > CLICK_PAD_PX && !inTailZone) return;
 
             let score: number;
             if (visualOutDist === 0) {
@@ -1183,6 +1210,7 @@ export function Field({
                     ? Math.abs(mouseY - tailMetrics.center)
                     : Infinity;
                 score = Math.min(distHead, distTail);
+                if (riceFirst && n.type === "rice") score -= size.height;
             } else if (inTailZone && tailMetrics) {
                 // Enlarged tail grab margin: beats empty space, never steals a direct
                 // click on an adjacent note's drawn head.
@@ -1218,6 +1246,46 @@ export function Field({
             : mouseY < headTop;
         const distHead = Math.abs(mouseY - headCenter);
         return onTailSideOfHead || distTail < distHead;
+    }
+
+    // On the drawn head of a hold (not its body or tail)
+    function isOnHoldHeadPx(note: Note, mouseY: number): boolean {
+        if (!isHoldNote(note)) return false;
+        const { head: yHead } = noteYs(note);
+        if (!Number.isFinite(yHead)) return false;
+        const headH = visualHeadHeight(note.lane, note.type);
+        const headTop = upscroll ? yHead : yHead - headH;
+        return (
+            mouseY >= headTop - CLICK_PAD_PX &&
+            mouseY <= headTop + headH + CLICK_PAD_PX
+        );
+    }
+
+    // What a click of the current tool does on a note already there: the Rice
+    // tool turns a hold into a rice from its head and, with `riceOnLn`, puts a
+    // rice on its body
+    function placeActionOn(
+        existing: Note,
+        spot: SmSpot,
+        mouseY: number,
+    ): "convert" | "place" | "none" {
+        if (mode !== "rice" || !isHoldNote(existing)) return "none";
+        if (isOnHoldHeadPx(existing, mouseY)) {
+            return isNoteLocked(sections, existing) ? "none" : "convert";
+        }
+        const free =
+            riceOnLn &&
+            isInsideBody(spot.time, existing.time, existing.release) &&
+            !isRangeOccupied(
+                chart.notes,
+                existing.lane,
+                spot.time,
+                spot.time,
+                undefined,
+                undefined,
+                "rice",
+            );
+        return free ? "place" : "none";
     }
 
     // Null without StepMania warps: the time says it all then
@@ -1261,6 +1329,7 @@ export function Field({
         lane: number,
         range: SpotRange,
         excludeId?: number,
+        stacked?: StackedNote,
     ): boolean {
         return isRangeOccupied(
             chart.notes,
@@ -1269,6 +1338,7 @@ export function Field({
             range.end,
             excludeId,
             rangeRows(chart, range.start, range.end, range.at),
+            stacked,
         );
     }
 
@@ -1376,6 +1446,7 @@ export function Field({
     ): FieldGhost[] {
         const spots = spotsBetween(start, end);
         const index = getLaneIndex(chart.notes);
+        const stacked = stackedNote(noteType, riceOnLn);
         const ghosts: FieldGhost[] = [];
         for (const lane of lanes) {
             for (const { time: t, beat } of spots) {
@@ -1389,6 +1460,7 @@ export function Field({
                         t,
                         undefined,
                         rangeRows(chart, t, t, { beat }),
+                        stacked,
                     )
                 ) {
                     ghosts.push({ lane, time: t, beat, noteType });
@@ -1420,7 +1492,12 @@ export function Field({
         };
         const invalid =
             isRangeLocked(sections, range.start, range.end) ||
-            isSpotRangeOccupied(note.lane, range, note.id);
+            isSpotRangeOccupied(
+                note.lane,
+                range,
+                note.id,
+                stackedNote(holdType, riceOnLn),
+            );
         return rangeGhost(note.lane, range, invalid, holdType);
     }
 
@@ -1430,6 +1507,66 @@ export function Field({
             spot.time,
             holdType,
             warpClock ? smSpotBeat(warpClock, spot) : undefined,
+        );
+    }
+
+    // Ghost of the note a click would place on `spot`, shown only where one
+    // fits. A free ghost stays under the mouse all over the lanes instead.
+    function setPlacementGhost(
+        lane: number,
+        spot: SmSpot,
+        px: { x: number; y: number },
+        noteType: NoteType,
+        placeable: boolean,
+    ) {
+        const ghost: FieldGhost = {
+            lane,
+            time: spot.time,
+            beat: spot.beat,
+            noteType,
+            invalid: spot.time < 0 || isTimeLocked(sections, spot.time),
+        };
+        if (freeGhost) {
+            setGhosts([{ ...ghost, at: px }]);
+            return;
+        }
+        // The closest snap may be on a note the mouse is not over, such as
+        // the release of the LN right before it
+        const fits =
+            placeable &&
+            spot.time >= 0 &&
+            !isSpotRangeOccupied(
+                lane,
+                spotRange(spot, spot),
+                undefined,
+                newNoteStacked(noteType, true),
+            );
+        setGhosts(fits ? [ghost] : []);
+    }
+
+    // A hold tool places a rice when it is not dragged
+    function newNoteStacked(
+        noteType: NoteType,
+        isTap: boolean,
+    ): StackedNote | undefined {
+        const isHold = noteType === "ln" || noteType === "roll";
+        return stackedNote(isHold && isTap ? "rice" : noteType, riceOnLn);
+    }
+
+    function isNewHoldInvalid(
+        lane: number,
+        range: SpotRange,
+        holdType: "ln" | "roll",
+    ): boolean {
+        return (
+            range.start < 0 ||
+            isRangeLocked(sections, range.start, range.end) ||
+            isSpotRangeOccupied(
+                lane,
+                range,
+                undefined,
+                newNoteStacked(holdType, range.isTap),
+            )
         );
     }
 
@@ -1471,50 +1608,23 @@ export function Field({
         }
 
         if (mode === "rice" || mode === "mine" || mode === "lift") {
-            if (existing) {
-                setGhosts([]);
-            } else {
-                const { time: t, beat } = snappedSpotAtY(mouseY);
-                setGhosts(
-                    t >= 0
-                        ? [
-                              {
-                                  lane,
-                                  time: t,
-                                  beat,
-                                  noteType: mode,
-                                  invalid: isTimeLocked(sections, t),
-                              },
-                          ]
-                        : [],
-                );
-            }
-            setCursor("default");
+            const spot = snappedSpotAtY(mouseY);
+            const action = existing
+                ? placeActionOn(existing, spot, mouseY)
+                : "place";
+            setPlacementGhost(lane, spot, px, mode, action === "place");
+            setCursor(action === "convert" ? "pointer" : "default");
             return;
         }
 
         // LN / Roll mode
+        setPlacementGhost(lane, snappedSpotAtY(mouseY), px, mode, !existing);
         if (existing) {
             const canResize =
                 !isNoteLocked(sections, existing) &&
                 (existing.type === "rice" || isOnLnTailPx(existing, mouseY));
-            setGhosts([]);
             setCursor(canResize ? "ns-resize" : "default");
         } else {
-            const { time: t, beat } = snappedSpotAtY(mouseY);
-            setGhosts(
-                t >= 0
-                    ? [
-                          {
-                              lane,
-                              time: t,
-                              beat,
-                              noteType: mode,
-                              invalid: isTimeLocked(sections, t),
-                          },
-                      ]
-                    : [],
-            );
             setCursor("default");
         }
     }
@@ -1650,8 +1760,16 @@ export function Field({
         const existing = hitTestNote(lane, mouseY);
 
         if (mode === "rice" || mode === "mine" || mode === "lift") {
-            if (existing) return;
             const start = snappedSpotAtY(mouseY);
+            if (existing) {
+                const action = placeActionOn(existing, start, mouseY);
+                // Ctrl is for filling, not for converting
+                if (action === "convert" && !e.ctrlKey && !e.metaKey) {
+                    onConvertToRice(existing.id);
+                    setCursor("default");
+                }
+                if (action !== "place") return;
+            }
             if (start.time < 0) return;
             if (isTimeLocked(sections, start.time)) return;
             setDrag({
@@ -1692,7 +1810,18 @@ export function Field({
             start,
             holdType: activeHoldType,
         });
-        setGhosts([{ lane, ...start, noteType: activeHoldType }]);
+        setGhosts([
+            {
+                lane,
+                ...start,
+                noteType: activeHoldType,
+                invalid: isNewHoldInvalid(
+                    lane,
+                    spotRange(start, start),
+                    activeHoldType,
+                ),
+            },
+        ]);
     }
 
     function handleMouseMove(e: MouseEv) {
@@ -1778,6 +1907,7 @@ export function Field({
                     deltaTime,
                     sections,
                     deltaBeats,
+                    riceOnLn,
                 ) || movesPastSongEnd(drag.notes, move, songEndMs);
 
             setGhosts(
@@ -1834,10 +1964,7 @@ export function Field({
 
         // newHold
         const range = spotRange(drag.start, snappedSpotAt(e));
-        const invalid =
-            range.start < 0 ||
-            isRangeLocked(sections, range.start, range.end) ||
-            isSpotRangeOccupied(drag.lane, range);
+        const invalid = isNewHoldInvalid(drag.lane, range, drag.holdType);
         setGhosts([rangeGhost(drag.lane, range, invalid, drag.holdType)]);
     }
 
@@ -1926,7 +2053,7 @@ export function Field({
         e.preventDefault(); // hide the browser's own right-click menu
         const lane = laneAt(e);
         const existing =
-            lane === -1 ? undefined : hitTestNote(lane, mouseYAt(e));
+            lane === -1 ? undefined : hitTestNote(lane, mouseYAt(e), true);
         const action = selectionContextAction({
             ctrlKey: e.ctrlKey || e.metaKey,
             overNote: existing !== undefined,

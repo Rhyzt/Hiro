@@ -183,6 +183,44 @@ function isOnOtherRows(note: Note, rows: RangeRows | undefined): boolean {
     );
 }
 
+// What goes on the range being checked when rices may sit on LN bodies (the
+// "riceOnLn" setting): that pair alone is then no collision. Left out: every
+// overlap is one.
+export type StackedNote = "rice" | "hold";
+
+export function stackedNote(
+    type: NoteType,
+    riceOnLn: boolean,
+): StackedNote | undefined {
+    if (!riceOnLn) return undefined;
+    if (type === "ln" || type === "roll") return "hold";
+    return type === "rice" ? "rice" : undefined;
+}
+
+// Strictly between both ends: the head and the tail are not the body
+export function isInsideBody(
+    time: number,
+    start: number,
+    end: number,
+): boolean {
+    return time > start + EPS && time < end - EPS;
+}
+
+function isRiceOnBody(
+    note: Note,
+    start: number,
+    end: number,
+    stacked: StackedNote | undefined,
+): boolean {
+    if (stacked === "rice") {
+        return isHoldNote(note) && isInsideBody(start, note.time, note.release);
+    }
+    if (stacked === "hold") {
+        return note.type === "rice" && isInsideBody(note.time, start, end);
+    }
+    return false;
+}
+
 // True if any note in that lane overlaps the range [start, end] (ms).
 // Pass `excludeIds` to ignore one or more notes currently being moved or resized.
 export function isRangeOccupied(
@@ -192,6 +230,7 @@ export function isRangeOccupied(
     end: number,
     excludeIds?: number | ReadonlySet<number>,
     rows?: RangeRows,
+    stacked?: StackedNote,
 ): boolean {
     return notes.some((n) => {
         if (excludeIds !== undefined) {
@@ -205,7 +244,8 @@ export function isRangeOccupied(
             n.lane === lane &&
             n.time - EPS <= end &&
             start <= noteEnd(n) + EPS &&
-            !isOnOtherRows(n, rows)
+            !isOnOtherRows(n, rows) &&
+            !isRiceOnBody(n, start, end, stacked)
         );
     });
 }
@@ -252,6 +292,7 @@ export function isRangeOccupiedIndexed(
     end: number,
     excludeIds?: ReadonlySet<number>,
     rows?: RangeRows,
+    stacked?: StackedNote,
 ): boolean {
     const entry = index.lanes.get(lane);
     if (!entry) return false;
@@ -268,7 +309,13 @@ export function isRangeOccupiedIndexed(
         const n = list[i];
         if (n.time - EPS > end) break;
         if (excludeIds !== undefined && excludeIds.has(n.id)) continue;
-        if (start <= noteEnd(n) + EPS && !isOnOtherRows(n, rows)) return true;
+        if (
+            start <= noteEnd(n) + EPS &&
+            !isOnOtherRows(n, rows) &&
+            !isRiceOnBody(n, start, end, stacked)
+        ) {
+            return true;
+        }
     }
     return false;
 }
@@ -283,6 +330,7 @@ interface BatchOccupancy {
         start: number,
         end: number,
         rows?: RangeRows,
+        stacked?: StackedNote,
     ): boolean;
     add(note: Note): void;
 }
@@ -291,9 +339,18 @@ function createBatchOccupancy(notes: readonly Note[]): BatchOccupancy {
     const base = getLaneIndex(notes);
     const added: LaneIndex = { lanes: new Map() };
     return {
-        isOccupied: (lane, start, end, rows) =>
-            isRangeOccupiedIndexed(base, lane, start, end, undefined, rows) ||
-            isRangeOccupiedIndexed(added, lane, start, end, undefined, rows),
+        isOccupied: (lane, start, end, rows, stacked) =>
+            [base, added].some((index) =>
+                isRangeOccupiedIndexed(
+                    index,
+                    lane,
+                    start,
+                    end,
+                    undefined,
+                    rows,
+                    stacked,
+                ),
+            ),
         add: (note) => {
             let entry = added.lanes.get(note.lane);
             if (!entry) {
@@ -318,7 +375,7 @@ function createBatchOccupancy(notes: readonly Note[]): BatchOccupancy {
 // Adds a note covering [start, end]. Single-point types (mine/lift) always
 // ignore `end`; hold types become a rice if shorter than EPS. `at` gives the
 // beats of the ends that are on a StepMania warp (a hold there may take beats
-// but no time).
+// but no time). `riceOnLn`: see StackedNote.
 export function addNote(
     chart: Chart,
     lane: number,
@@ -327,6 +384,7 @@ export function addNote(
     sections?: readonly ChartSection[],
     noteType?: NoteType,
     at?: SmPlacedBeats,
+    riceOnLn: boolean = false,
 ): Chart {
     const isSinglePoint = noteType === "mine" || noteType === "lift";
     const effectiveEnd = isSinglePoint ? start : end;
@@ -337,6 +395,20 @@ export function addNote(
         effectiveEnd,
         isSinglePoint ? { beat: at?.beat, endBeat: at?.beat } : at,
     );
+    const onWarp =
+        rows !== undefined &&
+        (at?.beat !== undefined || at?.endBeat !== undefined);
+    const takesBeats =
+        onWarp && beatToRow(rows.beats.tail) > beatToRow(rows.beats.head);
+    const isTap = onWarp ? !takesBeats : effectiveEnd - start < EPS;
+    const placedType: NoteType =
+        noteType === "mine" || noteType === "lift"
+            ? noteType
+            : isTap
+              ? "rice"
+              : noteType === "roll"
+                ? "roll"
+                : "ln";
     if (
         isRangeOccupied(
             chart.notes,
@@ -345,31 +417,17 @@ export function addNote(
             effectiveEnd,
             undefined,
             rows,
+            stackedNote(placedType, riceOnLn),
         )
     ) {
         return chart;
     }
-    const onWarp =
-        rows !== undefined &&
-        (at?.beat !== undefined || at?.endBeat !== undefined);
-    const takesBeats =
-        onWarp && beatToRow(rows.beats.tail) > beatToRow(rows.beats.head);
 
     const id = chart.notes.reduce((max, n) => Math.max(max, n.id), 0) + 1;
-    let note: Note;
-    if (noteType === "mine" || noteType === "lift") {
-        note = { id, type: noteType, lane, time: start };
-    } else if (onWarp ? !takesBeats : effectiveEnd - start < EPS) {
-        note = { id, type: "rice", lane, time: start };
-    } else {
-        note = {
-            id,
-            type: noteType === "roll" ? "roll" : "ln",
-            lane,
-            time: start,
-            release: effectiveEnd,
-        };
-    }
+    let note: Note =
+        placedType === "ln" || placedType === "roll"
+            ? { id, type: placedType, lane, time: start, release: effectiveEnd }
+            : { id, type: placedType, lane, time: start };
     if (onWarp) note = withSmBeats(rows.clock, note, rows.beats);
 
     const notes = [...chart.notes, note].sort((a, b) => a.time - b.time);
@@ -411,6 +469,7 @@ export function addRices(
 // Ctrl+drag fill across several columns: a single-point note at every free,
 // unlocked (lane, time) pair of the grid, as one edit (one undo step).
 // `beats[i]` is the beat of `times[i]` when it is on a StepMania warp.
+// `riceOnLn` lets rices (not mines or lifts) go on top of LN bodies.
 export function addRiceGrid(
     chart: Chart,
     lanes: readonly number[],
@@ -418,6 +477,7 @@ export function addRiceGrid(
     sections?: readonly ChartSection[],
     noteType: "rice" | "mine" | "lift" = "rice",
     beats?: readonly (number | undefined)[],
+    riceOnLn: boolean = false,
 ): Chart {
     const validLanes = lanes.filter((l) => l >= 0 && l < chart.keyCount);
     if (validLanes.length === 0 || times.length === 0) return chart;
@@ -425,6 +485,7 @@ export function addRiceGrid(
     let nextId = chart.notes.reduce((max, n) => Math.max(max, n.id), 0) + 1;
     const notes = [...chart.notes];
     const occupancy = createBatchOccupancy(chart.notes);
+    const stacked = stackedNote(noteType, riceOnLn);
     let added = false;
 
     for (const lane of validLanes) {
@@ -434,7 +495,7 @@ export function addRiceGrid(
             if (time < 0) continue;
             if (isTimeLocked(sections, time)) continue;
             const rows = rangeRows(chart, time, time, { beat });
-            if (occupancy.isOccupied(lane, time, time, rows)) continue;
+            if (occupancy.isOccupied(lane, time, time, rows, stacked)) continue;
             let note: Note = { id: nextId++, type: noteType, lane, time };
             if (rows && beat !== undefined) {
                 note = withSmBeats(rows.clock, note, rows.beats);
@@ -450,11 +511,24 @@ export function addRiceGrid(
     return { ...chart, notes };
 }
 
+// Sounds (and Quaver layer) a note keeps when its type changes
+export function noteSoundFields(
+    note: Note,
+): Pick<Note, "hitSound" | "sound" | "quaKeySounds" | "quaEditorLayer"> {
+    const { hitSound, sound, quaKeySounds, quaEditorLayer } = note;
+    return {
+        ...(hitSound !== undefined ? { hitSound } : {}),
+        ...(sound !== undefined ? { sound } : {}),
+        ...(quaKeySounds !== undefined ? { quaKeySounds } : {}),
+        ...(quaEditorLayer !== undefined ? { quaEditorLayer } : {}),
+    };
+}
+
 // Changes the release time of an existing note (rice -> LN/roll, hold -> hold,
 // or hold -> rice when released at or before its start). Mines and lifts cannot
 // be stretched. Preserves sound data and ignores overlapping ranges.
 // `releaseBeat` is the beat of the new end when it is on a StepMania warp; a
-// head that is on one keeps its beat.
+// head that is on one keeps its beat. `riceOnLn` lets the body cover rices.
 export function resizeNote(
     chart: Chart,
     id: number,
@@ -462,6 +536,7 @@ export function resizeNote(
     sections?: readonly ChartSection[],
     holdType?: "ln" | "roll",
     releaseBeat?: number,
+    riceOnLn: boolean = false,
 ): Chart {
     const index = chart.notes.findIndex((n) => n.id === id);
     if (index === -1) return chart;
@@ -494,8 +569,7 @@ export function resizeNote(
             type: "rice",
             lane: note.lane,
             time: note.time,
-            ...(note.hitSound !== undefined ? { hitSound: note.hitSound } : {}),
-            ...(note.sound !== undefined ? { sound: note.sound } : {}),
+            ...noteSoundFields(note),
         };
         if (clock && beats) {
             asRice = withSmBeats(clock, asRice, {
@@ -533,6 +607,7 @@ export function resizeNote(
             clock && beats
                 ? { clock, beats }
                 : rangeRows(chart, note.time, releaseTime),
+            stackedNote(targetHoldType, riceOnLn),
         )
     ) {
         return chart;
@@ -544,13 +619,23 @@ export function resizeNote(
         lane: note.lane,
         time: note.time,
         release: releaseTime,
-        ...(note.hitSound !== undefined ? { hitSound: note.hitSound } : {}),
-        ...(note.sound !== undefined ? { sound: note.sound } : {}),
+        ...noteSoundFields(note),
     };
     if (clock && beats) asHold = withSmBeats(clock, asHold, beats);
     const notes = [...chart.notes];
     notes[index] = asHold;
     return { ...chart, notes };
+}
+
+// Turns a hold into a rice on its head (Rice tool click), keeping its sounds.
+export function holdToRice(
+    chart: Chart,
+    id: number,
+    sections?: readonly ChartSection[],
+): Chart {
+    const note = chart.notes.find((n) => n.id === id);
+    if (!note || !isHoldNote(note)) return chart;
+    return resizeNote(chart, id, note.time, sections);
 }
 
 // Toggles all unlocked selected hold notes between LN and Roll.
@@ -682,7 +767,7 @@ export function noteMover(
 
 // True if every unlocked note in `ids` can shift by (deltaLane, deltaTime)
 // without leaving the field, entering a locked section, or colliding.
-// `deltaBeats`: see noteMover.
+// `deltaBeats`: see noteMover. `riceOnLn`: see StackedNote.
 export function canMoveNotes(
     chart: Chart,
     ids: ReadonlySet<number>,
@@ -690,6 +775,7 @@ export function canMoveNotes(
     deltaTime: number,
     sections?: readonly ChartSection[],
     deltaBeats?: number,
+    riceOnLn: boolean = false,
 ): boolean {
     const movable = filterUnlockedIds(chart.notes, ids, sections);
     if (movable.size === 0) return false;
@@ -715,6 +801,7 @@ export function canMoveNotes(
                 newEnd,
                 movable,
                 noteRows(chart, moved),
+                stackedNote(moved.type, riceOnLn),
             )
         ) {
             return false;
@@ -732,6 +819,7 @@ export function moveNotes(
     deltaTime: number,
     sections?: readonly ChartSection[],
     deltaBeats?: number,
+    riceOnLn: boolean = false,
 ): Chart {
     const movable = filterUnlockedIds(chart.notes, ids, sections);
     if (
@@ -743,7 +831,15 @@ export function moveNotes(
         return chart;
     }
     if (
-        !canMoveNotes(chart, movable, deltaLane, deltaTime, sections, deltaBeats)
+        !canMoveNotes(
+            chart,
+            movable,
+            deltaLane,
+            deltaTime,
+            sections,
+            deltaBeats,
+            riceOnLn,
+        )
     ) {
         return chart;
     }
@@ -768,6 +864,7 @@ export function moveNotesFrom(
     deltaTime: number,
     sections?: readonly ChartSection[],
     deltaBeats?: number,
+    riceOnLn: boolean = false,
 ): Chart {
     const clock = smWarpClock(chart.smTiming);
     const originById = new Map(origins.map((n) => [n.id, n]));
@@ -809,7 +906,15 @@ export function moveNotesFrom(
             : { ...note, lane: origin.lane, time: origin.time };
     });
     const moveFrom = (c: Chart) =>
-        moveNotes(c, ids, deltaLane, deltaTime, sections, deltaBeats);
+        moveNotes(
+            c,
+            ids,
+            deltaLane,
+            deltaTime,
+            sections,
+            deltaBeats,
+            riceOnLn,
+        );
     if (!rebased) return moveFrom(chart);
     const atOrigin: Chart = { ...chart, notes };
     const moved = moveFrom(atOrigin);
@@ -834,6 +939,7 @@ export function nudgeNotesBySnap(
     divisor: number,
     direction: 1 | -1,
     sections?: readonly ChartSection[],
+    riceOnLn: boolean = false,
 ): Chart {
     if (!(divisor > 0) || !Number.isFinite(divisor)) return chart;
     const movable = filterUnlockedIds(chart.notes, ids, sections);
@@ -871,6 +977,7 @@ export function nudgeNotesBySnap(
                 target.time - from,
                 sections,
                 deltaBeats,
+                riceOnLn,
             );
         }
     }
@@ -902,7 +1009,15 @@ export function nudgeNotesBySnap(
         deltaTime = -anchorTime;
     }
 
-    return moveNotes(chart, movable, 0, deltaTime, sections);
+    return moveNotes(
+        chart,
+        movable,
+        0,
+        deltaTime,
+        sections,
+        undefined,
+        riceOnLn,
+    );
 }
 
 // Moves a single unlocked note to a new lane and start time.
@@ -930,6 +1045,7 @@ export function mirrorNotes(
     chart: Chart,
     ids: ReadonlySet<number>,
     sections?: readonly ChartSection[],
+    riceOnLn: boolean = false,
 ): Chart {
     const editable = filterUnlockedIds(chart.notes, ids, sections);
     if (editable.size === 0) return chart;
@@ -948,6 +1064,7 @@ export function mirrorNotes(
                 noteEnd(note),
                 editable,
                 noteRows(chart, note),
+                stackedNote(note.type, riceOnLn),
             )
         ) {
             return chart;
@@ -1027,6 +1144,8 @@ export function copyNotes(
 
 export interface PasteOptions {
     smartAdapt?: boolean;
+    // See StackedNote
+    riceOnLn?: boolean;
 }
 
 // Pastes clipboard notes starting at `targetTime`, adapting to the destination
@@ -1117,7 +1236,8 @@ export function pasteNotes(
             end,
             beats ? { beat: beats.head, endBeat: beats.tail } : undefined,
         );
-        if (occupancy.isOccupied(item.lane, start, end, rows)) continue;
+        const stacked = stackedNote(item.type, options?.riceOnLn ?? false);
+        if (occupancy.isOccupied(item.lane, start, end, rows, stacked)) continue;
 
         const id = nextId++;
         const soundFields = {
@@ -1174,21 +1294,20 @@ export function pasteNotes(
     return { chart: { ...chart, notes }, pastedIds };
 }
 
-// Note of the lane at that exact time (within EPS). Where a StepMania warp puts
-// several there, the one on the row the song is on.
+// Note of the lane at that exact time (within EPS): a rice on top of an LN body
+// goes before the LN. Where a StepMania warp puts several there, the one on the
+// row the song is on.
 export function noteAtTime(
     chart: Chart,
     lane: number,
     time: number,
 ): Note | undefined {
     const rows = rangeRows(chart, time, time);
-    if (!rows) return noteAt(chart.notes, lane, time, EPS);
-    return noteAt(
-        chart.notes.filter((n) => n.lane === lane && !isOnOtherRows(n, rows)),
-        lane,
-        time,
-        EPS,
+    const notes = chart.notes.filter(
+        (n) => n.lane === lane && !isOnOtherRows(n, rows),
     );
+    const rices = notes.filter((n) => n.type === "rice");
+    return noteAt(rices, lane, time, EPS) ?? noteAt(notes, lane, time, EPS);
 }
 
 // Toggles a note at `time` in `lane`: removes any note covering that exact
