@@ -60,6 +60,26 @@ pub struct SkinIniLayout {
     column_widths: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     judgement_line: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage_light: Option<SkinStageLight>,
+}
+
+// Light of a pressed key; no frames: the skin wants no light
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkinStageLight {
+    frames: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fps: Option<u32>,
+    // "#rrggbbaa", one per column
+    #[serde(skip_serializing_if = "Option::is_none")]
+    colors: Option<Vec<String>>,
+    // How far below the hit position it starts, in osu! units
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<f64>,
+    // 2 for @2x images
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pixel_ratio: Option<u8>,
 }
 
 #[derive(Clone, Serialize)]
@@ -111,10 +131,38 @@ struct ManiaSection {
     // As written in skin.ini: Keys may come later, so the count is not known
     column_widths: Option<Vec<f64>>,
     judgement_line: Option<bool>,
+    light: LightIni,
+}
+
+#[derive(Default)]
+struct LightIni {
+    image: Option<String>,
+    fps: Option<i32>,
+    position: Option<f64>,
+    hit_position: Option<f64>,
+    // By column, from 1 as in skin.ini
+    colors: HashMap<usize, String>,
+}
+
+impl LightIni {
+    // The first section of a keymode wins, as in osu!
+    fn merge(&mut self, later: LightIni) {
+        self.image = self.image.take().or(later.image);
+        self.fps = self.fps.or(later.fps);
+        self.position = self.position.or(later.position);
+        self.hit_position = self.hit_position.or(later.hit_position);
+        for (column, color) in later.colors {
+            self.colors.entry(column).or_insert(color);
+        }
+    }
 }
 
 // osu!'s width of the columns that ColumnWidth leaves out
 const OSU_DEFAULT_COLUMN_WIDTH: f64 = 30.0;
+const OSU_DEFAULT_LIGHT_POSITION: f64 = 413.0;
+const OSU_DEFAULT_HIT_POSITION: f64 = 402.0;
+const OSU_DEFAULT_LIGHT_FPS: i32 = 60;
+const MAX_LIGHT_FRAMES: usize = 120;
 
 impl ManiaSection {
     fn ini_layout(&self) -> SkinIniLayout {
@@ -125,6 +173,8 @@ impl ManiaSection {
                     .collect()
             }),
             judgement_line: self.judgement_line,
+            // Needs its images copied first (copy_stage_light)
+            stage_light: None,
         }
     }
 
@@ -440,6 +490,24 @@ fn parse_column_widths(val: &str) -> Vec<f64> {
         .collect()
 }
 
+// "255,212,0" or "255,212,0,120" as "#rrggbbaa"; osu! reads alpha 0 as opaque
+fn parse_light_color(val: &str) -> Option<String> {
+    let parts: Vec<u8> = val
+        .split(',')
+        .map(|p| p.trim().parse::<u8>().ok())
+        .collect::<Option<_>>()?;
+    let (r, g, b, a) = match parts[..] {
+        [r, g, b] | [r, g, b, 0] => (r, g, b, 255),
+        [r, g, b, a] => (r, g, b, a),
+        _ => return None,
+    };
+    Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+}
+
+fn parse_finite(val: &str) -> Option<f64> {
+    val.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 fn parse_skin_ini(text: &str) -> ParsedSkinIni {
     let mut parsed = ParsedSkinIni::default();
     let mut section = String::new();
@@ -476,6 +544,7 @@ fn parse_skin_ini(text: &str) -> ParsedSkinIni {
                     if existing.judgement_line.is_none() {
                         existing.judgement_line = sec.judgement_line;
                     }
+                    existing.light.merge(sec.light);
                 } else {
                     map.insert(sec.keys, sec);
                 }
@@ -538,6 +607,18 @@ fn parse_skin_ini(text: &str) -> ParsedSkinIni {
                     sec.column_widths = Some(parse_column_widths(val));
                 } else if key.eq_ignore_ascii_case("JudgementLine") {
                     sec.judgement_line = Some(val == "1");
+                } else if key.eq_ignore_ascii_case("StageLight") {
+                    sec.light.image = Some(val.to_string());
+                } else if key.eq_ignore_ascii_case("LightFramePerSecond") {
+                    sec.light.fps = val.parse().ok();
+                } else if key.eq_ignore_ascii_case("LightPosition") {
+                    sec.light.position = parse_finite(val);
+                } else if key.eq_ignore_ascii_case("HitPosition") {
+                    sec.light.hit_position = parse_finite(val);
+                } else if let Some(rest) = strip_prefix_ci(key, "ColourLight") {
+                    if let (Ok(column), Some(color)) = (rest.parse(), parse_light_color(val)) {
+                        sec.light.colors.insert(column, color);
+                    }
                 } else if let Some(rest) = strip_prefix_ci(key, "NoteImage") {
                     parse_indexed_note_key(rest, val, sec);
                 } else if let Some(rest) = strip_prefix_ci(key, "KeyImage") {
@@ -827,7 +908,114 @@ fn pick_variant_key(res: &SlotResolution, prefer_hd: bool) -> Option<&str> {
     }
 }
 
-type ResolvedSection = (bool, u8, SkinIniLayout, Vec<ResolvedLaneSlots>);
+struct ResolvedLight {
+    // Empty: the skin wants no light
+    frames: Vec<SlotResolution>,
+    fps: u32,
+    colors: Option<Vec<String>>,
+    offset: f64,
+}
+
+// The image itself, without the animation guesses of find_stem_variants
+fn exact_image(source: &SkinSource, stem: &str) -> Option<SlotResolution> {
+    let find = |suffix: &str| {
+        SKIN_SPRITE_EXTENSIONS
+            .iter()
+            .map(|ext| format!("{stem}{suffix}.{ext}"))
+            .find(|key| source.contains(key))
+    };
+    let (sd, hd) = (find(""), find("@2x"));
+    (sd.is_some() || hd.is_some()).then_some(SlotResolution::Found { sd, hd })
+}
+
+// "name-0", "name-1"... when the skin animates it, else "name"
+fn find_light_frames(source: &SkinSource, stem: &str) -> Vec<SlotResolution> {
+    let animated: Vec<SlotResolution> = (0..MAX_LIGHT_FRAMES)
+        .map_while(|i| exact_image(source, &format!("{stem}-{i}")))
+        .collect();
+    if !animated.is_empty() {
+        return animated;
+    }
+    exact_image(source, stem).into_iter().collect()
+}
+
+// None: the skin says nothing about its light and has no image for it
+fn resolve_stage_light(source: &SkinSource, sec: &ManiaSection) -> Option<ResolvedLight> {
+    let ini = &sec.light;
+    let frames = match &ini.image {
+        Some(raw) => clean_stem(raw)
+            .filter(|stem| !is_blank_token(stem))
+            .map(|stem| find_light_frames(source, &stem))
+            .unwrap_or_default(),
+        None => {
+            let frames = find_light_frames(source, "mania-stage-light");
+            if frames.is_empty() {
+                return None;
+            }
+            frames
+        }
+    };
+    let fps = ini.fps.unwrap_or(OSU_DEFAULT_LIGHT_FPS);
+    let hit_position = ini
+        .hit_position
+        .unwrap_or(OSU_DEFAULT_HIT_POSITION)
+        .clamp(240.0, 480.0);
+    Some(ResolvedLight {
+        frames,
+        fps: if fps > 0 { fps as u32 } else { 24 },
+        colors: (!ini.colors.is_empty()).then(|| {
+            (1..=sec.keys as usize)
+                .map(|column| {
+                    ini.colors
+                        .get(&column)
+                        .cloned()
+                        .unwrap_or_else(|| "#ffffffff".to_string())
+                })
+                .collect()
+        }),
+        offset: ini.position.unwrap_or(OSU_DEFAULT_LIGHT_POSITION) - hit_position,
+    })
+}
+
+// `copy` puts one source image in the skin folder and returns its path there
+fn copy_stage_light(
+    light: &ResolvedLight,
+    prefer_hd: bool,
+    copy: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<SkinStageLight, String> {
+    let keys: Vec<&str> = light
+        .frames
+        .iter()
+        .filter_map(|frame| pick_variant_key(frame, prefer_hd))
+        .collect();
+    let Some(first) = keys.first() else {
+        return Ok(SkinStageLight::default());
+    };
+    let pixel_ratio = if strip_image_ext(first).ends_with("@2x") {
+        2
+    } else {
+        1
+    };
+    let mut frames = Vec::with_capacity(keys.len());
+    for key in keys {
+        frames.extend(copy(key)?);
+    }
+    Ok(SkinStageLight {
+        frames,
+        fps: Some(light.fps),
+        colors: light.colors.clone(),
+        offset: Some(light.offset),
+        pixel_ratio: Some(pixel_ratio),
+    })
+}
+
+type ResolvedSection = (
+    bool,
+    u8,
+    SkinIniLayout,
+    Option<ResolvedLight>,
+    Vec<ResolvedLaneSlots>,
+);
 
 fn emit_variant(
     source: &SkinSource,
@@ -893,7 +1081,7 @@ fn emit_variant(
         let palette = default_palette();
         let mut keymodes: BTreeMap<u8, SkinKeymodeConfig> = BTreeMap::new();
 
-        for (&k, (flip_upside_down, ln_body_style, ini_layout, lanes)) in resolved_sections {
+        for (&k, (flip_upside_down, ln_body_style, ini_layout, light, lanes)) in resolved_sections {
             let mut sprites = Vec::with_capacity(k as usize);
             let mut has_note_sprite = false;
 
@@ -930,6 +1118,12 @@ fn emit_variant(
             }
 
             if has_note_sprite {
+                let stage_light = match light {
+                    Some(light) => Some(copy_stage_light(light, prefer_hd, &mut |key| {
+                        copy_key(Some(key))
+                    })?),
+                    None => None,
+                };
                 keymodes.insert(
                     k,
                     SkinKeymodeConfig {
@@ -937,7 +1131,10 @@ fn emit_variant(
                         sprites: Some(sprites),
                         flip_upside_down: *flip_upside_down,
                         ln_body_style: *ln_body_style,
-                        ini_layout: ini_layout.clone(),
+                        ini_layout: SkinIniLayout {
+                            stage_light,
+                            ..ini_layout.clone()
+                        },
                     },
                 );
 
@@ -1094,6 +1291,7 @@ fn do_import_osu_skin(
                     sec.flip_upside_down,
                     sec.ln_body_style,
                     sec.ini_layout(),
+                    resolve_stage_light(&source, sec),
                     lanes,
                 ),
             );
@@ -1165,27 +1363,74 @@ pub async fn import_osu_skin(
     .map_err(|e| format!("Skin import task failed: {e}"))?
 }
 
-fn do_read_skin_ini_layout(source_path: &Path) -> Result<BTreeMap<u8, SkinIniLayout>, String> {
-    let text = SkinSource::open(source_path)?
+fn do_read_skin_ini_layout(
+    source_path: &Path,
+    skin_dir: &Path,
+    keymodes: &[u8],
+    prefer_hd: bool,
+) -> Result<BTreeMap<u8, SkinIniLayout>, String> {
+    let source = SkinSource::open(source_path)?;
+    let text = source
         .read_skin_ini()
         .ok_or_else(|| "No skin.ini was found in this skin.".to_string())?;
-    Ok(parse_skin_ini(&text)
-        .mania
-        .iter()
-        .map(|(&k, sec)| (k, sec.ini_layout()))
-        .filter(|(_, layout)| *layout != SkinIniLayout::default())
-        .collect())
+
+    let assets_dir = skin_dir.join("assets");
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    // Keymodes usually share the same light images
+    let mut copied: HashMap<String, String> = HashMap::new();
+    let mut copy = |key: &str| -> Result<Option<String>, String> {
+        if let Some(rel) = copied.get(key) {
+            return Ok(Some(rel.clone()));
+        }
+        let ext = key.rsplit('.').next().unwrap_or("png");
+        let file_name = format!("light-{stamp}-{:03}.{ext}", copied.len());
+        let bytes = source.read_bytes(key)?;
+        fs::create_dir_all(&assets_dir)
+            .map_err(|e| format!("Could not prepare skin assets folder: {e}"))?;
+        fs::write(assets_dir.join(&file_name), &bytes)
+            .map_err(|e| format!("Could not write skin asset {file_name}: {e}"))?;
+        let rel = format!("assets/{file_name}");
+        copied.insert(key.to_string(), rel.clone());
+        Ok(Some(rel))
+    };
+
+    let mut layouts = BTreeMap::new();
+    for (&k, sec) in &parse_skin_ini(&text).mania {
+        if !keymodes.contains(&k) {
+            continue;
+        }
+        let mut layout = sec.ini_layout();
+        if let Some(light) = resolve_stage_light(&source, sec) {
+            layout.stage_light = Some(copy_stage_light(&light, prefer_hd, &mut copy)?);
+        }
+        if layout != SkinIniLayout::default() {
+            layouts.insert(k, layout);
+        }
+    }
+    Ok(layouts)
 }
 
-// Column widths and judgement line of an osu! skin, by keymode, for a skin
-// imported before Hiro kept them. Imports nothing.
+// Column widths, judgement line and key light of an osu! skin for `keymodes`,
+// for a skin imported before Hiro kept them. Only the light images are copied
+// into the skin; skin.json is left to the caller.
 #[tauri::command]
 pub async fn read_skin_ini_layout(
+    app: AppHandle,
     source_path: String,
+    skin_id: String,
+    keymodes: Vec<u8>,
+    prefer_hd: bool,
 ) -> Result<BTreeMap<u8, SkinIniLayout>, String> {
-    tauri::async_runtime::spawn_blocking(move || do_read_skin_ini_layout(Path::new(&source_path)))
-        .await
-        .map_err(|e| format!("Read skin.ini task failed: {e}"))?
+    let skins_dir = hiro_skins_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let skin_dir = skins_dir.join(validate_skin_id(&skin_id)?);
+        do_read_skin_ini_layout(Path::new(&source_path), &skin_dir, &keymodes, prefer_hd)
+    })
+    .await
+    .map_err(|e| format!("Read skin.ini task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1428,8 +1673,99 @@ mod tests {
             assert_eq!(km["judgementLine"], serde_json::json!(false));
         }
 
-        let read = do_read_skin_ini_layout(&path).unwrap();
+        let read = do_read_skin_ini_layout(&path, &skins_dir.join("old"), &[4], false).unwrap();
         assert_eq!(read[&4].column_widths, Some(vec![63.0; 4]));
+        // No light in the skin: Hiro keeps its own
+        assert_eq!(read[&4].stage_light, None);
+        let _ = fs::remove_dir_all(&skins_dir);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reads_light_colors() {
+        assert_eq!(parse_light_color("255,212,0"), Some("#ffd400ff".to_string()));
+        assert_eq!(parse_light_color("255, 212, 0, 120"), Some("#ffd40078".to_string()));
+        assert_eq!(parse_light_color("1,2,3,0"), Some("#010203ff".to_string()));
+        assert_eq!(parse_light_color("1,2"), None);
+        assert_eq!(parse_light_color("1,2,300"), None);
+    }
+
+    #[test]
+    fn copies_the_stage_light_of_each_keymode() {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let path = temp_osk("osk_light", |zip| {
+            zip.start_file("skin.ini", opts).unwrap();
+            zip.write_all(
+                b"[General]\nName: Light\n\
+                  [Mania]\nKeys: 4\nStageLight: Lights\\Beam\nLightFramePerSecond: 24\n\
+                  LightPosition: 440\nHitPosition: 460\nColourLight1: 255,0,0,128\n\
+                  [Mania]\nKeys: 5\nStageLight: _blank\n\
+                  [Mania]\nKeys: 6\nStageLight: missing\n\
+                  [Mania]\nKeys: 7\nLightFramePerSecond: 0\n",
+            )
+            .unwrap();
+            for name in [
+                "mania-note1.png",
+                "mania-note1@2x.png",
+                "mania-stage-light.png",
+                "lights/beam.png",
+                "lights/beam-0.png",
+                "lights/beam-0@2x.png",
+                "lights/beam-1.png",
+                "lights/beam-1@2x.png",
+                "lights/beam-3.png",
+            ] {
+                zip.start_file(name, opts).unwrap();
+                zip.write_all(name.as_bytes()).unwrap();
+            }
+        });
+        let skins_dir = path.with_extension("skins");
+        let imported = do_import_osu_skin(&path, &skins_dir).unwrap();
+        assert_eq!(imported.len(), 2);
+        for skin in &imported {
+            let json: serde_json::Value = serde_json::from_str(&skin.skin_json).unwrap();
+            let light = |k: &str| json["keymodes"][k]["stageLight"].clone();
+            let hd = skin.resolution == "hd";
+            let four = light("4");
+            // The animation wins over "beam" and stops at the first gap
+            let frames = four["frames"].as_array().unwrap();
+            assert_eq!(frames.len(), 2);
+            for (i, frame) in frames.iter().enumerate() {
+                let file = skins_dir.join(&skin.id).join(frame.as_str().unwrap());
+                let suffix = if hd { "@2x" } else { "" };
+                assert_eq!(
+                    fs::read_to_string(file).unwrap(),
+                    format!("lights/beam-{i}{suffix}.png")
+                );
+            }
+            assert_eq!(four["fps"], serde_json::json!(24));
+            assert_eq!(four["offset"], serde_json::json!(-20.0));
+            assert_eq!(four["pixelRatio"], serde_json::json!(if hd { 2 } else { 1 }));
+            assert_eq!(
+                four["colors"],
+                serde_json::json!(["#ff000080", "#ffffffff", "#ffffffff", "#ffffffff"])
+            );
+            assert_eq!(light("5"), serde_json::json!({ "frames": [] }));
+            assert_eq!(light("6"), serde_json::json!({ "frames": [] }));
+            let seven = light("7");
+            assert_eq!(seven["frames"].as_array().unwrap().len(), 1);
+            assert_eq!(seven["fps"], serde_json::json!(24));
+            assert_eq!(seven["offset"], serde_json::json!(11.0));
+            // Only an SD image: its own ratio, also in the @2x variant
+            assert_eq!(seven["pixelRatio"], serde_json::json!(1));
+        }
+
+        let old_skin = skins_dir.join("old");
+        let read = do_read_skin_ini_layout(&path, &old_skin, &[4, 5], true).unwrap();
+        assert_eq!(read.keys().copied().collect::<Vec<_>>(), [4, 5]);
+        assert_eq!(read[&5].stage_light, Some(SkinStageLight::default()));
+        let four = read[&4].stage_light.as_ref().unwrap();
+        assert_eq!(four.pixel_ratio, Some(2));
+        assert_eq!(
+            fs::read_to_string(old_skin.join(&four.frames[1])).unwrap(),
+            "lights/beam-1@2x.png"
+        );
+        assert_eq!(fs::read_dir(old_skin.join("assets")).unwrap().count(), 2);
         let _ = fs::remove_dir_all(&skins_dir);
         let _ = fs::remove_file(&path);
     }

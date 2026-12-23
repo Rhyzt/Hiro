@@ -65,11 +65,30 @@ export interface SkinLaneSprites {
     keyDown?: string;
 }
 
+export const MAX_STAGE_LIGHT_FRAMES = 120;
+const DEFAULT_STAGE_LIGHT_FPS = 60;
+
+// Light of a pressed key in Playtest and Showcase, behind the receptor
+export interface SkinStageLight {
+    // Images of the animation (one: static); empty: no light
+    frames: string[];
+    fps?: number;
+    // "#rrggbbaa" tint, one per column
+    colors?: string[];
+    // How far below the hit position it starts, in osu! units
+    offset?: number;
+    // Set for osu! images, drawn at osu!'s size (2: @2x). Images picked by
+    // hand fill the column and keep their proportions.
+    pixelRatio?: 1 | 2;
+}
+
 // What the skin.ini of an osu! skin says about the stage of a keymode
 export interface SkinIniLayout {
     // One per column, in osu! units (480 px tall screen)
     columnWidths?: number[];
     judgementLine?: boolean;
+    // Absent: Hiro's own light (see drawSkinStageLight)
+    stageLight?: SkinStageLight;
 }
 
 export interface SkinKeymodeConfig extends SkinIniLayout {
@@ -297,6 +316,41 @@ function sanitizeSprites(raw: unknown): SkinLaneSprites {
     return out;
 }
 
+function sanitizeStageLight(
+    raw: unknown,
+    keyCount: number,
+): SkinStageLight | undefined {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const rec = raw as Record<string, unknown>;
+    if (!Array.isArray(rec.frames)) return undefined;
+    const frames = rec.frames
+        .slice(0, MAX_STAGE_LIGHT_FRAMES)
+        .map(sanitizeAssetRel)
+        .filter((f): f is string => f !== undefined);
+    // Only an empty list means "no light", not one with unusable paths
+    if (frames.length === 0 && rec.frames.length > 0) return undefined;
+    const out: SkinStageLight = { frames };
+    if (typeof rec.fps === "number" && rec.fps > 0 && rec.fps <= 1000) {
+        out.fps = rec.fps;
+    }
+    if (
+        Array.isArray(rec.colors) &&
+        rec.colors.length === keyCount &&
+        rec.colors.every(
+            (c) => typeof c === "string" && /^#[0-9a-fA-F]{8}$/.test(c),
+        )
+    ) {
+        out.colors = [...(rec.colors as string[])];
+    }
+    if (typeof rec.offset === "number" && Number.isFinite(rec.offset)) {
+        out.offset = rec.offset;
+    }
+    if (rec.pixelRatio === 1 || rec.pixelRatio === 2) {
+        out.pixelRatio = rec.pixelRatio;
+    }
+    return out;
+}
+
 function sanitizeIniLayout(raw: unknown, keyCount: number): SkinIniLayout {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
     const rec = raw as Record<string, unknown>;
@@ -313,6 +367,8 @@ function sanitizeIniLayout(raw: unknown, keyCount: number): SkinIniLayout {
     if (typeof rec.judgementLine === "boolean") {
         out.judgementLine = rec.judgementLine;
     }
+    const stageLight = sanitizeStageLight(rec.stageLight, keyCount);
+    if (stageLight) out.stageLight = stageLight;
     return out;
 }
 
@@ -554,6 +610,7 @@ export function resolveSkinLane(
 export function collectSkinAssetPaths(skin: HiroSkin): string[] {
     const unique = new Set<string>();
     for (const km of Object.values(skin.keymodes)) {
+        for (const frame of km.stageLight?.frames ?? []) unique.add(frame);
         if (!km.sprites) continue;
         for (const sp of km.sprites) {
             if (sp.note) unique.add(sp.note);
@@ -623,7 +680,8 @@ export function setSkinLaneSprite(
             rest.noteHeightScale !== undefined ||
             rest.laneColors !== undefined ||
             rest.columnWidths !== undefined ||
-            rest.judgementLine !== undefined
+            rest.judgementLine !== undefined ||
+            rest.stageLight !== undefined
         ) {
             nextKeymodes[keyCount] = rest;
         } else {
@@ -635,6 +693,36 @@ export function setSkinLaneSprite(
         ...skin,
         keymodes: nextKeymodes,
     };
+}
+
+// Sets the key light of a keymode (undefined: back to Hiro's own light)
+export function setSkinStageLight(
+    skin: HiroSkin,
+    keyCount: number,
+    stageLight: SkinStageLight | undefined,
+): HiroSkin {
+    if (keyCount < 1 || keyCount > 18) return skin;
+    const { stageLight: _previous, ...rest } = skin.keymodes[keyCount] ?? {
+        keyCount,
+    };
+    return {
+        ...skin,
+        keymodes: {
+            ...skin.keymodes,
+            [keyCount]: stageLight ? { ...rest, stageLight } : rest,
+        },
+    };
+}
+
+// Image of the light at `clockMs`, looping
+export function stageLightFrame(
+    light: SkinStageLight,
+    clockMs: number,
+): string | undefined {
+    const count = light.frames.length;
+    if (count <= 1) return light.frames[0];
+    const fps = light.fps ?? DEFAULT_STAGE_LIGHT_FPS;
+    return light.frames[Math.floor((Math.max(0, clockMs) / 1000) * fps) % count];
 }
 
 export function setSkinKeymodeLnBodyStyle(
@@ -680,6 +768,37 @@ export function applySkinIniLayouts(
         if (layout) keymodes[km.keyCount] = { ...km, ...layout };
     }
     return { ...skin, keymodes };
+}
+
+// osu!'s width of a column when skin.ini has no ColumnWidth
+const OSU_DEFAULT_COLUMN_WIDTH = 30;
+
+export interface StageLightBox {
+    height: number;
+    // px from the hit position to its base, against the scroll direction
+    offset: number;
+}
+
+// Size of a light image (`natW` x `natH`) that fills a `laneWidth` px column.
+// osu! images keep osu!'s size next to the column, so they do not stretch.
+export function stageLightBox(
+    km: SkinKeymodeConfig,
+    lane: number,
+    natW: number,
+    natH: number,
+    laneWidth: number,
+): StageLightBox {
+    const light = km.stageLight;
+    const osuWidth = km.columnWidths?.[lane] ?? OSU_DEFAULT_COLUMN_WIDTH;
+    if (!light?.pixelRatio || osuWidth <= 0) {
+        return { height: natW > 0 ? (laneWidth * natH) / natW : 0, offset: 0 };
+    }
+    const pxPerUnit = laneWidth / osuWidth;
+    return {
+        height:
+            (natH / light.pixelRatio / OSU_COLUMN_WIDTH_SCALE) * pxPerUnit,
+        offset: (light.offset ?? 0) * pxPerUnit,
+    };
 }
 
 export type JudgementLineMode = "skin" | "show" | "hide";

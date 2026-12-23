@@ -7,10 +7,12 @@ import {
     collectSkinAssetPaths,
     createCustomNativeSkin,
     MAX_NOTE_HEIGHT_SCALE,
+    MAX_STAGE_LIGHT_FRAMES,
     MIN_NOTE_HEIGHT_SCALE,
     setSkinKeymodeFlipLnTail,
     setSkinKeymodeLnBodyStyle,
     setSkinLaneSprite,
+    setSkinStageLight,
     skinSupportsKeymode,
     supportedKeymodesLabel,
     type HiroSkin,
@@ -18,6 +20,7 @@ import {
     type SkinLaneColor,
     type SkinNoteShape,
     type SkinSpriteSlot,
+    type SkinStageLight,
     type SpriteApplyScope,
 } from "../core/skin";
 import {
@@ -115,6 +118,15 @@ function shortAssetName(rel?: string): string {
     if (!rel) return "Default";
     const base = rel.split("/").pop() ?? rel;
     return base.replace(/^\d+_/, "");
+}
+
+function stageLightName(light?: SkinStageLight): string {
+    if (!light) return "Default";
+    if (light.frames.length === 0) return "None";
+    const first = shortAssetName(light.frames[0]);
+    return light.frames.length === 1
+        ? first
+        : `${light.frames.length} images: ${first}…`;
 }
 
 export function SkinsModal({
@@ -359,13 +371,13 @@ export function SkinsModal({
         setSaving(true);
         setStatusMsg(null);
         try {
-            const layouts = await readSkinIniLayouts(picked);
+            const layouts = await readSkinIniLayouts(picked, draft);
             const matched = Object.values(draft.keymodes)
                 .map((km) => km.keyCount)
                 .filter((k) => layouts[k] !== undefined);
             if (matched.length === 0) {
                 setStatusMsg(
-                    "That skin.ini has no column widths or judgement line for this skin's keymodes.",
+                    "That skin.ini has no column widths, judgement line or key light for this skin's keymodes.",
                 );
                 return;
             }
@@ -467,6 +479,85 @@ export function SkinsModal({
             await onSaveSkin(updated);
             setStatusMsg(
                 `Cleared ${slot} image on ${previewKeys}K (${applyScope}).`,
+            );
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro",
+                kind: "error",
+            });
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    // undefined: back to Hiro's own light; no frames: no light
+    async function saveStageLight(
+        base: HiroSkin,
+        stageLight: SkinStageLight | undefined,
+        status: string,
+    ) {
+        const updated = setSkinStageLight(base, previewKeys, stageLight);
+        setDraft(updated);
+        await onSaveSkin(updated);
+        setStatusMsg(status);
+    }
+
+    async function handlePickStageLight() {
+        if (!draft) return;
+        const picked = await open({
+            multiple: true,
+            filters: [
+                {
+                    name: "Images",
+                    extensions: ["png", "jpg", "jpeg", "webp"],
+                },
+            ],
+        });
+        if (picked === null || picked.length === 0) return;
+        // Several images are an animation, in the order of their names
+        const files = [...picked]
+            .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+            .slice(0, MAX_STAGE_LIGHT_FRAMES);
+
+        setSaving(true);
+        try {
+            const frames: string[] = [];
+            for (const file of files) {
+                frames.push(
+                    await importSkinAsset(
+                        draft.id,
+                        file,
+                        `${previewKeys}k_light_${frames.length}`,
+                    ),
+                );
+            }
+            await saveStageLight(
+                draft,
+                { frames },
+                picked.length > files.length
+                    ? `Set the ${previewKeys}K key light with the first ${files.length} images (the limit).`
+                    : `Set the ${previewKeys}K key light (${files.length === 1 ? "1 image" : `${files.length} images`}).`,
+            );
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro — Skin Image",
+                kind: "error",
+            });
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    async function handleResetStageLight(none: boolean) {
+        if (!draft) return;
+        setSaving(true);
+        try {
+            await saveStageLight(
+                draft,
+                none ? { frames: [] } : undefined,
+                none
+                    ? `Turned off the ${previewKeys}K key light.`
+                    : `Set the ${previewKeys}K key light to default.`,
             );
         } catch (e) {
             await message(e instanceof Error ? e.message : String(e), {
@@ -608,6 +699,7 @@ export function SkinsModal({
         previewSkin !== undefined &&
         !skinSupportsKeymode(previewSkin, previewKeys);
     const activeLaneSprites = draft?.keymodes[previewKeys]?.sprites?.[editLane];
+    const activeStageLight = draft?.keymodes[previewKeys]?.stageLight;
     const activeLnBodyStyle: LnBodyStyle =
         draft?.keymodes[previewKeys]?.lnBodyStyle ?? 0;
     const activeFlipLnTail: boolean =
@@ -1071,6 +1163,69 @@ export function SkinsModal({
                                                         );
                                                     },
                                                 )}
+                                                <div
+                                                    className="skins-slot-row"
+                                                    title="Light behind the receptor of a pressed key, in Playtest and Showcase. Pick several images for an animation. Default is Hiro's beam, left out where the skin has a Receptor (Down) image."
+                                                >
+                                                    <span className="skins-slot-label">
+                                                        Key Light (all lanes)
+                                                    </span>
+                                                    <span
+                                                        className={`skins-slot-file${
+                                                            activeStageLight
+                                                                ? " set"
+                                                                : ""
+                                                        }`}
+                                                    >
+                                                        {stageLightName(
+                                                            activeStageLight,
+                                                        )}
+                                                    </span>
+                                                    <div className="seg-inline">
+                                                        <button
+                                                            className="btn-compact"
+                                                            disabled={saving}
+                                                            onClick={() =>
+                                                                void handlePickStageLight()
+                                                            }
+                                                        >
+                                                            Pick…
+                                                        </button>
+                                                        {activeStageLight?.frames
+                                                            .length !== 0 && (
+                                                            <button
+                                                                className="btn-compact"
+                                                                disabled={
+                                                                    saving
+                                                                }
+                                                                title="No light when a key is pressed"
+                                                                onClick={() =>
+                                                                    void handleResetStageLight(
+                                                                        true,
+                                                                    )
+                                                                }
+                                                            >
+                                                                None
+                                                            </button>
+                                                        )}
+                                                        {activeStageLight && (
+                                                            <button
+                                                                className="btn-step danger-text"
+                                                                disabled={
+                                                                    saving
+                                                                }
+                                                                title="Back to the default light"
+                                                                onClick={() =>
+                                                                    void handleResetStageLight(
+                                                                        false,
+                                                                    )
+                                                                }
+                                                            >
+                                                                ✕
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
                                             </div>
 
                                             <div className="field-row">
@@ -1281,7 +1436,7 @@ export function SkinsModal({
                                             </span>
                                             <div
                                                 className="inline-row"
-                                                title="Reads the column widths and judgement line from the original osu! skin, without importing it again"
+                                                title="Reads the column widths, judgement line and key light from the original osu! skin, without importing it again"
                                             >
                                                 <span className="field-label">
                                                     Read skin.ini from

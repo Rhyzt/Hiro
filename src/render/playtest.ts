@@ -32,6 +32,7 @@ import {
     DEFAULT_SKIN_RENDER_CONTEXT,
     drawSkinNote,
     drawSkinReceptor,
+    drawSkinStageLight,
     type SkinRenderContext,
 } from "./skinDraw";
 
@@ -52,6 +53,9 @@ export interface PlaytestRenderView {
     // StepMania charts scroll by beats instead (svTrack is not used then)
     smScroll?: SmScrollTrack;
     heldLanes: ReadonlySet<number>;
+    // Key lights still going out (see LaneLights) and their animation clock
+    laneLights?: ReadonlyMap<number, number>;
+    lightClockMs?: number;
     keyLabels: readonly string[];
     preferredLaneWidth?: number;
     fieldAnchor?: number;
@@ -131,23 +135,22 @@ export function drawPlaytestField(
         ctx.fillRect(x0, 0, fieldWidth, height);
     }
 
-    // Lane key press beams
-    const beamH = Math.min(160, height * 0.3);
+    const skinCtx = view.skin ?? DEFAULT_SKIN_RENDER_CONTEXT;
+
+    // Lane key press lights
     for (let i = 0; i < chart.keyCount; i++) {
-        if (!view.heldLanes.has(i)) continue;
-        const lx = x0 + i * layout.laneWidth;
-        const grad = view.upscroll
-            ? ctx.createLinearGradient(0, layout.hitY, 0, layout.hitY + beamH)
-            : ctx.createLinearGradient(0, layout.hitY, 0, layout.hitY - beamH);
-        grad.addColorStop(0, `rgba(${ACCENT_HI_RGB}, 0.34)`);
-        grad.addColorStop(1, `rgba(${ACCENT_HI_RGB}, 0)`);
-        ctx.fillStyle = grad;
-        ctx.fillRect(
-            lx + 1,
-            view.upscroll ? layout.hitY : layout.hitY - beamH,
-            layout.laneWidth - 2,
-            beamH,
-        );
+        drawSkinStageLight(ctx, {
+            skinCtx,
+            keyCount: chart.keyCount,
+            lane: i,
+            x0,
+            laneWidth: layout.laneWidth,
+            hitY: layout.hitY,
+            upscroll: view.upscroll,
+            viewportHeight: height,
+            level: view.heldLanes.has(i) ? 1 : (view.laneLights?.get(i) ?? 0),
+            clockMs: view.lightClockMs ?? 0,
+        });
     }
 
     // Column dividers
@@ -160,8 +163,6 @@ export function drawPlaytestField(
         ctx.lineTo(x, height);
         ctx.stroke();
     }
-
-    const skinCtx = view.skin ?? DEFAULT_SKIN_RENDER_CONTEXT;
 
     // Judgment line
     if (view.judgementLine ?? true) {

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_SKINS, type HiroSkin } from "../core/skin";
+import {
+    BUILTIN_SKINS,
+    type HiroSkin,
+    type SkinKeymodeConfig,
+} from "../core/skin";
 import type { LoadedSkinSprite } from "../platform/skinStore";
-import { drawSkinNote } from "./skinDraw";
+import { drawSkinNote, drawSkinStageLight } from "./skinDraw";
 
 interface DrawImageCall {
     source: unknown;
@@ -103,5 +107,83 @@ describe("skin sprite drawing", () => {
         expect(calls).toHaveLength(1);
         expect(calls[0].source).toBe(baked);
         expect(calls[0].args.slice(0, 4)).toEqual([0, 2, 128, 28]);
+    });
+});
+
+describe("key lights", () => {
+    const LIGHT = "assets/light.png";
+    const KEY_DOWN = "assets/down.png";
+    const lightImage = {
+        naturalWidth: 32,
+        naturalHeight: 100,
+    } as HTMLImageElement;
+    const images = new Map<string, LoadedSkinSprite>([
+        [LIGHT, { image: lightImage, trim: { sx: 0, sy: 0, sw: 32, sh: 100 } }],
+        [KEY_DOWN, { image, trim }],
+    ]);
+
+    // Images drawn and whether Hiro's beam was
+    function drawLight(
+        km: Partial<SkinKeymodeConfig>,
+        level = 1,
+        sprites = images,
+    ): { calls: DrawImageCall[]; beam: boolean } {
+        const { ctx, calls } = makeRecordingContext();
+        let beam = false;
+        ctx.createLinearGradient = () => {
+            beam = true;
+            return { addColorStop: () => {} } as unknown as CanvasGradient;
+        };
+        drawSkinStageLight(ctx, {
+            skinCtx: {
+                skin: {
+                    ...skin,
+                    keymodes: { 4: { ...skin.keymodes[4], ...km } },
+                },
+                images: sprites,
+            },
+            keyCount: 4,
+            lane: 1,
+            x0: 10,
+            laneWidth: 64,
+            hitY: 500,
+            upscroll: false,
+            viewportHeight: 600,
+            level,
+            clockMs: 0,
+        });
+        return { calls, beam };
+    }
+    const pressed = Array.from({ length: 4 }, () => ({
+        note: NOTE_ASSET,
+        keyDown: KEY_DOWN,
+    }));
+
+    it("uses Hiro's beam unless a receptor image shows the press", () => {
+        expect(drawLight({}).beam).toBe(true);
+        expect(drawLight({ sprites: pressed }).beam).toBe(false);
+        // A pressed receptor that did not load shows nothing
+        expect(drawLight({ sprites: pressed }, 1, new Map()).beam).toBe(true);
+        // The beam goes out at once
+        expect(drawLight({}, 0.5).beam).toBe(false);
+    });
+
+    it("draws the skin's light on the column, shrinking as it goes out", () => {
+        const stageLight = { frames: [LIGHT] };
+        const lit = drawLight({ sprites: pressed, stageLight });
+        expect(lit.beam).toBe(false);
+        expect(lit.calls).toHaveLength(1);
+        expect(lit.calls[0].source).toBe(lightImage);
+        expect(lit.calls[0].args.slice(4)).toEqual([74, 300, 64, 200]);
+
+        const fading = drawLight({ stageLight }, 0.5);
+        expect(fading.calls[0].args.slice(4)).toEqual([74, 400, 64, 100]);
+        expect(drawLight({ stageLight }, 0).calls).toHaveLength(0);
+    });
+
+    it("draws nothing when the skin turns its light off", () => {
+        const off = drawLight({ stageLight: { frames: [] } });
+        expect(off.beam).toBe(false);
+        expect(off.calls).toHaveLength(0);
     });
 });

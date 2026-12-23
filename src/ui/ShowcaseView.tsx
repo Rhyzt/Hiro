@@ -68,6 +68,7 @@ import {
     stickersDir,
     stickerUrl,
 } from "../platform/stickerStore";
+import { LaneLights } from "../render/laneLights";
 import { drawPlaytestField } from "../render/playtest";
 import type { SkinRenderContext } from "../render/skinDraw";
 import { HudHandles, type HudHandleBox } from "./HudHandles";
@@ -378,6 +379,7 @@ export function ShowcaseView({
         // One auto-skip per play-through: re-armed on pause or a jump back
         let autoSkipped = false;
         const pulses = new Map<number, number>();
+        const laneLights = new LaneLights();
         // End-of-map outro: armed while playing before the end; outroStart
         // is the wall-clock start of the running outro
         let outroArmed = false;
@@ -526,6 +528,8 @@ export function ShowcaseView({
                         svTrack: live.svTrack,
                         smScroll: live.smScroll,
                         heldLanes: auto.activeLanes,
+                        laneLights: laneLights.update(auto.activeLanes, now),
+                        lightClockMs: now,
                         keyLabels: [],
                         skin: live.skin,
                         preferredLaneWidth: live.lane,

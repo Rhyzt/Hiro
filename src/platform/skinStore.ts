@@ -184,12 +184,20 @@ export async function importOsuSkin(
     return out;
 }
 
-// Column widths and judgement line of an osu! skin (folder or .osk), by keymode
+// Column widths, judgement line and key light of an osu! skin (folder or .osk)
+// for the keymodes of `skin`. Copies the light images into the skin's folder;
+// the caller saves the skin.
 export async function readSkinIniLayouts(
     sourcePath: string,
+    skin: HiroSkin,
 ): Promise<Record<number, SkinIniLayout>> {
     return parseSkinIniLayouts(
-        await invoke<unknown>("read_skin_ini_layout", { sourcePath }),
+        await invoke<unknown>("read_skin_ini_layout", {
+            sourcePath,
+            skinId: skin.id,
+            keymodes: Object.values(skin.keymodes).map((km) => km.keyCount),
+            preferHd: skin.resolution === "hd",
+        }),
     );
 }
 

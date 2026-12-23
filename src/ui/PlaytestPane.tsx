@@ -42,6 +42,7 @@ import { buildSmScrollTrack } from "../core/smScroll";
 import { buildChartSvTrack } from "../core/smTiming";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { MAX_EVENT_AGE_MS, type Player } from "../platform/player";
+import { LaneLights } from "../render/laneLights";
 import { drawPlaytestField, playtestAccuracyWidth } from "../render/playtest";
 import { FieldAnchorHandle } from "./FieldAnchorHandle";
 import { NumberField } from "./NumberField";
@@ -584,6 +585,7 @@ export function PlaytestPane({
 
     const heldLanesRef = useRef<Set<number>>(new Set());
     const autoPulseRef = useRef(new Map<number, number>());
+    const laneLightsRef = useRef(new LaneLights());
     const stateRef = useRef(
         createPlaytestState(chart, startTimeMs, activeWindows),
     );
@@ -835,6 +837,11 @@ export function PlaytestPane({
                         svTrack: live.svTrack,
                         smScroll: live.smScroll,
                         heldLanes: renderHeldLanes,
+                        laneLights: laneLightsRef.current.update(
+                            renderHeldLanes,
+                            nowPerf,
+                        ),
+                        lightClockMs: nowPerf,
                         keyLabels: live.keyLabels,
                         skin: live.skin,
                         preferredLaneWidth: live.preferredLaneWidth,

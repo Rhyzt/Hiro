@@ -1,6 +1,8 @@
 import {
     BUILTIN_SKINS,
     resolveSkinLane,
+    stageLightBox,
+    stageLightFrame,
     type HiroSkin,
     type LnBodyStyle,
     type ResolvedLaneVisual,
@@ -8,6 +10,7 @@ import {
 } from "../core/skin";
 import type { NoteType } from "../core/model";
 import type { LoadedSkinSprite } from "../platform/skinStore";
+import { ACCENT_HI_RGB } from "../ui/theme";
 
 export interface SkinRenderContext {
     skin: HiroSkin;
@@ -51,6 +54,21 @@ export interface DrawSkinReceptorParams {
     baseNoteHeight: number;
     upscroll: boolean;
     held: boolean;
+}
+
+export interface DrawSkinStageLightParams {
+    skinCtx: SkinRenderContext;
+    keyCount: number;
+    lane: number;
+    x0: number;
+    laneWidth: number;
+    hitY: number;
+    upscroll: boolean;
+    viewportHeight: number;
+    // 1 while the key is held, down to 0 as it goes out (see LaneLights)
+    level: number;
+    // Clock of animated lights
+    clockMs: number;
 }
 
 export interface MinimapLaneStyle {
@@ -1267,6 +1285,132 @@ export function drawSkinGhost(
     ctx.restore();
 }
 
+const tintedLightCache = new WeakMap<
+    HTMLImageElement,
+    Map<string, CanvasImageSource>
+>();
+
+// The whole sprite with its colors multiplied by `rgb` ("#rrggbb")
+function tintedSprite(
+    sprite: LoadedSkinSprite,
+    rgb: string,
+): LoadedSkinSprite {
+    if (rgb.toLowerCase() === "#ffffff") return sprite;
+    const natW = sprite.image.naturalWidth;
+    const natH = sprite.image.naturalHeight;
+    const scaleX = sprite.drawSource?.scaleX ?? 1;
+    const scaleY = sprite.drawSource?.scaleY ?? 1;
+    let byColor = tintedLightCache.get(sprite.image);
+    if (!byColor) {
+        byColor = new Map();
+        tintedLightCache.set(sprite.image, byColor);
+    }
+    let source = byColor.get(rgb);
+    if (!source) {
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(natW * scaleX));
+        c.height = Math.max(1, Math.round(natH * scaleY));
+        const cctx = c.getContext("2d");
+        if (!cctx) return sprite;
+        const original = sprite.drawSource?.source ?? sprite.image;
+        cctx.drawImage(original, 0, 0);
+        cctx.globalCompositeOperation = "multiply";
+        cctx.fillStyle = rgb;
+        cctx.fillRect(0, 0, c.width, c.height);
+        // The fill also covered the transparent pixels
+        cctx.globalCompositeOperation = "destination-in";
+        cctx.drawImage(original, 0, 0);
+        source = c;
+        byColor.set(rgb, source);
+    }
+    return { ...sprite, drawSource: { source, scaleX, scaleY } };
+}
+
+// Light of a pressed key: the skin's own, or Hiro's beam. The beam is left out
+// where a pressed receptor image already shows the press (it would be seen
+// through the gaps of arrows and circles).
+export function drawSkinStageLight(
+    ctx: CanvasRenderingContext2D,
+    params: DrawSkinStageLightParams,
+): void {
+    const {
+        skinCtx,
+        keyCount,
+        lane,
+        x0,
+        laneWidth,
+        hitY,
+        upscroll,
+        viewportHeight,
+        level,
+        clockMs,
+    } = params;
+    if (level <= 0) return;
+
+    const resolved = resolveSkinLane(skinCtx.skin, keyCount, lane);
+    const km = resolved.usedFallback
+        ? undefined
+        : skinCtx.skin.keymodes[keyCount];
+    const lx = x0 + lane * laneWidth;
+
+    if (km?.stageLight) {
+        const sprite = visibleSprite(
+            skinCtx.images,
+            stageLightFrame(km.stageLight, clockMs),
+            false,
+        );
+        if (!sprite) return;
+        const natW = sprite.image.naturalWidth;
+        const natH = sprite.image.naturalHeight;
+        const box = stageLightBox(km, lane, natW, natH, laneWidth);
+        const color = km.stageLight.colors?.[lane] ?? "#ffffffff";
+        // Goes out fading and shrinking towards its base
+        const h = box.height * level;
+        const base = upscroll ? hitY - box.offset : hitY + box.offset;
+        ctx.save();
+        ctx.globalAlpha *= level * (parseInt(color.slice(7, 9), 16) / 255);
+        drawSpriteRegion(
+            ctx,
+            tintedSprite(sprite, color.slice(0, 7)),
+            0,
+            0,
+            natW,
+            natH,
+            lx,
+            upscroll ? base : base - h,
+            laneWidth,
+            h,
+            upscroll,
+        );
+        ctx.restore();
+        return;
+    }
+
+    if (
+        level < 1 ||
+        visibleSprite(
+            skinCtx.images,
+            resolved.sprites?.keyDown,
+            resolved.usedFallback,
+        )
+    ) {
+        return;
+    }
+    const beamH = Math.min(160, viewportHeight * 0.3);
+    const grad = upscroll
+        ? ctx.createLinearGradient(0, hitY, 0, hitY + beamH)
+        : ctx.createLinearGradient(0, hitY, 0, hitY - beamH);
+    grad.addColorStop(0, `rgba(${ACCENT_HI_RGB}, 0.34)`);
+    grad.addColorStop(1, `rgba(${ACCENT_HI_RGB}, 0)`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(
+        lx + 1,
+        upscroll ? hitY : hitY - beamH,
+        laneWidth - 2,
+        beamH,
+    );
+}
+
 export function drawSkinReceptor(
     ctx: CanvasRenderingContext2D,
     params: DrawSkinReceptorParams,
@@ -1695,6 +1839,22 @@ export function drawSkinPreview(
     // Lane backdrop & separators
     ctx.fillStyle = "rgba(24, 25, 34, 0.92)";
     ctx.fillRect(x0, 0, fieldWidth, height);
+
+    // Shown as pressed: its light and its receptor
+    const heldLane = Math.floor(safeKeys / 2);
+    drawSkinStageLight(ctx, {
+        skinCtx,
+        keyCount: safeKeys,
+        lane: heldLane,
+        x0,
+        laneWidth,
+        hitY,
+        upscroll,
+        viewportHeight: height,
+        level: 1,
+        clockMs: 0,
+    });
+
     ctx.strokeStyle = "#33333f";
     ctx.lineWidth = 1;
     for (let i = 0; i <= safeKeys; i++) {
@@ -1723,7 +1883,7 @@ export function drawSkinPreview(
             hitY,
             baseNoteHeight,
             upscroll,
-            held: lane === Math.floor(safeKeys / 2),
+            held: lane === heldLane,
         });
     }
 

@@ -19,6 +19,9 @@ import {
     applySkinIniLayouts,
     judgementLineVisible,
     parseSkinIniLayouts,
+    setSkinStageLight,
+    stageLightBox,
+    stageLightFrame,
 } from "./skin";
 
 describe("Hiro native skin system", () => {
@@ -274,6 +277,93 @@ describe("Hiro native skin system", () => {
         expect(judgementLineVisible("skin", BUILTIN_SKINS[0], 4)).toBe(true);
         expect(judgementLineVisible("show", skin, 4)).toBe(true);
         expect(judgementLineVisible("hide", skin, 7)).toBe(false);
+    });
+
+    it("keeps valid key lights and loads skins saved without them", () => {
+        const light = {
+            frames: ["assets/l0.png", "assets/l1.png"],
+            fps: 24,
+            colors: ["#ff000080", "#ffffffff", "#ffffffff", "#ffffffff"],
+            offset: 11,
+            pixelRatio: 2,
+        };
+        const parsed = parseHiroSkin({
+            id: "light-test",
+            kind: "imported",
+            keymodes: {
+                4: { stageLight: light },
+                5: { stageLight: { frames: [] } },
+                6: { stageLight: { frames: ["../secret.png"] } },
+                7: {
+                    stageLight: {
+                        frames: ["assets/l0.png"],
+                        fps: 0,
+                        colors: ["#ffffffff"],
+                        offset: "11",
+                        pixelRatio: 3,
+                    },
+                },
+                8: {},
+            },
+        })!;
+        expect(parsed.keymodes[4]).toEqual({ keyCount: 4, stageLight: light });
+        expect(parsed.keymodes[5].stageLight).toEqual({ frames: [] });
+        expect(parsed.keymodes[6]).toEqual({ keyCount: 6 });
+        expect(parsed.keymodes[7].stageLight).toEqual({
+            frames: ["assets/l0.png"],
+        });
+        expect(parsed.keymodes[8]).toEqual({ keyCount: 8 });
+        expect(parseHiroSkin(JSON.parse(JSON.stringify(parsed)))).toEqual(
+            parsed,
+        );
+        expect(collectSkinAssetPaths(parsed).sort()).toEqual([
+            "assets/l0.png",
+            "assets/l1.png",
+        ]);
+    });
+
+    it("sets and resets the key light of a keymode", () => {
+        const base = createCustomNativeSkin("Light", new Set());
+        const none = setSkinStageLight(base, 4, { frames: [] });
+        expect(none.keymodes[4].stageLight).toEqual({ frames: [] });
+
+        // Clearing the last image of the keymode does not lose it
+        const withImage = setSkinLaneSprite(none, 4, 0, "note", "assets/a.png");
+        const cleared = setSkinLaneSprite(withImage, 4, 0, "note", undefined);
+        expect(cleared.keymodes[4].stageLight).toEqual({ frames: [] });
+
+        const reset = setSkinStageLight(withImage, 4, undefined);
+        expect(reset.keymodes[4].stageLight).toBeUndefined();
+        expect(reset.keymodes[4].sprites).toEqual(
+            withImage.keymodes[4].sprites,
+        );
+    });
+
+    it("plays the images of an animated key light in a loop", () => {
+        const light = { frames: ["a", "b", "c"], fps: 10 };
+        expect(
+            [0, 99, 100, 250, 300].map((ms) => stageLightFrame(light, ms)),
+        ).toEqual(["a", "a", "b", "c", "a"]);
+        expect(stageLightFrame({ frames: ["a"] }, 9999)).toBe("a");
+        expect(stageLightFrame({ frames: [] }, 0)).toBeUndefined();
+    });
+
+    it("sizes key lights like osu!, or by their proportions when picked by hand", () => {
+        const osu = {
+            keyCount: 4,
+            columnWidths: [50, 50, 50, 50],
+            stageLight: { frames: ["a"], offset: 10, pixelRatio: 2 as const },
+        };
+        // 100 px column of 50 units: 2 px per unit
+        const box = stageLightBox(osu, 0, 60, 640, 100);
+        expect(box.height).toBeCloseTo(400);
+        expect(box.offset).toBeCloseTo(20);
+
+        const picked = { keyCount: 4, stageLight: { frames: ["a"] } };
+        expect(stageLightBox(picked, 0, 50, 200, 100)).toEqual({
+            height: 400,
+            offset: 0,
+        });
     });
 
     it("downscales only the axis that exceeds the GPU texture limit", () => {
