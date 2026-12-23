@@ -57,7 +57,11 @@ import {
     MIN_UI_SCALE,
 } from "../core/settings";
 import { ChordVolumesSection } from "./ChordVolumesSection";
-import { INHERIT_SKIN_ID, type HiroSkin } from "../core/skin";
+import {
+    INHERIT_SKIN_ID,
+    type HiroSkin,
+    type JudgementLineMode,
+} from "../core/skin";
 import {
     libraryKindLabel,
     type LibraryMapEntry,
@@ -1555,6 +1559,26 @@ export function OptionsModal({
                                     />
                                     <span>Playtest upscroll</span>
                                 </label>
+                            </div>
+                            <div
+                                className="inline-row"
+                                title="White line at the hit position, in Playtest and Showcase. Follow skin uses JudgementLine from the skin's skin.ini and shows the line when it has none."
+                            >
+                                <span>Judgement line (also in Showcase)</span>
+                                <select
+                                    value={settings.playtestJudgementLine}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "playtestJudgementLine",
+                                            e.target
+                                                .value as JudgementLineMode,
+                                        )
+                                    }
+                                >
+                                    <option value="skin">Follow skin</option>
+                                    <option value="show">Always show</option>
+                                    <option value="hide">Always hide</option>
+                                </select>
                             </div>
                         </section>
 

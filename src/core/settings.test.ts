@@ -17,8 +17,13 @@ import {
     resolveMapAudioOffset,
     serializeMapAudioOffsetStore,
     stepRateOnGrid,
+    fillSkinIniColumnWidths,
+    MAX_COLUMN_WIDTH,
+    MIN_COLUMN_WIDTH,
+    skinIniColumnWidth,
     type Settings,
 } from "./settings";
+import { parseHiroSkin } from "./skin";
 import {
     addQuickAction,
     defaultUiLayout,
@@ -88,6 +93,7 @@ describe("settings", () => {
             stableAudioOffsetMs: 24,
             upscroll: true,
             playtestUpscroll: false,
+            playtestJudgementLine: "hide",
             sectionLabelFontSize: 14,
             rateStep: 0.1,
             uiScale: 1.25,
@@ -392,6 +398,54 @@ describe("phase 1 settings", () => {
         );
         expect(split.upscroll).toBe(true);
         expect(split.playtestUpscroll).toBe(false);
+    });
+});
+
+describe("skin.ini column widths and judgement line", () => {
+    const skin = parseHiroSkin({
+        id: "osu-skin",
+        kind: "imported",
+        keymodes: {
+            1: { columnWidths: [100] },
+            4: { columnWidths: [63, 63, 63, 63] },
+            7: { columnWidths: [54, 54, 54, 54, 54, 54, 54] },
+            8: { columnWidths: [45, 40, 40, 40, 40, 40, 40, 40] },
+            9: {},
+            10: { columnWidths: Array(10).fill(0) },
+        },
+    })!;
+
+    it("converts osu! units to px within the column width limits", () => {
+        expect(skinIniColumnWidth(skin, 4)).toBe(101);
+        expect(skinIniColumnWidth(skin, 7)).toBe(86);
+        // Average of the columns: the field keeps its total width
+        expect(skinIniColumnWidth(skin, 8)).toBe(65);
+        expect(skinIniColumnWidth(skin, 1)).toBe(MAX_COLUMN_WIDTH);
+        expect(skinIniColumnWidth(skin, 10)).toBe(MIN_COLUMN_WIDTH);
+        expect(skinIniColumnWidth(skin, 9)).toBeUndefined();
+        expect(skinIniColumnWidth(skin, 5)).toBeUndefined();
+    });
+
+    it("never replaces a width the user already chose", () => {
+        const before = { "osu-skin": { 4: 58 }, "hiro-default": { 7: 44 } };
+        expect(fillSkinIniColumnWidths(before, [skin])).toEqual({
+            "osu-skin": { 1: 120, 4: 58, 7: 86, 8: 65, 10: 16 },
+            "hiro-default": { 7: 44 },
+        });
+        expect(before).toEqual({
+            "osu-skin": { 4: 58 },
+            "hiro-default": { 7: 44 },
+        });
+    });
+
+    it("follows the skin until another judgement line mode is chosen", () => {
+        const mode = (value: unknown) =>
+            parseSettings(JSON.stringify({ playtestJudgementLine: value }))
+                .playtestJudgementLine;
+        expect(parseSettings("{}").playtestJudgementLine).toBe("skin");
+        expect(mode("show")).toBe("show");
+        expect(mode("hide")).toBe("hide");
+        expect(mode(false)).toBe("skin");
     });
 });
 

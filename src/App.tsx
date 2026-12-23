@@ -788,6 +788,7 @@ export default function App() {
         referenceSkinCtx,
         editorLaneWidth,
         playtestLaneWidth,
+        playtestJudgementLine,
         referenceLaneWidth,
         skinsModalProps,
     } = useSkins({
@@ -2972,6 +2973,7 @@ export default function App() {
                     svOn={settings.playtestSvOn}
                     laneWidth={playtestLaneWidth}
                     fieldOpacity={settings.fieldOpacity}
+                    judgementLine={playtestJudgementLine}
                     playbackRate={settings.playbackRate}
                     layout={uiLayoutState.uiLayout.showcase}
                     onLayoutChange={uiLayoutState.updateShowcase}
@@ -3598,6 +3600,7 @@ export default function App() {
                                     }
                                     autoOn={playtestAuto}
                                     fieldOpacity={settings.fieldOpacity}
+                                    judgementLine={playtestJudgementLine}
                                     onToggleAuto={() =>
                                         setPlaytestAuto((a) => !a)
                                     }

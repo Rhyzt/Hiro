@@ -47,6 +47,19 @@ struct SkinKeymodeConfig {
     sprites: Option<Vec<SkinLaneSprites>>,
     flip_upside_down: bool,
     ln_body_style: u8,
+    #[serde(flatten)]
+    ini_layout: SkinIniLayout,
+}
+
+// What a [Mania] section says about the stage; None when skin.ini has no value
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinIniLayout {
+    // One per column, in osu! units (480 px tall screen)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column_widths: Option<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    judgement_line: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -95,9 +108,26 @@ struct ManiaSection {
     key_down_images: HashMap<usize, Vec<String>>,
     flip_upside_down: bool,
     ln_body_style: u8,
+    // As written in skin.ini: Keys may come later, so the count is not known
+    column_widths: Option<Vec<f64>>,
+    judgement_line: Option<bool>,
 }
 
+// osu!'s width of the columns that ColumnWidth leaves out
+const OSU_DEFAULT_COLUMN_WIDTH: f64 = 30.0;
+
 impl ManiaSection {
+    fn ini_layout(&self) -> SkinIniLayout {
+        SkinIniLayout {
+            column_widths: self.column_widths.as_ref().map(|widths| {
+                (0..self.keys as usize)
+                    .map(|i| widths.get(i).copied().unwrap_or(OSU_DEFAULT_COLUMN_WIDTH))
+                    .collect()
+            }),
+            judgement_line: self.judgement_line,
+        }
+    }
+
     fn has_explicit_images(&self) -> bool {
         !self.note_images.is_empty()
             || !self.ln_heads.is_empty()
@@ -400,6 +430,16 @@ fn parse_indexed_note_key(rest: &str, val: &str, sec: &mut ManiaSection) {
     }
 }
 
+// "63,63,63,63"; osu! reads an entry that is not a number as zero
+fn parse_column_widths(val: &str) -> Vec<f64> {
+    val.split(',')
+        .map(|entry| match entry.trim().parse::<f64>() {
+            Ok(width) if width.is_finite() => width.max(0.0),
+            _ => 0.0,
+        })
+        .collect()
+}
+
 fn parse_skin_ini(text: &str) -> ParsedSkinIni {
     let mut parsed = ParsedSkinIni::default();
     let mut section = String::new();
@@ -429,6 +469,13 @@ fn parse_skin_ini(text: &str) -> ParsedSkinIni {
                     }
                     existing.flip_upside_down = sec.flip_upside_down;
                     existing.ln_body_style = sec.ln_body_style;
+                    // The first section of a keymode wins, as in osu!
+                    if existing.column_widths.is_none() {
+                        existing.column_widths = sec.column_widths;
+                    }
+                    if existing.judgement_line.is_none() {
+                        existing.judgement_line = sec.judgement_line;
+                    }
                 } else {
                     map.insert(sec.keys, sec);
                 }
@@ -487,6 +534,10 @@ fn parse_skin_ini(text: &str) -> ParsedSkinIni {
                             sec.ln_body_style = style;
                         }
                     }
+                } else if key.eq_ignore_ascii_case("ColumnWidth") {
+                    sec.column_widths = Some(parse_column_widths(val));
+                } else if key.eq_ignore_ascii_case("JudgementLine") {
+                    sec.judgement_line = Some(val == "1");
                 } else if let Some(rest) = strip_prefix_ci(key, "NoteImage") {
                     parse_indexed_note_key(rest, val, sec);
                 } else if let Some(rest) = strip_prefix_ci(key, "KeyImage") {
@@ -776,12 +827,14 @@ fn pick_variant_key(res: &SlotResolution, prefer_hd: bool) -> Option<&str> {
     }
 }
 
+type ResolvedSection = (bool, u8, SkinIniLayout, Vec<ResolvedLaneSlots>);
+
 fn emit_variant(
     source: &SkinSource,
     skins_dir: &Path,
     base_name: &str,
     author: &str,
-    resolved_sections: &BTreeMap<u8, (bool, u8, Vec<ResolvedLaneSlots>)>,
+    resolved_sections: &BTreeMap<u8, ResolvedSection>,
     prefer_hd: bool,
     label_suffix: Option<&str>,
 ) -> Result<ImportedSkinResult, String> {
@@ -840,7 +893,7 @@ fn emit_variant(
         let palette = default_palette();
         let mut keymodes: BTreeMap<u8, SkinKeymodeConfig> = BTreeMap::new();
 
-        for (&k, (flip_upside_down, ln_body_style, lanes)) in resolved_sections {
+        for (&k, (flip_upside_down, ln_body_style, ini_layout, lanes)) in resolved_sections {
             let mut sprites = Vec::with_capacity(k as usize);
             let mut has_note_sprite = false;
 
@@ -884,6 +937,7 @@ fn emit_variant(
                         sprites: Some(sprites),
                         flip_upside_down: *flip_upside_down,
                         ln_body_style: *ln_body_style,
+                        ini_layout: ini_layout.clone(),
                     },
                 );
 
@@ -992,7 +1046,7 @@ fn do_import_osu_skin(
         );
     }
 
-    let mut resolved_sections: BTreeMap<u8, (bool, u8, Vec<ResolvedLaneSlots>)> = BTreeMap::new();
+    let mut resolved_sections: BTreeMap<u8, ResolvedSection> = BTreeMap::new();
     let mut both_variants_exist = false;
     let mut has_hd = false;
 
@@ -1034,7 +1088,15 @@ fn do_import_osu_skin(
         }
 
         if section_has_notes {
-            resolved_sections.insert(k, (sec.flip_upside_down, sec.ln_body_style, lanes));
+            resolved_sections.insert(
+                k,
+                (
+                    sec.flip_upside_down,
+                    sec.ln_body_style,
+                    sec.ini_layout(),
+                    lanes,
+                ),
+            );
         }
     }
 
@@ -1101,6 +1163,29 @@ pub async fn import_osu_skin(
     })
     .await
     .map_err(|e| format!("Skin import task failed: {e}"))?
+}
+
+fn do_read_skin_ini_layout(source_path: &Path) -> Result<BTreeMap<u8, SkinIniLayout>, String> {
+    let text = SkinSource::open(source_path)?
+        .read_skin_ini()
+        .ok_or_else(|| "No skin.ini was found in this skin.".to_string())?;
+    Ok(parse_skin_ini(&text)
+        .mania
+        .iter()
+        .map(|(&k, sec)| (k, sec.ini_layout()))
+        .filter(|(_, layout)| *layout != SkinIniLayout::default())
+        .collect())
+}
+
+// Column widths and judgement line of an osu! skin, by keymode, for a skin
+// imported before Hiro kept them. Imports nothing.
+#[tauri::command]
+pub async fn read_skin_ini_layout(
+    source_path: String,
+) -> Result<BTreeMap<u8, SkinIniLayout>, String> {
+    tauri::async_runtime::spawn_blocking(move || do_read_skin_ini_layout(Path::new(&source_path)))
+        .await
+        .map_err(|e| format!("Read skin.ini task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1277,6 +1362,76 @@ mod tests {
         write(&mut zip);
         zip.finish().unwrap();
         path
+    }
+
+    fn ini_layout_of(text: &str, keys: u8) -> SkinIniLayout {
+        parse_skin_ini(text).mania[&keys].ini_layout()
+    }
+
+    #[test]
+    fn reads_column_widths_and_judgement_line() {
+        let ini = "[Mania]\nKeys: 4\nColumnWidth: 63,63,63,63\nJudgementLine: 0\n\
+                   [Mania]\nColumnWidth:45, 40,40.5,40,40,40,40,40 // scratch\nKeys: 8\nJudgementLine: 1\n\
+                   [Mania]\nKeys: 7\nNoteBodyStyle: 1\n";
+        let four = ini_layout_of(ini, 4);
+        assert_eq!(four.column_widths, Some(vec![63.0; 4]));
+        assert_eq!(four.judgement_line, Some(false));
+        // ColumnWidth before Keys, and one width per column
+        let eight = ini_layout_of(ini, 8);
+        assert_eq!(
+            eight.column_widths,
+            Some(vec![45.0, 40.0, 40.5, 40.0, 40.0, 40.0, 40.0, 40.0])
+        );
+        assert_eq!(eight.judgement_line, Some(true));
+        assert_eq!(ini_layout_of(ini, 7), SkinIniLayout::default());
+    }
+
+    #[test]
+    fn reads_odd_column_widths_like_osu() {
+        let widths = |val: &str| {
+            ini_layout_of(&format!("[Mania]\nKeys: 4\nColumnWidth: {val}\n"), 4).column_widths
+        };
+        // Not a number: zero. Missing: osu!'s default. Too many: ignored.
+        assert_eq!(widths("50,x,-5,NaN"), Some(vec![50.0, 0.0, 0.0, 0.0]));
+        assert_eq!(widths("50,50"), Some(vec![50.0, 50.0, 30.0, 30.0]));
+        assert_eq!(widths("50,50,50,50,90"), Some(vec![50.0; 4]));
+        assert_eq!(widths(""), None);
+
+        let repeated = "[Mania]\nKeys: 4\nColumnWidth: 60,60,60,60\nJudgementLine: 0\n\
+                        [Mania]\nKeys: 4\nColumnWidth: 20,20,20,20\nJudgementLine: 1\n";
+        let layout = ini_layout_of(repeated, 4);
+        assert_eq!(layout.column_widths, Some(vec![60.0; 4]));
+        assert_eq!(layout.judgement_line, Some(false));
+    }
+
+    #[test]
+    fn keeps_the_ini_layout_in_both_imported_variants() {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let path = temp_osk("osk_layout", |zip| {
+            zip.start_file("skin.ini", opts).unwrap();
+            zip.write_all(
+                b"[General]\nName: Layout\n[Mania]\nKeys: 4\nColumnWidth: 63,63,63,63\nJudgementLine: 0\n",
+            )
+            .unwrap();
+            for name in ["mania-note1.png", "mania-note1@2x.png"] {
+                zip.start_file(name, opts).unwrap();
+                zip.write_all(b"png").unwrap();
+            }
+        });
+        let skins_dir = path.with_extension("skins");
+        let imported = do_import_osu_skin(&path, &skins_dir).unwrap();
+        assert_eq!(imported.len(), 2);
+        for skin in &imported {
+            let json: serde_json::Value = serde_json::from_str(&skin.skin_json).unwrap();
+            let km = &json["keymodes"]["4"];
+            assert_eq!(km["columnWidths"], serde_json::json!([63.0, 63.0, 63.0, 63.0]));
+            assert_eq!(km["judgementLine"], serde_json::json!(false));
+        }
+
+        let read = do_read_skin_ini_layout(&path).unwrap();
+        assert_eq!(read[&4].column_widths, Some(vec![63.0; 4]));
+        let _ = fs::remove_dir_all(&skins_dir);
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

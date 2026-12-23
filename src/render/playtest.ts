@@ -58,6 +58,7 @@ export interface PlaytestRenderView {
     skin?: SkinRenderContext;
     fieldOpacity?: number;
     autoOn?: boolean;
+    judgementLine?: boolean; // drawn when absent
     // Position, size and visibility of the HUD elements (default HUD when
     // absent)
     hud?: PlaytestHudLayout;
@@ -163,11 +164,13 @@ export function drawPlaytestField(
     const skinCtx = view.skin ?? DEFAULT_SKIN_RENDER_CONTEXT;
 
     // Judgment line
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-    ctx.beginPath();
-    ctx.moveTo(x0, layout.hitY);
-    ctx.lineTo(x0 + fieldWidth, layout.hitY);
-    ctx.stroke();
+    if (view.judgementLine ?? true) {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+        ctx.beginPath();
+        ctx.moveTo(x0, layout.hitY);
+        ctx.lineTo(x0 + fieldWidth, layout.hitY);
+        ctx.stroke();
+    }
 
     // Receptors along the judgment line
     for (let i = 0; i < chart.keyCount; i++) {

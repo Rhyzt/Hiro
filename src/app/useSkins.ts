@@ -9,6 +9,7 @@ import {
     type SetStateAction,
 } from "react";
 import {
+    fillSkinIniColumnWidths,
     resolveSkinColumnWidth,
     setSkinColumnWidth,
     type Settings,
@@ -20,6 +21,7 @@ import {
     DEFAULT_REFERENCE_SKIN_ID,
     findSkinById,
     INHERIT_SKIN_ID,
+    judgementLineVisible,
     resolveContextSkin,
     type HiroSkin,
 } from "../core/skin";
@@ -141,6 +143,12 @@ export function useSkins({
                 activeKeyCount,
             ),
         [settings.skinColumnWidths, playtestSkin.id, activeKeyCount],
+    );
+
+    const playtestJudgementLine = judgementLineVisible(
+        settings.playtestJudgementLine,
+        playtestSkin,
+        activeKeyCount,
     );
 
     const referenceLaneWidth = useMemo(
@@ -282,6 +290,13 @@ export function useSkins({
                 }),
             );
         });
+        setSettings((prev) => ({
+            ...prev,
+            skinColumnWidths: fillSkinIniColumnWidths(
+                prev.skinColumnWidths,
+                imported,
+            ),
+        }));
     }
 
     const skinsModalProps: ComponentProps<typeof SkinsModal> = {
@@ -337,6 +352,7 @@ export function useSkins({
         referenceSkinCtx,
         editorLaneWidth,
         playtestLaneWidth,
+        playtestJudgementLine,
         referenceLaneWidth,
         skinsModalProps,
     };

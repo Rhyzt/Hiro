@@ -65,7 +65,14 @@ export interface SkinLaneSprites {
     keyDown?: string;
 }
 
-export interface SkinKeymodeConfig {
+// What the skin.ini of an osu! skin says about the stage of a keymode
+export interface SkinIniLayout {
+    // One per column, in osu! units (480 px tall screen)
+    columnWidths?: number[];
+    judgementLine?: boolean;
+}
+
+export interface SkinKeymodeConfig extends SkinIniLayout {
     keyCount: number;
     noteShape?: SkinNoteShape;
     noteHeightScale?: number;
@@ -290,6 +297,40 @@ function sanitizeSprites(raw: unknown): SkinLaneSprites {
     return out;
 }
 
+function sanitizeIniLayout(raw: unknown, keyCount: number): SkinIniLayout {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const rec = raw as Record<string, unknown>;
+    const out: SkinIniLayout = {};
+    if (
+        Array.isArray(rec.columnWidths) &&
+        rec.columnWidths.length === keyCount &&
+        rec.columnWidths.every(
+            (w) => typeof w === "number" && Number.isFinite(w) && w >= 0,
+        )
+    ) {
+        out.columnWidths = [...(rec.columnWidths as number[])];
+    }
+    if (typeof rec.judgementLine === "boolean") {
+        out.judgementLine = rec.judgementLine;
+    }
+    return out;
+}
+
+// Validates the layouts read from a skin.ini, by keymode
+export function parseSkinIniLayouts(
+    raw: unknown,
+): Record<number, SkinIniLayout> {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out: Record<number, SkinIniLayout> = {};
+    for (const [kStr, layoutRaw] of Object.entries(raw)) {
+        const k = Number(kStr);
+        if (!Number.isInteger(k) || k < 1 || k > 18) continue;
+        const layout = sanitizeIniLayout(layoutRaw, k);
+        if (Object.keys(layout).length > 0) out[k] = layout;
+    }
+    return out;
+}
+
 function sanitizeSkinId(raw: string): string {
     const cleaned = raw
         .trim()
@@ -350,7 +391,10 @@ export function parseHiroSkin(raw: unknown): HiroSkin | null {
                 continue;
             }
             const km = kmRaw as Record<string, unknown>;
-            const cfg: SkinKeymodeConfig = { keyCount: k };
+            const cfg: SkinKeymodeConfig = {
+                keyCount: k,
+                ...sanitizeIniLayout(km, k),
+            };
             if (isValidNoteShape(km.noteShape)) cfg.noteShape = km.noteShape;
             if (typeof km.noteHeightScale === "number") {
                 cfg.noteHeightScale = clampNoteHeightScale(km.noteHeightScale);
@@ -577,7 +621,9 @@ export function setSkinLaneSprite(
         if (
             rest.noteShape !== undefined ||
             rest.noteHeightScale !== undefined ||
-            rest.laneColors !== undefined
+            rest.laneColors !== undefined ||
+            rest.columnWidths !== undefined ||
+            rest.judgementLine !== undefined
         ) {
             nextKeymodes[keyCount] = rest;
         } else {
@@ -609,6 +655,43 @@ export function setSkinKeymodeLnBodyStyle(
             },
         },
     };
+}
+
+// osu! measures the stage on a 480 px tall screen; lazer turns that into its
+// 768 px one with the same factor (LegacySkin.STABLE_MAGIC_SCALE_FACTOR)
+const OSU_COLUMN_WIDTH_SCALE = 1.6;
+
+// Single column width (px, not clamped) for the widths of a skin.ini: their
+// average, so the whole field is as wide as with one width per column.
+export function osuColumnWidthToPx(columnWidths: readonly number[]): number {
+    if (columnWidths.length === 0) return 0;
+    const total = columnWidths.reduce((sum, w) => sum + w, 0);
+    return (total / columnWidths.length) * OSU_COLUMN_WIDTH_SCALE;
+}
+
+// Adds the layouts read from a skin.ini to the keymodes the skin has
+export function applySkinIniLayouts(
+    skin: HiroSkin,
+    layouts: Readonly<Record<number, SkinIniLayout>>,
+): HiroSkin {
+    const keymodes: Record<number, SkinKeymodeConfig> = { ...skin.keymodes };
+    for (const km of Object.values(skin.keymodes)) {
+        const layout = layouts[km.keyCount];
+        if (layout) keymodes[km.keyCount] = { ...km, ...layout };
+    }
+    return { ...skin, keymodes };
+}
+
+export type JudgementLineMode = "skin" | "show" | "hide";
+
+// "skin" follows the skin.ini of the skin; without a value the line is shown
+export function judgementLineVisible(
+    mode: JudgementLineMode,
+    skin: HiroSkin,
+    keyCount: number,
+): boolean {
+    if (mode !== "skin") return mode === "show";
+    return skin.keymodes[keyCount]?.judgementLine ?? true;
 }
 
 export function setSkinKeymodeFlipLnTail(

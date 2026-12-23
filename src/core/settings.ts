@@ -76,6 +76,9 @@ import {
     DEFAULT_EDITOR_SKIN_ID,
     DEFAULT_REFERENCE_SKIN_ID,
     INHERIT_SKIN_ID,
+    osuColumnWidthToPx,
+    type HiroSkin,
+    type JudgementLineMode,
 } from "./skin";
 import { sanitizeCustomSnaps } from "./snaps";
 import { sanitizeChordVolumes, type ChordVolumeMap } from "./hitsounds";
@@ -171,6 +174,8 @@ export interface Settings {
     upscroll: boolean;
     // Playtest scroll direction, independent of the mapping field's
     playtestUpscroll: boolean;
+    // Judgement line of Playtest and Showcase (the mapping field keeps its own)
+    playtestJudgementLine: JudgementLineMode;
     // Font size (px) of the section labels on the playfield
     sectionLabelFontSize: number;
     // Rate change of the Increase/Decrease rate shortcuts (x)
@@ -334,6 +339,7 @@ export const DEFAULT_SETTINGS: Settings = {
     waveformThreshold: 0,
     upscroll: false,
     playtestUpscroll: false,
+    playtestJudgementLine: "skin",
     sectionLabelFontSize: DEFAULT_SECTION_LABEL_FONT_SIZE,
     rateStep: DEFAULT_RATE_STEP,
     uiScale: 1,
@@ -612,6 +618,35 @@ export function setSkinColumnWidth(
         delete next[cleanSkin];
     } else {
         next[cleanSkin] = prevSkin;
+    }
+    return next;
+}
+
+// Column width (px) the skin.ini of a skin gives a keymode, if it has one
+export function skinIniColumnWidth(
+    skin: HiroSkin,
+    keyCount: number,
+): number | undefined {
+    const widths = skin.keymodes[keyCount]?.columnWidths;
+    return widths ? clampColumnWidth(osuColumnWidthToPx(widths)) : undefined;
+}
+
+// Uses the skin.ini widths of `skins` in the keymodes that have no width yet
+export function fillSkinIniColumnWidths(
+    widths: Readonly<SkinColumnWidthMap>,
+    skins: readonly HiroSkin[],
+): SkinColumnWidthMap {
+    let next: SkinColumnWidthMap = { ...widths };
+    for (const skin of skins) {
+        for (const { keyCount } of Object.values(skin.keymodes)) {
+            const px = skinIniColumnWidth(skin, keyCount);
+            if (
+                px !== undefined &&
+                resolveSkinColumnWidth(next, skin.id, keyCount) === undefined
+            ) {
+                next = setSkinColumnWidth(next, skin.id, keyCount, px);
+            }
+        }
     }
     return next;
 }
@@ -1044,6 +1079,12 @@ export function parseSettings(raw: string | null): Settings {
                 "playtestUpscroll",
                 readBoolean(obj, "upscroll", DEFAULT_SETTINGS.playtestUpscroll),
             ),
+            playtestJudgementLine:
+                obj.playtestJudgementLine === "skin" ||
+                obj.playtestJudgementLine === "show" ||
+                obj.playtestJudgementLine === "hide"
+                    ? obj.playtestJudgementLine
+                    : DEFAULT_SETTINGS.playtestJudgementLine,
             sectionLabelFontSize: clampSectionLabelFontSize(
                 readNumber(
                     obj,

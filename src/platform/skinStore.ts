@@ -5,7 +5,9 @@ import {
     fitSpriteDrawSize,
     MAX_SKIN_SPRITE_DIM,
     parseHiroSkin,
+    parseSkinIniLayouts,
     type HiroSkin,
+    type SkinIniLayout,
 } from "../core/skin";
 
 export interface ImportedSkinSummary {
@@ -180,6 +182,15 @@ export async function importOsuSkin(
         });
     }
     return out;
+}
+
+// Column widths and judgement line of an osu! skin (folder or .osk), by keymode
+export async function readSkinIniLayouts(
+    sourcePath: string,
+): Promise<Record<number, SkinIniLayout>> {
+    return parseSkinIniLayouts(
+        await invoke<unknown>("read_skin_ini_layout", { sourcePath }),
+    );
 }
 
 export async function importSkinAsset(

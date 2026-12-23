@@ -426,6 +426,7 @@ interface PlaytestPaneProps {
     skin?: SkinRenderContext;
     autoOn: boolean;
     fieldOpacity?: number;
+    judgementLine?: boolean;
     onToggleAuto: () => void;
     onToggleReference: (finalTimeMs: number) => void;
     onChangeSpeed: (pxPerMs: number) => void;
@@ -463,6 +464,7 @@ export function PlaytestPane({
     onHudChange,
     autoOn,
     fieldOpacity,
+    judgementLine,
     onToggleAuto,
     onToggleReference,
     onChangeSpeed,
@@ -535,6 +537,7 @@ export function PlaytestPane({
         hud,
         autoOn,
         fieldOpacity,
+        judgementLine,
         onToggleAuto,
         onToggleReference,
         onChangeSpeed,
@@ -564,6 +567,7 @@ export function PlaytestPane({
         hud,
         autoOn,
         fieldOpacity,
+        judgementLine,
         onToggleAuto,
         onToggleReference,
         onChangeSpeed,
@@ -837,6 +841,7 @@ export function PlaytestPane({
                         fieldAnchor: live.fieldAnchor,
                         fieldOpacity: live.fieldOpacity,
                         autoOn: live.autoOn,
+                        judgementLine: live.judgementLine,
                         hud: live.hud,
                     },
                     width,

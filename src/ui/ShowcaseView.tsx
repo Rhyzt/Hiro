@@ -111,6 +111,7 @@ interface ShowcaseViewProps {
     // Column width of the playtest skin (scaled by the playfield size)
     laneWidth?: number;
     fieldOpacity: number;
+    judgementLine: boolean;
     playbackRate: number;
     layout: ShowcaseLayout;
     onLayoutChange: (change: (prev: ShowcaseLayout) => ShowcaseLayout) => void;
@@ -156,6 +157,7 @@ export function ShowcaseView({
     svOn,
     laneWidth,
     fieldOpacity,
+    judgementLine,
     playbackRate,
     layout,
     onLayoutChange,
@@ -268,6 +270,7 @@ export function ShowcaseView({
         smScroll,
         skin,
         fieldOpacity,
+        judgementLine,
         lane: baseField.laneWidth * fieldScale,
         fieldAnchor,
         snapRuns,
@@ -290,6 +293,7 @@ export function ShowcaseView({
         smScroll,
         skin,
         fieldOpacity,
+        judgementLine,
         lane: baseField.laneWidth * fieldScale,
         fieldAnchor,
         snapRuns,
@@ -527,6 +531,7 @@ export function ShowcaseView({
                         preferredLaneWidth: live.lane,
                         fieldAnchor: live.fieldAnchor,
                         fieldOpacity: live.fieldOpacity,
+                        judgementLine: live.judgementLine,
                         autoOn: false,
                         hud: HIDDEN_HUD,
                     },

@@ -16,6 +16,9 @@ import {
     type HiroSkin,
     setSkinLaneSprite,
     setSkinKeymodeLnBodyStyle,
+    applySkinIniLayouts,
+    judgementLineVisible,
+    parseSkinIniLayouts,
 } from "./skin";
 
 describe("Hiro native skin system", () => {
@@ -203,6 +206,74 @@ describe("Hiro native skin system", () => {
 
         const updated = setSkinKeymodeLnBodyStyle(parsed!, 7, 2);
         expect(updated.keymodes[7].lnBodyStyle).toBe(2);
+    });
+
+    it("keeps valid skin.ini values and loads skins saved without them", () => {
+        const parsed = parseHiroSkin({
+            id: "ini-test",
+            kind: "imported",
+            keymodes: {
+                4: { columnWidths: [63, 63, 63, 63], judgementLine: false },
+                5: { columnWidths: [63, 63], judgementLine: 0 },
+                6: { columnWidths: [1, 2, 3, 4, 5, "6"] },
+                7: { keyCount: 7, lnBodyStyle: 1 },
+            },
+        })!;
+        expect(parsed.keymodes[4]).toEqual({
+            keyCount: 4,
+            columnWidths: [63, 63, 63, 63],
+            judgementLine: false,
+        });
+        expect(parsed.keymodes[5]).toEqual({ keyCount: 5 });
+        expect(parsed.keymodes[6]).toEqual({ keyCount: 6 });
+        expect(parsed.keymodes[7]).toEqual({ keyCount: 7, lnBodyStyle: 1 });
+        expect(parseHiroSkin(JSON.parse(JSON.stringify(parsed)))).toEqual(
+            parsed,
+        );
+
+        // Clearing the last image of a keymode does not lose them
+        const withImage = setSkinLaneSprite(parsed, 4, 0, "note", "assets/a.png");
+        const cleared = setSkinLaneSprite(withImage, 4, 0, "note", undefined);
+        expect(cleared.keymodes[4]).toEqual(parsed.keymodes[4]);
+    });
+
+    it("adds skin.ini values only to the keymodes the skin has", () => {
+        const skin = parseHiroSkin({
+            id: "old-import",
+            kind: "imported",
+            keymodes: { 4: { lnBodyStyle: 1 }, 7: { lnBodyStyle: 2 } },
+        })!;
+        const layouts = parseSkinIniLayouts({
+            4: { columnWidths: [70, 70, 70, 70], judgementLine: false },
+            5: { judgementLine: true },
+            7: { columnWidths: [70] },
+            99: { judgementLine: true },
+        });
+        expect(Object.keys(layouts)).toEqual(["4", "5"]);
+        const updated = applySkinIniLayouts(skin, layouts);
+        expect(updated.keymodes).toEqual({
+            4: {
+                keyCount: 4,
+                lnBodyStyle: 1,
+                columnWidths: [70, 70, 70, 70],
+                judgementLine: false,
+            },
+            7: { keyCount: 7, lnBodyStyle: 2 },
+        });
+        expect(skin.keymodes[4].columnWidths).toBeUndefined();
+    });
+
+    it("shows the judgement line unless the skin or the user hides it", () => {
+        const skin = parseHiroSkin({
+            id: "line-test",
+            kind: "imported",
+            keymodes: { 4: { judgementLine: false }, 7: {} },
+        })!;
+        expect(judgementLineVisible("skin", skin, 4)).toBe(false);
+        expect(judgementLineVisible("skin", skin, 7)).toBe(true);
+        expect(judgementLineVisible("skin", BUILTIN_SKINS[0], 4)).toBe(true);
+        expect(judgementLineVisible("show", skin, 4)).toBe(true);
+        expect(judgementLineVisible("hide", skin, 7)).toBe(false);
     });
 
     it("downscales only the axis that exceeds the GPU texture limit", () => {

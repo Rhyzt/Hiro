@@ -5,7 +5,7 @@ import { createPlaytestState, stepPlaytestAuto } from "../core/playtest";
 import { buildSmScrollTrack } from "../core/smScroll";
 import { computeFieldLayout } from "../core/view";
 import { drawPlaytestField } from "./playtest";
-import { drawSkinNote } from "./skinDraw";
+import { drawSkinNote, drawSkinReceptor } from "./skinDraw";
 
 vi.mock("./skinDraw", async (original) => ({
     ...(await original<typeof import("./skinDraw")>()),
@@ -47,6 +47,42 @@ ${measures.join("\n,\n")}
 }
 
 const EVERY_BEAT = "1000\n1000\n1000\n1000";
+
+describe("playtest judgement line", () => {
+    function draw(judgementLine?: boolean): { line: boolean; receptors: number } {
+        vi.mocked(drawSkinReceptor).mockClear();
+        const chart = chartWith("", [EVERY_BEAT]);
+        const lineTo = vi.fn();
+        const ctx = fakeCtx();
+        ctx.lineTo = lineTo;
+        drawPlaytestField(
+            ctx,
+            chart,
+            createPlaytestState(chart, 0),
+            {
+                currentTime: 0,
+                pxPerMs: PX_PER_MS,
+                upscroll: false,
+                heldLanes: new Set(),
+                keyLabels: [],
+                judgementLine,
+            },
+            WIDTH,
+            HEIGHT,
+        );
+        const { hitY } = computeFieldLayout(WIDTH, HEIGHT, 4);
+        return {
+            line: lineTo.mock.calls.some(([, y]) => y === hitY),
+            receptors: vi.mocked(drawSkinReceptor).mock.calls.length,
+        };
+    }
+
+    it("is drawn by default and leaves the receptors when hidden", () => {
+        expect(draw()).toEqual({ line: true, receptors: 4 });
+        expect(draw(true)).toEqual({ line: true, receptors: 4 });
+        expect(draw(false)).toEqual({ line: false, receptors: 4 });
+    });
+});
 
 describe("playtest field of StepMania charts", () => {
     beforeEach(() => vi.mocked(drawSkinNote).mockClear());

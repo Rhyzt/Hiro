@@ -131,6 +131,7 @@ pub fn run() {
             plugins::create_sample_plugin,
             plugins::open_plugins_dir,
             skins::import_osu_skin,
+            skins::read_skin_ini_layout,
             skins::import_skin_asset,
             skins::list_native_skins,
             skins::save_native_skin,

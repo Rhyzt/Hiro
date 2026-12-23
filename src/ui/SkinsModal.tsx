@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { message, open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../app/confirmDialog";
 import {
+    applySkinIniLayouts,
     clampNoteHeightScale,
     collectSkinAssetPaths,
     createCustomNativeSkin,
@@ -23,6 +24,7 @@ import {
     importOsuSkin,
     importSkinAsset,
     loadSkinAtlas,
+    readSkinIniLayouts,
     skinFolderDir,
     skinsRootDir,
     type LoadedSkinAtlas,
@@ -34,6 +36,7 @@ import {
     MAX_COLUMN_WIDTH,
     MIN_COLUMN_WIDTH,
     resolveSkinColumnWidth,
+    skinIniColumnWidth,
     type SkinColumnWidthMap,
 } from "../core/settings";
 
@@ -292,8 +295,8 @@ export function SkinsModal({
         return JSON.stringify(draft) !== JSON.stringify(selectedSkin);
     }, [draft, selectedSkin]);
 
-    async function runImport(directory: boolean) {
-        const picked = await open({
+    function pickOsuSkin(directory: boolean): Promise<string | null> {
+        return open({
             directory,
             ...(directory
                 ? {}
@@ -306,6 +309,10 @@ export function SkinsModal({
                       ],
                   }),
         });
+    }
+
+    async function runImport(directory: boolean) {
+        const picked = await pickOsuSkin(directory);
         if (picked === null) return;
 
         setImporting(true);
@@ -340,6 +347,43 @@ export function SkinsModal({
             });
         } finally {
             setImporting(false);
+        }
+    }
+
+    // For skins imported before Hiro kept the skin.ini values
+    async function handleReadSkinIni(directory: boolean) {
+        if (!draft) return;
+        const picked = await pickOsuSkin(directory);
+        if (picked === null) return;
+
+        setSaving(true);
+        setStatusMsg(null);
+        try {
+            const layouts = await readSkinIniLayouts(picked);
+            const matched = Object.values(draft.keymodes)
+                .map((km) => km.keyCount)
+                .filter((k) => layouts[k] !== undefined);
+            if (matched.length === 0) {
+                setStatusMsg(
+                    "That skin.ini has no column widths or judgement line for this skin's keymodes.",
+                );
+                return;
+            }
+            const updated = applySkinIniLayouts(draft, layouts);
+            setDraft(updated);
+            await onSaveSkin(updated);
+            // Same as a new import: only fills the widths that are on Auto
+            onImportedSkins([updated]);
+            setStatusMsg(
+                `Read skin.ini for ${matched.map((k) => `${k}K`).join("/")}. Column widths you had set were kept.`,
+            );
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro — Skin Import",
+                kind: "error",
+            });
+        } finally {
+            setSaving(false);
         }
     }
 
@@ -573,6 +617,9 @@ export function SkinsModal({
     const activeColumnWidth = previewSkin
         ? resolveSkinColumnWidth(skinColumnWidths, previewSkin.id, previewKeys)
         : undefined;
+    const iniColumnWidth = previewSkin
+        ? skinIniColumnWidth(previewSkin, previewKeys)
+        : undefined;
 
     const columnWidthField = previewSkin && (
         <div className="field-row">
@@ -581,6 +628,23 @@ export function SkinsModal({
                     Column width ({previewKeys}K)
                 </span>
                 <div className="inline-row">
+                    {iniColumnWidth !== undefined &&
+                        iniColumnWidth !== activeColumnWidth && (
+                            <button
+                                type="button"
+                                className="btn-compact"
+                                title={`Use the column width of the osu! skin (${iniColumnWidth} px)`}
+                                onClick={() =>
+                                    onChangeSkinColumnWidth(
+                                        previewSkin.id,
+                                        previewKeys,
+                                        iniColumnWidth,
+                                    )
+                                }
+                            >
+                                Use skin.ini width
+                            </button>
+                        )}
                     {activeColumnWidth !== undefined && (
                         <button
                             type="button"
@@ -1206,14 +1270,46 @@ export function SkinsModal({
                                     </div>
 
                                     {draft.kind === "imported" && (
-                                        <span className="side-pane-meta">
-                                            Converted from osu!{" "}
-                                            {draft.author
-                                                ? `by ${draft.author}`
-                                                : ""}{" "}
-                                            • Keymodes:{" "}
-                                            {supportedKeymodesLabel(draft)}
-                                        </span>
+                                        <>
+                                            <span className="side-pane-meta">
+                                                Converted from osu!{" "}
+                                                {draft.author
+                                                    ? `by ${draft.author}`
+                                                    : ""}{" "}
+                                                • Keymodes:{" "}
+                                                {supportedKeymodesLabel(draft)}
+                                            </span>
+                                            <div
+                                                className="inline-row"
+                                                title="Reads the column widths and judgement line from the original osu! skin, without importing it again"
+                                            >
+                                                <span className="field-label">
+                                                    Read skin.ini from
+                                                </span>
+                                                <button
+                                                    className="btn-compact"
+                                                    disabled={saving}
+                                                    onClick={() =>
+                                                        void handleReadSkinIni(
+                                                            false,
+                                                        )
+                                                    }
+                                                >
+                                                    .osk…
+                                                </button>
+                                                <button
+                                                    className="btn-compact"
+                                                    disabled={saving}
+                                                    onClick={() =>
+                                                        void handleReadSkinIni(
+                                                            true,
+                                                        )
+                                                    }
+                                                >
+                                                    Folder…
+                                                </button>
+                                            </div>
+                                        </>
                                     )}
 
                                     <div className="section-header-row">
