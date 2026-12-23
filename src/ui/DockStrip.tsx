@@ -21,6 +21,9 @@ interface DockStripProps {
     side: DockSide;
     items: readonly StripItem[];
     openIds: ReadonlySet<DockBlockId>;
+    // The open ones whose content is on screen (not behind another tab, not
+    // collapsed)
+    visibleIds: ReadonlySet<DockBlockId>;
     badges?: Partial<Record<DockBlockId, DockBadgeTone>>;
     // Layout customize mode: buttons can be dragged, moved and removed
     customizing: boolean;
@@ -78,6 +81,7 @@ export function DockStrip({
     side,
     items,
     openIds,
+    visibleIds,
     badges,
     customizing,
     dropMarker,
@@ -226,7 +230,11 @@ export function DockStrip({
                             {marker}
                             <button
                                 className={`dock-btn${
-                                    openIds.has(item.id) ? " active" : ""
+                                    visibleIds.has(item.id)
+                                        ? " active"
+                                        : openIds.has(item.id)
+                                          ? " open"
+                                          : ""
                                 }${dragClass}`}
                                 title={
                                     customizing

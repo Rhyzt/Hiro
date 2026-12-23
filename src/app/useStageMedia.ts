@@ -6,7 +6,7 @@ import {
     type RefObject,
     type SetStateAction,
 } from "react";
-import { ask, message, open } from "@tauri-apps/plugin-dialog";
+import { message, open } from "@tauri-apps/plugin-dialog";
 import {
     applyBackgroundToSiblings,
     listSiblingBackgroundMaps,
@@ -24,6 +24,7 @@ import {
     copyVideoIntoMapDir,
     tauriFs,
 } from "../platform/tauriFs";
+import { confirmDialog } from "./confirmDialog";
 import { isCollabGuestSession, type Session } from "./storage";
 import type { UseChartSessionResult } from "./useChartSession";
 
@@ -283,11 +284,14 @@ export function useStageMedia(
         }
 
         const currentBg = chartRef.current.backgroundFile?.trim() || undefined;
-        const confirmed = await ask(
+        const confirmed = await confirmDialog(
             currentBg
                 ? `Set "${currentBg}" as the background for ${siblingPaths.length} sibling ${siblingPaths.length === 1 ? "difficulty" : "difficulties"} in this folder?`
                 : `Remove the background from ${siblingPaths.length} sibling ${siblingPaths.length === 1 ? "difficulty" : "difficulties"} in this folder? (Image files on disk will not be deleted.)`,
-            { title: "Hiro — Apply Background to Set", kind: "info" },
+            {
+                title: "Apply Background to Set",
+                okLabel: currentBg ? "Apply" : "Remove",
+            },
         );
         if (!confirmed) return;
 

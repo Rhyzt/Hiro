@@ -835,6 +835,27 @@ export function dockedTabs(
     );
 }
 
+// Open blocks whose content is on screen: the active tab of each group (not
+// while its zone is folded into a tab bar) and the expanded floating windows
+export function visibleDockBlocks(
+    layout: UiLayout,
+    windows: readonly Pick<DockWindowState, "id" | "collapsed">[],
+    foldedZones: Readonly<Record<DockSide, boolean>>,
+): Set<DockBlockId> {
+    const ids = new Set<DockBlockId>();
+    for (const win of windows) {
+        if (!win.collapsed) ids.add(win.id);
+    }
+    for (const side of DOCK_SIDES) {
+        if (foldedZones[side]) continue;
+        for (const slot of DOCK_SLOTS) {
+            const { activeId } = layout.zones[side].stacks[slot];
+            if (activeId !== null) ids.add(activeId);
+        }
+    }
+    return ids;
+}
+
 // True when any group of the column has an open tab
 export function zoneHasTabs(layout: UiLayout, side: DockSide): boolean {
     return DOCK_SLOTS.some(

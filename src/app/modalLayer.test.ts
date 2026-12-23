@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
     cycleFocusIndex,
+    isAlwaysOnTopLayerOpen,
     isModalLayerOpen,
     isTopModalLayer,
     modalLayerCount,
@@ -42,6 +43,19 @@ describe("modal layer stack", () => {
         expect(modalLayerCount()).toBe(1);
         removeModalLayer(b);
         expect(modalLayerCount()).toBe(0);
+    });
+
+    it("keeps an always-on-top layer above the ones opened later", () => {
+        const a = pushModalLayer();
+        const confirm = pushModalLayer(true);
+        const b = pushModalLayer();
+        expect(isAlwaysOnTopLayerOpen()).toBe(true);
+        expect(isTopModalLayer(confirm)).toBe(true);
+        removeModalLayer(confirm);
+        expect(isAlwaysOnTopLayerOpen()).toBe(false);
+        expect(isTopModalLayer(b)).toBe(true);
+        removeModalLayer(b);
+        removeModalLayer(a);
     });
 });
 

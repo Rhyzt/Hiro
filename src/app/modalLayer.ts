@@ -3,16 +3,29 @@ import { useEffect, useRef, type RefObject } from "react";
 // Stack of the modals that are currently open. While it is not empty the
 // editor keyboard shortcuts stay silent, and only the top layer reacts to Esc.
 const layers: symbol[] = [];
+// Layers that stay above the ones opened after them (confirmations)
+const topLayers = new Set<symbol>();
 
-export function pushModalLayer(): symbol {
+export function pushModalLayer(alwaysOnTop = false): symbol {
     const id = Symbol("modal-layer");
-    layers.push(id);
+    const firstTop = layers.findIndex((l) => topLayers.has(l));
+    if (alwaysOnTop || firstTop < 0) {
+        layers.push(id);
+    } else {
+        layers.splice(firstTop, 0, id);
+    }
+    if (alwaysOnTop) topLayers.add(id);
     return id;
 }
 
 export function removeModalLayer(id: symbol): void {
     const idx = layers.indexOf(id);
     if (idx >= 0) layers.splice(idx, 1);
+    topLayers.delete(id);
+}
+
+export function isAlwaysOnTopLayerOpen(): boolean {
+    return topLayers.size > 0;
 }
 
 export function isTopModalLayer(id: symbol): boolean {
@@ -56,6 +69,7 @@ function focusableWithin(root: HTMLElement): HTMLElement[] {
 
 interface ModalLayerOptions {
     open?: boolean;
+    alwaysOnTop?: boolean;
     // Esc is handled in the capture phase, so it never reaches the editor
     onEscape?: () => void;
     // Tab / Shift+Tab cycle inside this element while it is the top layer
@@ -64,6 +78,7 @@ interface ModalLayerOptions {
 
 export function useModalLayer({
     open = true,
+    alwaysOnTop = false,
     onEscape,
     trapFocusRef,
 }: ModalLayerOptions = {}): void {
@@ -72,7 +87,7 @@ export function useModalLayer({
 
     useEffect(() => {
         if (!open) return;
-        const id = pushModalLayer();
+        const id = pushModalLayer(alwaysOnTop);
 
         function onKeyDown(e: KeyboardEvent) {
             if (!isTopModalLayer(id)) return;
@@ -108,5 +123,5 @@ export function useModalLayer({
             window.removeEventListener("keydown", onKeyDown, true);
             removeModalLayer(id);
         };
-    }, [open]);
+    }, [open, alwaysOnTop]);
 }

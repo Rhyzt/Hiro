@@ -7,7 +7,7 @@ import {
     type Dispatch,
     type SetStateAction,
 } from "react";
-import { ask, message, open } from "@tauri-apps/plugin-dialog";
+import { message, open } from "@tauri-apps/plugin-dialog";
 import {
     changedLibraryMapPaths,
     computeLibraryDelta,
@@ -112,6 +112,7 @@ import {
     type AppView,
     type Session,
 } from "./storage";
+import { confirmDialog } from "./confirmDialog";
 
 export interface UseLibraryOptions {
     settings: Settings;
@@ -824,9 +825,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             );
             return;
         }
-        const confirmed = await ask(
+        const confirmed = await confirmDialog(
             `Remove "${target.name}" from Hiro? Your files on disk will not be touched.`,
-            { title: "Hiro", kind: "warning" },
+            { title: "Remove Library", okLabel: "Remove" },
         );
         if (!confirmed) return;
 
@@ -859,10 +860,10 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         if (!lib || !firstMapPath) return;
 
         const diffCount = set.difficulties.length;
-        const confirmed = await ask(
+        const confirmed = await confirmDialog(
             `Delete the entire beatmapset folder "${set.folderName}" from ${lib.name}?\n\n` +
                 `The folder, with its ${diffCount} ${diffCount === 1 ? "difficulty" : "difficulties"}, audio, background, and hitsounds, will be moved to the Recycle Bin.`,
-            { title: "Hiro — Delete Beatmapset", kind: "warning" },
+            { title: "Delete Beatmapset", okLabel: "Delete", danger: true },
         );
         if (!confirmed) return;
 
@@ -1078,14 +1079,14 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 ? `\n\nThe same chart in ${twinFiles} is removed too.`
                 : "";
 
-        const confirmed = await ask(
+        const confirmed = await confirmDialog(
             (plan.kind === "chart"
                 ? `Remove the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
                       `It is cut out of ${fileName}; the other charts in that file and the media files are kept, and a backup of the file is saved.`
                 : `Delete the difficulty [${diff.diffName}] (${diff.keyCount}K) from "${set.title}"?\n\n` +
                       `Only this ${ext} file will be moved to the Recycle Bin; other difficulties and media files will be kept.`) +
                 twinNote,
-            { title: "Hiro — Delete Difficulty", kind: "warning" },
+            { title: "Delete Difficulty", okLabel: "Delete", danger: true },
         );
         if (!confirmed) return;
 
@@ -1154,11 +1155,11 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             .join("\n");
         const more =
             items.length > 10 ? `\n…and ${items.length - 10} more` : "";
-        const confirmed = await ask(
+        const confirmed = await confirmDialog(
             `Delete ${items.length} difficulties?\n\n${listed}${more}\n\n` +
                 `.osu / .qua files are moved to the Recycle Bin; charts inside .sm / .ssc files are cut out of their file (a backup is saved). Media files and other difficulties are kept.` +
                 twinNote,
-            { title: "Hiro — Delete Difficulties", kind: "warning" },
+            { title: "Delete Difficulties", okLabel: "Delete", danger: true },
         );
         if (!confirmed) return;
 

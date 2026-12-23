@@ -7,7 +7,6 @@ import {
     type Dispatch,
     type SetStateAction,
 } from "react";
-import { ask } from "@tauri-apps/plugin-dialog";
 import { writeOsu } from "../core/formats/osu";
 import {
     chartToLibraryEntry,
@@ -55,6 +54,7 @@ import {
     savePluginTrustStore,
     type Session,
 } from "./storage";
+import { confirmDialog } from "./confirmDialog";
 import type { PlaybackClock } from "./playbackClock";
 
 export interface UsePluginsOptions {
@@ -190,15 +190,13 @@ export function usePlugins(options: UsePluginsOptions) {
         const item = entry.user;
         if (!item) return null;
         const changed = wasPluginChanged(trustRef.current, item.fileName, item);
-        const ok = await ask(
+        const ok = await confirmDialog(
             `${changed ? `"${item.fileName}" changed since you approved it.` : `Hiro has not run "${item.fileName}" before.`}\n\n` +
                 "Plugins are code written by other people and run inside Hiro. " +
                 "Only load plugins from authors you trust.\n\nLoad this plugin?",
             {
-                title: "Hiro — Plugin trust",
-                kind: "warning",
+                title: "Plugin trust",
                 okLabel: "Load plugin",
-                cancelLabel: "Cancel",
             },
         );
         if (!ok) return null;

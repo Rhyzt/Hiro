@@ -8,7 +8,7 @@ import {
     type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { useModalLayer } from "../app/modalLayer";
+import { isAlwaysOnTopLayerOpen, useModalLayer } from "../app/modalLayer";
 
 interface ModalProps {
     // Called on Esc and on backdrop click; ignored while `busy`
@@ -28,6 +28,8 @@ interface ModalProps {
     onKeyDown?: KeyboardEventHandler<HTMLElement>;
     // Renders into document.body (e.g. when opened from a clipped dock window)
     portal?: boolean;
+    // Stays the top layer even when another modal opens later
+    alwaysOnTop?: boolean;
     children: ReactNode;
 }
 
@@ -48,6 +50,7 @@ export function Modal({
     noValidate,
     onKeyDown,
     portal = false,
+    alwaysOnTop = false,
     children,
 }: ModalProps) {
     const cardRef = useRef<HTMLElement>(null);
@@ -60,10 +63,16 @@ export function Modal({
         if (!busyRef.current) onCloseRef.current?.();
     }
 
-    useModalLayer({ onEscape: requestClose, trapFocusRef: cardRef });
+    useModalLayer({
+        alwaysOnTop,
+        onEscape: requestClose,
+        trapFocusRef: cardRef,
+    });
 
     // autoFocus elements already have focus when this runs
     useEffect(() => {
+        // Opened behind a confirmation: the focus stays there
+        if (!alwaysOnTop && isAlwaysOnTopLayerOpen()) return;
         const card = cardRef.current;
         if (!card || card.contains(document.activeElement)) return;
         const preferred = card.querySelector<HTMLElement>("[data-autofocus]");

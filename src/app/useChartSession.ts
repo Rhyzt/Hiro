@@ -7,7 +7,7 @@ import {
     type SetStateAction,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ask, message } from "@tauri-apps/plugin-dialog";
+import { message } from "@tauri-apps/plugin-dialog";
 import {
     convertMapToUtf8,
     previewLegacyMetadata,
@@ -212,6 +212,11 @@ import {
     type StageToastAction,
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
+import {
+    confirmDialog,
+    confirmDialogAnswer,
+    isConfirmOpen,
+} from "./confirmDialog";
 import { registerRecoverySource } from "./crashRecovery";
 import { readClipboardText, writeClipboardText } from "../platform/clipboard";
 import {
@@ -1226,10 +1231,14 @@ export function useChartSession(
             if (others > 0) {
                 const whom =
                     others === 1 ? "the other mapper" : `the ${others} other mappers`;
-                const ok = await ask(`End the collab session for ${whom}?`, {
-                    title: "Hiro — Collab session",
-                    kind: "warning",
-                });
+                const ok = await confirmDialog(
+                    `End the collab session for ${whom}?`,
+                    {
+                        title: "Collab session",
+                        okLabel: "End session",
+                        danger: true,
+                    },
+                );
                 if (!ok) return;
             }
         }
@@ -2280,13 +2289,16 @@ export function useChartSession(
                         : null;
                 if (merged !== null) {
                     const diffName = merged.chart.metadata.diffName;
-                    const proceed = await ask(
+                    const proceed = await confirmDialog(
                         `"${folderBaseName(targetPath)}" already exists in this folder. ${
                             merged.updated
                                 ? `Update its [${diffName}] difficulty with the converted chart?`
                                 : `Add [${diffName}] to it as a new difficulty?`
                         } Its other difficulties are kept, and so is a backup of the previous .ssc.`,
-                        { title: "Hiro — Convert to .ssc", kind: "warning" },
+                        {
+                            title: "Convert to .ssc",
+                            okLabel: merged.updated ? "Update" : "Add",
+                        },
                     );
                     if (!proceed) return false;
                 }
@@ -2443,10 +2455,14 @@ export function useChartSession(
                 known,
             );
             if (result.status === "conflict") {
-                const overwrite = await ask(
+                const overwrite = await confirmDialog(
                     "This map was changed outside Hiro since you opened it. " +
                         "Overwrite it? The other version will be kept in your backups.",
-                    { title: "Hiro", kind: "warning" },
+                    {
+                        title: "Map changed outside Hiro",
+                        okLabel: "Overwrite",
+                        danger: true,
+                    },
                 );
                 if (!overwrite) return false;
                 result = await saveMap(
@@ -2674,9 +2690,13 @@ export function useChartSession(
         if (!activeSession || savingRef.current) return;
         if (!(await confirmLeaveCollab("reloading the map from disk"))) return;
         if (dirtyRef.current) {
-            const ok = await ask(
+            const ok = await confirmDialog(
                 "Discard your unsaved changes in Hiro and reload the version from disk?",
-                { title: "Hiro", kind: "warning" },
+                {
+                    title: "Reload from disk",
+                    okLabel: "Discard and reload",
+                    danger: true,
+                },
             );
             if (!ok) return;
         }
@@ -2861,8 +2881,18 @@ export function useChartSession(
     async function confirmLeaveCollab(doing: string): Promise<boolean> {
         const question = collabLeaveQuestion(doing);
         if (question === null) return true;
-        return ask(question, { title: "Hiro — Collab session", kind: "warning" });
+        return askLeaveCollab(question);
     }
+
+    function askLeaveCollab(question: string): Promise<boolean> {
+        return confirmDialog(question, {
+            title: "Collab session",
+            okLabel: collab.isGuest() ? "Leave session" : "End session",
+            danger: true,
+        });
+    }
+    const askLeaveCollabRef = useRef(askLeaveCollab);
+    askLeaveCollabRef.current = askLeaveCollab;
 
     // Runs `action` now, or after confirming that it ends the collab session
     function guardCollab(action: () => void, reason: string) {
@@ -2988,15 +3018,17 @@ export function useChartSession(
         const win = getCurrentWindow();
         const unlisten = win.onCloseRequested(async (event) => {
             flushSettingsSave();
+            // The open question is answered first
+            if (isConfirmOpen()) {
+                event.preventDefault();
+                return;
+            }
             // Leaving a collab session (or ending it for the guests) asks
             // first; the unsaved-changes question comes after
             const question = collabLeaveQuestionRef.current("closing Hiro");
             if (question !== null) {
                 event.preventDefault();
-                const ok = await ask(question, {
-                    title: "Hiro — Collab session",
-                    kind: "warning",
-                });
+                const ok = await askLeaveCollabRef.current(question);
                 if (!ok) return;
                 const close = () => {
                     void Promise.all([
@@ -3191,19 +3223,20 @@ export function useChartSession(
             if (dirtyRef.current) {
                 // The editor was usable while the song decoded: offer to keep
                 // those edits before the map closes
-                const saveFirst = await ask(
-                    `${text}\n\nThe map will be closed. Save your changes first?`,
+                const answer = await confirmDialogAnswer(
+                    `${text}\n\nThe map will be closed. Save your changes first?\n\nPress Esc to keep it open without audio.`,
                     {
-                        title: "Hiro",
-                        kind: "warning",
+                        title: "Audio could not be loaded",
                         okLabel: "Save",
                         cancelLabel: "Discard",
                     },
                 );
                 if (token !== shownMapTokenRef.current) return;
+                // Esc must not throw the edits away
+                if (answer === "dismiss") return;
                 // A failed save keeps the map open (without audio) so the
                 // edits are not lost; the save error was already shown
-                if (saveFirst && !(await save())) return;
+                if (answer === "ok" && !(await save())) return;
                 if (token !== shownMapTokenRef.current) return;
                 closeActiveMap(true);
                 return;

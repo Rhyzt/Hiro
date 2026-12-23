@@ -7,9 +7,10 @@ import {
     useState,
     type ReactNode,
 } from "react";
-import { ask, message } from "@tauri-apps/plugin-dialog";
+import { message } from "@tauri-apps/plugin-dialog";
 import { useAudioVisuals } from "./app/useAudioVisuals";
 import { COLLAB_LOOPBACK_ENABLED } from "./app/collabBuild";
+import { confirmDialog } from "./app/confirmDialog";
 import type { CollabMember } from "./app/useCollabSession";
 import type { CollabUi } from "./app/collabUi";
 import { CollabPanel, type CollabPanelTab } from "./ui/CollabPanel";
@@ -121,6 +122,7 @@ import {
     floatingWindowsFromLayout,
     MAX_ZONE_WIDTH,
     MIN_STAGE_WIDTH,
+    visibleDockBlocks,
     type DockSlot,
 } from "./core/uiLayout";
 import { DEFAULT_FIELD_ANCHOR, rateScrollSpeed } from "./core/view";
@@ -207,8 +209,8 @@ import {
     smChartSupportsScrolls,
 } from "./core/smTimingEdit";
 import {
+    activeShortcuts,
     resolveLaneKeybinds,
-    resolveShortcuts,
     formatShortcut,
 } from "./core/keybinds";
 import { ClickScheduler } from "./platform/clicks";
@@ -773,8 +775,8 @@ export default function App() {
         [settings.laneKeybinds, chart.keyCount],
     );
     const shortcuts = useMemo(
-        () => resolveShortcuts(settings.shortcuts),
-        [settings.shortcuts],
+        () => activeShortcuts(settings.shortcuts, settings.disabledShortcuts),
+        [settings.shortcuts, settings.disabledShortcuts],
     );
 
     const {
@@ -2070,9 +2072,13 @@ export default function App() {
                     ),
                 resetWorkTimer: () =>
                     void (async () => {
-                        const confirmed = await ask(
+                        const confirmed = await confirmDialog(
                             "Reset the work timer for this difficulty?",
-                            { title: "Hiro", kind: "warning" },
+                            {
+                                title: "Reset work timer",
+                                okLabel: "Reset",
+                                danger: true,
+                            },
                         );
                         if (confirmed) workTimer.resetCurrent();
                     })(),
@@ -2191,6 +2197,23 @@ export default function App() {
     }, [dockWindows, uiLayoutState.uiLayout, pluginsOpen]);
     const openDockIdsRef = useRef(openDockIds);
     openDockIdsRef.current = openDockIds;
+
+    const pluginsCollapsed = settings.dockLayout.plugins.collapsed;
+    const visibleDockIds = useMemo(() => {
+        const ids = visibleDockBlocks(
+            uiLayoutState.uiLayout,
+            dockWindows,
+            uiLayoutState.zoneWidths.collapsed,
+        );
+        if (pluginsOpen && !pluginsCollapsed) ids.add("plugins");
+        return ids;
+    }, [
+        dockWindows,
+        uiLayoutState.uiLayout,
+        uiLayoutState.zoneWidths,
+        pluginsOpen,
+        pluginsCollapsed,
+    ]);
 
     // --- Collab: the Collab block, unread chat, join requests, pings ---
     const [collabTab, setCollabTab] = useState<CollabPanelTab>("session");
@@ -2514,6 +2537,7 @@ export default function App() {
                 side={side}
                 items={uiLayoutState.uiLayout.strips[side]}
                 openIds={openDockIds}
+                visibleIds={visibleDockIds}
                 badges={badges}
                 customizing={uiLayoutState.customizing}
                 dropMarker={uiLayoutState.stripDropMarker}
@@ -2821,6 +2845,15 @@ export default function App() {
             <div className="drop-overlay-card">{dropOverlayMessage}</div>
         </div>
     );
+
+    const hideNotesKey = formatShortcut(shortcuts.toggleHideNotes);
+    const showNotesLabel = hideNotesKey
+        ? `Show notes (${hideNotesKey})`
+        : "Show notes";
+    const hidePlayfieldKey = formatShortcut(shortcuts.toggleHidePlayfield);
+    const showPlayfieldLabel = hidePlayfieldKey
+        ? `Show playfield (${hidePlayfieldKey})`
+        : "Show playfield";
 
     // Panels and bars read the playback time from this context
     function withClock(node: ReactNode) {
@@ -3170,17 +3203,13 @@ export default function App() {
                             <div className="side-pane-controls">
                                 <button
                                     className="btn-compact"
-                                    title={`Show notes (${formatShortcut(shortcuts.toggleHideNotes) || "Tab"})`}
+                                    title={showNotesLabel}
                                     onClick={(e) => {
                                         e.currentTarget.blur();
                                         setNotesHidden(false);
                                     }}
                                 >
-                                    Show notes (
-                                    {formatShortcut(
-                                        shortcuts.toggleHideNotes,
-                                    ) || "Tab"}
-                                    )
+                                    {showNotesLabel}
                                 </button>
                             </div>
                         </div>
@@ -3198,17 +3227,13 @@ export default function App() {
                         >
                             <button
                                 className="btn-compact"
-                                title={`Show playfield (${formatShortcut(shortcuts.toggleHidePlayfield) || "Shift+Tab"})`}
+                                title={showPlayfieldLabel}
                                 onClick={(e) => {
                                     e.currentTarget.blur();
                                     setPlayfieldHidden(false);
                                 }}
                             >
-                                Show playfield (
-                                {formatShortcut(
-                                    shortcuts.toggleHidePlayfield,
-                                ) || "Shift+Tab"}
-                                )
+                                {showPlayfieldLabel}
                             </button>
                         </div>
                     )}

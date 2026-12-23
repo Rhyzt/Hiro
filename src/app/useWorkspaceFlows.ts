@@ -82,6 +82,7 @@ import type {
     RateGenerationProgress,
     RateGenerationSummary,
 } from "../ui/RateCreatorModal";
+import { isConfirmOpen } from "./confirmDialog";
 import { isCollabGuestSession, type AppView, type Session } from "./storage";
 import type { UseLibraryResult } from "./useLibrary";
 
@@ -295,6 +296,10 @@ export function useWorkspaceFlows(
         const win = getCurrentWindow();
         const unlisten = win.onDragDropEvent((event) => {
             const payload = event.payload;
+            if (isConfirmOpen()) {
+                setDragOver(false);
+                return;
+            }
             if (payload.type === "enter" || payload.type === "over") {
                 setDragOver(true);
             } else if (payload.type === "leave") {

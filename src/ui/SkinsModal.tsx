@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ask, message, open } from "@tauri-apps/plugin-dialog";
+import { message, open } from "@tauri-apps/plugin-dialog";
+import { confirmDialog } from "../app/confirmDialog";
 import {
     clampNoteHeightScale,
     collectSkinAssetPaths,
@@ -517,9 +518,9 @@ export function SkinsModal({
 
     async function handleDelete() {
         if (!selectedSkin || selectedSkin.kind === "builtin") return;
-        const confirmed = await ask(
+        const confirmed = await confirmDialog(
             `Delete skin "${selectedSkin.name}" from Hiro? This removes its files in Hiro's skins folder.`,
-            { title: "Hiro", kind: "warning" },
+            { title: "Delete Skin", okLabel: "Delete", danger: true },
         );
         if (!confirmed) return;
 

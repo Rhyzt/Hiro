@@ -728,6 +728,31 @@ export function resolveShortcuts(
     return resolved;
 }
 
+// The shortcuts that work: like resolveShortcuts, without the ones turned off
+// (which keep their key in the overrides)
+export function activeShortcuts(
+    overrides: ShortcutOverrides | undefined,
+    disabled: readonly ShortcutAction[],
+): Record<ShortcutAction, ShortcutCombo | null> {
+    const resolved = resolveShortcuts(overrides);
+    for (const action of disabled) resolved[action] = null;
+    return resolved;
+}
+
+export function setShortcutDisabled(
+    disabled: readonly ShortcutAction[],
+    action: ShortcutAction,
+    off: boolean,
+): ShortcutAction[] {
+    const rest = disabled.filter((a) => a !== action);
+    return off ? [...rest, action] : rest;
+}
+
+export function sanitizeDisabledShortcuts(raw: unknown): ShortcutAction[] {
+    if (!Array.isArray(raw)) return [];
+    return SHORTCUT_ACTIONS.filter((action) => raw.includes(action));
+}
+
 // Assigns `combo` (or null to unbind) to `action`. Any other action currently
 // bound to the same combo becomes unbound (null).
 export function setShortcut(

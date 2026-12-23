@@ -4,6 +4,7 @@ import App from "./App";
 import { initMapDataStorage } from "./app/storage";
 import { installGlobalErrorLogging } from "./app/crashRecovery";
 import { installDifficultyBackends } from "./platform/difficultyBackends";
+import { ConfirmHost } from "./ui/ConfirmModal";
 import { CrashBoundary } from "./ui/CrashBoundary";
 
 installGlobalErrorLogging();
@@ -21,6 +22,7 @@ void initMapDataStorage().finally(() => {
         <React.StrictMode>
             <CrashBoundary>
                 <App />
+                <ConfirmHost />
             </CrashBoundary>
         </React.StrictMode>,
     );

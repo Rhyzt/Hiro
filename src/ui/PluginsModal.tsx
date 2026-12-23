@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
+import { confirmDialog } from "../app/confirmDialog";
 import type {
     LoadedUserPlugin,
     PluginCatalogEntry,
@@ -65,14 +66,12 @@ export function PluginsModal({
             filters: [{ name: "Hiro Plugin (.js)", extensions: ["js"] }],
         });
         if (!picked) return;
-        const trusted = await ask(
+        const trusted = await confirmDialog(
             "Plugins are code written by other people and run inside Hiro. " +
                 "Only import plugins from authors you trust.\n\nImport and load this plugin?",
             {
-                title: "Hiro — Import plugin",
-                kind: "warning",
+                title: "Import plugin",
                 okLabel: "Import",
-                cancelLabel: "Cancel",
             },
         );
         if (!trusted) return;

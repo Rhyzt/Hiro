@@ -2004,8 +2004,12 @@ export function OptionsModal({
                         onChangeLaneKeybinds={(next) =>
                             onChange("laneKeybinds", next)
                         }
+                        disabledShortcuts={settings.disabledShortcuts}
                         onChangeShortcuts={(next) =>
                             onChange("shortcuts", next)
+                        }
+                        onChangeDisabledShortcuts={(next) =>
+                            onChange("disabledShortcuts", next)
                         }
                         onCapturingChange={handleKeyCapturingChange}
                     />

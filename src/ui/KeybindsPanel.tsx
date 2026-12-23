@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+    activeShortcuts,
     eventToCombo,
     FIXED_SHORTCUTS,
     formatShortcut,
@@ -15,6 +16,7 @@ import {
     setAllLaneKeys,
     setLaneKey,
     setShortcut,
+    setShortcutDisabled,
     SHORTCUT_DEFINITIONS,
     shortcutLabel,
     shortcutOwner,
@@ -29,8 +31,10 @@ interface KeybindsPanelProps {
     initialKeyCount: number;
     laneKeybinds: LaneKeybindMap;
     shortcuts: ShortcutOverrides;
+    disabledShortcuts: readonly ShortcutAction[];
     onChangeLaneKeybinds: (next: LaneKeybindMap) => void;
     onChangeShortcuts: (next: ShortcutOverrides) => void;
+    onChangeDisabledShortcuts: (next: ShortcutAction[]) => void;
     // Lets the host (Options) ignore Escape while a key is being captured
     onCapturingChange: (capturing: boolean) => void;
 }
@@ -52,8 +56,10 @@ export function KeybindsPanel({
     initialKeyCount,
     laneKeybinds,
     shortcuts,
+    disabledShortcuts,
     onChangeLaneKeybinds,
     onChangeShortcuts,
+    onChangeDisabledShortcuts,
     onCapturingChange,
 }: KeybindsPanelProps) {
     const [tab, setTab] = useState<"lanes" | "shortcuts">("lanes");
@@ -77,14 +83,18 @@ export function KeybindsPanel({
     const displayLanes = sweep ? sweep.keys : activeLanes;
     const isKeymodeCustom = selectedKeyCount in laneKeybinds;
     const resolvedShortcuts = resolveShortcuts(shortcuts);
-    const hasCustomShortcuts = Object.keys(shortcuts).length > 0;
+    const hasCustomShortcuts =
+        Object.keys(shortcuts).length > 0 || disabledShortcuts.length > 0;
 
     const isCapturing =
         capturingLane !== null || sweep !== null || capturingAction !== null;
 
     // Plain shortcuts that lane keys of the selected keymode override
     // while keyboard placement is on
-    const laneConflicts = laneShortcutConflicts(activeLanes, resolvedShortcuts);
+    const laneConflicts = laneShortcutConflicts(
+        activeLanes,
+        activeShortcuts(shortcuts, disabledShortcuts),
+    );
 
     function cancelCaptures() {
         setCapturingLane(null);
@@ -434,7 +444,8 @@ export function KeybindsPanel({
                     <div className="section-header-row">
                         <span className="field-label">
                             Click a shortcut and press the new key combination
-                            (Esc to cancel).
+                            (Esc to cancel). Untick a shortcut to turn it off
+                            without losing its key.
                         </span>
                         <button
                             className="btn-compact"
@@ -442,6 +453,7 @@ export function KeybindsPanel({
                             onClick={() => {
                                 cancelCaptures();
                                 changeShortcuts({});
+                                onChangeDisabledShortcuts([]);
                             }}
                         >
                             Reset all
@@ -480,17 +492,46 @@ export function KeybindsPanel({
                                             capturingAction === def.action;
                                         const isCustom =
                                             def.action in shortcuts;
+                                        const isOff =
+                                            disabledShortcuts.includes(
+                                                def.action,
+                                            );
                                         const laneHit = laneConflicts.find(
                                             (c) => c.action === def.action,
                                         );
                                         return (
                                             <div
                                                 key={def.action}
-                                                className="kb-shortcut-row"
+                                                className={`kb-shortcut-row${
+                                                    isOff ? " off" : ""
+                                                }`}
                                             >
-                                                <span className="kb-shortcut-label">
-                                                    {def.label}
-                                                </span>
+                                                <label
+                                                    className="check-row"
+                                                    title={
+                                                        isOff
+                                                            ? "Off — tick to use this shortcut again"
+                                                            : "On — untick to turn this shortcut off and keep its key"
+                                                    }
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={!isOff}
+                                                        onChange={(e) =>
+                                                            onChangeDisabledShortcuts(
+                                                                setShortcutDisabled(
+                                                                    disabledShortcuts,
+                                                                    def.action,
+                                                                    !e.target
+                                                                        .checked,
+                                                                ),
+                                                            )
+                                                        }
+                                                    />
+                                                    <span className="kb-shortcut-label">
+                                                        {def.label}
+                                                    </span>
+                                                </label>
                                                 <div className="kb-shortcut-controls">
                                                     {laneHit && (
                                                         <span

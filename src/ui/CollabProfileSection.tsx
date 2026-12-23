@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
+import { confirmDialog } from "../app/confirmDialog";
 import {
     AVATAR_SIDE_PX,
     cleanProfileName,
@@ -86,9 +87,9 @@ export function CollabProfileSection({
     // collab ID cannot be in one session
     async function resetIdentity() {
         setError(null);
-        const ok = await ask(
+        const ok = await confirmDialog(
             "Get a new collab ID? Other mappers will see you as a new person: sections they assigned to you stop matching.",
-            { title: "Hiro — Reset collab ID", kind: "warning" },
+            { title: "Reset collab ID", okLabel: "Reset ID", danger: true },
         );
         if (!ok) return;
         try {

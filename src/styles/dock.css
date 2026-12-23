@@ -48,9 +48,21 @@
     border-color: var(--border-subtle);
 }
 
+/* Open and on screen */
 .dock-btn.active {
     background: var(--accent-soft);
     border-color: var(--accent);
+}
+
+.dock-btn.active:hover:not(:disabled) {
+    background: var(--accent-strong);
+    border-color: var(--accent-hi);
+}
+
+/* Open but out of sight: behind another tab, or collapsed */
+.dock-btn.open,
+.dock-btn.open:hover:not(:disabled) {
+    border-color: rgba(var(--accent-rgb), 0.45);
 }
 
 .dock-icon {

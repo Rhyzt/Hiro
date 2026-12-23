@@ -53,6 +53,7 @@ import {
     toggleDockedBlock,
     undockBlock,
     updatePreset,
+    visibleDockBlocks,
 } from "./uiLayout";
 import { fieldLeft } from "./view";
 
@@ -264,6 +265,27 @@ describe("docking blocks", () => {
         expect(layout.zones.left.stacks.top.activeId).toBe("timing");
         expect(layout.blocks.find((b) => b.id === "timing")?.placement).toBe(
             "left",
+        );
+    });
+
+    it("tells the open blocks on screen from the ones out of sight", () => {
+        let layout = dockBlock(defaultUiLayout(), "timing", "left");
+        layout = dockBlock(layout, "compose", "left");
+        layout = dockBlock(layout, "structure", "left", "bottom");
+        layout = dockBlock(layout, "view", "right");
+        const windows = [
+            { id: "setup", collapsed: false },
+            { id: "checks", collapsed: true },
+        ] as const;
+
+        // timing is behind compose, checks is collapsed
+        const unfolded = { left: false, right: false };
+        expect([...visibleDockBlocks(layout, windows, unfolded)].sort()).toEqual(
+            ["compose", "setup", "structure", "view"],
+        );
+        const folded = { left: false, right: true };
+        expect(visibleDockBlocks(layout, windows, folded).has("view")).toBe(
+            false,
         );
     });
 

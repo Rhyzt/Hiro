@@ -65,9 +65,11 @@ import {
     type SnapColorConfig,
 } from "./snapColors";
 import {
+    sanitizeDisabledShortcuts,
     sanitizeLaneKeybinds,
     sanitizeShortcutOverrides,
     type LaneKeybindMap,
+    type ShortcutAction,
     type ShortcutOverrides,
 } from "./keybinds";
 import {
@@ -232,6 +234,8 @@ export interface Settings {
     playtestCustomWindows: JudgmentWindows;
     laneKeybinds: LaneKeybindMap;
     shortcuts: ShortcutOverrides;
+    // Editor shortcuts turned off; each keeps its key for when it is back on
+    disabledShortcuts: ShortcutAction[];
     waveformColorMode: WaveformColorMode;
     disabledPluginIds: string[];
     audioDecoder: AudioDecoder;
@@ -383,6 +387,7 @@ export const DEFAULT_SETTINGS: Settings = {
     waveformPresets: [],
     laneKeybinds: {},
     shortcuts: {},
+    disabledShortcuts: [],
     disabledPluginIds: [],
     waveformColorMode: "rgb",
     dockLayout: cloneDefaultDockLayout(),
@@ -793,6 +798,7 @@ export function parseSettings(raw: string | null): Settings {
             waveformOn: audioVisualMode === "waveform",
             laneKeybinds: sanitizeLaneKeybinds(obj.laneKeybinds),
             shortcuts: sanitizeShortcutOverrides(obj.shortcuts),
+            disabledShortcuts: sanitizeDisabledShortcuts(obj.disabledShortcuts),
             waveformOpacity: clampWaveformOpacity(
                 readNumber(
                     obj,

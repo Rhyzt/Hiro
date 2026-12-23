@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    activeShortcuts,
     defaultKeybinds,
     eventToCombo,
     formatShortcut,
@@ -10,11 +11,13 @@ import {
     resetShortcut,
     resolveLaneKeybinds,
     resolveShortcuts,
+    sanitizeDisabledShortcuts,
     sanitizeLaneKeybinds,
     sanitizeShortcutOverrides,
     setAllLaneKeys,
     setLaneKey,
     setShortcut,
+    setShortcutDisabled,
     SHORTCUT_ACTIONS,
     SHORTCUT_DEFINITIONS,
 } from "./keybinds";
@@ -202,5 +205,44 @@ describe("configurable editor shortcuts", () => {
         expect(resolved.playtestPause).toBeNull();
         // Loading it again changes nothing
         expect(sanitizeShortcutOverrides(loaded)).toEqual(loaded);
+    });
+});
+
+describe("shortcuts turned off", () => {
+    const custom = { code: "KeyG", ctrl: true };
+
+    it("stop working but keep their default or custom key", () => {
+        const overrides = setShortcut({}, "nextBookmark", custom);
+        const off = setShortcutDisabled(
+            setShortcutDisabled([], "toggleBookmark", true),
+            "nextBookmark",
+            true,
+        );
+        const active = activeShortcuts(overrides, off);
+        expect(active.toggleBookmark).toBeNull();
+        expect(active.nextBookmark).toBeNull();
+        expect(formatShortcut(active.prevBookmark)).toBe("Ctrl+←");
+        expect(resolveShortcuts(overrides).nextBookmark).toEqual(custom);
+
+        const on = setShortcutDisabled(off, "nextBookmark", false);
+        expect(on).toEqual(["toggleBookmark"]);
+        expect(activeShortcuts(overrides, on).nextBookmark).toEqual(custom);
+    });
+
+    it("lose their key when another action takes it", () => {
+        const overrides = setShortcut({}, "save", { code: "KeyB", ctrl: true });
+        expect(resolveShortcuts(overrides).toggleBookmark).toBeNull();
+        expect(activeShortcuts(overrides, ["toggleBookmark"]).save).toEqual({
+            code: "KeyB",
+            ctrl: true,
+        });
+    });
+
+    it("load from settings without unknown or repeated actions", () => {
+        expect(sanitizeDisabledShortcuts(undefined)).toEqual([]);
+        expect(sanitizeDisabledShortcuts({ save: true })).toEqual([]);
+        expect(
+            sanitizeDisabledShortcuts(["undo", "bogus", 3, "save", "undo"]),
+        ).toEqual(["save", "undo"]);
     });
 });

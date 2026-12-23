@@ -27,6 +27,7 @@ describe("settings saved by Hiro 1.0.1", () => {
             DEFAULT_SETTINGS.collabAutoDownloadFiles,
         );
         expect(parsed.discordShowCollabUsers).toBe(false);
+        expect(parsed.disabledShortcuts).toEqual([]);
         expect(parsed.defaultHitsoundLineVolume).toBe(
             DEFAULT_SETTINGS.defaultHitsoundLineVolume,
         );

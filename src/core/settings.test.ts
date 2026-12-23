@@ -169,6 +169,7 @@ describe("settings", () => {
             },
             waveformThreshold: 0.15,
             laneKeybinds: { 4: ["KeyZ", "KeyX", "Period", "Slash"] },
+            disabledShortcuts: ["toggleBookmark"],
             shortcuts: {
                 save: { code: "KeyE", ctrl: true },
                 mirror: null,

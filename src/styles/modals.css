@@ -38,6 +38,27 @@
     padding: 6px 12px;
 }
 
+/* Confirmations: above every modal and the Command Palette (70) */
+.confirm-backdrop {
+    z-index: 80;
+}
+
+.confirm-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(440px, 92vw);
+}
+
+.confirm-modal .confirm-text {
+    margin: 0 0 4px;
+    max-height: 50vh;
+    overflow-y: auto;
+    line-height: 1.45;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
 /* Collab: a guest's upload waiting for the host */
 .collab-offer-preview {
     display: block;
@@ -500,6 +521,17 @@
 .kb-bind-btn.unbound {
     color: var(--text-muted);
     border-style: dashed;
+}
+
+/* Turned off: the key is kept but does nothing */
+.kb-shortcut-row.off .kb-shortcut-label,
+.kb-shortcut-row.off .kb-bind-btn:not(.listening) {
+    color: var(--text-muted);
+    opacity: 0.6;
+}
+
+.kb-shortcut-row.off .kb-bind-btn:not(.listening):not(.unbound) {
+    text-decoration: line-through;
 }
 
 /* Lane key that also triggers a plain shortcut */
