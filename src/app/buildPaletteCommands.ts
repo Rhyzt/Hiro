@@ -58,6 +58,12 @@ export interface PaletteCommandActions {
     alignReferenceRedLine: () => void;
     toggleBookmarkAtCursor: () => void;
     jumpBookmark: (direction: -1 | 1) => void;
+    // Song preview point
+    setPreviewHere: () => void;
+    goToPreview: () => void;
+    playPreview: () => void;
+    removePreview: () => void;
+    applyPreviewToSiblings: () => void;
     seekToStart: () => void;
     seekToEnd: () => void;
     jumpTimingPoint: (direction: -1 | 1) => void;
@@ -1080,6 +1086,58 @@ function buildEditorCommands(
             shortcut: sc("nextBookmark"),
             run: () => actions.jumpBookmark(1),
         },
+        {
+            id: "map.preview-set",
+            title: "Set Preview Point Here",
+            category: "Navigation",
+            keywords: ["song", "sample", "start", "audio"],
+            shortcut: sc("setPreviewPoint"),
+            disabled: !hasEditableSession,
+            disabledReason: "Read-only map",
+            run: actions.setPreviewHere,
+        },
+        ...(chart.previewTimeMs !== undefined
+            ? [
+                  {
+                      id: "map.preview-go",
+                      title: "Go to Preview Point",
+                      category: "Navigation" as const,
+                      keywords: ["song", "sample", "seek", "jump"],
+                      run: actions.goToPreview,
+                  },
+                  {
+                      id: "map.preview-play",
+                      title: "Play from Preview Point",
+                      category: "Navigation" as const,
+                      keywords: ["song", "sample", "listen", "audio"],
+                      disabled: sideMode === "playtest",
+                      disabledReason: "Not while playtesting",
+                      run: actions.playPreview,
+                  },
+                  {
+                      id: "map.preview-remove",
+                      title: "Remove Preview Point",
+                      category: "Navigation" as const,
+                      keywords: ["song", "sample", "clear"],
+                      disabled: !hasEditableSession,
+                      disabledReason: "Read-only map",
+                      run: actions.removePreview,
+                  },
+              ]
+            : []),
+        ...(isOsuOrQua
+            ? [
+                  {
+                      id: "map.preview-apply-siblings",
+                      title: "Apply Preview Point to All Difficulties",
+                      category: "Navigation" as const,
+                      keywords: ["song", "sample", "diffs", "set", "siblings"],
+                      disabled: !hasEditableSession,
+                      disabledReason: "Read-only map",
+                      run: actions.applyPreviewToSiblings,
+                  },
+              ]
+            : []),
         {
             id: "nav.start",
             title: "Jump to Start (00:00)",

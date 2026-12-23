@@ -146,13 +146,17 @@ export type FieldKey =
     | "smTiming"
     | "backgroundFile"
     | "videoFile"
-    | "videoOffsetMs";
+    | "videoOffsetMs"
+    | "previewTimeMs"
+    | "previewLengthMs";
 interface FieldValues {
     difficulty: Difficulty;
     smTiming: SmTimingData;
     backgroundFile: string;
     videoFile: string;
     videoOffsetMs: number;
+    previewTimeMs: number;
+    previewLengthMs: number;
 }
 
 // Only the host may change these: they describe the file on the host's
@@ -239,6 +243,8 @@ const CHART_KEY_ROUTES: Record<
     backgroundFile: "field",
     videoFile: "field",
     videoOffsetMs: "field",
+    previewTimeMs: "field",
+    previewLengthMs: "field",
     timingPoints: "list",
     smTiming: "field",
     bookmarks: "list",
@@ -680,6 +686,10 @@ function isValidFieldValue(key: FieldKey, v: unknown): boolean {
             return isMapFileName(v);
         case "videoOffsetMs":
             return isTime(v);
+        case "previewTimeMs":
+            return isTime(v) && v >= 0;
+        case "previewLengthMs":
+            return isTime(v) && v > 0;
     }
 }
 

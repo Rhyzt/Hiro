@@ -45,6 +45,7 @@ import {
     MIN_MINIMAP_WIDTH,
     type MinimapLayout,
 } from "../core/minimap";
+import { MAX_PREVIEW_MS } from "../core/mapPreview";
 import { MAX_VIDEO_OFFSET_MS, MIN_VIDEO_OFFSET_MS } from "../core/mapVideo";
 import { usePlaybackClock } from "../app/playbackTime";
 import { FloatingWindow } from "./FloatingWindow";
@@ -54,6 +55,7 @@ import { NumberField } from "./NumberField";
 import { OffsetStepper } from "./OffsetStepper";
 import { TimingPanel } from "./TimingPanel";
 import { PatternsPanel, type PatternsPanelView } from "./PatternsPanel";
+import { PreviewTimeField } from "./PreviewTimeField";
 import { WaveformSection } from "./WaveformSection";
 
 const DEFAULT_DIFFICULTY: Difficulty = { hp: 5, od: 5 };
@@ -105,6 +107,17 @@ export interface InspectorViewProps {
     onPickVideo: () => void;
     onRemoveVideo: () => void;
     onChangeVideoOffset: (offsetMs: number) => void;
+    // Song preview point
+    canEditPreview: boolean;
+    // The song is loaded and no playtest is using the player
+    canPlayPreview: boolean;
+    onChangePreviewTime: (timeMs: number) => void;
+    onSetPreviewHere: () => void;
+    onRemovePreview: () => void;
+    onChangePreviewLength: (lengthMs: number) => void;
+    onGoToPreview: () => void;
+    onPlayPreview: () => void;
+    onApplyPreviewToSiblings: () => void;
     onOpenVersionHistory: () => void;
 }
 
@@ -264,6 +277,9 @@ export function Inspector({
         videoIsOsu ||
         (Boolean(videoFile) &&
             (editor.chartFormat === "sm" || editor.chartFormat === "ssc"));
+    const previewTimeMs = chart.previewTimeMs;
+    const isStepMania =
+        editor.chartFormat === "sm" || editor.chartFormat === "ssc";
     const playbackClock = usePlaybackClock();
 
     function renderPatterns(panelView: PatternsPanelView) {
@@ -378,6 +394,117 @@ export function Inspector({
         );
     }
 
+    function renderSongPreview() {
+        return (
+            <section className="panel-section">
+                <h3 className="section-title">Song preview</h3>
+                <fieldset
+                    className="plain-fieldset"
+                    disabled={!view.canEditPreview}
+                >
+                    <div className="field-row">
+                        <div className="inline-row">
+                            <span title="Where the game starts playing the song in its song list">
+                                Starts at
+                            </span>
+                            <div className="unit-input">
+                                <PreviewTimeField
+                                    timeMs={previewTimeMs}
+                                    onChange={view.onChangePreviewTime}
+                                />
+                                <button
+                                    type="button"
+                                    className="btn-compact"
+                                    title="Set the preview point at the current playback time"
+                                    onClick={view.onSetPreviewHere}
+                                >
+                                    Here
+                                </button>
+                                <button
+                                    type="button"
+                                    className="btn-compact"
+                                    disabled={previewTimeMs === undefined}
+                                    title={
+                                        editor.chartFormat === "qua"
+                                            ? "Remove the preview point (Quaver then plays the song from 0:00)"
+                                            : "Remove the preview point (the game picks one)"
+                                    }
+                                    onClick={view.onRemovePreview}
+                                >
+                                    Remove
+                                </button>
+                            </div>
+                        </div>
+                        {isStepMania && (
+                            <div
+                                className="inline-row"
+                                title="#SAMPLELENGTH. 0 uses the game's default. A preview that would end after the song makes the game pick its own start."
+                            >
+                                <span>Length</span>
+                                <div className="unit-input">
+                                    <NumberField
+                                        value={
+                                            (chart.previewLengthMs ?? 0) / 1000
+                                        }
+                                        min={0}
+                                        max={MAX_PREVIEW_MS / 1000}
+                                        step={1}
+                                        width={76}
+                                        onChange={(sec) =>
+                                            view.onChangePreviewLength(
+                                                sec * 1000,
+                                            )
+                                        }
+                                    />
+                                    <span className="unit">s</span>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </fieldset>
+                <div className="inline-row">
+                    <button
+                        type="button"
+                        className="btn-compact"
+                        style={{ flex: 1 }}
+                        disabled={previewTimeMs === undefined}
+                        title="Move to the preview point"
+                        onClick={view.onGoToPreview}
+                    >
+                        Go to
+                    </button>
+                    <button
+                        type="button"
+                        className="btn-compact"
+                        style={{ flex: 1 }}
+                        disabled={
+                            previewTimeMs === undefined || !view.canPlayPreview
+                        }
+                        title="Play the song from the preview point"
+                        onClick={view.onPlayPreview}
+                    >
+                        Play
+                    </button>
+                </div>
+                {!isStepMania ? (
+                    <button
+                        type="button"
+                        className="btn-compact"
+                        disabled={!view.canEditPreview}
+                        title="Apply the current preview point (or its removal) to the sibling difficulties that use the same audio file"
+                        onClick={view.onApplyPreviewToSiblings}
+                    >
+                        Apply preview to all diffs
+                    </button>
+                ) : (
+                    <div className="panel-hint">
+                        Shared by every difficulty of this file.
+                    </div>
+                )}
+            </section>
+        );
+    }
+
     function renderSetupExtras() {
         return (
             <>
@@ -444,6 +571,8 @@ export function Inspector({
                         )}
                     </section>
                 )}
+
+                {editor.hasSession && renderSongPreview()}
 
                 <section className="panel-section">
                     <h3 className="section-title">Assets</h3>

@@ -2609,7 +2609,7 @@ fn find_audio_preview_in_sm(map_path: &Path, gate: &PathGate) -> Option<AudioPre
             "MUSIC" => music = v.trim().to_string(),
             "SAMPLESTART" => {
                 if let Ok(sec) = v.trim().parse::<f64>() {
-                    if sec.is_finite() && sec > 0.0 {
+                    if sec.is_finite() && sec >= 0.0 {
                         preview_time_ms = (sec * 1000.0).round() as i64;
                     }
                 }
@@ -2896,6 +2896,24 @@ mod tests {
         assert!(resolve_sibling_file(&map_path, "bg.png", &other_gate).is_some());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sm_preview_at_zero_is_a_preview_and_a_negative_one_is_not() {
+        let dir = unique_temp_dir("sm_preview");
+        fs::write(dir.join("song.mp3"), b"x").unwrap();
+        let gate = PathGate::with_roots(&[dir.clone()]);
+        let preview_of = |tag: &str| {
+            let path = dir.join("song.sm");
+            fs::write(&path, format!("#TITLE:T;\n#MUSIC:song.mp3;\n{tag}\n#NOTES:;\n")).unwrap();
+            find_audio_preview_in_sm(&path, &gate).unwrap().preview_time_ms
+        };
+        assert_eq!(preview_of("#SAMPLESTART:0.000;"), 0);
+        assert_eq!(preview_of("#SAMPLESTART:12.345;"), 12345);
+        assert_eq!(preview_of("#SAMPLESTART:-1.000;"), -1);
+        assert_eq!(preview_of(""), -1);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

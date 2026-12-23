@@ -125,12 +125,8 @@ function buildScaledOsuOriginal(
                 if (idx === -1) return line;
                 const key = line.slice(0, idx).trim();
                 const val = line.slice(idx + 1).trim();
-                if (key === "PreviewTime") {
-                    const n = Number(val);
-                    if (Number.isFinite(n) && n >= 0) {
-                        return `PreviewTime: ${Math.round(n / rate)}`;
-                    }
-                } else if (key === "AudioLeadIn") {
+                // PreviewTime is written from chart.previewTimeMs
+                if (key === "AudioLeadIn") {
                     const n = Number(val);
                     if (Number.isFinite(n) && n > 0) {
                         return `AudioLeadIn: ${Math.round(n / rate)}`;
@@ -241,6 +237,9 @@ export function scaleOsuChartForRate(
         svPoints,
         breaks,
         ...(bookmarks ? { bookmarks } : {}),
+        ...(source.previewTimeMs !== undefined
+            ? { previewTimeMs: Math.round(source.previewTimeMs / r) }
+            : {}),
         notes,
     };
 }

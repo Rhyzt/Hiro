@@ -95,6 +95,14 @@ function parseKeyValues(lines: string[]): Map<string, string> {
     return map;
 }
 
+// PreviewTime of [General] in whole ms (osu! writes -1 for "no preview")
+function parsePreviewTime(
+    general: ReadonlyMap<string, string>,
+): number | undefined {
+    const ms = numberOr(general.get("PreviewTime"), -1);
+    return ms >= 0 ? Math.round(ms) : undefined;
+}
+
 export function parseBookmarks(editorLines: string[] | undefined): number[] {
     if (!editorLines) return [];
     const line = editorLines.find((l) => /^Bookmarks\s*:/i.test(l.trim()));
@@ -199,6 +207,7 @@ export function parseOsu(text: string): Chart {
     const eventLines = sections.get("Events") ?? [];
     const breaks = parseBreaks(eventLines);
     const video = parseVideo(eventLines);
+    const previewTimeMs = parsePreviewTime(general);
 
     const bookmarks = parseBookmarks(sections.get("Editor"));
 
@@ -241,6 +250,7 @@ export function parseOsu(text: string): Chart {
         ...(video
             ? { videoFile: video.file, videoOffsetMs: video.offsetMs }
             : {}),
+        ...(previewTimeMs !== undefined ? { previewTimeMs } : {}),
         timingPoints,
         breaks,
         svPoints,
@@ -586,14 +596,18 @@ export function writeOsu(chart: Chart): string {
           ]
         : [];
 
-    const importedPreviewTime =
-        !isOsuOriginal &&
-        chart.original &&
-        "previewTimeMs" in chart.original &&
-        chart.original.previewTimeMs !== undefined &&
-        chart.original.previewTimeMs >= 0
-            ? chart.original.previewTimeMs
-            : undefined;
+    // Only when it changed: an untouched line keeps its text, and a file
+    // without a preview gets no new line
+    const previewLine: [string, string][] =
+        chart.previewTimeMs ===
+        parsePreviewTime(parseKeyValues(original["General"] ?? []))
+            ? []
+            : [
+                  [
+                      "PreviewTime",
+                      String(Math.round(chart.previewTimeMs ?? -1)),
+                  ],
+              ];
 
     // TitleUnicode / ArtistUnicode: written when the chart has them; a map
     // that did not come from an .osu file gets the plain value (as osu! does)
@@ -614,14 +628,7 @@ export function writeOsu(chart: Chart): string {
             original["General"],
             [
                 ["AudioFilename", chart.audioFile],
-                ...(importedPreviewTime !== undefined
-                    ? ([
-                          [
-                              "PreviewTime",
-                              String(Math.round(importedPreviewTime)),
-                          ],
-                      ] as [string, string][])
-                    : []),
+                ...previewLine,
                 ["Mode", "3"],
             ],
             ": ",

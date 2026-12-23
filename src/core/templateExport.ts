@@ -132,6 +132,10 @@ export const TEMPLATE_GUIDE_SECTIONS: readonly {
             { token: "{{audioFile}}", hint: "Audio file name" },
             { token: "{{backgroundFile}}", hint: "Background file name" },
             {
+                token: "{{previewTime}} / {{previewTimeSec}}",
+                hint: "Song preview start in ms / seconds (empty without one; use {{#previewTime}})",
+            },
+            {
                 token: "{{bpm}}",
                 hint: "Initial BPM (also {{minBpm}}, {{maxBpm}})",
             },
@@ -537,6 +541,11 @@ function buildChartTemplateContext(chart: Chart): TemplateRecord {
         audioFileJson: escapeJsonString(chart.audioFile),
         backgroundFile: bg,
         backgroundFileJson: escapeJsonString(bg),
+        previewTime: chart.previewTimeMs ?? "",
+        previewTimeSec:
+            chart.previewTimeMs !== undefined
+                ? formatSec(chart.previewTimeMs)
+                : "",
         bpm: initialBpm,
         minBpm: roundNumber(minBpm, 3),
         maxBpm: roundNumber(maxBpm, 3),

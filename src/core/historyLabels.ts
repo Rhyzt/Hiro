@@ -38,6 +38,8 @@ const FIELD_NAMES: Record<string, string> = {
     backgroundFile: "background",
     videoFile: "video",
     videoOffsetMs: "video offset",
+    previewTimeMs: "preview point",
+    previewLengthMs: "preview length",
     keyCount: "keymode",
     audioFile: "audio file",
     original: "map file",

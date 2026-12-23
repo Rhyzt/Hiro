@@ -77,6 +77,10 @@
     gap: 4px;
 }
 
+.unit-input input[aria-invalid="true"] {
+    border-color: var(--danger);
+}
+
 .unit {
     color: var(--text-muted);
     font-size: 11px;

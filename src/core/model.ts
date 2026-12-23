@@ -143,7 +143,6 @@ export type OriginalData =
       }
     | {
           format: "qua";
-          previewTimeMs?: number;
           bpmDoesNotAffectSv?: boolean;
           initialScrollVelocity?: number;
           hasScratchKey?: boolean;
@@ -173,7 +172,6 @@ export type OriginalData =
           hasSubtitle?: boolean;
           hasStopsOrDelays: boolean;
           initialTimingPoints: TimingPoint[];
-          previewTimeMs?: number;
       }
     | {
           format: "ssc";
@@ -188,7 +186,6 @@ export type OriginalData =
           initialTitle?: string;
           hasSubtitle?: boolean;
           hasSplitTiming?: boolean;
-          previewTimeMs?: number;
       };
 
 export interface Chart {
@@ -200,6 +197,11 @@ export interface Chart {
     backgroundFile?: string;
     videoFile?: string;
     videoOffsetMs?: number;
+    // Where the song preview starts, in whole ms of the audio file. Absent:
+    // the file sets none (PreviewTime -1, no SongPreviewTime / #SAMPLESTART)
+    previewTimeMs?: number;
+    // .sm / .ssc only: #SAMPLELENGTH in whole ms. Absent: the game's default
+    previewLengthMs?: number;
     timingPoints: TimingPoint[];
     smTiming?: SmTimingData;
     bookmarks?: number[];

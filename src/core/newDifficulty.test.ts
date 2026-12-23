@@ -51,6 +51,8 @@ describe("buildSiblingDifficultyChart", () => {
             // As parseOsu reads the Video line below
             videoFile: "mv.mp4",
             videoOffsetMs: 500,
+            // ...and the PreviewTime line
+            previewTimeMs: 42000,
             original: {
                 format: "osu",
                 sections: {

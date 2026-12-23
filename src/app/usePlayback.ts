@@ -73,6 +73,8 @@ export interface UsePlaybackResult {
     togglePlay: () => void;
     seek: (ms: number) => void;
     seekAndPause: (ms: number) => void;
+    // Moves to `ms` and plays from there (not in playtest)
+    playFrom: (ms: number) => void;
     toggleBookmarkAt: (ms?: number) => void;
     jumpBookmark: (direction: -1 | 1) => void;
     jumpTimingPoint: (direction: -1 | 1) => void;
@@ -194,6 +196,12 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
             setPlaying(false);
         }
         seek(ms);
+    }
+
+    function playFrom(ms: number) {
+        if (sideModeRef.current === "playtest") return;
+        seek(ms);
+        if (!playing) togglePlay();
     }
 
     function toggleBookmarkAt(ms?: number) {
@@ -378,6 +386,7 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         togglePlay,
         seek,
         seekAndPause,
+        playFrom,
         toggleBookmarkAt,
         jumpBookmark,
         jumpTimingPoint,

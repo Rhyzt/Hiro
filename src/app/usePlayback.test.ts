@@ -30,6 +30,10 @@ function setup(options: {
         pause() {
             this.playing = false;
         },
+        play(ms: number) {
+            this.seek(ms);
+            this.playing = true;
+        },
     };
     const clock = new PlaybackClock(player);
     const runs: number[] = [];
@@ -126,6 +130,19 @@ describe("editor position limits", () => {
         playback.seekAndPause(194000);
         expect(runs).toEqual([SONG_MS, SONG_MS]);
         expect(clock.getSnapshot()).toBe(SONG_MS);
+    });
+
+    it("plays from a given point, but leaves a playtest alone", () => {
+        const editor = setup(withSong);
+        editor.playback.playFrom(45000);
+        expect(editor.player.playing).toBe(true);
+        expect(editor.player.position).toBe(45000);
+
+        const playtest = setup({ ...withSong, sideMode: "playtest" });
+        playtest.playback.playFrom(45000);
+        expect(playtest.player.playing).toBe(false);
+        expect(playtest.runs).toEqual([]);
+        expect(playtest.starts).toEqual([]);
     });
 
     it("plays a finished playtest again from the beginning", () => {

@@ -252,6 +252,22 @@ export function TimelineOverview({
                     ctx.fill();
                 }
             }
+
+            // Song preview point (purple line + small flag to its right)
+            const preview = chart.previewTimeMs;
+            if (preview !== undefined && preview <= maxTime) {
+                const x = Math.round(overviewTimeToX(preview, maxTime, width));
+                ctx.fillStyle = "rgba(199, 92, 255, 0.85)";
+                ctx.fillRect(x, 0, 1.5, height);
+
+                ctx.fillStyle = "#c75cff";
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x + 8, 3.5);
+                ctx.lineTo(x, 7);
+                ctx.closePath();
+                ctx.fill();
+            }
         };
 
         renderLayer(unplayedCanvasRef, false);
@@ -384,7 +400,7 @@ export function TimelineOverview({
         }
     }
 
-    // Hover tooltip info (time + NPS + bookmark badge)
+    // Hover tooltip info (time + NPS + bookmark and preview badges)
     let tooltipText: string | null = null;
     let tooltipLeft = 0;
     if (hoverX !== null && maxTime > 0) {
@@ -404,6 +420,10 @@ export function TimelineOverview({
                 hoverTime,
                 (7 / usableW) * maxTime,
             ) !== -1;
+        const nearPreview =
+            chart.previewTimeMs !== undefined &&
+            Math.abs(chart.previewTimeMs - hoverTime) <=
+                (7 / usableW) * maxTime;
 
         const hoverSec =
             sections && sections.length > 0
@@ -412,7 +432,7 @@ export function TimelineOverview({
 
         tooltipText = `${formatTooltipTime(hoverTime)} · ${nps.toFixed(1)} NPS${
             nearBm ? " · ★" : ""
-        }${hoverSec ? ` · ${hoverSec.locked ? "[LOCKED] " : ""}${hoverSec.name}` : ""}`;
+        }${nearPreview ? " · Preview" : ""}${hoverSec ? ` · ${hoverSec.locked ? "[LOCKED] " : ""}${hoverSec.name}` : ""}`;
         tooltipLeft = Math.min(
             Math.max(hoverX, 58),
             Math.max(58, size.width - 58),

@@ -317,6 +317,7 @@ export const SHORTCUT_ACTIONS = [
     "toggleBookmark",
     "prevBookmark",
     "nextBookmark",
+    "setPreviewPoint",
     "jumpToStart",
     "jumpToEnd",
     "prevTimingPoint",
@@ -490,6 +491,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         label: "Next bookmark",
         category: "playback",
         defaultCombo: { code: "ArrowRight", ctrl: true },
+    },
+    {
+        action: "setPreviewPoint",
+        label: "Set preview point here",
+        category: "playback",
+        defaultCombo: null,
     },
     {
         action: "jumpToStart",

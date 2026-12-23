@@ -142,6 +142,7 @@ export interface UseEditorShortcutsOptions {
         toggleEditorMinimap: () => void;
         toggleRiceOnLn: () => void;
         toggleFreeGhost: () => void;
+        setPreviewHere: () => void;
         seek: (ms: number) => void;
         seekToEnd: () => void;
         jumpTimingPoint: (direction: -1 | 1) => void;
@@ -242,6 +243,7 @@ export function useEditorShortcuts(
         toggleEditorMinimap,
         toggleRiceOnLn,
         toggleFreeGhost,
+        setPreviewHere,
         seek,
         seekToEnd,
         jumpTimingPoint,
@@ -800,6 +802,11 @@ export function useEditorShortcuts(
             e.preventDefault();
             const now = clock.getNow();
             edit((c) => toggleBookmark(c, now));
+            return;
+        }
+        if (match("setPreviewPoint")) {
+            e.preventDefault();
+            setPreviewHere();
             return;
         }
         if (match("prevBookmark")) {

@@ -25,7 +25,8 @@ import type { IdBlock } from "./noteIds";
 // `rejected`
 // v10: an item added where the batch failed to remove one takes the place of
 // the item there (ItemListDraft in chartOps.ts)
-export const COLLAB_PROTOCOL_VERSION = 10;
+// v11: the song preview (previewTimeMs, previewLengthMs) as chart fields
+export const COLLAB_PROTOCOL_VERSION = 11;
 // Invites start with this (wire.rs INVITE_PREFIX)
 export const COLLAB_INVITE_PREFIX = "HIRO2-";
 export const MAX_COLLAB_PEERS = 10;

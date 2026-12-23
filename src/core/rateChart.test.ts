@@ -84,6 +84,8 @@ describe("rateChart", () => {
                 audioFile: "audio.mp3",
                 backgroundFile: "bg.jpg",
             }),
+            // As parseOsu reads the PreviewTime line below
+            previewTimeMs: 40000,
             original: {
                 format: "osu",
                 sections: {

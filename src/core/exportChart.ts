@@ -310,8 +310,8 @@ export function analyzeExportCompatibility(
 }
 
 // Shifts every timestamp in a chart by `offsetMs` (non-mutating). The video
-// offset is left alone on purpose: the offset moves the chart against an
-// audio file that is not changed, and the video follows the audio.
+// offset and the preview point are left alone on purpose: the offset moves the
+// chart against an audio file that is not changed, and both follow the audio.
 export function shiftChartTiming(chart: Chart, offsetMs: number): Chart {
     if (!Number.isFinite(offsetMs) || Math.abs(offsetMs) < 1e-6) {
         return chart;

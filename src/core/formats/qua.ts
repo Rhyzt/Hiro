@@ -788,7 +788,6 @@ export function parseQuaWithReport(
 
     const original: OriginalData = {
         format: "qua",
-        ...(previewTime >= 0 ? { previewTimeMs: previewTime } : {}),
         bpmDoesNotAffectSv: raw.bpmDoesNotAffectSv,
         initialScrollVelocity: raw.initialScrollVelocity,
         ...(raw.hasScratchKey ? { hasScratchKey: true } : {}),
@@ -814,6 +813,7 @@ export function parseQuaWithReport(
         difficulty: { hp: 8, od: 8 },
         audioFile: raw.audioFile,
         ...(raw.backgroundFile ? { backgroundFile: raw.backgroundFile } : {}),
+        ...(previewTime >= 0 ? { previewTimeMs: previewTime } : {}),
         ...(original ? { original } : {}),
         timingPoints,
         svPoints,
@@ -967,8 +967,8 @@ export function writeQua(chart: Chart): string {
 
     const lines: string[] = [
         `AudioFile: ${yamlQuote(chart.audioFile)}`,
-        ...(quaOrig?.previewTimeMs !== undefined && quaOrig.previewTimeMs >= 0
-            ? [`SongPreviewTime: ${Math.round(quaOrig.previewTimeMs)}`]
+        ...(chart.previewTimeMs !== undefined && chart.previewTimeMs >= 0
+            ? [`SongPreviewTime: ${Math.round(chart.previewTimeMs)}`]
             : []),
         `BackgroundFile: ${yamlQuote(chart.backgroundFile ?? "")}`,
         `Mode: Keys${modeKeys}`,

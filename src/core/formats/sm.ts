@@ -72,7 +72,8 @@ interface SongHeader {
     credit: string;
     music: string;
     background: string;
-    sampleStartSec: number;
+    previewTimeMs?: number;
+    previewLengthMs?: number;
     version: number;
     timing: SmTimingData;
     videoChange?: { file: string; beat: number };
@@ -513,6 +514,18 @@ function dropNegativeValues(items: readonly SmBeatValue[]): SmBeatValue[] {
     return items.filter((x) => x.value >= 0);
 }
 
+// #SAMPLESTART in whole ms (undefined: no preview point, StepMania uses -1)
+function parseSmSampleStart(value: string): number | undefined {
+    const sec = Number(value.trim());
+    return Number.isFinite(sec) && sec >= 0 ? Math.round(sec * 1000) : undefined;
+}
+
+// #SAMPLELENGTH in whole ms. 0 or less is the game's default (undefined)
+function parseSmSampleLength(value: string): number | undefined {
+    const ms = Math.round(Number(value.trim()) * 1000);
+    return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+}
+
 function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
     const header: SongHeader = {
         title: "",
@@ -524,7 +537,6 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
         credit: "",
         music: "",
         background: "",
-        sampleStartSec: -1,
         version: SSC_CURRENT_VERSION,
         timing: createEmptySmTiming(0, 120),
     };
@@ -580,11 +592,14 @@ function parseSongHeaderFromTags(tags: readonly RawTag[]): SongHeader {
                 if (parsedVideo) header.videoChange = parsedVideo;
                 break;
             }
-            case "SAMPLESTART": {
-                const s = Number(tag.value.trim());
-                if (Number.isFinite(s) && s >= 0) header.sampleStartSec = s;
+            case "SAMPLESTART":
+                header.previewTimeMs =
+                    parseSmSampleStart(tag.value) ?? header.previewTimeMs;
                 break;
-            }
+            case "SAMPLELENGTH":
+                header.previewLengthMs =
+                    parseSmSampleLength(tag.value) ?? header.previewLengthMs;
+                break;
             case "OFFSET": {
                 const o = Number(tag.value.trim());
                 if (Number.isFinite(o)) header.timing.offsetSec = o;
@@ -870,11 +885,6 @@ export function parseSmCharts(
     // #SUBTITLE is kept apart from #TITLE (metadata.subtitle)
     const title = header.title || "Untitled";
 
-    const previewMs =
-        header.sampleStartSec >= 0
-            ? Math.round(header.sampleStartSec * 1000)
-            : -1;
-
     const usedNames = new Set<string>();
     const results: SmParsedChart[] = [];
 
@@ -927,7 +937,6 @@ export function parseSmCharts(
                       initialTimingPoints: clock.timingPoints.map((tp) => ({
                           ...tp,
                       })),
-                      ...(previewMs >= 0 ? { previewTimeMs: previewMs } : {}),
                   }
                 : {
                       format: "ssc",
@@ -939,7 +948,6 @@ export function parseSmCharts(
                       meter: entry.meter,
                       radar: entry.radar,
                       hasSplitTiming: entry.hasSplitTiming,
-                      ...(previewMs >= 0 ? { previewTimeMs: previewMs } : {}),
                   };
 
         const chart: Chart = {
@@ -966,6 +974,12 @@ export function parseSmCharts(
                           clock.beatToMs(header.videoChange.beat),
                       ),
                   }
+                : {}),
+            ...(header.previewTimeMs !== undefined
+                ? { previewTimeMs: header.previewTimeMs }
+                : {}),
+            ...(header.previewLengthMs !== undefined
+                ? { previewLengthMs: header.previewLengthMs }
                 : {}),
             original,
             timingPoints: clock.timingPoints,
@@ -1716,6 +1730,48 @@ function smOptionalTitleLines(m: Chart["metadata"]): string[] {
     return out;
 }
 
+// #SAMPLESTART and #SAMPLELENGTH of the song header. A tag that still means
+// the same keeps its text, also one the reader takes as "not set" (-1).
+function patchSmPreviewTags(patcher: ScopeTagPatcher, chart: Chart): void {
+    const patch = (
+        tag: string,
+        valueMs: number | undefined,
+        read: (value: string) => number | undefined,
+    ) => {
+        if (valueMs !== undefined) {
+            patcher.setTag(
+                tag,
+                formatSmSeconds(valueMs),
+                false,
+                (existing) => read(existing) === valueMs,
+            );
+            return;
+        }
+        const existing = patcher.getTagValue(tag);
+        if (existing !== undefined && read(existing) !== undefined) {
+            patcher.removeTag(tag);
+        }
+    };
+    patch("SAMPLESTART", chart.previewTimeMs, parseSmSampleStart);
+    patch("SAMPLELENGTH", chart.previewLengthMs, parseSmSampleLength);
+}
+
+function formatSmSeconds(ms: number): string {
+    return (ms / 1000).toFixed(3);
+}
+
+// The same tags for files written from scratch
+function smPreviewLines(chart: Chart): string[] {
+    return [
+        ...(chart.previewTimeMs !== undefined
+            ? [`#SAMPLESTART:${formatSmSeconds(chart.previewTimeMs)};`]
+            : []),
+        ...(chart.previewLengthMs !== undefined
+            ? [`#SAMPLELENGTH:${formatSmSeconds(chart.previewLengthMs)};`]
+            : []),
+    ];
+}
+
 // Timing values parsed back from disk equal the in-memory ones exactly when
 // untouched; the epsilon only absorbs float noise
 const SM_TIMING_EPS = 1e-9;
@@ -1974,6 +2030,7 @@ export function writeSm(
             ...(chart.backgroundFile
                 ? [`#BACKGROUND:${escapeSmValue(chart.backgroundFile)};`]
                 : []),
+            ...smPreviewLines(chart),
             `#OFFSET:${formatSmOffset(writeTiming.offsetSec)};`,
             `#BPMS:${formatSmBpms(writeTiming.bpms)};`,
             ...formatSmDisplayBpmLines(writeTiming),
@@ -2062,6 +2119,7 @@ export function writeSm(
         escapeSmValue(chart.backgroundFile?.trim() ?? ""),
         true,
     );
+    patchSmPreviewTags(headerPatcher, chart);
 
     applySmTimingToPatcher(headerPatcher, writeTiming, false);
     headerPatcher.flush();
@@ -2176,6 +2234,7 @@ export function writeSsc(
             ...(chart.backgroundFile
                 ? [`#BACKGROUND:${escapeSmValue(chart.backgroundFile)};`]
                 : []),
+            ...smPreviewLines(chart),
             ...(useSplit
                 ? ["#OFFSET:0.000;", "#BPMS:0.000=120.000;"]
                 : timingLines),
@@ -2299,6 +2358,7 @@ export function writeSsc(
         escapeSmValue(chart.backgroundFile?.trim() ?? ""),
         true,
     );
+    patchSmPreviewTags(headerPatcher, chart);
 
     // Keep per-chart #CREDIT isolated so sibling difficulties retain theirs
     if (blockPatcher.hasTag("CREDIT")) {
@@ -2464,9 +2524,6 @@ export function convertSmChartToSsc(chart: Chart): Chart {
               }
             : {}),
         hasSplitTiming: false,
-        ...(smOrig?.previewTimeMs !== undefined
-            ? { previewTimeMs: smOrig.previewTimeMs }
-            : {}),
     };
 
     return {
@@ -2559,6 +2616,7 @@ export function exportSmCharts(charts: readonly Chart[]): string {
             ? [`#BACKGROUND:${escapeSmValue(first.backgroundFile)};`]
             : []),
         ...smVideoLines(first, headerClock.msToBeat),
+        ...smPreviewLines(first),
         `#OFFSET:${formatSmOffset(headerTiming.offsetSec)};`,
         `#BPMS:${formatSmBpms(headerTiming.bpms)};`,
         ...formatSmDisplayBpmLines(headerTiming),
@@ -2624,6 +2682,7 @@ export function exportSscCharts(charts: readonly Chart[]): string {
             ? [`#BACKGROUND:${escapeSmValue(first.backgroundFile)};`]
             : []),
         ...smVideoLines(first, buildSmBeatClock(headerTiming, 0).msToBeat),
+        ...smPreviewLines(first),
         ...headerTimingLines,
         "",
     ];
@@ -2998,8 +3057,13 @@ export function mergeChartIntoSsc(
         );
     }
 
+    // The preview is the song's: a .sm without one keeps the one of the .ssc
+    const previewTimeMs = chart.previewTimeMs ?? header.previewTimeMs;
+    const previewLengthMs = chart.previewLengthMs ?? header.previewLengthMs;
     const timed: Chart = {
         ...chart,
+        ...(previewTimeMs !== undefined ? { previewTimeMs } : {}),
+        ...(previewLengthMs !== undefined ? { previewLengthMs } : {}),
         // Same timing: the header keeps its text
         smTiming: {
             ...(usesSongTiming ? songTiming : cloneSmTiming(ownTiming)),

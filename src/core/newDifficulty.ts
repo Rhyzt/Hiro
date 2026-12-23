@@ -160,6 +160,12 @@ export function buildSiblingDifficultyChart(
         ...(source.videoOffsetMs !== undefined
             ? { videoOffsetMs: source.videoOffsetMs }
             : {}),
+        ...(source.previewTimeMs !== undefined
+            ? { previewTimeMs: source.previewTimeMs }
+            : {}),
+        ...(source.previewLengthMs !== undefined
+            ? { previewLengthMs: source.previewLengthMs }
+            : {}),
     };
 
     if (format === "sm" || format === "ssc") {
@@ -281,9 +287,6 @@ export function buildSiblingDifficultyChart(
             format: "qua",
             bpmDoesNotAffectSv: srcQua?.bpmDoesNotAffectSv ?? false,
             initialScrollVelocity: srcQua?.initialScrollVelocity ?? 1,
-            ...(srcQua?.previewTimeMs !== undefined
-                ? { previewTimeMs: srcQua.previewTimeMs }
-                : {}),
             ...(srcQua?.hasScratchKey && keyCount === source.keyCount
                 ? { hasScratchKey: true }
                 : {}),

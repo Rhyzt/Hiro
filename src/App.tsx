@@ -38,6 +38,7 @@ import {
     useReferencePlaytest,
     useReferencePlaytestState,
 } from "./app/useReferencePlaytest";
+import { usePreviewPoint } from "./app/usePreviewPoint";
 import { useStageMedia } from "./app/useStageMedia";
 import { useWorkspaceFlows } from "./app/useWorkspaceFlows";
 import { useDiscordPresence } from "./app/useDiscordPresence";
@@ -1564,6 +1565,7 @@ export default function App() {
         togglePlay,
         seek,
         seekAndPause,
+        playFrom,
         toggleBookmarkAt,
         jumpBookmark,
         jumpTimingPoint,
@@ -1600,6 +1602,23 @@ export default function App() {
             clickOffsetRef,
             playtestPauseRef,
         },
+    });
+    const {
+        handleSetPreviewTime,
+        handleSetPreviewHere,
+        handleRemovePreview,
+        handleSetPreviewLength,
+        handleGoToPreview,
+        handlePlayPreview,
+        handleApplyPreviewToSiblings,
+    } = usePreviewPoint({
+        libraries,
+        clock,
+        edit,
+        seek,
+        playFrom,
+        showStageToast,
+        refs: { sessionRef, chartRef },
     });
     const selectionRangeMs = useMemo(() => {
         if (validSelectedIds.size === 0) return null;
@@ -1823,6 +1842,7 @@ export default function App() {
                     "ok",
                 );
             },
+            setPreviewHere: handleSetPreviewHere,
             seek,
             seekToEnd,
             jumpTimingPoint,
@@ -1964,6 +1984,12 @@ export default function App() {
                 alignReferenceRedLine,
                 toggleBookmarkAtCursor: () => toggleBookmarkAt(),
                 jumpBookmark,
+                setPreviewHere: handleSetPreviewHere,
+                goToPreview: handleGoToPreview,
+                playPreview: handlePlayPreview,
+                removePreview: handleRemovePreview,
+                applyPreviewToSiblings: () =>
+                    void handleApplyPreviewToSiblings(),
                 seekToStart: () => seek(0),
                 seekToEnd,
                 jumpTimingPoint,
@@ -3958,6 +3984,20 @@ export default function App() {
                             onPickVideo: () => void handlePickVideo(),
                             onRemoveVideo: handleRemoveVideo,
                             onChangeVideoOffset: handleSetVideoOffset,
+                            canEditPreview: Boolean(
+                                session && !session.readOnly,
+                            ),
+                            canPlayPreview:
+                                player.audioBuffer !== null &&
+                                sideMode !== "playtest",
+                            onChangePreviewTime: handleSetPreviewTime,
+                            onSetPreviewHere: handleSetPreviewHere,
+                            onRemovePreview: handleRemovePreview,
+                            onChangePreviewLength: handleSetPreviewLength,
+                            onGoToPreview: handleGoToPreview,
+                            onPlayPreview: handlePlayPreview,
+                            onApplyPreviewToSiblings: () =>
+                                void handleApplyPreviewToSiblings(),
                             onOpenVersionHistory: openVersionHistory,
                         }}
                         audio={{
