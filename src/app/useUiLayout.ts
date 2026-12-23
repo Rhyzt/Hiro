@@ -42,6 +42,7 @@ import {
     setSidePaneSide,
     setFpsPosition,
     setMinimapLayout,
+    setPlaytestHitPosition,
     setPlaytestHudElement,
     updateShowcaseLayout,
     setZoneSplit,
@@ -131,6 +132,8 @@ export interface UseUiLayoutResult {
     toggleMinimapHidden: (pane: MinimapPane) => void;
     // Editor FPS counter position (null = default spot)
     setFpsPositionInLayout: (position: FpsPosition | null) => void;
+    // Playtest judgment line position (null = default spot)
+    setPlaytestHitPositionInLayout: (position: number | null) => void;
     // Playtest HUD element (null = back to its default)
     setPlaytestHudElementInLayout: (
         id: PlaytestHudElementId,
@@ -336,6 +339,10 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         update((prev) => setFpsPosition(prev, position));
     }
 
+    function setPlaytestHitPositionInLayout(position: number | null) {
+        update((prev) => setPlaytestHitPosition(prev, position));
+    }
+
     // null: back to the element's default spot, size and visibility
     function setPlaytestHudElementInLayout(
         id: PlaytestHudElementId,
@@ -487,6 +494,7 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         setMinimapLayoutFor,
         toggleMinimapHidden,
         setFpsPositionInLayout,
+        setPlaytestHitPositionInLayout,
         setPlaytestHudElementInLayout,
         updateShowcase,
         savePresetAs,

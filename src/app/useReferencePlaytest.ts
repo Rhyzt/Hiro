@@ -237,6 +237,7 @@ export function useReferencePlaytest(
     const {
         sideModeRef,
         setSideMode,
+        playtestRun,
         setPlaytestRun,
         refMap,
         setRefMap,
@@ -287,7 +288,11 @@ export function useReferencePlaytest(
         setPlaying(false);
         clearSideMode();
         if (finalTimeMs !== undefined && Number.isFinite(finalTimeMs)) {
-            const clamped = Math.min(Math.max(finalTimeMs, 0), maxTime);
+            // Leaving during the lead-in goes back to where the run started
+            const clamped = Math.min(
+                Math.max(finalTimeMs, playtestRun.startTimeMs),
+                maxTime,
+            );
             seek(clamped);
         }
     }
@@ -300,7 +305,11 @@ export function useReferencePlaytest(
             return;
         }
         if (sideModeRef.current === "playtest") {
-            const stoppedAt = clock.getNow();
+            // As in exitPlaytest
+            const stoppedAt = Math.max(
+                clock.getNow(),
+                playtestRun.startTimeMs,
+            );
             player.pause();
             clicker.reset(0);
             metronome.reset();

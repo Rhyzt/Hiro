@@ -7,6 +7,7 @@ import {
     keyLabel,
     laneForKey,
     matchesShortcut,
+    playtestPauseCombo,
     type ShortcutAction,
     type ShortcutCombo,
 } from "../core/keybinds";
@@ -27,6 +28,8 @@ import {
     createPlaytestState,
     DEFAULT_PLAYTEST_WINDOWS,
     mapJudgmentPreset,
+    playtestLeadMs,
+    pressAimsAtLeadIn,
     pressPlaytestLane,
     releasePlaytestLane,
     resolvePlaytestWindows,
@@ -40,12 +43,17 @@ import {
 } from "../core/playtest";
 import { buildSmScrollTrack } from "../core/smScroll";
 import { buildChartSvTrack } from "../core/smTiming";
+import { wallClockAtRate, wallClockMs, type WallClock } from "../core/wallClock";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { MAX_EVENT_AGE_MS, type Player } from "../platform/player";
 import { LaneLights } from "../render/laneLights";
 import { drawPlaytestField, playtestAccuracyWidth } from "../render/playtest";
 import { FieldAnchorHandle } from "./FieldAnchorHandle";
+import { HitPositionHandle } from "./HitPositionHandle";
 import { NumberField } from "./NumberField";
+
+// The player schedules a song this long after play() is called
+const SONG_START_DELAY_MS = 20;
 
 const WINDOW_FIELDS: readonly {
     key: keyof JudgmentWindows;
@@ -71,6 +79,10 @@ export interface PlaytestBarProps {
     startTimeMs: number;
     hitsoundsOn: boolean;
     autoOn: boolean;
+    paused: boolean;
+    // Key that pauses with this keymode ("" = none)
+    pauseKey: string;
+    onTogglePause: () => void;
     onToggleAuto: () => void;
     onToggleHitsounds: (enabled: boolean) => void;
     onChangeSpeed: (pxPerMs: number) => void;
@@ -92,6 +104,9 @@ export function PlaytestBar({
     startTimeMs,
     hitsoundsOn,
     autoOn,
+    paused,
+    pauseKey,
+    onTogglePause,
     onToggleAuto,
     onToggleHitsounds,
     onChangeSpeed,
@@ -311,6 +326,16 @@ export function PlaytestBar({
                 </button>
 
                 <button
+                    className={`btn-compact${paused ? " active-seg" : ""}`}
+                    title={`${paused ? "Resume" : "Pause"} playtest${pauseKey ? ` (${pauseKey})` : ""}`}
+                    onClick={(e) => {
+                        e.currentTarget.blur();
+                        onTogglePause();
+                    }}
+                >
+                    {paused ? "Resume" : "Pause"}
+                </button>
+                <button
                     className="btn-compact"
                     title="Restart playtest from same point (R or ~)"
                     onClick={(e) => {
@@ -353,7 +378,9 @@ function findPlaytestHitNote(
         const delta = timeMs - item.note.time;
         if (delta < -state.windows.miss) break;
         if (Math.abs(delta) <= state.windows.miss) {
-            return item.note;
+            return pressAimsAtLeadIn(state, lane, timeMs, item.note.time)
+                ? null
+                : item.note;
         }
     }
     return null;
@@ -397,8 +424,11 @@ interface PlaytestPaneProps {
     runId: number;
     // Sets the run up at startTimeMs without playing (Play resumes)
     startPaused?: boolean;
-    // Receives this pane's pause toggle (Play / Space while in playtest)
+    // Receives this pane's pause toggle (the ▶ button while in playtest)
     pauseRef?: RefObject<PlaytestPauseHandle | null>;
+    onPausedChange?: (paused: boolean) => void;
+    // Real seconds the run starts before startTimeMs (0 = off)
+    leadInSec: number;
     maxTime: number;
     pxPerMs: number;
     svOn: boolean;
@@ -416,6 +446,9 @@ interface PlaytestPaneProps {
     // Layout customize mode: shows the playfield position handle
     customizing?: boolean;
     onFieldAnchorChange?: (anchor: number) => void;
+    // See computeFieldLayout (null = default spot)
+    hitPosition: number | null;
+    onHitPositionChange?: (position: number | null) => void;
     // HUD layout (combo, judgment, accuracy, timing bar, AUTO badge)
     hud: PlaytestHudLayout;
     onHudChange?: (
@@ -445,6 +478,8 @@ export function PlaytestPane({
     runId,
     startPaused = false,
     pauseRef,
+    onPausedChange,
+    leadInSec,
     maxTime,
     pxPerMs,
     svOn,
@@ -461,6 +496,8 @@ export function PlaytestPane({
     fieldAnchor,
     customizing = false,
     onFieldAnchorChange,
+    hitPosition,
+    onHitPositionChange,
     hud,
     onHudChange,
     autoOn,
@@ -535,6 +572,8 @@ export function PlaytestPane({
         skin,
         preferredLaneWidth,
         fieldAnchor,
+        hitPosition,
+        leadInSec,
         hud,
         autoOn,
         fieldOpacity,
@@ -565,6 +604,8 @@ export function PlaytestPane({
         skin,
         preferredLaneWidth,
         fieldAnchor,
+        hitPosition,
+        leadInSec,
         hud,
         autoOn,
         fieldOpacity,
@@ -581,7 +622,7 @@ export function PlaytestPane({
     const sizeRef = useRef(size);
     sizeRef.current = size;
 
-    const pauseKey = formatShortcut(shortcuts.playtestPause);
+    const pauseKey = formatShortcut(playtestPauseCombo(keybinds, shortcuts));
 
     const heldLanesRef = useRef<Set<number>>(new Set());
     const autoPulseRef = useRef(new Map<number, number>());
@@ -589,6 +630,27 @@ export function PlaytestPane({
     const stateRef = useRef(
         createPlaytestState(chart, startTimeMs, activeWindows),
     );
+
+    // Judgment line and field position, for the hit position handle
+    function hitHandleGeometry() {
+        const layoutFor = (position: number | null) =>
+            computeFieldLayout(
+                size.width,
+                size.height,
+                chart.keyCount,
+                upscroll,
+                preferredLaneWidth,
+                position,
+            );
+        const { laneWidth, hitY } = layoutFor(hitPosition);
+        return {
+            x0: fieldLeft(size.width, chart.keyCount, laneWidth, fieldAnchor),
+            fieldWidth: chart.keyCount * laneWidth,
+            paneHeight: size.height,
+            hitY,
+            defaultHitY: layoutFor(null).hitY,
+        };
+    }
 
     // Same boxes the renderer uses, for the customize handles
     const hudHandleBoxes = useMemo(() => {
@@ -637,14 +699,39 @@ export function PlaytestPane({
     ]);
 
     const currentSongMsRef = useRef(startTimeMs);
-    const demoClockRef = useRef({
+    // Time of the run without audio, and of its silent lead-in
+    const wallClockRef = useRef<WallClock>({
         anchorPerf: performance.now(),
         anchorSong: startTimeMs,
+        rate: playbackRate,
     });
+    // The lead-in starts before 0: the notes scroll in and the song waits
+    const silentLeadRef = useRef(false);
+    // Where resuming a run set up paused starts it (its lead-in)
+    const resumeFromRef = useRef<number | null>(null);
     // Paused mid-run: time stands still, nothing is judged, and resuming
     // keeps the combo and the score (pausedRef is read by the frame loop)
     const [paused, setPaused] = useState(false);
     const pausedRef = useRef(false);
+
+    useEffect(() => onPausedChange?.(paused), [paused, onPausedChange]);
+
+    // Starts the time of the run at `songMs` (before 0: a silent lead-in)
+    function playFrom(songMs: number) {
+        wallClockRef.current = {
+            anchorPerf: performance.now(),
+            anchorSong: songMs,
+            rate: liveRef.current.playbackRate,
+        };
+        silentLeadRef.current = hasAudio && songMs < 0;
+        if (!hasAudio) return;
+        if (songMs < 0) {
+            player.pause();
+            player.seek(0);
+        } else {
+            player.play(songMs);
+        }
+    }
 
     // Measure available right-side pane size
     useEffect(() => {
@@ -682,47 +769,87 @@ export function PlaytestPane({
 
     useEffect(() => {
         const safeStart = Math.max(0, startTimeMs);
+        const leadMs = playtestLeadMs(
+            liveRef.current.leadInSec,
+            liveRef.current.playbackRate,
+        );
+        const from = safeStart - leadMs;
         stateRef.current = createPlaytestState(
             liveRef.current.chart,
             safeStart,
             liveRef.current.activeWindows,
+            leadMs,
         );
         heldLanesRef.current.clear();
         autoPulseRef.current.clear();
-        currentSongMsRef.current = safeStart;
-        demoClockRef.current = {
-            anchorPerf: performance.now(),
-            anchorSong: safeStart,
-        };
         // A run set up without playing starts paused: the pause key (or
         // Play) resumes it instead of pausing it again
         pausedRef.current = startPaused;
         setPaused(startPaused);
-        if (hasAudio) {
-            if (startPaused) {
+        if (startPaused) {
+            // Shown at its start; the lead-in runs on resume
+            currentSongMsRef.current = safeStart;
+            resumeFromRef.current = from;
+            silentLeadRef.current = false;
+            if (hasAudio) {
                 player.pause();
                 player.seek(safeStart);
-            } else {
-                player.play(safeStart);
             }
+        } else {
+            currentSongMsRef.current = from;
+            resumeFromRef.current = null;
+            playFrom(from);
         }
     }, [player, hasAudio, startTimeMs, runId, startPaused]);
 
     useEffect(() => {
+        function sampleWallClock(nowPerf: number): number {
+            wallClockRef.current = wallClockAtRate(
+                wallClockRef.current,
+                nowPerf,
+                liveRef.current.playbackRate,
+            );
+            return wallClockMs(wallClockRef.current, nowPerf);
+        }
+
         function sampleClock(nowPerf: number): number {
+            if (silentLeadRef.current) {
+                return Math.min(sampleWallClock(nowPerf), 0);
+            }
             if (hasAudio) return player.visualTimeMs();
-            const rate = liveRef.current.playbackRate;
-            const { anchorPerf, anchorSong } = demoClockRef.current;
             return Math.min(
-                anchorSong + (nowPerf - anchorPerf) * rate,
+                sampleWallClock(nowPerf),
                 liveRef.current.maxTime,
             );
+        }
+
+        // Starts the song at the end of a silent lead-in, and hands the time
+        // over to the player once the song moves
+        function updateSilentLead(nowPerf: number) {
+            if (!silentLeadRef.current) return;
+            if (player.playing) {
+                if (player.visualTimeMs() > 0) silentLeadRef.current = false;
+                return;
+            }
+            const startAt =
+                -SONG_START_DELAY_MS * liveRef.current.playbackRate;
+            if (sampleWallClock(nowPerf) >= startAt) player.play(0);
+        }
+
+        // Whether there is a run to pause (not once it reached its end)
+        function canPause(): boolean {
+            if (!hasAudio) {
+                return currentSongMsRef.current < liveRef.current.maxTime;
+            }
+            return player.playing || silentLeadRef.current;
         }
 
         // Song time at which a key event happened (its timeStamp), not when
         // its handler runs, on the same clock the field is drawn with
         function sampleEventClock(e: KeyboardEvent): number {
-            if (hasAudio) return player.timeMsAtPerf(e.timeStamp);
+            if (hasAudio && !silentLeadRef.current) {
+                return player.timeMsAtPerf(e.timeStamp);
+            }
             const nowPerf = performance.now();
             const ageMs = nowPerf - e.timeStamp;
             // Unreliable timestamps fall back to the handler time
@@ -736,9 +863,10 @@ export function PlaytestPane({
 
         function pause() {
             if (pausedRef.current) return;
-            const songMs = hasAudio
-                ? player.timeMs()
-                : sampleClock(performance.now());
+            const songMs =
+                hasAudio && !silentLeadRef.current
+                    ? player.timeMs()
+                    : sampleClock(performance.now());
             currentSongMsRef.current = songMs;
             pausedRef.current = true;
             setPaused(true);
@@ -753,12 +881,10 @@ export function PlaytestPane({
             if (!pausedRef.current) return;
             pausedRef.current = false;
             setPaused(false);
-            const songMs = currentSongMsRef.current;
-            demoClockRef.current = {
-                anchorPerf: performance.now(),
-                anchorSong: songMs,
-            };
-            if (hasAudio) player.play(songMs);
+            const songMs = resumeFromRef.current ?? currentSongMsRef.current;
+            resumeFromRef.current = null;
+            currentSongMsRef.current = songMs;
+            playFrom(songMs);
         }
 
         if (pauseRef) {
@@ -769,7 +895,7 @@ export function PlaytestPane({
                         return true;
                     }
                     // The song ended: nothing to pause (Play starts over)
-                    if (hasAudio && !player.playing) return false;
+                    if (!canPause()) return false;
                     pause();
                     return true;
                 },
@@ -779,6 +905,7 @@ export function PlaytestPane({
         function frame(nowPerf: number) {
             const live = liveRef.current;
             const isPaused = pausedRef.current;
+            if (!isPaused) updateSilentLead(nowPerf);
             const songMs = isPaused
                 ? currentSongMsRef.current
                 : sampleClock(nowPerf);
@@ -846,6 +973,7 @@ export function PlaytestPane({
                         skin: live.skin,
                         preferredLaneWidth: live.preferredLaneWidth,
                         fieldAnchor: live.fieldAnchor,
+                        hitPosition: live.hitPosition,
                         fieldOpacity: live.fieldOpacity,
                         autoOn: live.autoOn,
                         judgementLine: live.judgementLine,
@@ -886,22 +1014,18 @@ export function PlaytestPane({
             }
 
             // A lane key wins over a pause shortcut bound to the same key
-            const isLaneKey =
-                !e.ctrlKey &&
-                !e.metaKey &&
-                !e.altKey &&
-                !e.shiftKey &&
-                laneForKey(live.keybinds, e.code) !== -1;
             if (
-                !isLaneKey &&
-                matchesShortcut(e, live.shortcuts.playtestPause)
+                matchesShortcut(
+                    e,
+                    playtestPauseCombo(live.keybinds, live.shortcuts),
+                )
             ) {
                 e.preventDefault();
                 e.stopPropagation();
                 if (e.repeat) return;
                 if (pausedRef.current) resume();
                 // The song ended: nothing to pause (as togglePause)
-                else if (!hasAudio || player.playing) pause();
+                else if (canPause()) pause();
                 return;
             }
 
@@ -1090,8 +1214,15 @@ export function PlaytestPane({
                     onChange={onHudChange}
                 />
             )}
+            {customizing && onHitPositionChange && (
+                <HitPositionHandle
+                    {...hitHandleGeometry()}
+                    upscroll={upscroll}
+                    onChange={onHitPositionChange}
+                />
+            )}
             {paused && (
-                // Only a hint: the run is resumed from the keyboard
+                // Only a hint: the run is resumed from the keyboard or the bar
                 <div
                     className="playtest-pause-overlay"
                     role="status"
@@ -1100,7 +1231,7 @@ export function PlaytestPane({
                     <span className="playtest-pause-hint">
                         {pauseKey
                             ? `${pauseKey} to continue`
-                            : "Paused (set a pause key in Keybinds to continue)"}
+                            : "Paused (click Resume in the playtest bar to continue)"}
                     </span>
                 </div>
             )}

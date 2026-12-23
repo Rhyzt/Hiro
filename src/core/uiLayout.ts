@@ -19,7 +19,7 @@ import {
     defaultMinimapLayout,
     type MinimapLayout,
 } from "./minimap";
-import { DEFAULT_FIELD_ANCHOR } from "./view";
+import { DEFAULT_FIELD_ANCHOR, MAX_HIT_POSITION } from "./view";
 import { setHudElement, type HudElementLayout } from "./hudLayout";
 import {
     defaultPlaytestHud,
@@ -79,6 +79,10 @@ export interface UiLayout {
     blocks: DockBlockLayout[];
     // Field center as a fraction of the pane width (0.5 = centered)
     fieldAnchor: Record<FieldPane, number>;
+    // Playtest judgment line: distance from the edge the notes leave through
+    // (bottom, or top with upscroll) as a fraction of the pane height; null
+    // keeps the default spot
+    playtestHitPosition: number | null;
     // FPS counter top-left corner as fractions of the editor stage;
     // null keeps the default spot (top right of the stage)
     fpsPosition: FpsPosition | null;
@@ -206,6 +210,7 @@ export function defaultUiLayout(): UiLayout {
             reference: DEFAULT_FIELD_ANCHOR,
             playtest: DEFAULT_FIELD_ANCHOR,
         },
+        playtestHitPosition: null,
         fpsPosition: null,
         minimap: {
             editor: defaultMinimapLayout(),
@@ -322,6 +327,11 @@ export function sameUiLayout(a: UiLayout, b: UiLayout): boolean {
 export function clampFieldAnchor(anchor: number): number {
     if (!Number.isFinite(anchor)) return DEFAULT_FIELD_ANCHOR;
     return Math.round(clamp(anchor, 0, 1) * 1000) / 1000;
+}
+
+export function sanitizeHitPosition(raw: unknown): number | null {
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+    return Math.round(clamp(raw, 0, MAX_HIT_POSITION) * 1000) / 1000;
 }
 
 export function clampZoneWidthRaw(width: number): number {
@@ -668,6 +678,8 @@ export function sanitizeUiLayout(
         zones,
         blocks: sanitizeBlocks(raw.blocks),
         fieldAnchor,
+        // Layouts saved before it was movable keep the default spot
+        playtestHitPosition: sanitizeHitPosition(raw.playtestHitPosition),
         fpsPosition: sanitizeFpsPosition(raw.fpsPosition),
         minimap,
         // Layouts saved before the HUD was editable keep the default HUD
@@ -1134,6 +1146,16 @@ export function setFieldAnchor(
     const next = clampFieldAnchor(anchor);
     if (layout.fieldAnchor[pane] === next) return layout;
     return { ...layout, fieldAnchor: { ...layout.fieldAnchor, [pane]: next } };
+}
+
+// null: back to the default spot
+export function setPlaytestHitPosition(
+    layout: UiLayout,
+    position: number | null,
+): UiLayout {
+    const next = sanitizeHitPosition(position);
+    if (layout.playtestHitPosition === next) return layout;
+    return { ...layout, playtestHitPosition: next };
 }
 
 // --- Mapping field / side pane order ---

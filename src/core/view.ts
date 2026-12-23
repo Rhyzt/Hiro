@@ -34,14 +34,23 @@ export function rateScrollSpeed(
     return pxPerMs / playbackRate;
 }
 
+// Closest the judgment line gets to the edge the notes leave through (px)
+const MIN_HIT_EDGE_PX = 40;
+// Farthest a custom hit position gets from that edge (fraction of the height)
+export const MAX_HIT_POSITION = 0.6;
+
 // Computes lane width, note height and judgment line position so any keymode
 // (1K to 18K) fits comfortably inside the current canvas size.
+// `hitPosition`: distance of the judgment line from the edge the notes leave
+// through (bottom, or top with upscroll) as a fraction of the height; null
+// keeps the default spot.
 export function computeFieldLayout(
     width: number,
     height: number,
     keyCount: number,
     upscroll: boolean = false,
     preferredLaneWidth?: number,
+    hitPosition: number | null = null,
 ): FieldLayout {
     const safeKeys = Math.max(1, keyCount);
     const margin = Math.min(32, Math.floor(width * 0.08));
@@ -55,7 +64,13 @@ export function computeFieldLayout(
             ? Math.max(8, Math.min(maxFit, Math.round(preferredLaneWidth)))
             : autoWidth;
 
-    const edgeSpace = Math.max(64, Math.round(height * 0.14));
+    const edgeSpace =
+        hitPosition === null
+            ? Math.max(64, Math.round(height * 0.14))
+            : Math.max(
+                  MIN_HIT_EDGE_PX,
+                  Math.round(height * Math.min(MAX_HIT_POSITION, hitPosition)),
+              );
     const hitY = upscroll
         ? Math.min(height - 40, edgeSpace)
         : Math.max(40, height - edgeSpace);

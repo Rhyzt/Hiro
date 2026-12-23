@@ -44,9 +44,11 @@ import {
     clampFastScrollBeats,
     MAX_FAST_SCROLL_BEATS,
     MIN_FAST_SCROLL_BEATS,
+    clampPlaytestLeadIn,
     clampRateStep,
     clampSectionLabelFontSize,
     DEFAULT_RATE_STEP,
+    MAX_PLAYTEST_LEAD_IN_SEC,
     MAX_RATE_STEP,
     MAX_SECTION_LABEL_FONT_SIZE,
     MIN_RATE_STEP,
@@ -1559,6 +1561,28 @@ export function OptionsModal({
                                     />
                                     <span>Playtest upscroll</span>
                                 </label>
+                            </div>
+                            <div
+                                className="inline-row"
+                                title="Seconds a playtest starts before its position (real time at any rate). Notes before it are dimmed and not judged. 0 turns it off."
+                            >
+                                <span>Lead-in time (0 = off)</span>
+                                <div className="unit-input">
+                                    <NumberField
+                                        value={settings.playtestLeadInSec}
+                                        min={0}
+                                        max={MAX_PLAYTEST_LEAD_IN_SEC}
+                                        step={0.5}
+                                        width={58}
+                                        onChange={(v) =>
+                                            onChange(
+                                                "playtestLeadInSec",
+                                                clampPlaytestLeadIn(v),
+                                            )
+                                        }
+                                    />
+                                    <span className="unit">s</span>
+                                </div>
                             </div>
                             <div
                                 className="inline-row"

@@ -1,4 +1,10 @@
-import { isHoldNote, type Chart, type ChartFormat, type Note } from "./model";
+import {
+    isHoldNote,
+    noteEnd,
+    type Chart,
+    type ChartFormat,
+    type Note,
+} from "./model";
 import {
     comboHitAtBeat,
     getCachedSmBeatClock,
@@ -58,6 +64,9 @@ export interface PlaytestNote {
     // the combo (1 when absent)
     comboGain?: number;
     endComboGain?: number;
+    // Starts before the run's start position: only shown (dimmed) during the
+    // lead-in, never judged. Its status is always "fake".
+    leadIn?: boolean;
 }
 
 export interface HitErrorSample {
@@ -70,6 +79,8 @@ export interface PlaytestState {
     od: number;
     windows: JudgmentWindows;
     startTimeMs: number;
+    // Song ms the run starts before startTimeMs (0 = no lead-in)
+    leadMs: number;
     notes: PlaytestNote[];
     counts: JudgmentCounts;
     mineHits: number;
@@ -295,28 +306,55 @@ function noteComboGains(
     };
 }
 
+// Song ms that go by in `seconds` of real time at `playbackRate`
+export function playtestLeadMs(seconds: number, playbackRate: number): number {
+    if (!(seconds > 0) || !(playbackRate > 0)) return 0;
+    return seconds * 1000 * playbackRate;
+}
+
+// Notes of a run: the ones from its start on, and the ones before it that
+// have not ended when its lead-in begins. A hold that starts before the run
+// and ends after it is a lead-in note as a whole.
+function runNoteKind(
+    note: Note,
+    startTimeMs: number,
+    leadMs: number,
+): "judged" | "leadIn" | null {
+    if (note.time >= startTimeMs - 1) return "judged";
+    return leadMs > 0 && noteEnd(note) >= startTimeMs - leadMs
+        ? "leadIn"
+        : null;
+}
+
 export function createPlaytestState(
     chart: Chart,
     startTimeMs: number = 0,
     windows: JudgmentWindows = DEFAULT_PLAYTEST_WINDOWS,
+    leadMs: number = 0,
 ): PlaytestState {
     const od = chart.difficulty?.od ?? 8;
     const safeStart = Math.max(0, startTimeMs);
     const notes: PlaytestNote[] = chart.notes
-        .filter((n) => n.time >= safeStart - 1)
+        .filter((n) => runNoteKind(n, safeStart, leadMs) !== null)
         .sort((a, b) => a.time - b.time || a.lane - b.lane)
-        .map((note) => ({
-            note,
-            status: isChartNoteUnjudgeable(chart, note)
-                ? ("fake" as const)
-                : ("pending" as const),
-            ...noteComboGains(chart, note),
-        }));
+        .map((note) => {
+            const leadIn = runNoteKind(note, safeStart, leadMs) === "leadIn";
+            return {
+                note,
+                status:
+                    leadIn || isChartNoteUnjudgeable(chart, note)
+                        ? ("fake" as const)
+                        : ("pending" as const),
+                ...noteComboGains(chart, note),
+                ...(leadIn ? { leadIn } : {}),
+            };
+        });
 
     return {
         od,
         windows: sanitizeJudgmentWindows(windows),
         startTimeMs: safeStart,
+        leadMs,
         notes,
         counts: emptyJudgmentCounts(),
         combo: 0,
@@ -375,6 +413,26 @@ function updateFinishedFlag(state: PlaytestState): void {
     );
 }
 
+// A press closer to a lead-in note than to `noteTimeMs` was meant for the
+// lead-in note: playing along must not hit the first judged notes early
+export function pressAimsAtLeadIn(
+    state: PlaytestState,
+    lane: number,
+    timeMs: number,
+    noteTimeMs: number,
+): boolean {
+    if (state.leadMs <= 0) return false;
+    const distance = Math.abs(timeMs - noteTimeMs);
+    return state.notes.some(
+        (item) =>
+            item.leadIn === true &&
+            item.note.lane === lane &&
+            item.note.type !== "mine" &&
+            item.note.type !== "lift" &&
+            Math.abs(timeMs - item.note.time) < distance,
+    );
+}
+
 // Processes a key press in `lane` at `timeMs`. Refreshes active rolls,
 // detonates mines, or judges rice/LN/roll heads (lifts are ignored on keydown).
 export function pressPlaytestLane(
@@ -418,6 +476,14 @@ export function pressPlaytestLane(
             playableCandidate = item;
         }
         if (playableCandidate && mineCandidate) break;
+    }
+
+    const nearest = playableCandidate ?? mineCandidate;
+    if (
+        nearest !== null &&
+        pressAimsAtLeadIn(state, lane, timeMs, nearest.note.time)
+    ) {
+        return null;
     }
 
     const hitMineInstead =
@@ -660,6 +726,25 @@ export function syncPlaytestChart(
     for (const note of sorted) {
         const unjudgeable = isChartNoteUnjudgeable(chart, note);
         const existing = byId.get(note.id);
+        // Before the run's start (and not judged yet): a lead-in note, or
+        // left out when the lead-in does not show it
+        if (
+            state.leadMs > 0 &&
+            note.time < state.startTimeMs - 1 &&
+            (!existing ||
+                existing.status === "pending" ||
+                existing.status === "fake")
+        ) {
+            if (runNoteKind(note, state.startTimeMs, state.leadMs) !== null) {
+                nextNotes.push({
+                    note,
+                    status: "fake",
+                    ...noteComboGains(chart, note),
+                    leadIn: true,
+                });
+            }
+            continue;
+        }
         if (existing) {
             const sameSpot =
                 existing.note.lane === note.lane &&

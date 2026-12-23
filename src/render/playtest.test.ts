@@ -4,7 +4,7 @@ import type { Chart } from "../core/model";
 import { createPlaytestState, stepPlaytestAuto } from "../core/playtest";
 import { buildSmScrollTrack } from "../core/smScroll";
 import { computeFieldLayout } from "../core/view";
-import { drawPlaytestField } from "./playtest";
+import { drawPlaytestField, LEAD_IN_NOTE_ALPHA } from "./playtest";
 import { drawSkinNote, drawSkinReceptor } from "./skinDraw";
 
 vi.mock("./skinDraw", async (original) => ({
@@ -81,6 +81,79 @@ describe("playtest judgement line", () => {
         expect(draw()).toEqual({ line: true, receptors: 4 });
         expect(draw(true)).toEqual({ line: true, receptors: 4 });
         expect(draw(false)).toEqual({ line: false, receptors: 4 });
+    });
+});
+
+describe("playtest hit position", () => {
+    it("moves the receptors, mirrored with upscroll", () => {
+        const chart = chartWith("", [EVERY_BEAT]);
+        const receptorY = (upscroll: boolean, hitPosition?: number | null) => {
+            vi.mocked(drawSkinReceptor).mockClear();
+            drawPlaytestField(
+                fakeCtx(),
+                chart,
+                createPlaytestState(chart, 0),
+                {
+                    currentTime: 0,
+                    pxPerMs: PX_PER_MS,
+                    upscroll,
+                    heldLanes: new Set(),
+                    keyLabels: [],
+                    hitPosition,
+                },
+                WIDTH,
+                HEIGHT,
+            );
+            return vi.mocked(drawSkinReceptor).mock.calls[0][1].hitY;
+        };
+        for (const upscroll of [false, true]) {
+            const { hitY } = computeFieldLayout(WIDTH, HEIGHT, 4, upscroll);
+            expect(receptorY(upscroll)).toBe(hitY);
+            expect(receptorY(upscroll, null)).toBe(hitY);
+        }
+        expect(receptorY(false, 0.3)).toBe(700);
+        expect(receptorY(true, 0.3)).toBe(300);
+    });
+});
+
+describe("playtest lead-in notes", () => {
+    it("are dimmed, and scroll in before 0 in StepMania charts", () => {
+        const chart = chartWith("", [EVERY_BEAT, EVERY_BEAT]);
+        const draw = (startMs: number, nowMs: number) => {
+            vi.mocked(drawSkinNote).mockClear();
+            drawPlaytestField(
+                fakeCtx(),
+                chart,
+                createPlaytestState(chart, startMs, undefined, 2000),
+                {
+                    currentTime: nowMs,
+                    pxPerMs: PX_PER_MS,
+                    upscroll: false,
+                    smScroll: buildSmScrollTrack(chart.smTiming!, 60_000),
+                    heldLanes: new Set(),
+                    keyLabels: [],
+                },
+                WIDTH,
+                HEIGHT,
+            );
+            return vi
+                .mocked(drawSkinNote)
+                .mock.calls.map(([, n]) => [n.yHead, n.alpha]);
+        };
+        const { hitY } = computeFieldLayout(WIDTH, HEIGHT, 4);
+        // Two seconds before the song: beat 0 is 4 beats away
+        expect(draw(0, -2000)[0]).toEqual([hitY - 200, 1]);
+        // From beat 2 (1000 ms): beats 0 and 1 are dimmed
+        expect(draw(1000, -1000).map(([, alpha]) => alpha)).toEqual([
+            LEAD_IN_NOTE_ALPHA,
+            LEAD_IN_NOTE_ALPHA,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+        ]);
     });
 });
 

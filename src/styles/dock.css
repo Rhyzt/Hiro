@@ -390,6 +390,23 @@
     color: #000000;
 }
 
+/* Playtest hit position handle (customize mode) */
+.hit-position-line {
+    position: absolute;
+    border-top: 2px dashed var(--accent);
+    transform: translateY(-1px);
+    pointer-events: none;
+}
+
+.hit-position-line.dragging {
+    border-color: var(--selection);
+}
+
+.hit-position-grip {
+    transform: translateY(-50%);
+    cursor: ns-resize;
+}
+
 /* Minimap position & width handle (customize mode), above the field handle */
 .minimap-handle {
     position: absolute;

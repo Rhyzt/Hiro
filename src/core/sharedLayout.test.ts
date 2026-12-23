@@ -4,8 +4,10 @@ import {
     defaultUiLayout,
     exportLayoutPreset,
     parseSharedLayout,
+    sanitizeUiLayout,
     savePreset,
     setFieldAnchor,
+    setPlaytestHitPosition,
     sharedLayoutFileName,
 } from "./uiLayout";
 
@@ -41,6 +43,22 @@ describe("shared layout presets", () => {
         expect(shared?.name).toBe("Imported layout");
         expect(shared?.layout.fieldAnchor.editor).toBe(1);
         expect(shared?.layout.playtestHud.combo.visible).toBe(true);
+    });
+
+    it("keeps the playtest hit position, default in older layouts", () => {
+        const layout = setPlaytestHitPosition(defaultUiLayout(), 0.25);
+        const saved = savePreset([], "Hit", layout);
+        if (!saved) throw new Error("preset expected");
+        const shared = parseSharedLayout(exportLayoutPreset(saved.presets[0]));
+        expect(shared?.layout).toEqual(layout);
+        expect(setPlaytestHitPosition(layout, null)).toEqual(defaultUiLayout());
+        expect(setPlaytestHitPosition(layout, 5).playtestHitPosition).toBe(0.6);
+
+        const legacy = JSON.parse(JSON.stringify(defaultUiLayout()));
+        delete legacy.playtestHitPosition;
+        expect(sanitizeUiLayout(legacy)).toEqual(defaultUiLayout());
+        legacy.playtestHitPosition = "low";
+        expect(sanitizeUiLayout(legacy).playtestHitPosition).toBeNull();
     });
 
     it("builds a safe file name", () => {

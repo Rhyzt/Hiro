@@ -94,6 +94,7 @@ describe("settings", () => {
             upscroll: true,
             playtestUpscroll: false,
             playtestJudgementLine: "hide",
+            playtestLeadInSec: 3.5,
             sectionLabelFontSize: 14,
             rateStep: 0.1,
             uiScale: 1.25,
@@ -387,6 +388,29 @@ describe("phase 1 settings", () => {
         );
         expect(low.rateStep).toBe(0.01);
         expect(low.sectionLabelFontSize).toBe(20);
+    });
+
+    it("defaults the playtest lead-in to 2 s, keeps 0 and clamps it", () => {
+        const leadIn = (playtestLeadInSec?: unknown) =>
+            parseSettings(JSON.stringify({ playtestLeadInSec }))
+                .playtestLeadInSec;
+        expect(leadIn()).toBe(2);
+        expect(leadIn("3")).toBe(2);
+        expect(leadIn(0)).toBe(0);
+        expect(leadIn(-1)).toBe(0);
+        expect(leadIn(99)).toBe(10);
+    });
+
+    it("gives the playtest pause its new key once, when updating", () => {
+        const shortcuts = {
+            save: { code: "KeyP", shift: true },
+            playtestPause: null,
+        };
+        const updated = parseSettings(JSON.stringify({ shortcuts }));
+        expect(updated.shortcuts).toEqual({ save: shortcuts.save });
+        // Unbound afterwards: it stays that way
+        const unbound = serializeSettings({ ...updated, shortcuts });
+        expect(parseSettings(unbound).shortcuts).toEqual(shortcuts);
     });
 
     it("takes the old shared upscroll for playtest until it is set", () => {

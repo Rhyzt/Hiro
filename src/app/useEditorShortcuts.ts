@@ -483,7 +483,8 @@ export function useEditorShortcuts(
             return;
         }
 
-        // Shift+Space fallback for Play/Pause (handy when Space is a lane key, e.g. 7K)
+        // Shift+Space fallback for Play/Pause (handy when Space is a lane key, e.g. 7K).
+        // The playtest pause has the same key, but only works in playtest.
         if (
             e.code === "Space" &&
             e.shiftKey &&
@@ -491,7 +492,7 @@ export function useEditorShortcuts(
             !e.metaKey &&
             !e.altKey &&
             !inText &&
-            !isBoundToAny(e, sc)
+            !isBoundToAny(e, { ...sc, playtestPause: null })
         ) {
             e.preventDefault();
             target.blur();

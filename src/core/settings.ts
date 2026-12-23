@@ -110,6 +110,8 @@ export const MAX_UI_SCALE = 1.5;
 export const MIN_RATE_STEP = 0.01;
 export const MAX_RATE_STEP = 1;
 export const DEFAULT_RATE_STEP = 0.25;
+export const MAX_PLAYTEST_LEAD_IN_SEC = 10;
+export const DEFAULT_PLAYTEST_LEAD_IN_SEC = 2;
 
 const VALID_LIBRARY_SORTS: ReadonlySet<string> = new Set<LibrarySortBy>([
     "title",
@@ -176,6 +178,8 @@ export interface Settings {
     playtestUpscroll: boolean;
     // Judgement line of Playtest and Showcase (the mapping field keeps its own)
     playtestJudgementLine: JudgementLineMode;
+    // Real seconds a playtest starts before its start position (0 = off)
+    playtestLeadInSec: number;
     // Font size (px) of the section labels on the playfield
     sectionLabelFontSize: number;
     // Rate change of the Increase/Decrease rate shortcuts (x)
@@ -340,6 +344,7 @@ export const DEFAULT_SETTINGS: Settings = {
     upscroll: false,
     playtestUpscroll: false,
     playtestJudgementLine: "skin",
+    playtestLeadInSec: DEFAULT_PLAYTEST_LEAD_IN_SEC,
     sectionLabelFontSize: DEFAULT_SECTION_LABEL_FONT_SIZE,
     rateStep: DEFAULT_RATE_STEP,
     uiScale: 1,
@@ -482,6 +487,11 @@ export const RATE_SHORTCUT_STEP = DEFAULT_RATE_STEP;
 export function clampRateStep(step: number): number {
     if (!Number.isFinite(step)) return DEFAULT_RATE_STEP;
     return Math.round(clamp(step, MIN_RATE_STEP, MAX_RATE_STEP) * 100) / 100;
+}
+
+export function clampPlaytestLeadIn(sec: number): number {
+    if (!Number.isFinite(sec)) return DEFAULT_PLAYTEST_LEAD_IN_SEC;
+    return Math.round(clamp(sec, 0, MAX_PLAYTEST_LEAD_IN_SEC) * 10) / 10;
 }
 
 // Interface scale in 5% steps
@@ -832,7 +842,12 @@ export function parseSettings(raw: string | null): Settings {
         return {
             waveformOn: audioVisualMode === "waveform",
             laneKeybinds: sanitizeLaneKeybinds(obj.laneKeybinds),
-            shortcuts: sanitizeShortcutOverrides(obj.shortcuts),
+            // The lead-in setting came in the same version as the new default
+            // key of the playtest pause: without it, the save is older
+            shortcuts: sanitizeShortcutOverrides(
+                obj.shortcuts,
+                !("playtestLeadInSec" in obj),
+            ),
             disabledShortcuts: sanitizeDisabledShortcuts(obj.disabledShortcuts),
             waveformOpacity: clampWaveformOpacity(
                 readNumber(
@@ -1085,6 +1100,13 @@ export function parseSettings(raw: string | null): Settings {
                 obj.playtestJudgementLine === "hide"
                     ? obj.playtestJudgementLine
                     : DEFAULT_SETTINGS.playtestJudgementLine,
+            playtestLeadInSec: clampPlaytestLeadIn(
+                readNumber(
+                    obj,
+                    "playtestLeadInSec",
+                    DEFAULT_SETTINGS.playtestLeadInSec,
+                ),
+            ),
             sectionLabelFontSize: clampSectionLabelFontSize(
                 readNumber(
                     obj,

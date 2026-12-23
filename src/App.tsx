@@ -210,6 +210,7 @@ import {
 } from "./core/smTimingEdit";
 import {
     activeShortcuts,
+    playtestPauseCombo,
     resolveLaneKeybinds,
     formatShortcut,
 } from "./core/keybinds";
@@ -1080,6 +1081,9 @@ export default function App() {
         [chart.notes],
     );
     const maxTime = duration > 0 ? duration : Math.ceil(lastTime) + 5000;
+    // False while the song decodes and when it could not be loaded: playtest
+    // then runs without the player, which has no time to follow
+    const songLoaded = session !== null && !audioLoading && duration > 0;
 
     const {
         pluginsPanelRef,
@@ -1533,8 +1537,9 @@ export default function App() {
         uploadCollabAsset,
         refs: { sessionRef, chartRef },
     });
-    // Pause / resume of the mounted PlaytestPane (Play / Space in playtest)
+    // Pause / resume of the mounted PlaytestPane (the ▶ button in playtest)
     const playtestPauseRef = useRef<PlaytestPauseHandle | null>(null);
+    const [playtestPaused, setPlaytestPaused] = useState(false);
     // Scroll speed the editor and reference panes draw with (the stored
     // zoom, divided by the rate when the scroll is rate-independent)
     const editorScrollSpeed = rateScrollSpeed(
@@ -1565,7 +1570,6 @@ export default function App() {
         clock,
         playing,
         setPlaying,
-        duration,
         divisor,
         maxTime,
         effectiveAudioOffset,
@@ -2847,6 +2851,9 @@ export default function App() {
         </div>
     );
 
+    const playtestPauseKey = formatShortcut(
+        playtestPauseCombo(keybinds, shortcuts),
+    );
     const hideNotesKey = formatShortcut(shortcuts.toggleHideNotes);
     const showNotesLabel = hideNotesKey
         ? `Show notes (${hideNotesKey})`
@@ -3134,6 +3141,11 @@ export default function App() {
                             startTimeMs={playtestRun.startTimeMs}
                             hitsoundsOn={settings.playtestHitsoundsOn}
                             autoOn={playtestAuto}
+                            paused={playtestPaused}
+                            pauseKey={playtestPauseKey}
+                            onTogglePause={() => {
+                                playtestPauseRef.current?.togglePause();
+                            }}
                             onToggleAuto={() => setPlaytestAuto((a) => !a)}
                             onToggleHitsounds={(on) =>
                                 setSetting("playtestHitsoundsOn", on)
@@ -3316,7 +3328,7 @@ export default function App() {
                                             playing={
                                                 playing ||
                                                 (sideMode === "playtest" &&
-                                                    session !== null)
+                                                    songLoaded)
                                             }
                                             onPlace={(lane, start, end, noteType, at) => {
                                                 recordActiveSnapIfCustom();
@@ -3416,7 +3428,7 @@ export default function App() {
                                             playing={
                                                 playing ||
                                                 (sideMode === "playtest" &&
-                                                    session !== null)
+                                                    songLoaded)
                                             }
                                             invertScroll={settings.invertScroll}
                                             selectedIds={validSelectedIds}
@@ -3561,11 +3573,13 @@ export default function App() {
                                 <PlaytestPane
                                     chart={chart}
                                     player={player}
-                                    hasAudio={session !== null && !audioLoading}
+                                    hasAudio={songLoaded}
                                     startTimeMs={playtestRun.startTimeMs}
                                     runId={playtestRun.runId}
                                     startPaused={playtestRun.startPaused}
                                     pauseRef={playtestPauseRef}
+                                    onPausedChange={setPlaytestPaused}
+                                    leadInSec={settings.playtestLeadInSec}
                                     maxTime={maxTime}
                                     skin={playtestSkinCtx}
                                     pxPerMs={settings.playtestPxPerMs}
@@ -3593,6 +3607,13 @@ export default function App() {
                                             "playtest",
                                             anchor,
                                         )
+                                    }
+                                    hitPosition={
+                                        uiLayoutState.uiLayout
+                                            .playtestHitPosition
+                                    }
+                                    onHitPositionChange={
+                                        uiLayoutState.setPlaytestHitPositionInLayout
                                     }
                                     hud={uiLayoutState.uiLayout.playtestHud}
                                     onHudChange={
@@ -4210,6 +4231,11 @@ export default function App() {
                 customSnaps={settings.customSnaps}
                 sections={sections}
                 shortcuts={shortcuts}
+                playKey={
+                    sideMode === "playtest"
+                        ? playtestPauseKey
+                        : formatShortcut(shortcuts.playPause)
+                }
                 onAddCustomSnap={(d) =>
                     setSettings((prev) => ({
                         ...prev,

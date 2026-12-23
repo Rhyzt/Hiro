@@ -7,6 +7,7 @@ import {
     keyLabel,
     laneForKey,
     matchesShortcut,
+    playtestPauseCombo,
     resetLaneKeybinds,
     resetShortcut,
     resolveLaneKeybinds,
@@ -192,19 +193,62 @@ describe("configurable editor shortcuts", () => {
     });
 
     it("unbinds a default key that a custom binding already uses", () => {
-        // A binding saved before Shift+P became the playtest pause default
+        // A binding saved before Shift+Space became the playtest pause default
         const loaded = sanitizeShortcutOverrides({
-            save: { code: "KeyP", shift: true },
+            save: { code: "Space", shift: true },
         });
         expect(loaded).toEqual({
-            save: { code: "KeyP", shift: true },
+            save: { code: "Space", shift: true },
             playtestPause: null,
         });
         const resolved = resolveShortcuts(loaded);
-        expect(resolved.save).toEqual({ code: "KeyP", shift: true });
+        expect(resolved.save).toEqual({ code: "Space", shift: true });
         expect(resolved.playtestPause).toBeNull();
         // Loading it again changes nothing
         expect(sanitizeShortcutOverrides(loaded)).toEqual(loaded);
+    });
+});
+
+describe("playtest pause key", () => {
+    const SHIFT_P = { code: "KeyP", shift: true };
+    const SHIFT_SPACE = { code: "Space", shift: true };
+    const pauseOf = (keyCount: number, shortcuts = resolveShortcuts(undefined)) =>
+        playtestPauseCombo(defaultKeybinds(keyCount), shortcuts);
+    // Playtest pause after loading shortcuts saved by Hiro 1.1.2
+    const upgraded = (raw: unknown) =>
+        resolveShortcuts(sanitizeShortcutOverrides(raw, true)).playtestPause;
+
+    it("is Shift+Space in every keymode, never Space alone", () => {
+        for (const k of [4, 5, 7, 9]) expect(pauseOf(k)).toEqual(SHIFT_SPACE);
+    });
+
+    it("does not work on a lane key or while turned off", () => {
+        const onLane = resolveShortcuts({ playtestPause: { code: "KeyD" } });
+        expect(pauseOf(4, onLane)).toBeNull();
+        expect(pauseOf(3, onLane)).toBeNull();
+        expect(pauseOf(1, onLane)).toEqual({ code: "KeyD" });
+        expect(pauseOf(4, activeShortcuts(undefined, ["playtestPause"]))).toBeNull();
+    });
+
+    it("moves from the old Shift+P default to Shift+Space", () => {
+        expect(upgraded(undefined)).toEqual(SHIFT_SPACE);
+        expect(upgraded({ save: { code: "KeyE", ctrl: true } })).toEqual(
+            SHIFT_SPACE,
+        );
+        // It had lost Shift+P to another action
+        expect(upgraded({ save: SHIFT_P, playtestPause: null })).toEqual(
+            SHIFT_SPACE,
+        );
+    });
+
+    it("keeps a key the mapper chose or removed", () => {
+        const custom = { code: "KeyG", ctrl: true };
+        expect(upgraded({ playtestPause: custom })).toEqual(custom);
+        expect(upgraded({ playtestPause: null })).toBeNull();
+        expect(upgraded({ save: SHIFT_SPACE })).toBeNull();
+        // Removed after the change, with Shift+P on another action
+        const removed = { save: SHIFT_P, playtestPause: null };
+        expect(sanitizeShortcutOverrides(removed)).toEqual(removed);
     });
 });
 

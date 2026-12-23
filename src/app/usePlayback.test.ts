@@ -33,6 +33,7 @@ function setup(options: {
     };
     const clock = new PlaybackClock(player);
     const runs: number[] = [];
+    const starts: number[] = [];
     const chart = {
         keyCount: 4,
         timingPoints: [
@@ -59,7 +60,6 @@ function setup(options: {
             clock,
             playing: false,
             setPlaying: () => {},
-            duration: options.durationMs,
             divisor: 4,
             maxTime: options.maxTime,
             effectiveAudioOffset: 0,
@@ -72,7 +72,9 @@ function setup(options: {
                 runs.push(update({ startTimeMs: 0, runId: 0 }).startTimeMs);
             },
             edit: () => {},
-            startPlaytest: () => {},
+            startPlaytest: (fromMs: number) => {
+                starts.push(fromMs);
+            },
             showStageToast: () => {},
             refs: {
                 sideModeRef: { current: options.sideMode ?? "off" },
@@ -87,7 +89,7 @@ function setup(options: {
         return null;
     }
     renderToString(createElement(Probe));
-    return { playback: result!, clock, player, runs };
+    return { playback: result!, clock, player, runs, starts };
 }
 
 describe("editor position limits", () => {
@@ -124,6 +126,31 @@ describe("editor position limits", () => {
         playback.seekAndPause(194000);
         expect(runs).toEqual([SONG_MS, SONG_MS]);
         expect(clock.getSnapshot()).toBe(SONG_MS);
+    });
+
+    it("plays a finished playtest again from the beginning", () => {
+        const { playback, clock, starts } = setup({
+            ...withSong,
+            sideMode: "playtest",
+        });
+        clock.publish(SONG_MS);
+        playback.togglePlay();
+        clock.publish(60000);
+        playback.togglePlay();
+        expect(starts).toEqual([0, 60000]);
+    });
+
+    it("does the same when the song could not be loaded", () => {
+        const { playback, clock, starts } = setup({
+            durationMs: 0,
+            maxTime: 199000,
+            sideMode: "playtest",
+        });
+        clock.publish(199000);
+        playback.togglePlay();
+        clock.publish(150000);
+        playback.togglePlay();
+        expect(starts).toEqual([0, 150000]);
     });
 
     it("still moves over the notes while there is no song", () => {

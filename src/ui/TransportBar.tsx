@@ -36,6 +36,8 @@ interface TransportBarProps {
     customSnaps: readonly number[];
     sections?: readonly ChartSection[];
     shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
+    // Key shown for the ▶ button: in playtest, the playtest pause
+    playKey: string;
     onAddCustomSnap: (divisor: number) => void;
     onRemoveCustomSnap: (divisor: number) => void;
     onToggleBookmark: (timeMs?: number) => void;
@@ -130,6 +132,7 @@ export function TransportBar({
     customSnaps,
     sections,
     shortcuts,
+    playKey,
     onAddCustomSnap,
     onRemoveCustomSnap,
     onToggleBookmark,
@@ -162,7 +165,7 @@ export function TransportBar({
             <button
                 className={`play-btn${playing ? " active" : ""}`}
                 disabled={!canPlay}
-                title={tip(playing ? "Pause" : "Play", "playPause")}
+                title={`${playing ? "Pause" : "Play"}${playKey ? ` (${playKey})` : ""}`}
                 onClick={(e) => {
                     e.currentTarget.blur();
                     onTogglePlay();

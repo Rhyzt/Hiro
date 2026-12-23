@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import mapData101 from "./__fixtures__/v1.0.1/mapData.json?raw";
 import settings101 from "./__fixtures__/v1.0.1/settings.json?raw";
+import { resolveShortcuts } from "./keybinds";
 import { parseMapDataFile, serializeMapDataFile } from "./mapData";
 import { DEFAULT_SETTINGS, parseSettings, serializeSettings } from "./settings";
 import { defaultUiLayout } from "./uiLayout";
@@ -33,9 +34,10 @@ describe("settings saved by Hiro 1.0.1", () => {
         );
     });
 
-    it("leaves a new shortcut unbound when its key is already taken", () => {
-        // Shift+P (rate up in this fixture) is the default of playtestPause
-        expect(parsed.shortcuts.playtestPause).toBeNull();
+    it("keeps Shift+P on rate up and pauses the playtest with Shift+Space", () => {
+        const active = resolveShortcuts(parsed.shortcuts);
+        expect(active.rateUp).toEqual({ code: "KeyP", shift: true });
+        expect(active.playtestPause).toEqual({ code: "Space", shift: true });
     });
 
     it("has every panel of this version in the layout", () => {

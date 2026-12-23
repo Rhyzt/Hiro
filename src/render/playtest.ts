@@ -45,6 +45,9 @@ const JUDGMENT_COLORS: Record<Judgment, string> = {
     MISS: "#ff5c5c",
 };
 
+// Notes before the run's start position, shown but not judged
+export const LEAD_IN_NOTE_ALPHA = 0.4;
+
 export interface PlaytestRenderView {
     currentTime: number; // ms
     pxPerMs: number;
@@ -59,6 +62,8 @@ export interface PlaytestRenderView {
     keyLabels: readonly string[];
     preferredLaneWidth?: number;
     fieldAnchor?: number;
+    // See computeFieldLayout (default spot when absent)
+    hitPosition?: number | null;
     skin?: SkinRenderContext;
     fieldOpacity?: number;
     autoOn?: boolean;
@@ -101,6 +106,7 @@ export function drawPlaytestField(
         chart.keyCount,
         view.upscroll,
         view.preferredLaneWidth,
+        view.hitPosition,
     );
     const fieldWidth = chart.keyCount * layout.laneWidth;
     const x0 = fieldLeft(
@@ -252,7 +258,7 @@ export function drawPlaytestField(
             yTail,
             noteType: note.type,
             upscroll: view.upscroll,
-            alpha: isFaded ? 0.25 : 1,
+            alpha: isFaded ? 0.25 : item.leadIn ? LEAD_IN_NOTE_ALPHA : 1,
             viewportHeight: height,
             preservePercyCut: true,
         });

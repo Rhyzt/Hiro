@@ -383,7 +383,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         action: "playtestPause",
         label: "Pause / resume playtest (only while playtesting)",
         category: "playback",
-        defaultCombo: { code: "KeyP", shift: true },
+        defaultCombo: { code: "Space", shift: true },
     },
     {
         action: "toggleReference",
@@ -831,7 +831,10 @@ export function laneShortcutConflicts(
 
 // Built-in shortcuts that cannot be rebound (listed read-only in Options)
 export const FIXED_SHORTCUTS: readonly { keys: string; label: string }[] = [
-    { keys: "Shift+Space", label: "Play / Pause (while Space is a lane key)" },
+    {
+        keys: "Shift+Space",
+        label: "Play / Pause in the editor (while Space is a lane key)",
+    },
     { keys: "Backspace", label: "Delete selection (while Delete is its key)" },
     { keys: "Ctrl+Shift+Z", label: "Redo (while Redo is Ctrl+Y)" },
     { keys: "Shift+1 – Shift+0", label: "Snap 1/1 – 1/10" },
@@ -898,7 +901,26 @@ export function formatShortcut(
     return parts.join("+");
 }
 
-export function sanitizeShortcutOverrides(raw: unknown): ShortcutOverrides {
+// Key that pauses / resumes a playtest with these lane keys (null = none: it
+// is unbound, or a lane uses it)
+export function playtestPauseCombo(
+    laneKeys: readonly string[],
+    shortcuts: Readonly<Record<ShortcutAction, ShortcutCombo | null>>,
+): ShortcutCombo | null {
+    const combo = shortcuts.playtestPause;
+    if (!combo) return null;
+    const plain = !combo.ctrl && !combo.shift && !combo.alt;
+    return plain && laneForKey(laneKeys, combo.code) !== -1 ? null : combo;
+}
+
+// Default of playtestPause up to 1.1.2
+const OLD_PLAYTEST_PAUSE: ShortcutCombo = { code: "KeyP", shift: true };
+
+// `oldPlaytestPause`: saved while Shift+P was the default of playtestPause
+export function sanitizeShortcutOverrides(
+    raw: unknown,
+    oldPlaytestPause = false,
+): ShortcutOverrides {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
     const out: ShortcutOverrides = {};
     for (const [actionKey, val] of Object.entries(
@@ -928,6 +950,15 @@ export function sanitizeShortcutOverrides(raw: unknown): ShortcutOverrides {
         if (!sameCombo(normalized, def.defaultCombo)) {
             out[def.action] = normalized;
         }
+    }
+    // The playtest pause was left without a key because another action uses
+    // Shift+P: that no longer clashes, so it gets the new default
+    if (
+        oldPlaytestPause &&
+        out.playtestPause === null &&
+        Object.values(out).some((c) => sameCombo(c, OLD_PLAYTEST_PAUSE))
+    ) {
+        delete out.playtestPause;
     }
     // An action that kept its default key loses it when the user already gave
     // that key to another action (e.g. a default added in a later version

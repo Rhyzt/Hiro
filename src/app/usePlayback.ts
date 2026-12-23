@@ -44,7 +44,6 @@ export interface UsePlaybackOptions {
     clock: PlaybackClock;
     playing: boolean;
     setPlaying: Dispatch<SetStateAction<boolean>>;
-    duration: number;
     divisor: number;
     maxTime: number;
     effectiveAudioOffset: number;
@@ -96,7 +95,6 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         clock,
         playing,
         setPlaying,
-        duration,
         divisor,
         maxTime,
         effectiveAudioOffset,
@@ -122,13 +120,20 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
         playtestPauseRef,
     } = options.refs;
 
+    // At the very end (of the notes, without a song), Play starts again from
+    // the beginning
+    function isSongEnd(ms: number): boolean {
+        return ms >= maxTime - 50;
+    }
+
     function togglePlay() {
         if (session === null || audioLoading) return; // no audio (yet)
         if (sideModeRef.current === "playtest") {
             // Same pause as the playtest's own key, so the run keeps its
             // score and stops judging while paused
             if (playtestPauseRef.current?.togglePause()) return;
-            startPlaytest(clock.getNow());
+            const now = clock.getNow();
+            startPlaytest(isSongEnd(now) ? 0 : now);
             return;
         }
         if (playing) {
@@ -136,9 +141,8 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
             clock.publish(player.timeMs());
             setPlaying(false);
         } else {
-            // At the very end, play again from the start
             const time = clock.getSnapshot();
-            const from = duration > 0 && time >= duration - 50 ? 0 : time;
+            const from = isSongEnd(time) ? 0 : time;
             player.play(from);
             clicker.reset(from);
             metronome.reset();
