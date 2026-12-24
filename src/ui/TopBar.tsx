@@ -5,6 +5,7 @@ import {
     type ShortcutAction,
     type ShortcutCombo,
 } from "../core/keybinds";
+import { mapTooltip, songLabel } from "../core/mapHeading";
 import { EDITOR_MENUS, resolveMenuItems } from "../core/menuBar";
 import type { ChartWorkTimer } from "../app/chartWorkTimer";
 import { WorkTimerPill } from "./WorkTimerPill";
@@ -18,7 +19,10 @@ interface TopBarProps {
     dirty: boolean;
     hasSession: boolean;
     libraryName?: string;
+    // "Read-only" or a pending ".sm → .ssc" conversion
+    fileState?: string;
     mapper: string;
+    artist: string;
     title: string;
     diffName: string;
     keyCount: number;
@@ -54,7 +58,9 @@ export function TopBar({
     dirty,
     hasSession,
     libraryName,
+    fileState,
     mapper,
+    artist,
     title,
     diffName,
     keyCount,
@@ -119,8 +125,17 @@ export function TopBar({
         ? resolveMenuItems(activeMenu.items, menuCommands)
         : [];
 
+    const nameTip = mapTooltip({ artist, title, diffName, mapper });
+    // The bar gives up its labels sooner with collab's extra chips and pills
+    const inCollab = collabMembers !== undefined && collabMembers.length > 0;
+    const hasCollabStatus = collabViewer || Boolean(collabHostSave);
+
     return (
-        <header className="topbar">
+        <header
+            className={`topbar${inCollab ? " in-collab" : ""}${
+                hasCollabStatus ? " collab-status" : ""
+            }`}
+        >
             <div className="topbar-left">
                 <button
                     className="brand-btn"
@@ -225,18 +240,27 @@ export function TopBar({
                               : "Saved by host"}
                     </span>
                 )}
+                {fileState && <span className="pill muted">{fileState}</span>}
                 {libraryName && (
-                    <span className="pill muted">{libraryName}</span>
+                    <span className="pill muted topbar-library">
+                        {libraryName}
+                    </span>
                 )}
-                <span className="map-name">
-                    {mapper} - {title}
+                <span className="map-name" title={nameTip}>
+                    {songLabel({ artist, title })}
                 </span>
-                <span className="map-diff">[{diffName}]</span>
-                <span className="pill">{keyCount}K</span>
-                <span className="pill muted">{noteCount} notes</span>
+                <span className="map-diff" title={nameTip}>
+                    [{diffName}]
+                </span>
+                <span className="pill topbar-keys">{keyCount}K</span>
+                <span className="pill muted topbar-notes">
+                    {noteCount} notes
+                </span>
                 {hasSession && workTimer && <WorkTimerPill timer={workTimer} />}
                 {selectedCount > 0 && (
-                    <span className="pill accent">{selectedCount} sel</span>
+                    <span className="pill accent topbar-selected">
+                        {selectedCount} sel
+                    </span>
                 )}
             </div>
 
@@ -280,6 +304,7 @@ export function TopBar({
                 <div className="topbar-sep" />
                 <button
                     className={`btn-ghost${playtestActive ? " active" : ""}`}
+                    aria-label={playtestActive ? "Stop test" : "Playtest"}
                     title={tip(
                         playtestActive
                             ? "Stop Playtest"
@@ -291,11 +316,15 @@ export function TopBar({
                         onTogglePlaytest();
                     }}
                 >
-                    {playtestActive ? "■ Stop test" : "▶ Playtest"}
+                    {playtestActive ? "■" : "▶"}
+                    <span className="topbar-btn-text">
+                        {playtestActive ? " Stop test" : " Playtest"}
+                    </span>
                 </button>
 
                 <button
                     className={`btn-ghost${referenceActive ? " active" : ""}`}
+                    aria-label={referenceActive ? "Ref ON" : "Reference"}
                     title={tip(
                         referenceActive
                             ? "Close Reference Map"
@@ -307,7 +336,10 @@ export function TopBar({
                         onToggleReference();
                     }}
                 >
-                    {referenceActive ? "◫ Ref ON" : "◫ Reference"}
+                    ◫
+                    <span className="topbar-btn-text">
+                        {referenceActive ? " Ref ON" : " Reference"}
+                    </span>
                 </button>
 
                 <div className="topbar-sep" />

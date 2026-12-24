@@ -531,6 +531,86 @@ button.collab-chip-row:hover {
     white-space: nowrap;
 }
 
+/* Long names: the difficulty is cut first (down to its min-width), then the
+   title. Everything else keeps its size */
+.topbar-center > * {
+    flex-shrink: 0;
+}
+
+.topbar-center > .map-name {
+    flex-shrink: 1;
+    min-width: 0;
+}
+
+.topbar-center > .map-diff {
+    flex-shrink: 1000;
+    min-width: 40px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Little width: secondary labels go one by one, to leave room for the title.
+   Status (unsaved dot, View only, host save, Read-only) always stays. Media
+   and not container queries: a container would become the containing block of
+   the work timer's fixed menu */
+@media (max-width: 1239px) {
+    .topbar-library {
+        display: none;
+    }
+}
+
+@media (max-width: 1159px) {
+    .topbar-notes,
+    .topbar.in-collab .topbar-btn-text {
+        display: none;
+    }
+}
+
+@media (max-width: 1079px) {
+    .topbar-center > .work-timer {
+        display: none;
+    }
+}
+
+@media (max-width: 999px) {
+    .topbar-keys {
+        display: none;
+    }
+}
+
+/* Same steps, sooner: collab guests also have the status pills */
+@media (max-width: 1399px) {
+    .topbar.collab-status .topbar-library {
+        display: none;
+    }
+}
+
+@media (max-width: 1319px) {
+    .topbar.collab-status .topbar-notes {
+        display: none;
+    }
+}
+
+@media (max-width: 1239px) {
+    .topbar.collab-status .topbar-center > .work-timer {
+        display: none;
+    }
+}
+
+@media (max-width: 1159px) {
+    .topbar.collab-status .topbar-keys {
+        display: none;
+    }
+}
+
+/* The title keeps the little room left (its tooltip has the difficulty) */
+@media (max-width: 1079px) {
+    .topbar.collab-status .map-diff,
+    .topbar.collab-status .topbar-selected {
+        display: none;
+    }
+}
+
 /* Per-difficulty work timer */
 .work-timer-pill {
     color: var(--text-primary);
@@ -1943,6 +2023,30 @@ button.collab-chip-row:hover {
     align-items: flex-start;
     gap: 6px;
     pointer-events: none;
+}
+
+/* Hidden playfield: the notices share a row with the "Show playfield" button,
+   so a long one wraps instead of covering it */
+.stage-hidden-row {
+    position: relative;
+    z-index: 12;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px;
+    pointer-events: none;
+}
+
+.stage-hidden-row .stage-notices {
+    position: static;
+    min-width: 0;
+}
+
+.show-playfield-btn {
+    flex-shrink: 0;
+    margin-left: auto;
+    opacity: 0.72;
+    pointer-events: auto;
 }
 
 .stage-toast,

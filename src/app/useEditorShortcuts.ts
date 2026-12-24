@@ -17,6 +17,7 @@ import {
     toggleNote,
     type ClipboardNote,
 } from "../core/edit";
+import { editorEscapeStep } from "../core/editorEscape";
 import {
     keyLabel,
     laneForKey,
@@ -390,6 +391,13 @@ export function useEditorShortcuts(
         return false;
     }
 
+    // Map and reference selections, and a pending range select
+    function clearSelection() {
+        cancelRangeSelect();
+        changeSelection(new Set());
+        setRefSelectedIds(new Set());
+    }
+
     function onKeyDown(e: KeyboardEvent) {
         // Options and the Command Palette are modal layers too, but their own
         // shortcut toggles them, so only a layer beyond them blocks it
@@ -529,25 +537,28 @@ export function useEditorShortcuts(
             return;
         }
 
-        // Escape leaves layout customization, closes the selection toolbar,
-        // then reveals the playfield, then cancels a pending range select;
-        // otherwise returns to Library Explorer
+        // Escape steps back one thing at a time (core/editorEscape.ts) until
+        // Library Explorer. One step per press: a held key does not go on
         if (e.code === "Escape" && !inText) {
             e.preventDefault();
-            if (customizingRef.current) {
-                exitCustomize();
-            } else if (selectionToolbarOpenRef.current) {
-                closeSelectionToolbar();
-            } else if (playfieldHiddenRef.current) {
-                setPlayfieldHidden(false);
-            } else if (
-                rangeSelectArmedRef.current ||
-                selectAnchorRef.current !== null
-            ) {
-                cancelRangeSelect();
-            } else {
-                navigateTo("library");
-            }
+            if (e.repeat) return;
+            const step = editorEscapeStep({
+                customizing: customizingRef.current,
+                selectionToolbarOpen: selectionToolbarOpenRef.current,
+                playfieldHidden: playfieldHiddenRef.current,
+                rangeSelectPending:
+                    rangeSelectArmedRef.current ||
+                    selectAnchorRef.current !== null,
+                selectedCount: selectedIdsRef.current.size,
+                referenceOpen: sideModeRef.current === "reference",
+                refSelectedCount: refSelectedIdsRef.current.size,
+            });
+            if (step === "exitCustomize") exitCustomize();
+            else if (step === "closeSelectionToolbar") closeSelectionToolbar();
+            else if (step === "showPlayfield") setPlayfieldHidden(false);
+            else if (step === "cancelRangeSelect") cancelRangeSelect();
+            else if (step === "clearSelection") clearSelection();
+            else navigateTo("library");
             return;
         }
 
@@ -877,9 +888,7 @@ export function useEditorShortcuts(
 
         if (match("deselect")) {
             e.preventDefault();
-            cancelRangeSelect();
-            changeSelection(new Set());
-            setRefSelectedIds(new Set());
+            clearSelection();
             return;
         }
 

@@ -1,3 +1,4 @@
+import { songLabel } from "./mapHeading";
 import type { ChartFormat } from "./model";
 
 // Discord rejects activity strings outside 2..128 characters
@@ -87,13 +88,6 @@ export function fitPresenceText(text: string, fallback: string): string {
         out += ch;
     }
     return `${out.trimEnd()}…`;
-}
-
-function songLabel(map: PresenceMapInfo): string {
-    const artist = map.artist.trim();
-    const title = map.title.trim();
-    if (artist && title) return `${artist} - ${title}`;
-    return title || artist || "Untitled map";
 }
 
 function joinParts(parts: readonly string[]): string {

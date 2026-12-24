@@ -902,7 +902,7 @@ export const FIXED_SHORTCUTS: readonly { keys: string; label: string }[] = [
     { keys: "Ctrl+Numpad + / −", label: "Change playback rate" },
     {
         keys: "Esc",
-        label: "Leave layout editing, close the selection toolbar, show the playfield, cancel range select, then go to Library Explorer",
+        label: "Leave layout editing, close the selection toolbar, show the playfield, cancel range select, clear the selection, then go to Library Explorer",
     },
     {
         keys: "Esc",

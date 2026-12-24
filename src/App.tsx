@@ -77,6 +77,7 @@ import { NewDifficultyModal } from "./ui/NewDifficultyModal";
 import { OptionsModal, type OptionsTab } from "./ui/OptionsModal";
 import { FeedbackModal } from "./ui/FeedbackModal";
 import { StageBackdrop } from "./ui/StageBackdrop";
+import { StageNotices } from "./ui/StageNotices";
 import { FpsOverlay } from "./ui/FpsOverlay";
 import { ApplyMetadataModal } from "./ui/ApplyMetadataModal";
 import {
@@ -3072,6 +3073,25 @@ export default function App() {
         ? `Show playfield (${hidePlayfieldKey})`
         : "Show playfield";
 
+    // Inside the mapping pane, or next to "Show playfield" while it is hidden
+    const stageNotices = (
+        <StageNotices
+            audioLoading={audioLoading}
+            rangePoint={
+                !rangeSelectArmed && selectAnchor === null
+                    ? null
+                    : selectAnchor === null && refSelectAnchor === null
+                      ? "first"
+                      : "second"
+            }
+            externalChange={externalChange}
+            toast={autosaveToast}
+            onReloadMap={() => void reloadMapFromDisk()}
+            onDismissExternal={() => void dismissExternalNotice()}
+            onHideToast={hideStageToast}
+        />
+    );
+
     // Panels and bars read the playback time from this context
     function withClock(node: ReactNode) {
         return (
@@ -3257,16 +3277,16 @@ export default function App() {
             <StableTopBar
                 dirty={dirty}
                 hasSession={session !== null}
-                libraryName={
-                    session
-                        ? isPendingSscUpgrade
-                            ? `${session.libraryName} · .sm → .ssc`
-                            : session.readOnly
-                              ? `${session.libraryName} · Read-only`
-                              : session.libraryName
-                        : undefined
+                libraryName={session?.libraryName}
+                fileState={
+                    isPendingSscUpgrade
+                        ? ".sm → .ssc"
+                        : session?.readOnly
+                          ? "Read-only"
+                          : undefined
                 }
                 mapper={chart.metadata.mapper}
+                artist={chart.metadata.artist}
                 title={chart.metadata.title}
                 diffName={chart.metadata.diffName}
                 keyCount={chart.keyCount}
@@ -3470,17 +3490,10 @@ export default function App() {
                     )}
 
                     {playfieldHidden && (
-                        <div
-                            style={{
-                                position: "absolute",
-                                top: 10,
-                                right: 10,
-                                zIndex: 12,
-                                opacity: 0.72,
-                            }}
-                        >
+                        <div className="stage-hidden-row">
+                            {stageNotices}
                             <button
-                                className="btn-compact"
+                                className="btn-compact show-playfield-btn"
                                 title={showPlayfieldLabel}
                                 onClick={(e) => {
                                     e.currentTarget.blur();
@@ -3723,102 +3736,7 @@ export default function App() {
                                         />
                                     )}
 
-                                {(autosaveToast !== null ||
-                                    externalChange !== null ||
-                                    audioLoading ||
-                                    rangeSelectArmed ||
-                                    selectAnchor !== null) && (
-                                    <div className="stage-notices">
-                                        {audioLoading && (
-                                            <div
-                                                className="stage-toast"
-                                                role="status"
-                                            >
-                                                <span className="stage-toast-dot" />
-                                                <span>
-                                                    Loading audio… Playback
-                                                    starts when it is ready
-                                                </span>
-                                            </div>
-                                        )}
-                                        {(rangeSelectArmed ||
-                                            selectAnchor !== null) && (
-                                            <div
-                                                className="stage-toast range-hint"
-                                                role="status"
-                                            >
-                                                <span className="stage-toast-dot" />
-                                                <span>
-                                                    {selectAnchor === null &&
-                                                    refSelectAnchor === null
-                                                        ? "Range select: click the first point · Esc to cancel"
-                                                        : "Range select: click the second point · Esc to cancel"}
-                                                </span>
-                                            </div>
-                                        )}
-                                        {externalChange !== null && (
-                                            <div
-                                                className="stage-alert"
-                                                role="status"
-                                            >
-                                                <span className="stage-alert-dot" />
-                                                <span>
-                                                    {externalChange ===
-                                                    "missing"
-                                                        ? "Map file was removed on disk"
-                                                        : "Map file changed outside Hiro"}
-                                                </span>
-                                                {externalChange ===
-                                                    "modified" && (
-                                                    <button
-                                                        className="btn-compact"
-                                                        onClick={() =>
-                                                            void reloadMapFromDisk()
-                                                        }
-                                                    >
-                                                        Reload
-                                                    </button>
-                                                )}
-                                                <button
-                                                    className="btn-step"
-                                                    title="Dismiss notice"
-                                                    onClick={() =>
-                                                        void dismissExternalNotice()
-                                                    }
-                                                >
-                                                    ✕
-                                                </button>
-                                            </div>
-                                        )}
-                                        {autosaveToast !== null && (
-                                            <div
-                                                className={`stage-toast ${autosaveToast.kind}${autosaveToast.action ? " has-action" : ""}`}
-                                                role="status"
-                                            >
-                                                <span className="stage-toast-dot" />
-                                                <span>
-                                                    {autosaveToast.text}
-                                                </span>
-                                                {autosaveToast.action && (
-                                                    <button
-                                                        className="btn-compact"
-                                                        onClick={() => {
-                                                            const action =
-                                                                autosaveToast.action;
-                                                            hideStageToast();
-                                                            action?.run();
-                                                        }}
-                                                    >
-                                                        {
-                                                            autosaveToast
-                                                                .action.label
-                                                        }
-                                                    </button>
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
+                                {stageNotices}
                             </div>
                             {sideMode === "playtest" && (
                                 <PlaytestPane
