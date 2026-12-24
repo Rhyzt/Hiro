@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import { NumberField } from "./NumberField";
 
@@ -28,6 +28,7 @@ export function TimeRangeEditor({
     onSeek,
     children,
 }: TimeRangeEditorProps) {
+    const labelId = useId();
     const playbackClock = usePlaybackClock();
     // Re-renders only when a "Here" button becomes enabled or disabled
     const startHereDisabled = usePlaybackSelector((t) => Math.round(t) >= end);
@@ -37,9 +38,11 @@ export function TimeRangeEditor({
     return (
         <>
             <div className="inline-row">
-                <span>Start</span>
+                <span id={`${labelId}-start`}>Start</span>
                 <div className="unit-input">
                     <NumberField
+                        ariaLabelledBy={`${labelId}-start`}
+                        unit="ms"
                         value={Math.round(start)}
                         min={0}
                         max={maxMs}
@@ -72,9 +75,11 @@ export function TimeRangeEditor({
             </div>
 
             <div className="inline-row">
-                <span>End</span>
+                <span id={`${labelId}-end`}>End</span>
                 <div className="unit-input">
                     <NumberField
+                        ariaLabelledBy={`${labelId}-end`}
+                        unit="ms"
                         value={Math.round(end)}
                         min={0}
                         max={maxMs}

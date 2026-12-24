@@ -302,6 +302,7 @@ export function ReferencePickerModal({
                 <>
                     <input
                         type="text"
+                        aria-label="Search charts"
                         placeholder="Search title, artist, mapper, pack, .qua/.sm, or 4K / 7K…"
                         value={query}
                         autoFocus
@@ -535,6 +536,8 @@ export function ReferenceBar({
                 >
                     <span className="side-pane-meta">Off</span>
                     <NumberField
+                        ariaLabel="Reference offset"
+                        unit="ms"
                         value={sync.offsetMs}
                         min={MIN_REF_OFFSET_MS}
                         max={MAX_REF_OFFSET_MS}
@@ -601,6 +604,8 @@ export function ReferenceBar({
                     </span>
                     <input
                         type="range"
+                        aria-label="Reference opacity"
+                        aria-valuetext={`${Math.round(opacity * 100)}%`}
                         min={MIN_REF_OPACITY}
                         max={MAX_REF_OPACITY}
                         step={0.05}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import type { SVPoint } from "../core/model";
 import { clampSv, formatSv, type SvPatch } from "../core/svEdit";
@@ -58,9 +58,11 @@ function activeSvIndexAt(points: SVPoint[], time: number): number {
 }
 
 function SvField({
+    ariaLabelledBy,
     value,
     onChange,
 }: {
+    ariaLabelledBy: string;
     value: number;
     onChange: (multiplier: number) => void;
 }) {
@@ -86,6 +88,7 @@ function SvField({
     return (
         <input
             type="text"
+            aria-labelledby={ariaLabelledBy}
             inputMode="decimal"
             className="num-field"
             style={{ width: 84 }}
@@ -122,6 +125,7 @@ export function SvPanel({
     onUpdate,
     onRemove,
 }: SvPanelProps) {
+    const labelId = useId();
     const [selectedIndex, setSelectedIndex] = useState(0);
     const pendingFocusTimeRef = useRef<number | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
@@ -382,9 +386,11 @@ export function SvPanel({
                     </div>
 
                     <div className="inline-row">
-                        <span>Offset</span>
+                        <span id={`${labelId}-offset`}>Offset</span>
                         <div className="unit-input">
                             <OffsetStepper
+                                ariaLabelledBy={`${labelId}-offset`}
+                                unit="ms"
                                 value={selected.time}
                                 fieldValue={Math.round(selected.time)}
                                 min={-36000000}
@@ -411,9 +417,10 @@ export function SvPanel({
                     </div>
 
                     <div className="inline-row">
-                        <span>Multiplier</span>
+                        <span id={`${labelId}-multiplier`}>Multiplier</span>
                         <div className="unit-input">
                             <SvField
+                                ariaLabelledBy={`${labelId}-multiplier`}
                                 value={selected.multiplier}
                                 onChange={(multiplier) =>
                                     handleUpdate({ multiplier })
@@ -475,8 +482,9 @@ export function SvPanel({
                         </div>
 
                         <div className="inline-row">
-                            <span>Custom index</span>
+                            <span id={`${labelId}-index`}>Custom index</span>
                             <NumberField
+                                ariaLabelledBy={`${labelId}-index`}
                                 value={
                                     selected.sound?.sampleIndex ??
                                     DEFAULT_LINE_SOUND.sampleIndex
@@ -494,9 +502,11 @@ export function SvPanel({
                         </div>
 
                         <div className="inline-row">
-                            <span>Volume</span>
+                            <span id={`${labelId}-volume`}>Volume</span>
                             <div className="unit-input">
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-volume`}
+                                    unit="%"
                                     value={
                                         selected.sound?.volume ??
                                         DEFAULT_LINE_SOUND.volume

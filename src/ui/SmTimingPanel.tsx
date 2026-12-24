@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { usePlaybackTime } from "../app/playbackTime";
 import type { Chart, SmTimingData } from "../core/model";
 import { getCachedSmBeatClock, hasImplicitSmWarps } from "../core/smTiming";
@@ -124,6 +124,7 @@ export function SmTimingPanel({
     onSeekAndPause,
     onApply,
 }: SmTimingPanelProps) {
+    const labelId = useId();
     // Shows the current beat, so it follows every published time
     const currentTime = usePlaybackTime();
     const [subTab, setSubTab] = useState<"timing" | "gimmicks" | "resnap">(
@@ -324,9 +325,10 @@ export function SmTimingPanel({
                         </div>
 
                         <div className="inline-row">
-                            <span>Beat</span>
+                            <span id={`${labelId}-gimmick-beat`}>Beat</span>
                             <div className="unit-input">
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-gimmick-beat`}
                                     value={sel.beat}
                                     min={0}
                                     max={100000}
@@ -364,9 +366,13 @@ export function SmTimingPanel({
                         </div>
 
                         <div className="inline-row">
-                            <span>{valueLabel}</span>
+                            <span id={`${labelId}-gimmick-value`}>
+                                {valueLabel}
+                            </span>
                             <div className="unit-input">
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-gimmick-value`}
+                                    unit={unit}
                                     value={sel.value}
                                     min={minVal}
                                     max={maxVal}
@@ -498,9 +504,11 @@ export function SmTimingPanel({
                         </span>
                     </div>
                     <div className="inline-row">
-                        <span>#OFFSET</span>
+                        <span id={`${labelId}-offset`}>#OFFSET</span>
                         <div className="unit-input">
                             <OffsetStepper
+                                ariaLabelledBy={`${labelId}-offset`}
+                                unit="s"
                                 value={smTiming.offsetSec}
                                 min={-3600}
                                 max={3600}
@@ -618,9 +626,10 @@ export function SmTimingPanel({
                             </div>
 
                             <div className="inline-row">
-                                <span>Beat</span>
+                                <span id={`${labelId}-bpm-beat`}>Beat</span>
                                 <div className="unit-input">
                                     <NumberField
+                                        ariaLabelledBy={`${labelId}-bpm-beat`}
                                         value={selectedBpm.beat}
                                         min={0}
                                         max={100000}
@@ -659,9 +668,10 @@ export function SmTimingPanel({
                             </div>
 
                             <div className="inline-row">
-                                <span>BPM</span>
+                                <span id={`${labelId}-bpm`}>BPM</span>
                                 <div className="unit-input">
                                     <NumberField
+                                        ariaLabelledBy={`${labelId}-bpm`}
                                         value={selectedBpm.value}
                                         min={1}
                                         max={100000}
@@ -762,6 +772,7 @@ export function SmTimingPanel({
                             </span>
                             <div className="unit-input">
                                 <NumberField
+                                    ariaLabel={`Time signature numerator at ${formatBeat(sig.beat)}`}
                                     value={sig.numerator}
                                     min={1}
                                     max={16}
@@ -779,6 +790,7 @@ export function SmTimingPanel({
                                 />
                                 <span className="unit">/</span>
                                 <NumberField
+                                    ariaLabel={`Time signature denominator at ${formatBeat(sig.beat)}`}
                                     value={sig.denominator}
                                     min={1}
                                     max={32}
@@ -1116,9 +1128,12 @@ export function SmTimingPanel({
                                         </div>
 
                                         <div className="inline-row">
-                                            <span>Beat</span>
+                                            <span id={`${labelId}-speed-beat`}>
+                                                Beat
+                                            </span>
                                             <div className="unit-input">
                                                 <NumberField
+                                                    ariaLabelledBy={`${labelId}-speed-beat`}
                                                     value={
                                                         smTiming.speeds[
                                                             safeGimmickIdx
@@ -1163,9 +1178,13 @@ export function SmTimingPanel({
                                         </div>
 
                                         <div className="inline-row">
-                                            <span>Ratio</span>
+                                            <span id={`${labelId}-speed-ratio`}>
+                                                Ratio
+                                            </span>
                                             <div className="unit-input">
                                                 <NumberField
+                                                    ariaLabelledBy={`${labelId}-speed-ratio`}
+                                                    unit="x"
                                                     value={
                                                         smTiming.speeds[
                                                             safeGimmickIdx
@@ -1218,9 +1237,13 @@ export function SmTimingPanel({
                                         </div>
 
                                         <div className="inline-row">
-                                            <span>Duration</span>
+                                            <span id={`${labelId}-speed-duration`}>
+                                                Duration
+                                            </span>
                                             <div className="unit-input">
                                                 <NumberField
+                                                    ariaLabelledBy={`${labelId}-speed-duration`}
+                                                    unit={smTiming.speeds[safeGimmickIdx].unit}
                                                     value={
                                                         smTiming.speeds[
                                                             safeGimmickIdx
@@ -1349,9 +1372,12 @@ export function SmTimingPanel({
                                         </div>
 
                                         <div className="inline-row">
-                                            <span>Beat</span>
+                                            <span id={`${labelId}-combo-beat`}>
+                                                Beat
+                                            </span>
                                             <div className="unit-input">
                                                 <NumberField
+                                                    ariaLabelledBy={`${labelId}-combo-beat`}
                                                     value={
                                                         smTiming.combos[
                                                             safeGimmickIdx
@@ -1399,6 +1425,7 @@ export function SmTimingPanel({
                                             <span>Hit / Miss</span>
                                             <div className="unit-input">
                                                 <NumberField
+                                                    ariaLabel="Hit"
                                                     value={
                                                         smTiming.combos[
                                                             safeGimmickIdx
@@ -1420,6 +1447,7 @@ export function SmTimingPanel({
                                                 />
                                                 <span className="unit">/</span>
                                                 <NumberField
+                                                    ariaLabel="Miss"
                                                     value={
                                                         smTiming.combos[
                                                             safeGimmickIdx

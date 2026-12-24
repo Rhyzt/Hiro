@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { chartFormat, type Chart, type ChartFormat, type Note } from "../core/model";
 import type { PlaytestPauseHandle } from "../app/usePlayback";
 
@@ -117,6 +117,7 @@ export function PlaytestBar({
     onRestart,
     onExit,
 }: PlaytestBarProps) {
+    const labelId = useId();
     const judgeMenuRef = useRef<HTMLDivElement>(null);
     const [judgeOpen, setJudgeOpen] = useState(false);
 
@@ -272,11 +273,13 @@ export function PlaytestBar({
                             <div className="judge-grid">
                                 {WINDOW_FIELDS.map(({ key, label }) => (
                                     <div key={key} className="inline-row">
-                                        <span className="field-label">
+                                        <span id={`${labelId}-window-${key}`} className="field-label">
                                             {label}
                                         </span>
                                         <div className="unit-input">
                                             <NumberField
+                                                ariaLabelledBy={`${labelId}-window-${key}`}
+                                                unit="ms"
                                                 value={activeWindows[key]}
                                                 min={1}
                                                 max={500}

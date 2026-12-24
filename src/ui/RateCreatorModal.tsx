@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { Chart } from "../core/model";
 import {
     buildRateDiffName,
@@ -65,6 +65,7 @@ export function RateCreatorModal({
     onOpenCreatedMap,
     onClose,
 }: RateCreatorModalProps) {
+    const labelId = useId();
     const [rangeFrom, setRangeFrom] = useState(DEFAULT_RATE_FROM);
     const [rangeTo, setRangeTo] = useState(DEFAULT_RATE_TO);
     const [rangeStep, setRangeStep] = useState(DEFAULT_RATE_STEP);
@@ -235,9 +236,13 @@ export function RateCreatorModal({
 
                 <div className="rate-range-grid">
                     <div className="field-row">
-                        <span className="field-label">From</span>
+                        <span id={`${labelId}-from`} className="field-label">
+                            From
+                        </span>
                         <div className="unit-input">
                             <NumberField
+                                ariaLabelledBy={`${labelId}-from`}
+                                unit="x"
                                 value={rangeFrom}
                                 min={MIN_CHART_RATE}
                                 max={MAX_CHART_RATE}
@@ -257,9 +262,13 @@ export function RateCreatorModal({
                     </div>
 
                     <div className="field-row">
-                        <span className="field-label">To</span>
+                        <span id={`${labelId}-to`} className="field-label">
+                            To
+                        </span>
                         <div className="unit-input">
                             <NumberField
+                                ariaLabelledBy={`${labelId}-to`}
+                                unit="x"
                                 value={rangeTo}
                                 min={MIN_CHART_RATE}
                                 max={MAX_CHART_RATE}
@@ -279,9 +288,13 @@ export function RateCreatorModal({
                     </div>
 
                     <div className="field-row">
-                        <span className="field-label">Step</span>
+                        <span id={`${labelId}-step`} className="field-label">
+                            Step
+                        </span>
                         <div className="unit-input">
                             <NumberField
+                                ariaLabelledBy={`${labelId}-step`}
+                                unit="x"
                                 value={rangeStep}
                                 min={0.01}
                                 max={1}
@@ -317,10 +330,14 @@ export function RateCreatorModal({
             </div>
 
             <div className="batch-group">
-                <span className="section-title">Add custom rate</span>
+                <span id={`${labelId}-custom`} className="section-title">
+                    Add custom rate
+                </span>
                 <div className="inline-row">
                     <div className="unit-input">
                         <NumberField
+                            ariaLabelledBy={`${labelId}-custom`}
+                            unit="x"
                             value={customRate}
                             min={MIN_CHART_RATE}
                             max={MAX_CHART_RATE}

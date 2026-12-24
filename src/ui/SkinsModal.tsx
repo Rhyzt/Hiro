@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { message, open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../app/confirmDialog";
 import {
@@ -149,6 +149,7 @@ export function SkinsModal({
     onImportedSkins,
     onClose,
 }: SkinsModalProps) {
+    const labelId = useId();
     const [selectedId, setSelectedId] = useState<string>(editorSkinId);
     const [previewKeys, setPreviewKeys] = useState<number>(activeKeyCount);
     const [editTab, setEditTab] = useState<"images" | "vector">("images");
@@ -717,7 +718,7 @@ export function SkinsModal({
     const columnWidthField = previewSkin && (
         <div className="field-row">
             <div className="field-header">
-                <span className="field-label">
+                <span id={`${labelId}-column-width`} className="field-label">
                     Column width ({previewKeys}K)
                 </span>
                 <div className="inline-row">
@@ -763,6 +764,12 @@ export function SkinsModal({
             </div>
             <input
                 type="range"
+                aria-labelledby={`${labelId}-column-width`}
+                aria-valuetext={
+                    activeColumnWidth !== undefined
+                        ? `${activeColumnWidth} px`
+                        : `Auto, ${autoColumnWidth(previewKeys)} px`
+                }
                 min={MIN_COLUMN_WIDTH}
                 max={MAX_COLUMN_WIDTH}
                 step={1}
@@ -905,6 +912,7 @@ export function SkinsModal({
                                         </button>
                                     ))}
                                     <select
+                                        aria-label="Keymode"
                                         className="skins-km-select"
                                         value={previewKeys}
                                         title="Preview / edit any keymode (1K–18K)"
@@ -1092,6 +1100,7 @@ export function SkinsModal({
                                                 </div>
 
                                                 <select
+                                                    aria-label="Apply image to"
                                                     value={applyScope}
                                                     title="Which lanes receive the chosen image"
                                                     onChange={(e) =>
@@ -1330,13 +1339,13 @@ export function SkinsModal({
                                                 <span className="field-label">
                                                     Lane
                                                 </span>
-                                                <span className="field-label">
+                                                <span id={`${labelId}-note`} className="field-label">
                                                     Note
                                                 </span>
-                                                <span className="field-label">
+                                                <span id={`${labelId}-ln-body`} className="field-label">
                                                     LN Body
                                                 </span>
-                                                <span className="field-label">
+                                                <span id={`${labelId}-ln-tail`} className="field-label">
                                                     LN Tail
                                                 </span>
 
@@ -1351,9 +1360,12 @@ export function SkinsModal({
                                                         key={role}
                                                         className="skins-color-row"
                                                     >
-                                                        <span>{label}</span>
+                                                        <span id={`${labelId}-${role}`}>
+                                                            {label}
+                                                        </span>
                                                         <input
                                                             type="color"
+                                                            aria-labelledby={`${labelId}-${role} ${labelId}-note`}
                                                             value={
                                                                 draft.palette[
                                                                     role
@@ -1370,6 +1382,7 @@ export function SkinsModal({
                                                         />
                                                         <input
                                                             type="color"
+                                                            aria-labelledby={`${labelId}-${role} ${labelId}-ln-body`}
                                                             value={
                                                                 draft.palette[
                                                                     role
@@ -1386,6 +1399,7 @@ export function SkinsModal({
                                                         />
                                                         <input
                                                             type="color"
+                                                            aria-labelledby={`${labelId}-${role} ${labelId}-ln-tail`}
                                                             value={
                                                                 draft.palette[
                                                                     role
@@ -1409,7 +1423,7 @@ export function SkinsModal({
                                     <div className="options-grid-2">
                                         <div className="field-row">
                                             <div className="field-header">
-                                                <span className="field-label">
+                                                <span id={`${labelId}-note-height`} className="field-label">
                                                     Note height scale
                                                 </span>
                                                 <span className="field-value">
@@ -1421,6 +1435,8 @@ export function SkinsModal({
                                             </div>
                                             <input
                                                 type="range"
+                                                aria-labelledby={`${labelId}-note-height`}
+                                                aria-valuetext={`${draft.noteHeightScale.toFixed(2)}x`}
                                                 min={MIN_NOTE_HEIGHT_SCALE}
                                                 max={MAX_NOTE_HEIGHT_SCALE}
                                                 step={0.05}

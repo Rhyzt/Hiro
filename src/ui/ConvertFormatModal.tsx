@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
     analyzeConversion,
     type ConvertibleFormat,
@@ -45,6 +45,7 @@ export function ConvertFormatModal({
     onCancel,
     onConvert,
 }: ConvertFormatModalProps) {
+    const labelId = useId();
     const [libraryId, setLibraryId] = useState(initialLibraryId);
     const [hp, setHp] = useState(DEFAULT_CONVERTED_OSU_DIFFICULTY.hp);
     const [od, setOd] = useState(DEFAULT_CONVERTED_OSU_DIFFICULTY.od);
@@ -101,8 +102,11 @@ export function ConvertFormatModal({
             {target === "osu" && (
                 <div className="new-chart-stats">
                     <div className="field-row">
-                        <span className="field-label">HP Drain</span>
+                        <span id={`${labelId}-hp`} className="field-label">
+                            HP Drain
+                        </span>
                         <NumberField
+                            ariaLabelledBy={`${labelId}-hp`}
                             value={hp}
                             min={MIN_DIFF_STAT}
                             max={MAX_DIFF_STAT}
@@ -112,8 +116,11 @@ export function ConvertFormatModal({
                         />
                     </div>
                     <div className="field-row">
-                        <span className="field-label">OD (Accuracy)</span>
+                        <span id={`${labelId}-od`} className="field-label">
+                            OD (Accuracy)
+                        </span>
                         <NumberField
+                            ariaLabelledBy={`${labelId}-od`}
                             value={od}
                             min={MIN_DIFF_STAT}
                             max={MAX_DIFF_STAT}

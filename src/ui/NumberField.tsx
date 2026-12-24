@@ -1,22 +1,33 @@
 import { useEffect, useState } from "react";
 
-interface NumberFieldProps {
+// Every field needs a name for screen readers: the id of its visible text, or
+// a text of its own when there is none
+type NumberFieldName =
+    | { ariaLabelledBy: string; ariaLabel?: undefined }
+    | { ariaLabel: string; ariaLabelledBy?: undefined };
+
+type NumberFieldProps = NumberFieldName & {
     value: number;
     min: number;
     max: number;
     step: number;
     width?: number;
     disabled?: boolean;
+    // Read after the value, e.g. "ms"
+    unit?: string;
     onChange: (value: number) => void;
-}
+};
 
 export function NumberField({
+    ariaLabelledBy,
+    ariaLabel,
     value,
     min,
     max,
     step,
     width = 62,
     disabled = false,
+    unit,
     onChange,
 }: NumberFieldProps) {
     const [draft, setDraft] = useState(String(value));
@@ -39,6 +50,11 @@ export function NumberField({
     return (
         <input
             type="number"
+            aria-labelledby={ariaLabelledBy}
+            aria-label={ariaLabel}
+            aria-valuetext={
+                unit && draft.trim() !== "" ? `${draft} ${unit}` : undefined
+            }
             min={min}
             max={max}
             step={step}

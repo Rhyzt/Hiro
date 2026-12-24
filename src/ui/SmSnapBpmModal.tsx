@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { Chart } from "../core/model";
 import { formatSnapDivisor } from "../core/snaps";
 import {
@@ -44,6 +44,7 @@ export function SmSnapBpmModal({
     onCancel,
     onInsert,
 }: SmSnapBpmModalProps) {
+    const labelId = useId();
     const [measures, setMeasures] = useState(1);
     const sharedTiming =
         fileChartCount > 1 && !(chart.smTiming?.splitTiming ?? false);
@@ -95,8 +96,9 @@ export function SmSnapBpmModal({
             )}
 
             <div className="inline-row">
-                <span>Measures</span>
+                <span id={`${labelId}-measures`}>Measures</span>
                 <NumberField
+                    ariaLabelledBy={`${labelId}-measures`}
                     value={measures}
                     min={1}
                     max={SNAP_BPM_MAX_MEASURES}

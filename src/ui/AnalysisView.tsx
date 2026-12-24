@@ -254,6 +254,11 @@ function WindowBarsExplorer({
                 </button>
                 <input
                     type="range"
+                    aria-label="Window"
+                    aria-valuetext={`${activeIdx + 1} of ${frames.length}, ${
+                        frame.label ||
+                        `${formatMs(frame.startMs)}–${formatMs(frame.endMs)}`
+                    }`}
                     className="window-scrubber-range"
                     min={0}
                     max={Math.max(0, frames.length - 1)}

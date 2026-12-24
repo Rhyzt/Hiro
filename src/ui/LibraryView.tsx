@@ -1823,6 +1823,7 @@ export function LibraryView({
                         <input
                             ref={searchInputRef}
                             type="text"
+                            aria-label="Search maps"
                             className="explorer-search"
                             placeholder="Search title, artist, mapper, pack, difficulty, or 4k / 7k…"
                             value={filter.query}
@@ -1852,6 +1853,7 @@ export function LibraryView({
 
                     <div className="explorer-sort-group">
                         <select
+                            aria-label="Sort maps"
                             className="explorer-select"
                             value={filter.sortBy}
                             onChange={(e) => {

@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
     folderBaseName,
     HIRO_LIBRARY_ID,
@@ -67,6 +67,7 @@ export function NewChartModal({
     onCancel,
     onCreate,
 }: NewChartModalProps) {
+    const labelId = useId();
     const defaultLib = defaultTargetLibraryId
         ? libraries.find((l) => l.id === defaultTargetLibraryId)
         : undefined;
@@ -357,8 +358,11 @@ export function NewChartModal({
                 </label>
 
                 <div className="field-row">
-                    <span className="field-label">Initial BPM</span>
+                    <span id={`${labelId}-bpm`} className="field-label">
+                        Initial BPM
+                    </span>
                     <NumberField
+                        ariaLabelledBy={`${labelId}-bpm`}
                         value={bpm}
                         min={MIN_NEW_BPM}
                         max={MAX_NEW_BPM}
@@ -386,8 +390,11 @@ export function NewChartModal({
                     {format === "osu" && (
                         <>
                             <div className="field-row">
-                                <span className="field-label">HP Drain</span>
+                                <span id={`${labelId}-hp`} className="field-label">
+                                    HP Drain
+                                </span>
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-hp`}
                                     value={hp}
                                     min={MIN_DIFF_STAT}
                                     max={MAX_DIFF_STAT}
@@ -398,8 +405,11 @@ export function NewChartModal({
                             </div>
 
                             <div className="field-row">
-                                <span className="field-label">OD</span>
+                                <span id={`${labelId}-od`} className="field-label">
+                                    OD
+                                </span>
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-od`}
                                     value={od}
                                     min={MIN_DIFF_STAT}
                                     max={MAX_DIFF_STAT}
@@ -430,8 +440,11 @@ export function NewChartModal({
                             </div>
 
                             <div className="field-row">
-                                <span className="field-label">Level</span>
+                                <span id={`${labelId}-level`} className="field-label">
+                                    Level
+                                </span>
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-level`}
                                     value={smMeter}
                                     min={1}
                                     max={99}

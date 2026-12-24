@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { BreakPatch } from "../core/breakEdit";
 import { convertTargetFor } from "../core/convertChart";
 import type {
@@ -174,6 +174,7 @@ export function MapPanel({
     onUpdateDifficulty,
     onOpenApplyMetadata,
 }: MapPanelProps) {
+    const labelId = useId();
     const [structureTab, setStructureTab] = useState<"sections" | "breaks">(
         "sections",
     );
@@ -347,8 +348,11 @@ export function MapPanel({
                             <>
                                 <div className="field-row">
                                     <div className="field-header">
-                                        <span>HP Drain</span>
+                                        <span id={`${labelId}-hp`}>
+                                            HP Drain
+                                        </span>
                                         <NumberField
+                                            ariaLabelledBy={`${labelId}-hp`}
                                             value={difficulty.hp}
                                             min={MIN_DIFF_STAT}
                                             max={MAX_DIFF_STAT}
@@ -363,6 +367,7 @@ export function MapPanel({
                                     </div>
                                     <input
                                         type="range"
+                                        aria-labelledby={`${labelId}-hp`}
                                         min={MIN_DIFF_STAT}
                                         max={MAX_DIFF_STAT}
                                         step={0.1}
@@ -379,8 +384,11 @@ export function MapPanel({
 
                                 <div className="field-row">
                                     <div className="field-header">
-                                        <span>OD (Accuracy)</span>
+                                        <span id={`${labelId}-od`}>
+                                            OD (Accuracy)
+                                        </span>
                                         <NumberField
+                                            ariaLabelledBy={`${labelId}-od`}
                                             value={difficulty.od}
                                             min={MIN_DIFF_STAT}
                                             max={MAX_DIFF_STAT}
@@ -395,6 +403,7 @@ export function MapPanel({
                                     </div>
                                     <input
                                         type="range"
+                                        aria-labelledby={`${labelId}-od`}
                                         min={MIN_DIFF_STAT}
                                         max={MAX_DIFF_STAT}
                                         step={0.1}

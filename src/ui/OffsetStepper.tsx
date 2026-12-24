@@ -2,6 +2,9 @@ import { NumberField } from "./NumberField";
 import { ChevronLeftIcon, ChevronRightIcon } from "./commonIcons";
 
 interface OffsetStepperProps {
+    // Id of the visible text that names the field
+    ariaLabelledBy: string;
+    unit: string;
     // Exact value the arrows step from (may be fractional)
     value: number;
     // Value shown in the text field (defaults to `value`)
@@ -23,6 +26,8 @@ const STEP_PRECISION = 1e6;
 // Offset field with an arrow on each side: click steps the coarse amount,
 // Shift+click the fine amount
 export function OffsetStepper({
+    ariaLabelledBy,
+    unit,
     value,
     fieldValue,
     min,
@@ -55,6 +60,8 @@ export function OffsetStepper({
                 <ChevronLeftIcon size={12} />
             </button>
             <NumberField
+                ariaLabelledBy={ariaLabelledBy}
+                unit={unit}
                 value={fieldValue ?? value}
                 min={min}
                 max={max}

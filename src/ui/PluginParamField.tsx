@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { PluginParamDef } from "../core/plugins/types";
 import { COMMON_SNAP_DIVISORS } from "../core/snaps";
 import { NumberField } from "./NumberField";
@@ -16,6 +17,7 @@ export function PluginParamField({
     keyCount,
     onChange,
 }: PluginParamFieldProps) {
+    const labelId = useId();
     if (def.type === "boolean") {
         return (
             <label
@@ -40,9 +42,11 @@ export function PluginParamField({
                 className="inline-row"
                 title={def.description}
             >
-                <span>{def.label}</span>
+                <span id={labelId}>{def.label}</span>
                 <div className="unit-input">
                     <NumberField
+                        ariaLabelledBy={labelId}
+                        unit={def.unit}
                         value={typeof val === "number" ? val : def.default}
                         min={def.min ?? -1_000_000}
                         max={def.max ?? 1_000_000}

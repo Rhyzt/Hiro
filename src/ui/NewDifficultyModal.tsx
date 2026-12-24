@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { MAX_DIFF_STAT, MIN_DIFF_STAT } from "../core/mapMeta";
 import type { Chart, ChartFormat } from "../core/model";
 import {
@@ -62,6 +62,7 @@ export function NewDifficultyModal({
     onCancel,
     onCreate,
 }: NewDifficultyModalProps) {
+    const labelId = useId();
     const allowedKeys = supportedKeymodesForFormat(format);
     const isSmFamily = format === "sm" || format === "ssc";
     const isSm = format === "sm";
@@ -169,8 +170,11 @@ export function NewDifficultyModal({
                         </label>
 
                         <label className="field-row">
-                            <span className="field-label">Meter (Level)</span>
+                            <span id={`${labelId}-level`} className="field-label">
+                                Meter (Level)
+                            </span>
                             <NumberField
+                                ariaLabelledBy={`${labelId}-level`}
                                 value={smMeter}
                                 min={1}
                                 max={99}
@@ -274,8 +278,11 @@ export function NewDifficultyModal({
             {isOsu && (
                 <div className="new-chart-stats">
                     <div className="field-row">
-                        <span className="field-label">HP Drain</span>
+                        <span id={`${labelId}-hp`} className="field-label">
+                            HP Drain
+                        </span>
                         <NumberField
+                            ariaLabelledBy={`${labelId}-hp`}
                             value={hp}
                             min={MIN_DIFF_STAT}
                             max={MAX_DIFF_STAT}
@@ -285,8 +292,11 @@ export function NewDifficultyModal({
                         />
                     </div>
                     <div className="field-row">
-                        <span className="field-label">OD (Accuracy)</span>
+                        <span id={`${labelId}-od`} className="field-label">
+                            OD (Accuracy)
+                        </span>
                         <NumberField
+                            ariaLabelledBy={`${labelId}-od`}
                             value={od}
                             min={MIN_DIFF_STAT}
                             max={MAX_DIFF_STAT}
@@ -330,8 +340,11 @@ export function NewDifficultyModal({
                 {!isSm && !inheritTiming && (
                     <div className="new-chart-grid">
                         <div className="field-row">
-                            <span className="field-label">Initial BPM</span>
+                            <span id={`${labelId}-bpm`} className="field-label">
+                                Initial BPM
+                            </span>
                             <NumberField
+                                ariaLabelledBy={`${labelId}-bpm`}
                                 value={initialBpm}
                                 min={MIN_NEW_BPM}
                                 max={MAX_NEW_BPM}
@@ -341,9 +354,13 @@ export function NewDifficultyModal({
                             />
                         </div>
                         <div className="field-row">
-                            <span className="field-label">Time signature</span>
+                            <span id={`${labelId}-meter`} className="field-label">
+                                Time signature
+                            </span>
                             <div className="unit-input">
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-meter`}
+                                    unit="/ 4"
                                     value={initialMeter}
                                     min={1}
                                     max={16}

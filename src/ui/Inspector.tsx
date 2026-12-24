@@ -20,7 +20,7 @@ import type { BreakPatch } from "../core/breakEdit";
 import type { ChartIssue } from "../core/checks";
 import type { ChartSection, SectionPatch } from "../core/sections";
 import { clampZoom, MAX_ZOOM, MIN_ZOOM } from "../core/view";
-import { memo, type ReactNode } from "react";
+import { memo, useId, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
     dockBlockDef,
@@ -271,6 +271,7 @@ export function Inspector({
     collab,
     history,
 }: InspectorProps) {
+    const labelId = useId();
     const { chart } = editor;
     const backgroundFile = chart.backgroundFile;
     const videoFile = chart.videoFile;
@@ -445,9 +446,13 @@ export function Inspector({
                                 className="inline-row"
                                 title="#SAMPLELENGTH. 0 uses the game's default. A preview that would end after the song makes the game pick its own start."
                             >
-                                <span>Length</span>
+                                <span id={`${labelId}-preview-length`}>
+                                    Length
+                                </span>
                                 <div className="unit-input">
                                     <NumberField
+                                        ariaLabelledBy={`${labelId}-preview-length`}
+                                        unit="s"
                                         value={
                                             (chart.previewLengthMs ?? 0) / 1000
                                         }
@@ -524,7 +529,7 @@ export function Inspector({
                                     : `Using library default (${audio.libraryDefaultAudioOffset} ms). Edit to set a custom offset for this map.`
                             }
                         >
-                            <span>
+                            <span id={`${labelId}-map-offset`}>
                                 Map offset
                                 {audio.mapAudioOffsetOverridden ? " *" : ""}
                             </span>
@@ -540,6 +545,8 @@ export function Inspector({
                                     </button>
                                 )}
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-map-offset`}
+                                    unit="ms"
                                     value={audio.effectiveAudioOffset}
                                     min={MIN_AUDIO_OFFSET}
                                     max={MAX_AUDIO_OFFSET}
@@ -669,11 +676,16 @@ export function Inspector({
                                     disabled={!view.canEditVideo}
                                 >
                                     <div className="inline-row">
-                                        <span title="Song time at which the video starts">
+                                        <span
+                                            id={`${labelId}-video-offset`}
+                                            title="Song time at which the video starts"
+                                        >
                                             Offset
                                         </span>
                                         <div className="unit-input">
                                             <OffsetStepper
+                                                ariaLabelledBy={`${labelId}-video-offset`}
+                                                unit="ms"
                                                 value={chart.videoOffsetMs ?? 0}
                                                 min={MIN_VIDEO_OFFSET_MS}
                                                 max={MAX_VIDEO_OFFSET_MS}
@@ -758,7 +770,7 @@ export function Inspector({
         return (
             <div className="field-row" key={mm.key}>
                 <div className="field-header">
-                    <span>{mm.label}</span>
+                    <span id={`${labelId}-minimap-${mm.key}`}>{mm.label}</span>
                     <span className="field-value">
                         {layout.hidden ? "Hidden" : `${layout.width} px`}
                     </span>
@@ -779,8 +791,11 @@ export function Inspector({
                 {!layout.hidden && (
                     <>
                         <div className="inline-row">
-                            <span>Position</span>
+                            <span id={`${labelId}-minimap-${mm.key}-position`}>
+                                Position
+                            </span>
                             <select
+                                aria-labelledby={`${labelId}-minimap-${mm.key} ${labelId}-minimap-${mm.key}-position`}
                                 title="Side of the playfield the minimap is attached to (Customize layout also allows a free spot)"
                                 value={free ? "free" : String(layout.position)}
                                 onChange={(e) => {
@@ -803,6 +818,8 @@ export function Inspector({
                         </div>
                         <input
                             type="range"
+                            aria-label={`${mm.label} width`}
+                            aria-valuetext={`${layout.width} px`}
                             title="Minimap width"
                             min={MIN_MINIMAP_WIDTH}
                             max={MAX_MINIMAP_WIDTH}
@@ -845,13 +862,14 @@ export function Inspector({
                     <h3 className="section-title">View</h3>
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Zoom</span>
+                            <span id={`${labelId}-zoom`}>Zoom</span>
                             <span className="field-value">
                                 {view.settings.pxPerMs.toFixed(2)}
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-zoom`}
                             title="Scroll speed (Ctrl + Wheel on the field)"
                             min={MIN_ZOOM}
                             max={MAX_ZOOM}
@@ -938,7 +956,7 @@ export function Inspector({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>
+                            <span id={`${labelId}-field-position`}>
                                 Playfield position
                                 {view.fieldAnchorSplit ? " (split view)" : ""}
                             </span>
@@ -949,6 +967,8 @@ export function Inspector({
                         <div className="inline-row">
                             <input
                                 type="range"
+                                aria-labelledby={`${labelId}-field-position`}
+                                aria-valuetext={`${Math.round(view.fieldAnchor * 100)}%`}
                                 style={{ flex: 1 }}
                                 title={
                                     view.fieldAnchorSplit

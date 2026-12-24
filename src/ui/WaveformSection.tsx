@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Settings } from "../core/settings";
 import {
     clampSpecFreqHz,
@@ -107,6 +107,7 @@ export function WaveformSection({
     onChangeFilter,
     onToggleAudition,
 }: WaveformSectionProps) {
+    const labelId = useId();
     const [presetsOpen, setPresetsOpen] = useState(false);
     const [draftName, setDraftName] = useState("");
     const [includeVisuals, setIncludeVisuals] = useState(true);
@@ -308,13 +309,17 @@ export function WaveformSection({
                 <>
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Opacity</span>
+                            <span id={`${labelId}-waveform-opacity`}>
+                                Opacity
+                            </span>
                             <span className="field-value">
                                 {Math.round(settings.waveformOpacity * 100)}%
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-waveform-opacity`}
+                            aria-valuetext={`${Math.round(settings.waveformOpacity * 100)}%`}
                             min={MIN_WAVEFORM_OPACITY}
                             max={MAX_WAVEFORM_OPACITY}
                             step={0.05}
@@ -332,13 +337,17 @@ export function WaveformSection({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Gain (zoom)</span>
+                            <span id={`${labelId}-waveform-gain`}>
+                                Gain (zoom)
+                            </span>
                             <span className="field-value">
                                 {settings.waveformGain.toFixed(1)}x
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-waveform-gain`}
+                            aria-valuetext={`${settings.waveformGain.toFixed(1)}x`}
                             title="Amplify quiet passages"
                             min={MIN_WAVEFORM_GAIN}
                             max={MAX_WAVEFORM_GAIN}
@@ -355,13 +364,15 @@ export function WaveformSection({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Threshold</span>
+                            <span id={`${labelId}-threshold`}>Threshold</span>
                             <span className="field-value">
                                 {Math.round(settings.waveformThreshold * 100)}%
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-threshold`}
+                            aria-valuetext={`${Math.round(settings.waveformThreshold * 100)}%`}
                             title="Hide quiet background floor below this level"
                             min={MIN_WAVEFORM_THRESHOLD}
                             max={MAX_WAVEFORM_THRESHOLD}
@@ -513,6 +524,7 @@ export function WaveformSection({
                                     <div className="wf-preset-create-row">
                                         <input
                                             type="text"
+                                            aria-label="Preset name"
                                             value={draftName}
                                             maxLength={40}
                                             placeholder="Preset name…"
@@ -561,13 +573,15 @@ export function WaveformSection({
                         <>
                             <div className="field-row">
                                 <div className="field-header">
-                                    <span>Cutoff</span>
+                                    <span id={`${labelId}-cutoff`}>Cutoff</span>
                                     <span className="field-value">
                                         {formatFreqHz(filter.freqHz)}
                                     </span>
                                 </div>
                                 <input
                                     type="range"
+                                    aria-labelledby={`${labelId}-cutoff`}
+                                    aria-valuetext={formatFreqHz(filter.freqHz)}
                                     min={0}
                                     max={1}
                                     step={0.005}
@@ -586,7 +600,9 @@ export function WaveformSection({
                             {filter.mode === "bpf" && (
                                 <div className="field-row">
                                     <div className="field-header">
-                                        <span>Bandwidth (Q)</span>
+                                        <span id={`${labelId}-bandwidth`}>
+                                            Bandwidth (Q)
+                                        </span>
                                         <span className="field-value">
                                             {filter.q.toFixed(
                                                 filter.q < 2 ? 2 : 1,
@@ -595,6 +611,8 @@ export function WaveformSection({
                                     </div>
                                     <input
                                         type="range"
+                                        aria-labelledby={`${labelId}-bandwidth`}
+                                        aria-valuetext={filter.q.toFixed(filter.q < 2 ? 2 : 1)}
                                         title="Higher Q = narrower frequency band"
                                         min={0}
                                         max={1}
@@ -640,13 +658,17 @@ export function WaveformSection({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Opacity</span>
+                            <span id={`${labelId}-spectrogram-opacity`}>
+                                Opacity
+                            </span>
                             <span className="field-value">
                                 {Math.round(settings.spectrogramOpacity * 100)}%
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-spectrogram-opacity`}
+                            aria-valuetext={`${Math.round(settings.spectrogramOpacity * 100)}%`}
                             min={MIN_SPEC_OPACITY}
                             max={MAX_SPEC_OPACITY}
                             step={0.05}
@@ -661,8 +683,9 @@ export function WaveformSection({
                     </div>
 
                     <div className="inline-row">
-                        <span>Palette</span>
+                        <span id={`${labelId}-palette`}>Palette</span>
                         <select
+                            aria-labelledby={`${labelId}-palette`}
                             value={settings.spectrogramPalette}
                             onChange={(e) =>
                                 onChangeSetting(
@@ -713,13 +736,17 @@ export function WaveformSection({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Min freq (left)</span>
+                            <span id={`${labelId}-min-freq`}>
+                                Min freq (left)
+                            </span>
                             <span className="field-value">
                                 {formatFreqHz(settings.spectrogramMinHz)}
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-min-freq`}
+                            aria-valuetext={formatFreqHz(settings.spectrogramMinHz)}
                             min={0}
                             max={1}
                             step={0.005}
@@ -742,13 +769,17 @@ export function WaveformSection({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Max freq (right)</span>
+                            <span id={`${labelId}-max-freq`}>
+                                Max freq (right)
+                            </span>
                             <span className="field-value">
                                 {formatFreqHz(settings.spectrogramMaxHz)}
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-max-freq`}
+                            aria-valuetext={formatFreqHz(settings.spectrogramMaxHz)}
                             min={0}
                             max={1}
                             step={0.005}
@@ -773,7 +804,9 @@ export function WaveformSection({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Gain (brightness)</span>
+                            <span id={`${labelId}-spectrogram-gain`}>
+                                Gain (brightness)
+                            </span>
                             <span className="field-value">
                                 {settings.spectrogramGainDb >= 0
                                     ? `+${settings.spectrogramGainDb}`
@@ -783,6 +816,8 @@ export function WaveformSection({
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-spectrogram-gain`}
+                            aria-valuetext={`${settings.spectrogramGainDb >= 0 ? "+" : ""}${settings.spectrogramGainDb} dB`}
                             title="Shift spectrogram brightness up or down (dB)"
                             min={MIN_SPEC_GAIN_DB}
                             max={MAX_SPEC_GAIN_DB}
@@ -799,13 +834,17 @@ export function WaveformSection({
 
                     <div className="field-row">
                         <div className="field-header">
-                            <span>Contrast (range)</span>
+                            <span id={`${labelId}-contrast`}>
+                                Contrast (range)
+                            </span>
                             <span className="field-value">
                                 {settings.spectrogramRangeDb} dB
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-contrast`}
+                            aria-valuetext={`${settings.spectrogramRangeDb} dB`}
                             title="Lower dB range = higher contrast (hides quiet background)"
                             min={MIN_SPEC_RANGE_DB}
                             max={MAX_SPEC_RANGE_DB}

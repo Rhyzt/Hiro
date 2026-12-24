@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
     CHORD_VOLUME_LABELS,
     CHORD_VOLUME_SLOTS,
@@ -25,6 +25,7 @@ export function ChordVolumesSection({
     equalChords,
     onChange,
 }: ChordVolumesSectionProps) {
+    const labelId = useId();
     const [keyCount, setKeyCount] = useState(() =>
         initialKeyCount >= 1 && initialKeyCount <= 18 ? initialKeyCount : 4,
     );
@@ -77,13 +78,17 @@ export function ChordVolumesSection({
                 {values.slice(0, maxSlot).map((v, slot) => (
                     <div key={slot} className="field-row">
                         <div className="field-header">
-                            <span>{CHORD_VOLUME_LABELS[slot]}</span>
+                            <span id={`${labelId}-chord-${slot}`}>
+                                {CHORD_VOLUME_LABELS[slot]}
+                            </span>
                             <span className="field-value">
                                 {Math.round(v * 100)}%
                             </span>
                         </div>
                         <input
                             type="range"
+                            aria-labelledby={`${labelId}-chord-${slot}`}
+                            aria-valuetext={`${Math.round(v * 100)}%`}
                             min={0}
                             max={MAX_CHORD_VOLUME}
                             step={0.05}

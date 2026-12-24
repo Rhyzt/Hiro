@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import { DEFAULT_LINE_SOUND, isKiaiEffect } from "../core/hitsounds";
 import { ResnapSection } from "./ResnapSection";
@@ -89,9 +89,11 @@ function activeIndexAt(points: TimingPoint[], time: number): number {
 }
 
 function BpmField({
+    ariaLabelledBy,
     value,
     onChange,
 }: {
+    ariaLabelledBy: string;
     value: number;
     onChange: (bpm: number) => void;
 }) {
@@ -115,6 +117,7 @@ function BpmField({
     return (
         <input
             type="text"
+            aria-labelledby={ariaLabelledBy}
             inputMode="decimal"
             className="num-field"
             style={{ width: 84 }}
@@ -169,6 +172,7 @@ export function TimingPanel({
     onUpdateSv,
     onRemoveSv,
 }: TimingPanelProps) {
+    const labelId = useId();
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [taps, setTaps] = useState<number[]>([]);
     const pendingFocusTimeRef = useRef<number | null>(null);
@@ -360,9 +364,11 @@ export function TimingPanel({
                         </div>
 
                         <div className="inline-row">
-                            <span>Offset</span>
+                            <span id={`${labelId}-offset`}>Offset</span>
                             <div className="unit-input">
                                 <OffsetStepper
+                                    ariaLabelledBy={`${labelId}-offset`}
+                                    unit="ms"
                                     value={selected.time}
                                     fieldValue={Math.round(selected.time)}
                                     min={-36000000}
@@ -391,9 +397,10 @@ export function TimingPanel({
                         </div>
 
                         <div className="inline-row">
-                            <span>BPM</span>
+                            <span id={`${labelId}-bpm`}>BPM</span>
                             <div className="unit-input">
                                 <BpmField
+                                    ariaLabelledBy={`${labelId}-bpm`}
                                     value={selected.bpm}
                                     onChange={(bpm) =>
                                         handleUpdate({ bpm })
@@ -425,9 +432,11 @@ export function TimingPanel({
                         </div>
 
                         <div className="inline-row">
-                            <span>Meter</span>
+                            <span id={`${labelId}-meter`}>Meter</span>
                             <div className="unit-input">
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-meter`}
+                                    unit="/ 4"
                                     value={selected.meter}
                                     min={MIN_METER}
                                     max={MAX_METER}
@@ -503,8 +512,11 @@ export function TimingPanel({
                             </div>
 
                             <div className="inline-row">
-                                <span>Custom index</span>
+                                <span id={`${labelId}-index`}>
+                                    Custom index
+                                </span>
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-index`}
                                     value={
                                         selected.sound?.sampleIndex ??
                                         DEFAULT_LINE_SOUND.sampleIndex
@@ -522,9 +534,11 @@ export function TimingPanel({
                             </div>
 
                             <div className="inline-row">
-                                <span>Volume</span>
+                                <span id={`${labelId}-volume`}>Volume</span>
                                 <div className="unit-input">
                                     <NumberField
+                                        ariaLabelledBy={`${labelId}-volume`}
+                                        unit="%"
                                         value={
                                             selected.sound?.volume ??
                                             DEFAULT_LINE_SOUND.volume

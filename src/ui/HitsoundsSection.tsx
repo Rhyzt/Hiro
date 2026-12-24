@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type {
     NoteHitsoundPatch,
     SelectedHitsoundSummary,
@@ -39,6 +40,7 @@ export function HitsoundsSection({
     onPreviewSelected,
     onImportFiles,
 }: HitsoundsSectionProps) {
+    const labelId = useId();
     const disabled = summary.count === 0;
     const isSm = chartFormat === "sm" || chartFormat === "ssc";
 
@@ -235,10 +237,14 @@ export function HitsoundsSection({
                     </div>
 
                     <div className="inline-row">
-                        <span title="0 inherits the active red/green line custom index">
+                        <span
+                            id={`${labelId}-index`}
+                            title="0 inherits the active red/green line custom index"
+                        >
                             Custom index
                         </span>
                         <NumberField
+                            ariaLabelledBy={`${labelId}-index`}
                             value={summary.index === "mixed" ? 0 : summary.index}
                             min={0}
                             max={9999}
@@ -251,11 +257,16 @@ export function HitsoundsSection({
                     </div>
 
                     <div className="inline-row">
-                        <span title="0 inherits the active red/green line volume (1–100 overrides)">
+                        <span
+                            id={`${labelId}-volume`}
+                            title="0 inherits the active red/green line volume (1–100 overrides)"
+                        >
                             Volume
                         </span>
                         <div className="unit-input">
                             <NumberField
+                                ariaLabelledBy={`${labelId}-volume`}
+                                unit={summary.volume === 0 ? "auto" : "%"}
                                 value={
                                     summary.volume === "mixed" ? 0 : summary.volume
                                 }

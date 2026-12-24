@@ -1,5 +1,5 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
     buildExportPlan,
     DEFAULT_CONVERTED_OSU_DIFFICULTY,
@@ -62,11 +62,13 @@ function OsuDifficultyFields({
     disabled,
     onChange,
 }: OsuDifficultyFieldsProps) {
+    const labelId = useId();
     return (
         <fieldset className="plain-fieldset" disabled={disabled}>
             <div className="inline-row">
-                <span>HP</span>
+                <span id={`${labelId}-hp`}>HP</span>
                 <NumberField
+                    ariaLabelledBy={`${labelId}-hp`}
                     value={value.hp}
                     min={MIN_DIFF_STAT}
                     max={MAX_DIFF_STAT}
@@ -74,8 +76,9 @@ function OsuDifficultyFields({
                     width={58}
                     onChange={(hp) => onChange({ hp })}
                 />
-                <span>OD</span>
+                <span id={`${labelId}-od`}>OD</span>
                 <NumberField
+                    ariaLabelledBy={`${labelId}-od`}
                     value={value.od}
                     min={MIN_DIFF_STAT}
                     max={MAX_DIFF_STAT}
@@ -109,6 +112,7 @@ export function ExportModal({
     onClose,
     onExported,
 }: ExportModalProps) {
+    const labelId = useId();
     const safeActiveIdx =
         charts.length > 0
             ? Math.min(Math.max(0, activeIndex), charts.length - 1)
@@ -744,6 +748,7 @@ export function ExportModal({
 
                     <div className="inline-row">
                         <span
+                            id={`${labelId}-offset`}
                             className="field-label"
                             title="Optional timestamp shift baked only into the exported copy"
                         >
@@ -751,6 +756,8 @@ export function ExportModal({
                         </span>
                         <div className="unit-input">
                             <NumberField
+                                ariaLabelledBy={`${labelId}-offset`}
+                                unit="ms"
                                 value={offsetMs}
                                 min={-10000}
                                 max={10000}
@@ -948,8 +955,12 @@ export function ExportModal({
                         </div>
 
                         <div className="unit-input">
-                            <span className="field-label">Offset</span>
+                            <span id={`${labelId}-template-offset`} className="field-label">
+                                Offset
+                            </span>
                             <NumberField
+                                ariaLabelledBy={`${labelId}-template-offset`}
+                                unit="ms"
                                 value={offsetMs}
                                 min={-10000}
                                 max={10000}

@@ -1,6 +1,7 @@
 import {
     useCallback,
     useEffect,
+    useId,
     useLayoutEffect,
     useMemo,
     useRef,
@@ -168,6 +169,7 @@ export function OptionsModal({
     onCheckForUpdates,
     onClose,
 }: OptionsModalProps) {
+    const labelId = useId();
     const [tab, setTab] = useState<OptionsTab>(initialTab);
     // Search: every tab but Controls is shown, only the sections that match
     const [query, setQuery] = useState("");
@@ -416,8 +418,11 @@ export function OptionsModal({
 
                             {settings.autosaveEnabled && (
                                 <div className="inline-row">
-                                    <span>Autosave interval</span>
+                                    <span id={`${labelId}-autosave-interval`}>
+                                        Autosave interval
+                                    </span>
                                     <select
+                                        aria-labelledby={`${labelId}-autosave-interval`}
                                         value={settings.autosaveIntervalSec}
                                         onChange={(e) =>
                                             onChange(
@@ -576,7 +581,9 @@ export function OptionsModal({
                             </label>
                             <div className="field-row">
                                 <div className="field-header">
-                                    <span>Message sound volume</span>
+                                    <span id={`${labelId}-chat-volume`}>
+                                        Message sound volume
+                                    </span>
                                     <span className="field-value">
                                         {Math.round(
                                             settings.collabChatSoundVolume * 100,
@@ -586,6 +593,8 @@ export function OptionsModal({
                                 </div>
                                 <input
                                     type="range"
+                                    aria-labelledby={`${labelId}-chat-volume`}
+                                    aria-valuetext={`${Math.round(settings.collabChatSoundVolume * 100)}%`}
                                     min={0}
                                     max={1}
                                     step={0.01}
@@ -677,8 +686,11 @@ export function OptionsModal({
                                 className="inline-row"
                                 title="Diff: plays the clicked difficulty's preview, and the first difficulty of each set you move to"
                             >
-                                <span>Audio preview</span>
+                                <span id={`${labelId}-audio-preview`}>
+                                    Audio preview
+                                </span>
                                 <select
+                                    aria-labelledby={`${labelId}-audio-preview`}
                                     value={
                                         settings.libraryAutoPreviewDiff
                                             ? "diff"
@@ -851,8 +863,11 @@ export function OptionsModal({
                             </p>
 
                             <div className="inline-row">
-                                <span>Delete backups</span>
+                                <span id={`${labelId}-backup-age`}>
+                                    Delete backups
+                                </span>
                                 <select
+                                    aria-labelledby={`${labelId}-backup-age`}
                                     value={backupAge}
                                     disabled={backupPurging}
                                     onChange={(e) => {
@@ -1041,7 +1056,9 @@ export function OptionsModal({
                             <h4 className="section-title">Volume</h4>
                             <div className="field-row">
                                 <div className="field-header">
-                                    <span>Master volume</span>
+                                    <span id={`${labelId}-master-volume`}>
+                                        Master volume
+                                    </span>
                                     <div className="inline-row">
                                         <button
                                             type="button"
@@ -1071,6 +1088,8 @@ export function OptionsModal({
                                 </div>
                                 <input
                                     type="range"
+                                    aria-labelledby={`${labelId}-master-volume`}
+                                    aria-valuetext={`${Math.round(settings.masterVolume * 100)}%`}
                                     min={0}
                                     max={1}
                                     step={0.01}
@@ -1087,7 +1106,9 @@ export function OptionsModal({
                             <div className="options-grid-2">
                                 <div className="field-row">
                                     <div className="field-header">
-                                        <span>Music volume</span>
+                                        <span id={`${labelId}-music-volume`}>
+                                            Music volume
+                                        </span>
                                         <div className="inline-row">
                                             <button
                                                 type="button"
@@ -1118,6 +1139,8 @@ export function OptionsModal({
                                     </div>
                                     <input
                                         type="range"
+                                        aria-labelledby={`${labelId}-music-volume`}
+                                        aria-valuetext={`${Math.round(settings.musicVolume * 100)}%`}
                                         min={0}
                                         max={1}
                                         step={0.01}
@@ -1133,7 +1156,9 @@ export function OptionsModal({
 
                                 <div className="field-row">
                                     <div className="field-header">
-                                        <span>Hitsounds volume</span>
+                                        <span id={`${labelId}-hitsounds-volume`}>
+                                            Hitsounds volume
+                                        </span>
                                         <span className="field-value">
                                             {Math.round(
                                                 settings.clickVolume * 100,
@@ -1143,6 +1168,8 @@ export function OptionsModal({
                                     </div>
                                     <input
                                         type="range"
+                                        aria-labelledby={`${labelId}-hitsounds-volume`}
+                                        aria-valuetext={`${Math.round(settings.clickVolume * 100)}%`}
                                         min={0}
                                         max={MAX_CLICK_VOLUME}
                                         step={0.01}
@@ -1159,7 +1186,9 @@ export function OptionsModal({
 
                                 <div className="field-row">
                                     <div className="field-header">
-                                        <span>Beat clicks volume</span>
+                                        <span id={`${labelId}-metronome-volume`}>
+                                            Beat clicks volume
+                                        </span>
                                         <span className="field-value">
                                             {Math.round(
                                                 settings.metronomeVolume *
@@ -1170,6 +1199,8 @@ export function OptionsModal({
                                     </div>
                                     <input
                                         type="range"
+                                        aria-labelledby={`${labelId}-metronome-volume`}
+                                        aria-valuetext={`${Math.round(settings.metronomeVolume * 100)}%`}
                                         min={0}
                                         max={1}
                                         step={0.01}
@@ -1192,9 +1223,13 @@ export function OptionsModal({
                                     className="inline-row"
                                     title="How much the Increase / Decrease rate shortcuts change the playback rate"
                                 >
-                                    <span>Rate shortcut step</span>
+                                    <span id={`${labelId}-rate-step`}>
+                                        Rate shortcut step
+                                    </span>
                                     <div className="unit-input">
                                         <NumberField
+                                            ariaLabelledBy={`${labelId}-rate-step`}
+                                            unit="x"
                                             value={settings.rateStep}
                                             min={MIN_RATE_STEP}
                                             max={MAX_RATE_STEP}
@@ -1232,9 +1267,13 @@ export function OptionsModal({
                                     className="inline-row"
                                     title="Positive values make note clicks sound earlier"
                                 >
-                                    <span>Click offset</span>
+                                    <span id={`${labelId}-click-offset`}>
+                                        Click offset
+                                    </span>
                                     <div className="unit-input">
                                         <NumberField
+                                            ariaLabelledBy={`${labelId}-click-offset`}
+                                            unit="ms"
                                             value={settings.clickOffsetMs}
                                             min={MIN_CLICK_OFFSET}
                                             max={MAX_CLICK_OFFSET}
@@ -1422,9 +1461,13 @@ export function OptionsModal({
                                         key={opt.kind}
                                         className="inline-row"
                                     >
-                                        <span>{opt.label}</span>
+                                        <span id={`${labelId}-offset-${opt.kind}`}>
+                                            {opt.label}
+                                        </span>
                                         <div className="unit-input">
                                             <NumberField
+                                                ariaLabelledBy={`${labelId}-offset-${opt.kind}`}
+                                                unit="ms"
                                                 value={defaultAudioOffsetForLibrary(
                                                     opt.kind,
                                                     settings.libraryAudioOffsets,
@@ -1485,13 +1528,17 @@ export function OptionsModal({
                             <h4 className="section-title">Mapping Field</h4>
                             <div className="field-row">
                                 <div className="field-header">
-                                    <span>Section label size</span>
+                                    <span id={`${labelId}-section-label-size`}>
+                                        Section label size
+                                    </span>
                                     <span className="field-value">
                                         {settings.sectionLabelFontSize}px
                                     </span>
                                 </div>
                                 <input
                                     type="range"
+                                    aria-labelledby={`${labelId}-section-label-size`}
+                                    aria-valuetext={`${settings.sectionLabelFontSize}px`}
                                     min={MIN_SECTION_LABEL_FONT_SIZE}
                                     max={MAX_SECTION_LABEL_FONT_SIZE}
                                     step={1}
@@ -1611,7 +1658,9 @@ export function OptionsModal({
                                             )
                                         }
                                     />
-                                    <span>Fast scroll while playing</span>
+                                    <span id={`${labelId}-fast-scroll`}>
+                                        Fast scroll while playing
+                                    </span>
                                 </label>
 
                                 {settings.fastScrollOnPlay && (
@@ -1640,6 +1689,8 @@ export function OptionsModal({
                                         ))}
                                         <div className="unit-input">
                                             <NumberField
+                                                ariaLabelledBy={`${labelId}-fast-scroll`}
+                                                unit="× 1/1"
                                                 value={
                                                     settings.fastScrollBeats
                                                 }
@@ -1689,9 +1740,13 @@ export function OptionsModal({
                                 className="inline-row"
                                 title="Seconds a playtest starts before its position (real time at any rate). Notes before it are dimmed and not judged. 0 turns it off."
                             >
-                                <span>Lead-in time (0 = off)</span>
+                                <span id={`${labelId}-lead-in`}>
+                                    Lead-in time (0 = off)
+                                </span>
                                 <div className="unit-input">
                                     <NumberField
+                                        ariaLabelledBy={`${labelId}-lead-in`}
+                                        unit="s"
                                         value={settings.playtestLeadInSec}
                                         min={0}
                                         max={MAX_PLAYTEST_LEAD_IN_SEC}
@@ -1711,8 +1766,11 @@ export function OptionsModal({
                                 className="inline-row"
                                 title="White line at the hit position, in Playtest and Showcase. Follow skin uses JudgementLine from the skin's skin.ini and shows the line when it has none."
                             >
-                                <span>Judgement line (also in Showcase)</span>
+                                <span id={`${labelId}-judgement-line`}>
+                                    Judgement line (also in Showcase)
+                                </span>
                                 <select
+                                    aria-labelledby={`${labelId}-judgement-line`}
                                     value={settings.playtestJudgementLine}
                                     onChange={(e) =>
                                         onChange(
@@ -1735,8 +1793,11 @@ export function OptionsModal({
                                 className="inline-row"
                                 title="How the density graph in the bottom bar is colored"
                             >
-                                <span>Timeline density colors</span>
+                                <span id={`${labelId}-density-colors`}>
+                                    Timeline density colors
+                                </span>
                                 <select
+                                    aria-labelledby={`${labelId}-density-colors`}
                                     value={settings.densityColorMode}
                                     onChange={(e) =>
                                         onChange(
@@ -1898,6 +1959,7 @@ export function OptionsModal({
                             <div className="snap-color-add">
                                 <input
                                     type="text"
+                                    aria-label="Custom snap"
                                     placeholder="Custom snap (e.g. 1/5 or 1.5)"
                                     value={customSnapInput}
                                     onChange={(e) => {
@@ -1944,7 +2006,9 @@ export function OptionsModal({
                             <h4 className="section-title">Interface Size</h4>
                             <div className="field-row">
                                 <div className="field-header">
-                                    <span>Scale</span>
+                                    <span id={`${labelId}-ui-scale`}>
+                                        Scale
+                                    </span>
                                     <div className="inline-row">
                                         <button
                                             type="button"
@@ -1969,6 +2033,8 @@ export function OptionsModal({
                                     would move the slider under the pointer */}
                                 <input
                                     type="range"
+                                    aria-labelledby={`${labelId}-ui-scale`}
+                                    aria-valuetext={`${Math.round((uiScaleDraft ?? settings.uiScale) * 100)}%`}
                                     min={MIN_UI_SCALE}
                                     max={MAX_UI_SCALE}
                                     step={0.05}
@@ -1990,7 +2056,9 @@ export function OptionsModal({
                             <h4 className="section-title">Background &amp; Video</h4>
                             <div className="field-row">
                                 <div className="field-header">
-                                    <span>Background dim</span>
+                                    <span id={`${labelId}-background-dim`}>
+                                        Background dim
+                                    </span>
                                     <span className="field-value">
                                         {Math.round(
                                             settings.backgroundDim * 100,
@@ -2000,6 +2068,8 @@ export function OptionsModal({
                                 </div>
                                 <input
                                     type="range"
+                                    aria-labelledby={`${labelId}-background-dim`}
+                                    aria-valuetext={`${Math.round(settings.backgroundDim * 100)}%`}
                                     min={0}
                                     max={1}
                                     step={0.05}
@@ -2015,7 +2085,9 @@ export function OptionsModal({
 
                             <div className="field-row">
                                 <div className="field-header">
-                                    <span>Field opacity</span>
+                                    <span id={`${labelId}-field-opacity`}>
+                                        Field opacity
+                                    </span>
                                     <span className="field-value">
                                         {Math.round(
                                             settings.fieldOpacity * 100,
@@ -2025,6 +2097,8 @@ export function OptionsModal({
                                 </div>
                                 <input
                                     type="range"
+                                    aria-labelledby={`${labelId}-field-opacity`}
+                                    aria-valuetext={`${Math.round(settings.fieldOpacity * 100)}%`}
                                     min={0}
                                     max={1}
                                     step={0.01}

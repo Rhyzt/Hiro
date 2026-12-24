@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { usePlaybackClock, usePlaybackSelector } from "../app/playbackTime";
 import type { Chart } from "../core/model";
 import {
@@ -30,9 +30,11 @@ interface ResnapSectionProps {
 }
 
 function BpmInlineField({
+    ariaLabelledBy,
     value,
     onChange,
 }: {
+    ariaLabelledBy: string;
     value: number;
     onChange: (bpm: number) => void;
 }) {
@@ -56,6 +58,7 @@ function BpmInlineField({
     return (
         <input
             type="text"
+            aria-labelledby={ariaLabelledBy}
             inputMode="decimal"
             className="num-field"
             style={{ width: 78 }}
@@ -90,6 +93,7 @@ export function ResnapSection({
     active = true,
     onApply,
 }: ResnapSectionProps) {
+    const labelId = useId();
     const lastPreviewRef = useRef<TimingTransformResult | null>(null);
     const playbackClock = usePlaybackClock();
     // The timing point object keeps its identity, so this only re-renders
@@ -357,9 +361,11 @@ export function ResnapSection({
                 {(effectiveScope === "fromAnchor" || mode === "remap") && (
                     <>
                         <div className="inline-row">
-                            <span>Anchor</span>
+                            <span id={`${labelId}-anchor`}>Anchor</span>
                             <div className="unit-input">
                                 <NumberField
+                                    ariaLabelledBy={`${labelId}-anchor`}
+                                    unit="ms"
                                     value={anchorMs}
                                     min={-36000000}
                                     max={360000000}
@@ -451,9 +457,11 @@ export function ResnapSection({
                         className="inline-row"
                         title="Only re-snap notes within this distance from a grid line (0 = unlimited)"
                     >
-                        <span>Max tolerance</span>
+                        <span id={`${labelId}-tolerance`}>Max tolerance</span>
                         <div className="unit-input">
                             <NumberField
+                                ariaLabelledBy={`${labelId}-tolerance`}
+                                unit="ms"
                                 value={maxToleranceMs}
                                 min={0}
                                 max={500}
@@ -504,9 +512,10 @@ export function ResnapSection({
                     </p>
 
                     <div className="inline-row">
-                        <span>Source BPM</span>
+                        <span id={`${labelId}-source-bpm`}>Source BPM</span>
                         <div className="unit-input">
                             <BpmInlineField
+                                ariaLabelledBy={`${labelId}-source-bpm`}
                                 value={sourceBpm}
                                 onChange={setSourceBpm}
                             />
@@ -530,9 +539,10 @@ export function ResnapSection({
                     </div>
 
                     <div className="inline-row">
-                        <span>Target BPM</span>
+                        <span id={`${labelId}-target-bpm`}>Target BPM</span>
                         <div className="unit-input">
                             <BpmInlineField
+                                ariaLabelledBy={`${labelId}-target-bpm`}
                                 value={targetBpm}
                                 onChange={setTargetBpm}
                             />
@@ -567,9 +577,11 @@ export function ResnapSection({
                                 : undefined
                         }
                     >
-                        <span>Offset delta</span>
+                        <span id={`${labelId}-offset-delta`}>Offset delta</span>
                         <div className="unit-input">
                             <NumberField
+                                ariaLabelledBy={`${labelId}-offset-delta`}
+                                unit="ms"
                                 value={effectiveRemapOffsetMs}
                                 min={-60000}
                                 max={60000}
@@ -633,9 +645,11 @@ export function ResnapSection({
                     </p>
 
                     <div className="inline-row">
-                        <span>Shift</span>
+                        <span id={`${labelId}-shift`}>Shift</span>
                         <div className="unit-input">
                             <NumberField
+                                ariaLabelledBy={`${labelId}-shift`}
+                                unit="ms"
                                 value={shiftDeltaMs}
                                 min={-600000}
                                 max={600000}

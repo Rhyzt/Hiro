@@ -1379,6 +1379,8 @@ export function ShowcaseView({
                     <span>BG</span>
                     <input
                         type="range"
+                        aria-label="BG opacity"
+                        aria-valuetext={`${Math.round(layout.backgroundOpacity * 100)}%`}
                         min={0}
                         max={1}
                         step={0.05}

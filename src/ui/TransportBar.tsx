@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { usePlaybackTime } from "../app/playbackTime";
 import { parseSeekInput, type ParsedModTimestamp } from "../core/modTimestamp";
 import { clampRate, MAX_RATE, MIN_RATE } from "../core/settings";
@@ -153,6 +153,7 @@ export function TransportBar({
     onDivisorChange,
     onRateChange,
 }: TransportBarProps) {
+    const labelId = useId();
     const time = usePlaybackTime();
     const onBookmark = findBookmarkNear(chart.bookmarks, time) !== -1;
     const hasPrevBm = prevBookmark(chart.bookmarks, time) !== null;
@@ -254,7 +255,9 @@ export function TransportBar({
                 className="transport-group transport-pill"
                 title="Playback speed (0.10x to 3.00x)"
             >
-                <span className="transport-label">Rate</span>
+                <span id={`${labelId}-rate`} className="transport-label">
+                    Rate
+                </span>
                 <div className="rate-stepper">
                     <button
                         className="btn-step"
@@ -268,6 +271,8 @@ export function TransportBar({
                         <MinusIcon size={12} />
                     </button>
                     <NumberField
+                        ariaLabelledBy={`${labelId}-rate`}
+                        unit="x"
                         value={playbackRate}
                         min={MIN_RATE}
                         max={MAX_RATE}
