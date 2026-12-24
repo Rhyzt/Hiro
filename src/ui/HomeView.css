@@ -85,12 +85,12 @@
     display: flex;
     align-items: center;
     gap: 16px;
-    font-size: 64px;
+    font-size: var(--fs-display);
     line-height: 1;
     font-weight: 800;
     letter-spacing: 0.14em;
     margin: 0;
-    color: #f4f6ff;
+    color: var(--text-primary);
 }
 
 .home-brand-mark {
@@ -113,17 +113,17 @@
     min-height: 110px;
     padding: 12px 14px;
     text-align: left;
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--bg-dock);
-    border: 1px solid rgba(82, 209, 140, 0.45);
+    border: 1px solid var(--ok-border);
     color: var(--text-primary);
     cursor: pointer;
 }
 
 .home-resume-card:hover,
 .home-resume-card:focus-visible {
-    border-color: #52d18c;
-    box-shadow: 0 0 0 1px rgba(82, 209, 140, 0.25);
+    border-color: var(--ok);
+    box-shadow: 0 0 0 1px rgba(var(--ok-rgb), 0.25);
     outline: none;
 }
 
@@ -168,18 +168,18 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 10px;
+    font-size: var(--fs-xs);
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;
-    color: #7ee3ab;
+    color: var(--ok-text);
 }
 
 .home-resume-title {
-    font-size: 16px;
+    font-size: var(--fs-xl);
     font-weight: 700;
     line-height: 1.25;
-    color: #f4f6ff;
+    color: var(--text-primary);
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -189,8 +189,8 @@
 }
 
 .home-resume-diff {
-    font-size: 12px;
-    color: #c9cde0;
+    font-size: var(--fs-sm);
+    color: var(--text-secondary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -207,14 +207,14 @@
     min-height: 104px;
     padding: 14px 16px;
     text-align: left;
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: linear-gradient(
         135deg,
         rgba(var(--accent-rgb), 0.34),
         rgba(var(--accent-rgb), 0.1)
     );
     border: 1px solid rgba(var(--accent-rgb), 0.7);
-    color: #f4f6ff;
+    color: var(--text-primary);
     cursor: pointer;
 }
 
@@ -250,7 +250,7 @@
     place-items: center;
     width: 54px;
     height: 54px;
-    border-radius: 12px;
+    border-radius: var(--radius-xl);
     background: rgba(var(--accent-rgb), 0.28);
     border: 1px solid rgba(var(--accent-hi-rgb), 0.5);
     color: var(--accent-text);
@@ -261,12 +261,12 @@
 }
 
 .home-hero-title {
-    font-size: 17px;
+    font-size: var(--fs-xl);
     font-weight: 700;
 }
 
 .home-hero-desc {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.35;
     color: var(--accent-text);
     font-variant-numeric: tabular-nums;
@@ -285,7 +285,7 @@
     min-height: 48px;
     text-align: left;
     padding: 6px 14px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     color: var(--text-primary);
@@ -321,12 +321,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 15px;
+    font-size: var(--fs-lg);
     font-weight: 600;
 }
 
 .home-menu-desc {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -336,9 +336,9 @@
 .home-menu-kbd {
     flex-shrink: 0;
     padding: 2px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     font-family: inherit;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     background: var(--bg-app);
     border: 1px solid var(--border-subtle);
@@ -352,11 +352,11 @@
     gap: 8px;
     min-width: 0;
     padding: 5px 6px 5px 12px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: rgba(var(--bg-surface-rgb), 0.72);
     border: 1px solid var(--border-subtle);
     backdrop-filter: blur(6px);
-    font-size: 11px;
+    font-size: var(--fs-xs);
 }
 
 .home-now-playing + .home-footer {
@@ -398,7 +398,7 @@
 }
 
 .home-now-playing-artist {
-    font-size: 10px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -431,7 +431,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
 }
@@ -450,7 +450,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
 }
@@ -460,8 +460,8 @@
     align-items: center;
     gap: 6px;
     padding: 4px 10px;
-    border-radius: 6px;
-    font-size: 11px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-xs);
     background: transparent;
     border: 1px solid transparent;
     color: var(--text-muted);
@@ -470,9 +470,9 @@
 
 .home-exit-btn:hover,
 .home-exit-btn:focus-visible {
-    border-color: #dc4c64;
-    background: rgba(220, 76, 100, 0.12);
-    color: #ff9aaa;
+    border-color: var(--danger);
+    background: var(--danger-bg);
+    color: var(--danger-text);
     outline: none;
 }
 
@@ -500,7 +500,7 @@
     gap: 10px;
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     padding: 14px 16px;
 }
 
@@ -511,8 +511,8 @@
 }
 
 .home-recents-confirm {
-    font-size: 12px;
-    color: #ff9aaa;
+    font-size: var(--fs-sm);
+    color: var(--danger-text);
 }
 
 .home-recents-list {
@@ -532,9 +532,13 @@
     gap: 8px;
 }
 
+.home-section-header[hidden] {
+    display: none;
+}
+
 .home-section-header h2 {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--text-muted);
@@ -548,7 +552,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 4px 4px 8px;
-    border-radius: 7px;
+    border-radius: var(--radius-md);
     background: var(--bg-app);
     border: 1px solid var(--border-subtle);
 }
@@ -597,7 +601,7 @@
     width: 100%;
     text-align: left;
     padding: 7px 8px;
-    border-radius: 5px;
+    border-radius: var(--radius-md);
     background: transparent;
     border: 1px solid transparent;
     color: var(--text-primary);
@@ -630,8 +634,8 @@
     gap: 6px;
     max-width: 100%;
     padding: 3px 4px 3px 9px;
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
     background: rgba(var(--bg-app-rgb), 0.75);
     border: 1px solid var(--border-subtle);
     color: var(--text-primary);
@@ -668,7 +672,7 @@
 }
 
 .recent-title {
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
@@ -676,7 +680,7 @@
 }
 
 .recent-meta {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     white-space: nowrap;
     overflow: hidden;

@@ -14,13 +14,13 @@
     width: min(560px, 100%);
     padding: 24px;
     border: 1px solid var(--border-strong);
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--bg-surface);
 }
 
 .crash-card h1 {
     margin: 0 0 8px;
-    font-size: 18px;
+    font-size: var(--fs-xl);
 }
 
 .crash-lead {
@@ -31,7 +31,7 @@
 .crash-backup {
     margin: 0 0 12px;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--bg-elevated);
 }
 
@@ -40,7 +40,7 @@
 }
 
 .crash-backup-failed {
-    color: var(--danger);
+    color: var(--danger-text);
 }
 
 .crash-error {
@@ -48,10 +48,10 @@
     margin: 0 0 16px;
     padding: 8px 10px;
     overflow: auto;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--bg-app);
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: pre-wrap;
     word-break: break-word;
 }

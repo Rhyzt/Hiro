@@ -11,6 +11,7 @@ import {
     showsDifficultyName,
     type HomeMapNameMode,
 } from "../core/homeMapNames";
+import { libraryEmptyState } from "../core/libraryEmptyState";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { loadAppVersion } from "../platform/appWindow";
 import type { ScanProgress } from "../platform/libraryScanner";
@@ -28,6 +29,7 @@ import {
     SkipIcon,
 } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
+import { LibraryEmptyPanel } from "./LibraryEmptyPanel";
 import { UsageTotalsLine, type UsageTotalsSource } from "./UsageTotals";
 import { useCardThumbnail } from "./useCardThumbnail";
 import { usePopupPlacement } from "./usePopupPlacement";
@@ -89,9 +91,14 @@ interface HomeViewProps {
     usageSource?: UsageTotalsSource;
     libraries: readonly LibrarySource[];
     libraryMaps: readonly LibraryMapEntry[];
+    // The saved index was read (before that, no maps means nothing)
+    libraryLoaded: boolean;
     recentMaps: readonly RecentMapEntry[];
     scanning: boolean;
     scanProgress: ScanProgress | null;
+    // Scans queued behind the running one
+    scansWaiting: number;
+    scanError: string | null;
     openingPath: string | null;
     activeSession: OpenSessionSummary | null;
     optionsShortcut?: string;
@@ -107,6 +114,9 @@ interface HomeViewProps {
     // Report a bug / Suggest a feature
     onOpenFeedback?: () => void;
     onNewChart: () => void;
+    onImport: () => void;
+    onAddLibrary: () => void;
+    onRescan: () => void;
     // Opens the collab join dialog
     onJoinSession: () => void;
     onOpenExplorer: (libraryId?: string | "all") => void;
@@ -273,9 +283,12 @@ export function HomeView({
     usageSource,
     libraries,
     libraryMaps,
+    libraryLoaded,
     recentMaps,
     scanning,
     scanProgress,
+    scansWaiting,
+    scanError,
     openingPath,
     activeSession,
     optionsShortcut,
@@ -288,6 +301,9 @@ export function HomeView({
     onOpenOptions,
     onOpenFeedback,
     onNewChart,
+    onImport,
+    onAddLibrary,
+    onRescan,
     onJoinSession,
     onOpenExplorer,
     onOpenRecent,
@@ -531,12 +547,22 @@ export function HomeView({
             ? activeSession.diffName
             : "";
 
+    const emptyState = libraryEmptyState({
+        libraries,
+        chartCount: libraryMaps.length,
+        loaded: libraryLoaded,
+        scanning,
+    });
     const explorerDesc =
         scanning && scanProgress
-            ? `Scanning… ${scanProgress.maniaFound.toLocaleString()} mania charts found (${scanProgress.filesChecked.toLocaleString()} .osu checked)`
-            : libraries.length === 0
-              ? "Add a Songs folder in Options to browse and search maps"
-              : `${libraryMaps.length.toLocaleString()} ${libraryMaps.length === 1 ? "chart" : "charts"} · ${libraries.length} ${libraries.length === 1 ? "library" : "libraries"}`;
+            ? `Scanning… ${scanProgress.maniaFound.toLocaleString()} charts found (${scanProgress.filesChecked.toLocaleString()} files checked)`
+            : emptyState === "workspace-only"
+              ? "Add a Songs folder to browse and search maps"
+              : emptyState === "external-empty"
+                ? "No charts found in your libraries"
+                : libraryMaps.length === 0
+                  ? "Loading your libraries…"
+                  : `${libraryMaps.length.toLocaleString()} ${libraryMaps.length === 1 ? "chart" : "charts"} · ${libraries.length} ${libraries.length === 1 ? "library" : "libraries"}`;
 
     return (
         <main
@@ -577,6 +603,8 @@ export function HomeView({
                         <span className="scan-dot" />
                         <span>
                             Scanning {scanProgress?.libraryName ?? "libraries"}…
+                            {scansWaiting > 0 &&
+                                ` · ${scansWaiting} more waiting`}
                         </span>
                     </div>
                     <div className="scan-counts">
@@ -594,7 +622,7 @@ export function HomeView({
                                     scanProgress?.filesChecked ?? 0
                                 ).toLocaleString()}
                             </strong>{" "}
-                            .osu checked
+                            files checked
                         </span>
                         <span>
                             <strong>
@@ -843,7 +871,20 @@ export function HomeView({
                 </aside>
 
                 <section className="home-recents">
-                    <div className="home-section-header">
+                    {emptyState && (
+                        <LibraryEmptyPanel
+                            state={emptyState}
+                            scanError={scanError}
+                            onAddLibrary={onAddLibrary}
+                            onImport={onImport}
+                            onNewChart={onNewChart}
+                            onRescan={onRescan}
+                        />
+                    )}
+                    <div
+                        className="home-section-header"
+                        hidden={emptyState !== null && recentMaps.length === 0}
+                    >
                         <h2>Recent Maps</h2>
                         {recentMaps.length > 0 && (
                             <div className="home-recents-actions">
@@ -902,10 +943,13 @@ export function HomeView({
                     </div>
 
                     {recentMaps.length === 0 ? (
-                        <div className="hub-empty">
-                            No recent maps yet. Open any chart from the Library
-                            Explorer and it will appear here for quick access.
-                        </div>
+                        !emptyState && (
+                            <div className="hub-empty">
+                                No recent maps yet. Open any chart from the
+                                Library Explorer and it will appear here for
+                                quick access.
+                            </div>
+                        )
                     ) : (
                         <div className="home-recents-list">
                             {recentGroups.map((group) => {

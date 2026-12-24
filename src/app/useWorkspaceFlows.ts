@@ -218,10 +218,12 @@ export interface UseWorkspaceFlowsResult {
 
     homeViewFlowProps: Pick<
         ComponentProps<typeof HomeView>,
-        "onNewChart" | "onOpenRecent"
+        "onNewChart" | "onImport" | "onOpenRecent"
     >;
     libraryViewFlowProps: Pick<
         ComponentProps<typeof LibraryView>,
+        | "onNewChart"
+        | "onImport"
         | "onCreateRatesForDiff"
         | "onCreateRatesForDiffs"
         | "onExportSet"
@@ -2083,11 +2085,14 @@ export function useWorkspaceFlows(
 
     const homeViewFlowProps: UseWorkspaceFlowsResult["homeViewFlowProps"] = {
         onNewChart: requestNewChart,
+        onImport: () => void openFromFileDialog(),
         onOpenRecent: openFromRecent,
     };
 
     const libraryViewFlowProps: UseWorkspaceFlowsResult["libraryViewFlowProps"] =
         {
+            onNewChart: requestNewChart,
+            onImport: () => void openFromFileDialog(),
             onCreateRatesForDiff: (diff) =>
                 void openRateCreatorForLibraryDiff(diff),
             onCreateRatesForDiffs: (diffs) =>

@@ -29,7 +29,7 @@ import {
 import { PluginParamField } from "./PluginParamField";
 
 const CATALOG_WIN_WIDTH = 300;
-const DOCK_STRIP_GAP = 60;
+const DOCK_STRIP_GAP = 68;
 
 export interface PluginRunOutcome {
     result: PluginResult;

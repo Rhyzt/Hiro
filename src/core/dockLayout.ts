@@ -131,10 +131,10 @@ export interface DockViewport {
 }
 
 export const DOCK_WINDOW_WIDTH = 300;
-// Tool rail (56) + left strip (48) + gap
-const LEFT_WINDOW_X = 112;
-// Right strip (48) + gap
-const RIGHT_WINDOW_MARGIN = 56;
+// Tool rail (56) + left strip (56) + gap
+const LEFT_WINDOW_X = 120;
+// Right strip (56) + gap
+const RIGHT_WINDOW_MARGIN = 64;
 const WINDOW_TOP = 50;
 const CASCADE_STEP = 26;
 const CASCADE_LIMIT = 6;

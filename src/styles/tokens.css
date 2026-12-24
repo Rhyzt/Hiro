@@ -13,6 +13,7 @@
     --border-subtle: #30262a;
     --border-strong: #46373d;
     --text-primary: #e8eaf2;
+    --text-secondary: #d4c6cb;
     --text-muted: #a8979d;
     /* Accent (crimson). Canvas code mirrors these in ui/theme.ts */
     --accent: #d93a55;
@@ -26,10 +27,99 @@
     /* Light accent text on dark chips */
     --accent-text: #ffc4ce;
     --selection: #ffd166;
+    --selection-rgb: 255, 209, 102;
+
+    /* Status, one color per meaning: base for dots and lines, -text on dark
+       backgrounds, -bg / -border for tinted boxes */
+    --ok: #4cd964;
+    --ok-rgb: 76, 217, 100;
+    --ok-text: #7be88c;
+    --ok-bg: rgba(var(--ok-rgb), 0.14);
+    --ok-border: rgba(var(--ok-rgb), 0.5);
+    --warn: #ffd166;
+    --warn-rgb: 255, 209, 102;
+    --warn-text: #ffd166;
+    --warn-bg: rgba(var(--warn-rgb), 0.14);
+    --warn-border: rgba(var(--warn-rgb), 0.5);
     --danger: #e05252;
+    --danger-rgb: 224, 82, 82;
+    --danger-text: #ff9a9a;
+    --danger-bg: rgba(var(--danger-rgb), 0.16);
+    --danger-border: rgba(var(--danger-rgb), 0.5);
+    /* Solid danger buttons */
+    --danger-fill: #c93b3b;
+    --danger-fill-hover: #d94848;
+    --info: #6ec4ff;
+    --info-rgb: 110, 196, 255;
+    --info-text: #8ad4ff;
+    --info-bg: rgba(var(--info-rgb), 0.14);
+    --info-border: rgba(var(--info-rgb), 0.5);
+
+    /* Chart elements that keep their own color in the panels */
+    --mark-bpm: var(--danger);
+    --mark-bpm-text: var(--danger-text);
+    --mark-bpm-bg: var(--danger-bg);
+    --mark-bpm-border: var(--danger-border);
+    --mark-sv: var(--ok);
+    --mark-sv-text: var(--ok-text);
+    --mark-sv-bg: var(--ok-bg);
+    --mark-sv-border: var(--ok-border);
+    --mark-break: var(--info);
+    --mark-break-text: var(--info-text);
+    --mark-break-bg: var(--info-bg);
+    --mark-break-border: var(--info-border);
+    --mark-section: #f0a85a;
+    --mark-section-rgb: 240, 168, 90;
+    --mark-bookmark: #4fc3f7;
+    --mark-bookmark-rgb: 79, 195, 247;
+    --mark-gimmick-text: #d0bfff;
+    --mark-gimmick-rgb: 177, 151, 252;
+
+    /* Type scale. 11px is the smallest size used in the UI */
+    --fs-xs: 11px;
+    --fs-sm: 12px;
+    --fs-md: 13px;
+    --fs-lg: 14px;
+    --fs-xl: 17px;
+    --fs-2xl: 22px;
+    --fs-display: 64px;
+
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 10px;
+    --radius-pill: 999px;
+
+    /* Layers. 0-3 are plain numbers: order inside one component */
+    --z-stage-minimap: 5;
+    --z-stage-hud: 6;
+    --z-stage-pause: 7;
+    --z-stage-controls: 8;
+    --z-stage-handle: 9;
+    --z-stage-popover: 9;
+    --z-stage-handle-top: 10;
+    --z-stage-cover: 10;
+    --z-stage-bar: 12;
+    --z-stage-top: 25;
+    --z-screen: 30;
+    --z-popover: 35;
+    --z-hud: 39;
+    /* Floating windows are ordered inside this layer (nextFloatingZ) */
+    --z-window: 40;
+    --z-toolbar: 44;
+    --z-notice: 46;
+    --z-menu: 48;
+    --z-modal: 50;
+    --z-drop: 60;
+    --z-palette: 70;
+    --z-confirm: 80;
+    --z-debug: 90;
+
     --topbar-h: 38px;
+    /* Both widths are repeated in core/uiLayout.ts, core/dockLayout.ts and
+       ui/PluginsPanel.tsx */
     --rail-w: 56px;
-    --dock-strip-w: 48px;
+    --dock-strip-w: 56px;
     --transport-h: 44px;
 }
 
@@ -51,7 +141,7 @@ body,
         system-ui,
         -apple-system,
         sans-serif;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     user-select: none;
 }
 
@@ -63,9 +153,9 @@ input[type="text"] {
     background: var(--bg-control);
     color: var(--text-primary);
     border: 1px solid var(--border-strong);
-    border-radius: 5px;
+    border-radius: var(--radius-md);
     font-family: inherit;
-    font-size: 12px;
+    font-size: var(--fs-sm);
 }
 
 button,
@@ -116,7 +206,7 @@ input[type="number"]::-webkit-outer-spin-button {
 
 ::-webkit-scrollbar-thumb {
     background: rgba(148, 148, 173, 0.28);
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -168,12 +258,12 @@ input[type="checkbox"] {
     padding: 0;
     display: grid;
     place-items: center;
-    font-size: 14px;
+    font-size: var(--fs-lg);
 }
 
 .btn-compact {
     padding: 3px 7px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
 }
 
 .btn-primary {
@@ -183,13 +273,13 @@ input[type="checkbox"] {
 }
 
 .btn-danger-solid {
-    background: #c93b3b;
-    border-color: #e05252;
+    background: var(--danger-fill);
+    border-color: var(--danger);
     color: #ffffff;
 }
 
 .btn-danger-solid:hover:not(:disabled) {
-    background: #d94848;
+    background: var(--danger-fill-hover);
 }
 
 .btn-danger-solid:disabled {
@@ -199,7 +289,7 @@ input[type="checkbox"] {
 
 .danger-text:hover:not(:disabled) {
     border-color: var(--danger);
-    color: var(--danger);
+    color: var(--danger-text);
 }
 
 .full-btn {
@@ -215,10 +305,10 @@ input[type="checkbox"] {
 
 .pill {
     padding: 1px 6px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
 }
@@ -229,24 +319,24 @@ input[type="checkbox"] {
 
 .pill.accent {
     color: var(--selection);
-    border-color: rgba(255, 209, 102, 0.4);
-    background: rgba(255, 209, 102, 0.1);
+    border-color: rgba(var(--selection-rgb), 0.4);
+    background: rgba(var(--selection-rgb), 0.1);
 }
 
 .pill.ref-pill {
-    color: #8ad4ff;
-    border-color: rgba(110, 196, 255, 0.45);
-    background: rgba(110, 196, 255, 0.12);
+    color: var(--info-text);
+    border-color: var(--info-border);
+    background: var(--info-bg);
 }
 
 .pill.danger-pill {
-    background: rgba(224, 82, 82, 0.2);
-    color: #ff9c9c;
+    background: var(--danger-bg);
+    color: var(--danger-text);
 }
 
 .field-label {
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: var(--fs-xs);
 }
 
 .check-compact {
@@ -259,7 +349,7 @@ input[type="checkbox"] {
 
 .panel-hint {
     padding: 7px 9px;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--bg-app);
     border: 1px solid var(--border-subtle);
     color: var(--text-muted);
@@ -268,23 +358,23 @@ input[type="checkbox"] {
 
 .panel-hint.active {
     color: var(--selection);
-    border-color: rgba(255, 209, 102, 0.35);
-    background: rgba(255, 209, 102, 0.07);
+    border-color: rgba(var(--selection-rgb), 0.35);
+    background: rgba(var(--selection-rgb), 0.07);
 }
 
 .ok-hint {
-    color: #7be88c;
-    border-color: rgba(76, 217, 100, 0.4);
-    background: rgba(76, 217, 100, 0.08);
+    color: var(--ok-text);
+    border-color: var(--ok-border);
+    background: var(--ok-bg);
 }
 
 .danger-hint {
-    color: #ff9a9a;
-    border-color: rgba(224, 82, 82, 0.45);
-    background: rgba(224, 82, 82, 0.1);
+    color: var(--danger-text);
+    border-color: var(--danger-border);
+    background: var(--danger-bg);
 }
 
 .panel-hint.danger-hint {
-    border-color: rgba(224, 82, 82, 0.5);
-    color: #ff9c9c;
+    border-color: var(--danger-border);
+    color: var(--danger-text);
 }

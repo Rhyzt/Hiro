@@ -44,7 +44,7 @@
     margin-right: 4px;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
 }
 
 .brand-btn img {
@@ -102,7 +102,7 @@
     padding: 2px 6px;
     background: transparent;
     border: 1px solid var(--border-subtle);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
 }
 
 .collab-chip:hover:not(:disabled) {
@@ -118,7 +118,7 @@
 }
 
 .collab-chip-extra {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -126,18 +126,18 @@
     position: absolute;
     top: calc(100% + 6px);
     right: 0;
-    z-index: 50;
+    z-index: var(--z-menu);
     min-width: 220px;
     padding: 6px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 .collab-chip-title {
     padding: 2px 4px 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -146,7 +146,7 @@
     align-items: center;
     gap: 8px;
     padding: 4px;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
 }
 
 .collab-chip-name {
@@ -154,7 +154,7 @@
     flex-direction: column;
     flex: 1;
     min-width: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
 }
 
 .collab-chip-name > span:first-child {
@@ -221,7 +221,7 @@
     display: inline-grid;
     place-items: center;
     color: #111;
-    font-size: 9px;
+    font-size: var(--fs-xs);
     font-weight: 700;
     line-height: 1;
 }
@@ -265,7 +265,7 @@
 }
 
 .collab-chip-section-label {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -287,10 +287,10 @@ button.collab-chip-row:hover {
     display: block;
     padding: 4px 6px;
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     background: var(--bg-app);
     border: 1px solid var(--border-subtle);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -325,21 +325,21 @@ button.collab-chip-row:hover {
     padding: 4px;
     background: var(--bg-app);
     border: 1px solid var(--border-subtle);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
 }
 
 .collab-chat-line {
     display: flex;
     align-items: flex-start;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
 }
 
 .collab-chat-line.ping {
     align-items: center;
     gap: 4px;
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: var(--fs-xs);
 }
 
 .collab-chat-body {
@@ -354,7 +354,7 @@ button.collab-chip-row:hover {
 }
 
 .collab-chat-time {
-    font-size: 10px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -376,9 +376,9 @@ button.collab-chip-row:hover {
     background: var(--bg-control);
     color: var(--text-primary);
     border: 1px solid var(--border-strong);
-    border-radius: 5px;
+    border-radius: var(--radius-md);
     font-family: inherit;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.4;
     resize: none;
     user-select: text;
@@ -394,7 +394,7 @@ button.collab-chip-row:hover {
     position: fixed;
     top: calc(var(--topbar-h) + 10px);
     right: 14px;
-    z-index: 48;
+    z-index: var(--z-notice);
     width: 300px;
     display: flex;
     flex-direction: column;
@@ -405,7 +405,7 @@ button.collab-chip-row:hover {
 .chat-popup {
     position: relative;
     pointer-events: auto;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: rgba(var(--bg-surface-rgb), 0.96);
     border: 1px solid var(--border-strong);
     border-left-width: 3px;
@@ -433,7 +433,7 @@ button.collab-chip-row:hover {
     flex-direction: column;
     gap: 2px;
     min-width: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
 }
 
 .chat-popup-text {
@@ -477,9 +477,9 @@ button.collab-chip-row:hover {
     margin: 0 1px;
     line-height: 1.5;
     vertical-align: baseline;
-    background: rgba(224, 62, 82, 0.32);
-    border: 1px solid rgba(255, 110, 125, 0.55);
-    border-radius: 999px;
+    background: rgba(var(--accent-rgb), 0.34);
+    border: 1px solid rgba(var(--accent-hi-rgb), 0.55);
+    border-radius: var(--radius-pill);
     color: #ffffff;
     font: inherit;
     font-weight: 700;
@@ -490,23 +490,23 @@ button.collab-chip-row:hover {
 }
 
 .collab-chat-stamp:hover {
-    background: rgba(224, 62, 82, 0.5);
-    border-color: rgba(255, 130, 145, 0.8);
+    background: rgba(var(--accent-rgb), 0.5);
+    border-color: rgba(var(--accent-hi-rgb), 0.8);
 }
 
 .collab-chip-badge {
     min-width: 14px;
     padding: 0 4px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--accent);
     color: #111;
-    font-size: 10px;
+    font-size: var(--fs-xs);
     font-weight: 700;
     line-height: 14px;
 }
 
 .collab-chip-uid {
-    font-size: 10px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     font-family: ui-monospace, Consolas, monospace;
 }
@@ -515,7 +515,7 @@ button.collab-chip-row:hover {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--selection);
+    background: var(--warn);
     flex-shrink: 0;
 }
 
@@ -627,7 +627,7 @@ button.collab-chip-row:hover {
 
 .work-timer-menu {
     position: fixed;
-    z-index: 45;
+    z-index: var(--z-menu);
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -635,9 +635,9 @@ button.collab-chip-row:hover {
     padding: 8px 10px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-    font-size: 11px;
+    font-size: var(--fs-xs);
 }
 
 .work-timer-menu-text {
@@ -660,7 +660,7 @@ button.collab-chip-row:hover {
     position: relative;
 }
 
-/* Above the floating window layer (40), below modals (50) */
+/* Above the floating window layer, below modals */
 .menu-dropdown {
     position: absolute;
     top: calc(100% + 4px);
@@ -671,12 +671,12 @@ button.collab-chip-row:hover {
     padding: 4px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
     display: flex;
     flex-direction: column;
     gap: 2px;
-    z-index: 45;
+    z-index: var(--z-menu);
 }
 
 .menu-item-meta {
@@ -687,11 +687,11 @@ button.collab-chip-row:hover {
 }
 
 .menu-badge {
-    font-size: 10px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     padding: 0 5px;
     border: 1px solid var(--border-subtle);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
 }
 
 .menu-empty {
@@ -708,7 +708,7 @@ button.collab-chip-row:hover {
     padding: 6px 8px;
     background: transparent;
     border-color: transparent;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
 }
 
 .menu-dropdown button:hover:not(:disabled) {
@@ -718,7 +718,7 @@ button.collab-chip-row:hover {
 
 .menu-dropdown kbd {
     font-family: inherit;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -759,7 +759,7 @@ button.collab-chip-row:hover {
     padding: 7px 2px;
     background: transparent;
     border-color: transparent;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
 }
 
 .rail-btn:hover:not(:disabled) {
@@ -783,7 +783,7 @@ button.collab-chip-row:hover {
 }
 
 .rail-label {
-    font-size: 10px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -831,7 +831,7 @@ button.collab-chip-row:hover {
 
 .stage-mode-bar {
     position: relative;
-    z-index: 12;
+    z-index: var(--z-stage-bar);
     width: 100%;
     height: 32px;
     padding: 0 10px;
@@ -891,7 +891,7 @@ button.collab-chip-row:hover {
     position: absolute;
     inset: 0;
     pointer-events: none;
-    z-index: 6;
+    z-index: var(--z-stage-hud);
 }
 
 .hud-handle {
@@ -899,7 +899,7 @@ button.collab-chip-row:hover {
     box-sizing: border-box;
     border: 1px dashed rgba(var(--accent-hi-rgb), 0.85);
     background: rgba(var(--accent-rgb), 0.08);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     cursor: move;
     pointer-events: auto;
     touch-action: none;
@@ -921,12 +921,12 @@ button.collab-chip-row:hover {
     bottom: 100%;
     margin-bottom: 2px;
     padding: 1px 5px;
-    font-size: 10px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     white-space: nowrap;
     color: var(--accent-text);
     background: rgba(0, 0, 0, 0.7);
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     pointer-events: none;
 }
 
@@ -937,7 +937,7 @@ button.collab-chip-row:hover {
     width: 18px;
     height: 18px;
     padding: 0;
-    font-size: 10px;
+    font-size: var(--fs-xs);
     line-height: 16px;
     border-radius: 50%;
     cursor: pointer;
@@ -950,7 +950,7 @@ button.collab-chip-row:hover {
     width: 10px;
     height: 10px;
     background: var(--accent-hi);
-    border-radius: 2px;
+    border-radius: var(--radius-sm);
     cursor: nwse-resize;
 }
 
@@ -958,7 +958,7 @@ button.collab-chip-row:hover {
 .showcase {
     position: fixed;
     inset: 0;
-    z-index: 30;
+    z-index: var(--z-screen);
     overflow: hidden;
     background: #000;
     user-select: none;
@@ -998,9 +998,9 @@ button.collab-chip-row:hover {
     justify-content: center;
     box-sizing: border-box;
     padding: 4px;
-    border: 1px dashed var(--text-muted, #888);
-    color: var(--text-muted, #888);
-    font-size: 11px;
+    border: 1px dashed var(--text-muted);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
     overflow: hidden;
     overflow-wrap: anywhere;
     text-align: center;
@@ -1012,7 +1012,7 @@ button.collab-chip-row:hover {
     align-items: center;
     justify-content: center;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 22px;
+    font-size: var(--fs-2xl);
     font-weight: 600;
     color: rgba(255, 255, 255, 0.42);
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
@@ -1030,30 +1030,30 @@ button.collab-chip-row:hover {
     text-align: right;
     color: #fff;
     background: rgba(0, 0, 0, 0.42);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
     pointer-events: none;
     white-space: nowrap;
 }
 
 .showcase-title {
-    font-size: 20px;
+    font-size: var(--fs-2xl);
     font-weight: 700;
 }
 
 .showcase-artist {
-    font-size: 14px;
+    font-size: var(--fs-lg);
     opacity: 0.85;
 }
 
 .showcase-diff {
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
     color: var(--accent-text);
 }
 
 .showcase-mapper {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     opacity: 0.7;
 }
 
@@ -1070,7 +1070,7 @@ button.collab-chip-row:hover {
     position: absolute;
     top: 10px;
     left: 50%;
-    z-index: 8;
+    z-index: var(--z-stage-controls);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1078,7 +1078,7 @@ button.collab-chip-row:hover {
     padding: 6px 10px;
     background: rgba(18, 14, 16, 0.9);
     border: 1px solid var(--border-subtle);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     transform: translate(-50%, -140%);
     opacity: 0;
     transition:
@@ -1096,13 +1096,13 @@ button.collab-chip-row:hover {
     position: absolute;
     top: 14px;
     left: 50%;
-    z-index: 8;
+    z-index: var(--z-stage-controls);
     padding: 5px 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
     background: rgba(18, 14, 16, 0.85);
     border: 1px solid var(--border-subtle);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     transform: translateX(-50%);
     opacity: 0;
     pointer-events: none;
@@ -1122,7 +1122,7 @@ button.collab-chip-row:hover {
 .showcase-outro {
     position: absolute;
     inset: 0;
-    z-index: 10;
+    z-index: var(--z-stage-cover);
     background: #000;
     opacity: 0;
     pointer-events: none;
@@ -1138,21 +1138,21 @@ button.collab-chip-row:hover {
     box-sizing: border-box;
     color: #fff;
     background: rgba(0, 0, 0, 0.42);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
     white-space: nowrap;
     pointer-events: none;
 }
 
 .showcase-plugin-text {
-    font-size: 22px;
+    font-size: var(--fs-2xl);
     font-weight: 700;
     line-height: 1.15;
     font-variant-numeric: tabular-nums;
 }
 
 .showcase-plugin-label {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     opacity: 0.75;
 }
 
@@ -1163,7 +1163,7 @@ button.collab-chip-row:hover {
 /* Customize mode: right-click menu, sticker library, plugin settings */
 .showcase-popover {
     position: absolute;
-    z-index: 9;
+    z-index: var(--z-stage-popover);
     min-width: 240px;
     max-width: 340px;
     max-height: calc(100% - 16px);
@@ -1174,7 +1174,7 @@ button.collab-chip-row:hover {
     gap: 6px;
     background: rgba(18, 14, 16, 0.96);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
 }
 
@@ -1192,11 +1192,11 @@ button.collab-chip-row:hover {
 .showcase-popover.menu > button {
     padding: 7px 10px;
     text-align: left;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-primary);
     background: transparent;
     border: none;
-    border-radius: 5px;
+    border-radius: var(--radius-md);
     cursor: pointer;
 }
 
@@ -1210,7 +1210,7 @@ button.collab-chip-row:hover {
 }
 
 .showcase-popover.menu > button.danger {
-    color: #ff9aaa;
+    color: var(--danger-text);
 }
 
 .showcase-popover.menu > .panel-hint {
@@ -1220,7 +1220,7 @@ button.collab-chip-row:hover {
 .showcase-menu-title {
     margin-top: 3px;
     padding: 6px 10px 3px;
-    font-size: 10px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--text-muted);
     border-top: 1px solid var(--border-subtle);
@@ -1230,7 +1230,7 @@ button.collab-chip-row:hover {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -1250,7 +1250,7 @@ button.collab-chip-row:hover {
     gap: 6px;
     background: rgba(18, 14, 16, 0.95);
     border: 1px solid var(--border-subtle);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     transform: translateX(-50%);
 }
 
@@ -1289,7 +1289,7 @@ button.collab-chip-row:hover {
     width: 18px;
     height: 18px;
     padding: 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 16px;
     border-radius: 50%;
 }
@@ -1298,7 +1298,7 @@ button.collab-chip-row:hover {
 .playtest-pause-overlay {
     position: absolute;
     inset: 0;
-    z-index: 7;
+    z-index: var(--z-stage-pause);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1308,7 +1308,7 @@ button.collab-chip-row:hover {
 }
 
 .playtest-pause-hint {
-    font-size: 15px;
+    font-size: var(--fs-lg);
     font-weight: 600;
     letter-spacing: 0.03em;
     color: var(--text-primary);
@@ -1317,7 +1317,7 @@ button.collab-chip-row:hover {
 }
 
 .side-pane-meta {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
@@ -1327,7 +1327,7 @@ button.collab-chip-row:hover {
     min-width: 34px;
     text-align: center;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
 }
 
@@ -1343,12 +1343,12 @@ button.collab-chip-row:hover {
     padding: 10px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
     display: flex;
     flex-direction: column;
     gap: 8px;
-    z-index: 30;
+    z-index: var(--z-popover);
 }
 
 .judge-grid {
@@ -1364,7 +1364,7 @@ button.collab-chip-row:hover {
     border-left: 1px solid var(--border-subtle);
     border-right: 1px solid var(--border-subtle);
     overflow: hidden;
-    z-index: 5;
+    z-index: var(--z-stage-minimap);
 }
 
 /* Reference Split-Pane Controls & Empty State */
@@ -1387,9 +1387,9 @@ button.collab-chip-row:hover {
 }
 
 .ref-unsynced-btn {
-    color: var(--selection);
-    border-color: rgba(255, 209, 102, 0.55);
-    background: rgba(255, 209, 102, 0.12);
+    color: var(--warn-text);
+    border-color: var(--warn-border);
+    background: var(--warn-bg);
 }
 
 .ref-opacity-wrap {
@@ -1415,7 +1415,7 @@ button.collab-chip-row:hover {
 .ref-empty-card {
     max-width: 280px;
     padding: 16px 18px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: rgba(var(--bg-surface-rgb), 0.88);
     border: 1px solid var(--border-strong);
     display: flex;
@@ -1449,7 +1449,7 @@ button.collab-chip-row:hover {
     padding: 0;
     display: grid;
     place-items: center;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     flex-shrink: 0;
 }
 
@@ -1462,7 +1462,7 @@ button.collab-chip-row:hover {
 .time-readout {
     min-width: 72px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
     color: var(--text-primary);
     flex-shrink: 0;
@@ -1472,7 +1472,7 @@ button.collab-chip-row:hover {
 .beat-readout {
     min-width: 52px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
     flex-shrink: 0;
@@ -1485,7 +1485,7 @@ button.collab-chip-row:hover {
     padding: 2px 5px;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     cursor: text;
 }
 
@@ -1516,7 +1516,7 @@ button.collab-chip-row:hover {
 
 .transport-label {
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: var(--fs-xs);
 }
 
 /* Snap and Rate: pill containers that stand out at the bottom right */
@@ -1524,7 +1524,7 @@ button.collab-chip-row:hover {
     padding: 2px 4px 2px 10px;
     background: var(--bg-control);
     border: 1px solid var(--border-strong);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
 }
 
 .transport-pill .transport-label {
@@ -1533,15 +1533,15 @@ button.collab-chip-row:hover {
 }
 
 .transport-pill .snap-trigger {
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
 }
 
 .transport-pill .btn-step:first-child {
-    border-radius: 999px 4px 4px 999px;
+    border-radius: var(--radius-pill) var(--radius-sm) var(--radius-sm) var(--radius-pill);
 }
 
 .transport-pill .btn-step:last-child {
-    border-radius: 4px 999px 999px 4px;
+    border-radius: var(--radius-sm) var(--radius-pill) var(--radius-pill) var(--radius-sm);
 }
 
 .transport-sep {
@@ -1564,7 +1564,7 @@ button.collab-chip-row:hover {
     padding: 0;
     display: grid;
     place-items: center;
-    font-size: 9px;
+    font-size: var(--fs-xs);
 }
 
 /* Density Timeline Overview & Bookmarks */
@@ -1574,12 +1574,12 @@ button.collab-chip-row:hover {
     min-width: 140px;
     height: 30px;
     border: 1px solid var(--border-subtle);
-    border-radius: 5px;
+    border-radius: var(--radius-md);
     background: var(--bg-app);
 }
 
 .timeline-overview canvas {
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
 }
 
 .timeline-tooltip {
@@ -1587,16 +1587,16 @@ button.collab-chip-row:hover {
     bottom: calc(100% + 6px);
     transform: translateX(-50%);
     padding: 3px 7px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
     color: var(--text-primary);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: nowrap;
     pointer-events: none;
     box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
-    z-index: 25;
+    z-index: var(--z-stage-top);
 }
 
 .bookmark-group {
@@ -1612,9 +1612,9 @@ button.collab-chip-row:hover {
 }
 
 .bookmark-btn.active {
-    color: #4fc3f7;
-    border-color: rgba(79, 195, 247, 0.65);
-    background: rgba(79, 195, 247, 0.14);
+    color: var(--mark-bookmark);
+    border-color: rgba(var(--mark-bookmark-rgb), 0.65);
+    background: rgba(var(--mark-bookmark-rgb), 0.14);
 }
 
 /* Custom Snap Picker Popover */
@@ -1639,12 +1639,12 @@ button.collab-chip-row:hover {
 }
 
 .snap-trigger.custom {
-    border-color: rgba(255, 209, 102, 0.55);
+    border-color: rgba(var(--selection-rgb), 0.55);
     color: var(--selection);
 }
 
 .snap-caret {
-    font-size: 10px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -1656,12 +1656,12 @@ button.collab-chip-row:hover {
     padding: 10px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
     display: flex;
     flex-direction: column;
     gap: 10px;
-    z-index: 35;
+    z-index: var(--z-popover);
 }
 
 .snap-pop-section {
@@ -1681,13 +1681,13 @@ button.collab-chip-row:hover {
     align-items: center;
     justify-content: space-between;
     padding: 4px 7px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
 }
 
 .snap-cell kbd {
     font-family: inherit;
-    font-size: 10px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -1706,7 +1706,7 @@ button.collab-chip-row:hover {
 .snap-prefix {
     color: var(--text-muted);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     flex-shrink: 0;
 }
 
@@ -1726,15 +1726,15 @@ button.collab-chip-row:hover {
 .snap-chip {
     display: inline-flex;
     align-items: center;
-    border-radius: 5px;
+    border-radius: var(--radius-md);
     background: var(--bg-control);
     border: 1px solid var(--border-strong);
     overflow: hidden;
 }
 
 .snap-chip.active {
-    border-color: rgba(255, 209, 102, 0.7);
-    background: rgba(255, 209, 102, 0.14);
+    border-color: rgba(var(--selection-rgb), 0.7);
+    background: rgba(var(--selection-rgb), 0.14);
 }
 
 .snap-chip-btn,
@@ -1743,7 +1743,7 @@ button.collab-chip-row:hover {
     border-radius: 0;
     background: transparent;
     padding: 2px 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
 }
 
 .snap-chip-del {
@@ -1752,12 +1752,12 @@ button.collab-chip-row:hover {
 }
 
 .snap-chip-del:hover:not(:disabled) {
-    color: var(--danger);
+    color: var(--danger-text);
     background: transparent;
 }
 
 .snap-pop-hint {
-    font-size: 10px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     line-height: 1.35;
 }
@@ -1767,31 +1767,31 @@ button.collab-chip-row:hover {
 .snap-chip.sm-bpm .snap-chip-btn::after {
     content: " ◆";
     color: var(--selection);
-    font-size: 9px;
+    font-size: var(--fs-xs);
 }
 
 /* FPS counter (Options → FPS counter) */
 .fps-overlay {
-    z-index: 9999;
+    z-index: var(--z-debug);
     pointer-events: none;
     display: flex;
     align-items: baseline;
     gap: 8px;
     padding: 4px 9px;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: rgba(var(--bg-app-rgb), 0.9);
     border: 1px solid rgba(255, 255, 255, 0.12);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 1.2;
-    color: #d7dde8;
+    color: var(--text-primary);
     font-variant-numeric: tabular-nums;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
     white-space: nowrap;
 }
 
 .fps-overlay strong {
-    font-size: 12px;
+    font-size: var(--fs-sm);
 }
 
 .fps-overlay-ms {
@@ -1822,7 +1822,7 @@ button.collab-chip-row:hover {
     position: absolute;
     top: calc(8px + var(--fps-top-inset, 0px));
     right: 10px;
-    z-index: 24;
+    z-index: calc(var(--z-stage-top) - 1);
     transition: top 0.15s ease;
 }
 
@@ -1850,7 +1850,7 @@ button.collab-chip-row:hover {
     flex-direction: column;
     align-items: flex-end;
     gap: 8px;
-    z-index: 40;
+    z-index: var(--z-hud);
 }
 
 .volume-dials-row {
@@ -1880,8 +1880,8 @@ button.collab-chip-row:hover {
 }
 
 .volume-dial.sub {
-    width: 72px;
-    height: 72px;
+    width: 80px;
+    height: 80px;
 }
 
 .volume-dial.master {
@@ -1975,28 +1975,28 @@ button.collab-chip-row:hover {
 }
 
 .volume-dial.master .volume-dial-pct {
-    font-size: 16px;
+    font-size: var(--fs-xl);
 }
 
 .volume-dial.sub .volume-dial-pct {
-    font-size: 12px;
+    font-size: var(--fs-sm);
 }
 
 .volume-dial.muted .volume-dial-pct {
-    color: #ff9c9c;
+    color: var(--danger-text);
     letter-spacing: 0.04em;
 }
 
 .volume-dial-label {
     margin-top: 2px;
-    font-size: 9.5px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.03em;
     color: var(--text-muted);
 }
 
 .volume-dial.master .volume-dial-label {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
 }
 
 .volume-dial.active .volume-dial-label {
@@ -2006,7 +2006,7 @@ button.collab-chip-row:hover {
 .volume-dial-subpct {
     position: absolute;
     bottom: 5px;
-    font-size: 9px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
     pointer-events: none;
@@ -2017,7 +2017,7 @@ button.collab-chip-row:hover {
     position: absolute;
     top: 10px;
     left: 10px;
-    z-index: 25;
+    z-index: var(--z-stage-top);
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -2029,7 +2029,7 @@ button.collab-chip-row:hover {
    so a long one wraps instead of covering it */
 .stage-hidden-row {
     position: relative;
-    z-index: 12;
+    z-index: var(--z-stage-bar);
     display: flex;
     align-items: flex-start;
     gap: 10px;
@@ -2055,8 +2055,8 @@ button.collab-chip-row:hover {
     align-items: center;
     gap: 8px;
     padding: 6px 10px;
-    border-radius: 7px;
-    font-size: 11.5px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-sm);
     background: rgba(var(--bg-surface-rgb), 0.92);
     border: 1px solid var(--border-subtle);
     color: var(--text-primary);
@@ -2065,12 +2065,12 @@ button.collab-chip-row:hover {
 }
 
 .stage-toast.ok {
-    border-color: rgba(76, 217, 100, 0.45);
+    border-color: var(--ok-border);
 }
 
 .stage-toast.warn,
 .stage-alert {
-    border-color: rgba(255, 209, 102, 0.55);
+    border-color: var(--warn-border);
 }
 
 .stage-alert,
@@ -2087,34 +2087,34 @@ button.collab-chip-row:hover {
 }
 
 .stage-toast.ok .stage-toast-dot {
-    background: #4cd964;
-    box-shadow: 0 0 6px rgba(76, 217, 100, 0.7);
+    background: var(--ok);
+    box-shadow: 0 0 6px rgba(var(--ok-rgb), 0.7);
 }
 
 .stage-toast.range-hint {
-    border-color: rgba(255, 209, 102, 0.55);
+    border-color: var(--warn-border);
 }
 
 .stage-toast.warn .stage-toast-dot,
 .stage-toast.range-hint .stage-toast-dot,
 .stage-alert-dot {
-    background: #ffd166;
-    box-shadow: 0 0 6px rgba(255, 209, 102, 0.7);
+    background: var(--warn);
+    box-shadow: 0 0 6px rgba(var(--warn-rgb), 0.7);
 }
 
 /* In-app updater card (ui/UpdateNotice.tsx), on every screen. Below modals
-   (z-index 50) so the unsaved-changes prompt shows above it */
+   so the unsaved-changes prompt shows above it */
 .update-notice {
     position: fixed;
     right: 14px;
     bottom: 14px;
-    z-index: 48;
+    z-index: var(--z-notice);
     width: 300px;
     display: flex;
     flex-direction: column;
     gap: 7px;
     padding: 10px 12px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: rgba(var(--bg-surface-rgb), 0.96);
     border: 1px solid var(--border-strong);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
@@ -2126,7 +2126,7 @@ button.collab-chip-row:hover {
 }
 
 .update-notice.error {
-    border-color: rgba(224, 82, 82, 0.6);
+    border-color: var(--danger-border);
 }
 
 .update-notice-title {
@@ -2144,7 +2144,7 @@ button.collab-chip-row:hover {
 
 .update-notice-hint {
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: var(--fs-xs);
 }
 
 .update-notice-actions {
@@ -2160,7 +2160,7 @@ button.collab-chip-row:hover {
 
 .update-notice-progress {
     height: 5px;
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     background: var(--bg-control);
     overflow: hidden;
 }
@@ -2193,16 +2193,16 @@ button.collab-chip-row:hover {
     align-items: center;
     justify-content: center;
     pointer-events: none;
-    z-index: 60;
+    z-index: var(--z-drop);
 }
 
 .drop-overlay-card {
     padding: 22px 32px;
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     border: 2px dashed var(--accent);
     background: rgba(var(--bg-surface-rgb), 0.94);
     color: var(--text-primary);
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
 }

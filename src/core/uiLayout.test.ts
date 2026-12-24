@@ -16,6 +16,7 @@ import {
     DEFAULT_ZONE_WIDTH,
     defaultUiLayout,
     deletePreset,
+    DOCK_CHROME_WIDTH,
     dockBlock,
     dockDropSide,
     dockedTabs,
@@ -500,7 +501,7 @@ describe("zone widths", () => {
 
         const tight = resolveZoneWidths(layout, 1200);
         expect(tight.left + tight.right).toBeLessThanOrEqual(
-            1200 - 152 - MIN_STAGE_WIDTH,
+            1200 - DOCK_CHROME_WIDTH - MIN_STAGE_WIDTH,
         );
         expect(tight.left).toBeGreaterThanOrEqual(tight.right);
         expect(tight.right).toBeGreaterThanOrEqual(MIN_ZONE_WIDTH);
@@ -514,7 +515,7 @@ describe("zone widths", () => {
         expect(widths.collapsed.right).toBe(true);
         expect(widths.right).toBe(COLLAPSED_ZONE_WIDTH);
         expect(widths.left + widths.right).toBeLessThanOrEqual(
-            960 - 152 - MIN_STAGE_WIDTH,
+            960 - DOCK_CHROME_WIDTH - MIN_STAGE_WIDTH,
         );
     });
 });

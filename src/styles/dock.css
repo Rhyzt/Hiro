@@ -2,7 +2,7 @@
 .floating-layer {
     position: fixed;
     inset: 0;
-    z-index: 40;
+    z-index: var(--z-window);
     pointer-events: none;
 }
 
@@ -14,7 +14,7 @@
 .dock-strip {
     width: var(--dock-strip-w);
     background: var(--bg-dock);
-    padding: 8px 4px;
+    padding: 8px 3px;
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -40,7 +40,7 @@
     padding: 7px 0;
     background: transparent;
     border-color: transparent;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
 }
 
 .dock-btn:hover:not(:disabled) {
@@ -66,12 +66,12 @@
 }
 
 .dock-icon {
-    font-size: 15px;
+    font-size: var(--fs-lg);
     line-height: 1;
 }
 
 .dock-label {
-    font-size: 9.5px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
 }
 
@@ -93,11 +93,11 @@
 }
 
 .dock-badge.warn {
-    background: var(--selection);
+    background: var(--warn);
 }
 
 .dock-badge.info {
-    background: var(--accent);
+    background: var(--info);
 }
 
 /* Layout customize mode: strip buttons */
@@ -141,7 +141,7 @@
 .dock-drop-marker {
     height: 3px;
     margin: -2px 2px;
-    border-radius: 2px;
+    border-radius: var(--radius-sm);
     background: var(--accent);
     flex-shrink: 0;
     pointer-events: none;
@@ -149,7 +149,7 @@
 
 .dock-item-menu {
     position: fixed;
-    z-index: 60;
+    z-index: var(--z-menu);
     min-width: 190px;
     padding: 4px;
     display: flex;
@@ -157,7 +157,7 @@
     gap: 2px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
@@ -167,7 +167,7 @@
     text-align: left;
     background: transparent;
     border-color: transparent;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
 }
 
 .dock-item-menu button:hover:not(:disabled) {
@@ -224,7 +224,7 @@
     gap: 2px;
     border: 1px solid transparent;
     border-bottom: none;
-    border-radius: 5px 5px 0 0;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
 
 .dock-zone-tab.active {
@@ -314,7 +314,7 @@
     justify-content: center;
     background: var(--accent-soft);
     border: 2px dashed var(--accent);
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     color: var(--text-primary);
     font-weight: 600;
     pointer-events: none;
@@ -351,7 +351,7 @@
 .field-anchor-handle {
     position: absolute;
     inset: 0;
-    z-index: 9;
+    z-index: var(--z-stage-handle);
     pointer-events: none;
 }
 
@@ -373,10 +373,10 @@
     top: 44px;
     transform: translateX(-50%);
     padding: 4px 10px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--accent);
     color: #ffffff;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     white-space: nowrap;
     cursor: ew-resize;
@@ -411,7 +411,7 @@
 .minimap-handle {
     position: absolute;
     inset: 0;
-    z-index: 10;
+    z-index: var(--z-stage-handle-top);
     pointer-events: none;
 }
 
@@ -420,7 +420,7 @@
     top: 0;
     bottom: 0;
     border: 2px dashed var(--selection);
-    background: rgba(255, 209, 102, 0.06);
+    background: rgba(var(--selection-rgb), 0.06);
     pointer-events: none;
 }
 
@@ -447,7 +447,7 @@
     width: 4px;
     height: 36px;
     transform: translate(-50%, -50%);
-    border-radius: 2px;
+    border-radius: var(--radius-sm);
     background: var(--selection);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
@@ -461,10 +461,10 @@
     top: 84px;
     transform: translateX(-50%);
     padding: 4px 10px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--selection);
     color: #000000;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     white-space: nowrap;
     cursor: ew-resize;
@@ -503,27 +503,27 @@
 }
 
 .pill.warn-pill {
-    background: rgba(255, 209, 102, 0.14);
-    color: var(--selection);
+    background: var(--warn-bg);
+    color: var(--warn-text);
 }
 
-/* Floating selection toolbar: above floating windows (40), below menus (45) */
+/* Floating selection toolbar: above floating windows, below menus */
 .selection-toolbar {
     position: fixed;
-    z-index: 44;
+    z-index: var(--z-toolbar);
     display: flex;
     align-items: center;
     gap: 4px;
     padding: 4px 6px;
     background: rgba(var(--bg-surface-rgb), 0.97);
     border: 1px solid var(--border-strong);
-    border-radius: 7px;
+    border-radius: var(--radius-md);
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
 }
 
 .selection-toolbar-count {
     padding: 0 6px 0 2px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--selection);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;

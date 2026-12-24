@@ -118,12 +118,12 @@ export function FpsOverlay({
     const lowRounded = Math.round(snap.low1PctFps);
     const fpsColor =
         snap.sampleCount === 0
-            ? "#9aa5b1"
+            ? "var(--text-muted)"
             : fpsRounded >= 55
-              ? "#6ee787"
+              ? "var(--ok-text)"
               : fpsRounded >= 35
-                ? "#f5c451"
-                : "#f07167";
+                ? "var(--warn-text)"
+                : "var(--danger-text)";
 
     const movable = placement === "editor" && customizing && onMove;
 

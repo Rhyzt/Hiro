@@ -132,8 +132,8 @@ export const DEFAULT_ZONE_WIDTH = 300;
 export const COLLAPSED_ZONE_WIDTH = 32;
 // Stage width that must always stay available for the playfield
 export const MIN_STAGE_WIDTH = 360;
-// Tool rail (56) + both dock strips (48 each)
-export const DOCK_CHROME_WIDTH = 152;
+// Tool rail (56) + both dock strips (56 each)
+export const DOCK_CHROME_WIDTH = 168;
 // Pointer distance from a window edge that docks a dragged window
 export const DOCK_DROP_EDGE = 160;
 // Vertical extent of the work area (top bar above, transport bar below)

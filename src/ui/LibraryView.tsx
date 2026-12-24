@@ -24,6 +24,7 @@ import {
     type LibrarySource,
     type PackGroup,
 } from "../core/library";
+import { libraryEmptyState } from "../core/libraryEmptyState";
 import {
     captureLibraryScroll,
     restoreLibraryScroll,
@@ -60,6 +61,7 @@ import {
     type RefObject,
 } from "react";
 import { ChartPreviewPane, type ChartPreviewSettings } from "./ChartPreviewPane";
+import { LibraryEmptyPanel } from "./LibraryEmptyPanel";
 import { LibrarySidebar } from "./LibrarySidebar";
 import { OptionsIcon } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
@@ -384,9 +386,13 @@ interface OpenSessionSummary {
 interface LibraryViewProps {
     libraries: readonly LibrarySource[];
     maps: readonly LibraryMapEntry[];
+    // The saved index was read (before that, no maps means nothing)
+    libraryLoaded: boolean;
     initialLibraryId: string | "all";
     scanning: boolean;
     scanProgress: ScanProgress | null;
+    // Scans queued behind the running one
+    scansWaiting: number;
     scanError: string | null;
     openingPath: string | null;
     activeSession: OpenSessionSummary | null;
@@ -436,6 +442,8 @@ interface LibraryViewProps {
     onResumeEditor: () => void;
     onAddLibrary: () => void;
     onRescan: () => void;
+    onImport: () => void;
+    onNewChart: () => void;
     onOpenMap: (entry: LibraryMapEntry) => void;
     // Sidebar → Pinned: whole sets or single difficulties
     pinnedMaps: PinnedMaps;
@@ -457,9 +465,11 @@ function setWithDifficulties(
 export function LibraryView({
     libraries,
     maps,
+    libraryLoaded,
     initialLibraryId,
     scanning,
     scanProgress,
+    scansWaiting,
     scanError,
     openingPath,
     activeSession,
@@ -495,6 +505,8 @@ export function LibraryView({
     onResumeEditor,
     onAddLibrary,
     onRescan,
+    onImport,
+    onNewChart,
     onOpenMap,
     pinnedMaps,
     onTogglePinSet,
@@ -1702,6 +1714,13 @@ export function LibraryView({
         return counts;
     }, [maps]);
 
+    const emptyState = libraryEmptyState({
+        libraries,
+        chartCount: maps.length,
+        loaded: libraryLoaded,
+        scanning,
+    });
+
     return (
         <main className="hub-page">
             <header className="hub-topbar">
@@ -1866,6 +1885,8 @@ export function LibraryView({
                         <span className="scan-dot" />
                         <span>
                             Scanning {scanProgress?.libraryName ?? "libraries"}…
+                            {scansWaiting > 0 &&
+                                ` · ${scansWaiting} more waiting`}
                         </span>
                     </div>
                     <div className="scan-counts">
@@ -1875,7 +1896,7 @@ export function LibraryView({
                                     scanProgress?.maniaFound ?? 0
                                 ).toLocaleString()}
                             </strong>{" "}
-                            mania charts
+                            charts
                         </span>
                         <span>
                             <strong>
@@ -1928,13 +1949,15 @@ export function LibraryView({
                 )}
 
                 <div className="explorer-content">
-                    {libraries.length === 0 ? (
+                    {emptyState ? (
                         <div className="home-content">
-                            <div className="hub-empty">
-                                No library folders added yet. Click{" "}
-                                <strong>+ Add Library</strong> above to select
-                                your <code>Songs</code> folder.
-                            </div>
+                            <LibraryEmptyPanel
+                                state={emptyState}
+                                onAddLibrary={onAddLibrary}
+                                onImport={onImport}
+                                onNewChart={onNewChart}
+                                onRescan={onRescan}
+                            />
                         </div>
                     ) : filteredSets.length === 0 ? (
                         <div className="home-content">
@@ -1942,7 +1965,7 @@ export function LibraryView({
                                 {scanning
                                     ? "Scanning your library for VSRG charts…"
                                     : maps.length === 0
-                                      ? "No compatible VSRG charts were found in your configured libraries. Try clicking Rescan or verify the folder path."
+                                      ? "Loading your libraries…"
                                       : pinnedView && pinnedCount === 0
                                         ? "Nothing pinned yet. Right-click a beatmapset or a difficulty and choose Pin."
                                         : "No beatmapsets match your current search or filter."}

@@ -296,7 +296,7 @@ function WindowBarsExplorer({
                                     style={{
                                         width: `${pct}%`,
                                         ...(isHottestHere
-                                            ? { background: "#f0a85a" }
+                                            ? { background: "var(--mark-section)" }
                                             : {}),
                                     }}
                                 />

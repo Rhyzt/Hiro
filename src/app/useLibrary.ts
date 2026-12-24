@@ -63,6 +63,7 @@ import {
 } from "../core/pinnedMaps";
 import { readTextStrict } from "../core/textEncoding";
 import { dirName, relativePathInside } from "../core/openMap";
+import { createScanQueue, type ScanQueue } from "../core/scanQueue";
 import type { Settings } from "../core/settings";
 import {
     forgetLibraryFolders,
@@ -145,9 +146,11 @@ function chartFileName(mapPath: string): string {
 type LibraryViewOwnedKey =
     | "libraries"
     | "maps"
+    | "libraryLoaded"
     | "initialLibraryId"
     | "scanning"
     | "scanProgress"
+    | "scansWaiting"
     | "scanError"
     | "focusSet"
     | "onFocusSetHandled"
@@ -174,9 +177,14 @@ type LibraryViewOwnedKey =
 type HomeViewOwnedKey =
     | "libraries"
     | "libraryMaps"
+    | "libraryLoaded"
     | "recentMaps"
     | "scanning"
     | "scanProgress"
+    | "scansWaiting"
+    | "scanError"
+    | "onAddLibrary"
+    | "onRescan"
     | "onOpenExplorer"
     | "onRemoveRecents";
 
@@ -293,6 +301,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     const [libraries, setLibraries] =
         useState<LibrarySource[]>(loadSavedLibraries);
     const [libraryMaps, setLibraryMaps] = useState<LibraryMapEntry[]>([]);
+    // False until the saved index (or the first scan) is in: no maps before
+    // that does not mean the libraries are empty
+    const [libraryLoaded, setLibraryLoaded] = useState(false);
     const [recentMaps, setRecentMaps] =
         useState<RecentMapEntry[]>(loadSavedRecents);
     // Library sidebar → Pinned
@@ -300,7 +311,40 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         useState<PinnedMaps>(loadSavedPinnedMaps);
     const [scanning, setScanning] = useState(false);
     const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+    const [scansWaiting, setScansWaiting] = useState(0);
     const [scanError, setScanError] = useState<string | null>(null);
+    // Of every scan since the queue was last idle
+    const scanErrorsRef = useRef<string[]>([]);
+    const scanNoticesRef = useRef<string[]>([]);
+    const scanQueueRef = useRef<ScanQueue | null>(null);
+    scanQueueRef.current ??= createScanQueue({
+        onStart: () => {
+            scanErrorsRef.current = [];
+            scanNoticesRef.current = [];
+            setScanning(true);
+            setScanError(null);
+            setScanProgress(null);
+        },
+        onWaitingChange: setScansWaiting,
+        onIdle: () => {
+            setScanning(false);
+            setScanProgress(null);
+            if (scanNoticesRef.current.length > 0) {
+                showLibraryRefreshNotice(scanNoticesRef.current.join(" · "));
+            }
+        },
+    });
+    const scanQueue = scanQueueRef.current;
+
+    function addScanErrors(errors: readonly string[]) {
+        if (errors.length === 0) return;
+        scanErrorsRef.current.push(...errors);
+        setScanError(scanErrorsRef.current.join(" | "));
+    }
+
+    function addScanNotice(notice: string | null) {
+        if (notice) scanNoticesRef.current.push(notice);
+    }
 
     const [libraryRefreshNotice, setLibraryRefreshNotice] = useState<
         string | null
@@ -308,8 +352,6 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     const libraryRefreshTimerRef = useRef<number | null>(null);
     const libraryFingerprintsRef = useRef<Record<string, string>>({});
     const lastLibraryCheckRef = useRef<number>(0);
-    const scanningRef = useRef(scanning);
-    scanningRef.current = scanning;
     const librariesRef = useRef(libraries);
     librariesRef.current = libraries;
     const libraryMapsRef = useRef(libraryMaps);
@@ -418,23 +460,20 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         });
     }
 
-    async function rescanLibraries(
-        targets: readonly LibrarySource[],
-        hideLazerLinks: boolean = settings.hideLazerStableLinks,
-        options?: { silent?: boolean },
-    ) {
+    function rescanLibraries(options?: { silent?: boolean }): Promise<void> {
+        return scanQueue.run(() => scanEveryLibrary(options));
+    }
+
+    async function scanEveryLibrary(options?: { silent?: boolean }) {
+        const targets = librariesRef.current;
         if (targets.length === 0) {
             setLibraryMaps([]);
-            setScanError(null);
-            setScanProgress(null);
             libraryFingerprintsRef.current = {};
             await saveLibraryCache([], {});
             return;
         }
         const prevMaps = libraryMapsRef.current;
         const startedMs = Date.now();
-        setScanning(true);
-        setScanError(null);
         setScanProgress(null);
         try {
             const [{ maps, errors, settledFolders }, fingerprints] = await Promise.all([
@@ -442,7 +481,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                     targets,
                     (progress) => setScanProgress(progress),
                     {
-                        hideLazerStableLinks: hideLazerLinks,
+                        hideLazerStableLinks: hideLazerStableLinksRef.current,
                         writtenFolders: writtenFolders(),
                     },
                 ),
@@ -466,34 +505,40 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             libraryMapsRef.current = nextMaps;
             setLibraryMaps(nextMaps);
             invalidateThumbnails(changedLibraryMapPaths(prevMaps, nextMaps));
-            setScanError(errors.length > 0 ? errors.join(" | ") : null);
+            addScanErrors(errors);
             await saveLibraryCache(nextMaps, fingerprints);
             if (!options?.silent) {
-                const notice = formatLibraryDeltaMessage(
-                    delta.added,
-                    delta.removed,
-                    nextMaps.length,
-                    { automatic: false },
+                addScanNotice(
+                    formatLibraryDeltaMessage(
+                        delta.added,
+                        delta.removed,
+                        nextMaps.length,
+                        { automatic: false },
+                    ),
                 );
-                if (notice) showLibraryRefreshNotice(notice);
             }
         } catch (e) {
-            setScanError(e instanceof Error ? e.message : String(e));
-        } finally {
-            setScanning(false);
-            setScanProgress(null);
+            addScanErrors([e instanceof Error ? e.message : String(e)]);
         }
     }
 
-    async function scanSingleLibraryAndMerge(
+    function scanSingleLibraryAndMerge(
         target: LibrarySource,
         hideLazerLinks: boolean = settings.hideLazerStableLinks,
+        scanOptions?: { manual?: boolean },
+    ): Promise<void> {
+        return scanQueue.run(() =>
+            scanOneLibrary(target, hideLazerLinks, scanOptions),
+        );
+    }
+
+    async function scanOneLibrary(
+        target: LibrarySource,
+        hideLazerLinks: boolean,
         scanOptions?: { manual?: boolean },
     ) {
         const prevMaps = libraryMapsRef.current;
         const startedMs = Date.now();
-        setScanning(true);
-        setScanError(null);
         setScanProgress({
             libraryId: target.id,
             libraryName: target.name,
@@ -550,20 +595,18 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             setLibraryMaps(nextMaps);
             invalidateThumbnails(changedLibraryMapPaths(prevMaps, nextMaps));
             await saveLibraryCache(nextMaps, libraryFingerprintsRef.current);
-            const notice = formatLibraryDeltaMessage(
-                delta.added,
-                delta.removed,
-                nextMaps.length,
-                { automatic: !scanOptions?.manual, scopeLabel: target.name },
+            addScanNotice(
+                formatLibraryDeltaMessage(
+                    delta.added,
+                    delta.removed,
+                    nextMaps.length,
+                    { automatic: !scanOptions?.manual, scopeLabel: target.name },
+                ),
             );
-            if (notice) showLibraryRefreshNotice(notice);
         } catch (e) {
-            setScanError(
+            addScanErrors([
                 `${target.name}: ${e instanceof Error ? e.message : String(e)}`,
-            );
-        } finally {
-            setScanning(false);
-            setScanProgress(null);
+            ]);
         }
     }
 
@@ -574,7 +617,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         targets: readonly LibrarySource[],
         force: boolean = false,
     ) {
-        if (scanningRef.current || targets.length === 0) return;
+        if (scanQueue.isBusy() || targets.length === 0) return;
         const now = Date.now();
         if (!force && now - lastLibraryCheckRef.current < 3000) return;
         lastLibraryCheckRef.current = now;
@@ -587,6 +630,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         } catch {
             return;
         }
+        // A scan was asked for meanwhile: it may cover these libraries, and
+        // the next check finds the ones it does not
+        if (scanQueue.isBusy()) return;
         const knownFps = libraryFingerprintsRef.current;
         const stale = targets.filter(
             (lib) =>
@@ -594,12 +640,16 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 freshFps[lib.id] !== knownFps[lib.id],
         );
         if (stale.length === 0) return;
+        await scanQueue.run(() => scanStaleLibraries(stale, freshFps));
+    }
 
+    async function scanStaleLibraries(
+        stale: readonly LibrarySource[],
+        freshFps: Record<string, string>,
+    ) {
         const prevMaps = libraryMapsRef.current;
         const startedMs = Date.now();
         const staleIds = new Set(stale.map((l) => l.id));
-        setScanning(true);
-        setScanError(null);
         setScanProgress(null);
         try {
             const {
@@ -634,22 +684,20 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             libraryFingerprintsRef.current = mergedFps;
             setLibraryMaps(nextMaps);
             invalidateThumbnails(changedLibraryMapPaths(prevMaps, nextMaps));
-            if (errors.length > 0) setScanError(errors.join(" | "));
+            addScanErrors(errors);
             await saveLibraryCache(nextMaps, mergedFps);
 
             const scopeLabel = stale.length === 1 ? stale[0].name : "Libraries";
-            const notice = formatLibraryDeltaMessage(
-                delta.added,
-                delta.removed,
-                nextMaps.length,
-                { automatic: true, scopeLabel },
+            addScanNotice(
+                formatLibraryDeltaMessage(
+                    delta.added,
+                    delta.removed,
+                    nextMaps.length,
+                    { automatic: true, scopeLabel },
+                ),
             );
-            if (notice) showLibraryRefreshNotice(notice);
         } catch {
             // Keep cached maps intact if background check fails transiently
-        } finally {
-            setScanning(false);
-            setScanProgress(null);
         }
     }
 
@@ -661,9 +709,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     async function handleToggleHideLazerStableLinks(hide: boolean) {
         setSetting("hideLazerStableLinks", hide);
         const lazerLibs = libraries.filter((l) => l.kind === "osu-lazer");
-        for (const lib of lazerLibs) {
-            await scanSingleLibraryAndMerge(lib, hide);
-        }
+        await Promise.all(
+            lazerLibs.map((lib) => scanSingleLibraryAndMerge(lib, hide)),
+        );
     }
 
     // Ensure built-in Hiro Workspace exists, then load cached index and check for changes
@@ -675,22 +723,24 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             if (cancelled) return;
 
             const merged = ensureHiroLibrary(loadSavedLibraries(), mapsDir);
+            librariesRef.current = merged;
             setLibraries(merged);
 
             const cached = await loadLibraryCacheState(merged);
             if (cancelled) return;
             if (cached && cached.maps.length > 0) {
                 setLibraryMaps(cached.maps);
+                setLibraryLoaded(true);
                 libraryFingerprintsRef.current = cached.fingerprints;
                 void checkAndRefreshStaleLibrariesRef.current(merged, true);
                 return;
             }
-            await rescanLibraries(merged, hideLazerStableLinksRef.current, {
-                silent: true,
-            });
+            await rescanLibraries({ silent: true });
+            setLibraryLoaded(true);
         }
         void hydrateLibraryIndex().catch(async (e: unknown) => {
             if (cancelled) return;
+            setLibraryLoaded(true);
             console.error("[hiro] could not load the libraries", e);
             await message(
                 `Hiro could not load your libraries: ${e instanceof Error ? e.message : String(e)}`,
@@ -762,8 +812,12 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         setRecentMaps((prev) => removeRecentMaps(prev, keys));
     }
 
+    function rescanAllLibraries() {
+        if (!scanQueue.isBusy()) void rescanLibraries();
+    }
+
     async function rescanSingleLibrary(id: string) {
-        if (scanningRef.current) return;
+        if (scanQueue.isBusy()) return;
         const target = librariesRef.current.find((l) => l.id === id);
         if (!target) return;
         await scanSingleLibraryAndMerge(target, undefined, { manual: true });
@@ -1471,9 +1525,11 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     const libraryViewProps: UseLibraryResult["libraryViewProps"] = {
         libraries,
         maps: libraryMaps,
+        libraryLoaded,
         initialLibraryId: explorerLibraryId,
         scanning,
         scanProgress,
+        scansWaiting,
         scanError,
         focusSet: explorerFocusSet,
         // Once only: opening the Library again must not focus it again
@@ -1494,7 +1550,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             void handleDeleteDifficulty(diff, set),
         onDeleteDifficulties: (items) => void handleDeleteDifficulties(items),
         onAddLibrary: () => void addLibraryFolder(),
-        onRescan: () => void rescanLibraries(libraries),
+        onRescan: () => rescanAllLibraries(),
         pinnedMaps,
         // Every difficulty of the set, not just the ones the view shows
         onTogglePinSet: (set) => {
@@ -1515,9 +1571,14 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     const homeViewLibraryProps: UseLibraryResult["homeViewLibraryProps"] = {
         libraries,
         libraryMaps,
+        libraryLoaded,
         recentMaps,
         scanning,
         scanProgress,
+        scansWaiting,
+        scanError,
+        onAddLibrary: () => void addLibraryFolder(),
+        onRescan: () => rescanAllLibraries(),
         // Without a library: the last one shown
         onOpenExplorer: (libId) => {
             if (libId !== undefined) setExplorerLibraryId(libId);
@@ -1539,7 +1600,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             void handleToggleHideLazerStableLinks(hide),
         onChangeDefaultTargetLibrary: setDefaultTargetLibraryId,
         onAddLibrary: () => void addLibraryFolder(),
-        onRescanLibraries: () => void rescanLibraries(libraries),
+        onRescanLibraries: () => rescanAllLibraries(),
         onRescanLibrary: (id) => void rescanSingleLibrary(id),
         onRemoveLibrary: (id) => void removeLibrary(id),
         onOpenLibraryFolder: (rootPath) =>
@@ -1561,7 +1622,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         recordWritten,
         revealSetInExplorer,
         reshuffleRandomSeed,
-        rescanLibraries: () => void rescanLibraries(libraries),
+        rescanLibraries: () => rescanAllLibraries(),
         addLibraryFolder,
         handleToggleHideLazerStableLinks,
         handleOpenFolder,

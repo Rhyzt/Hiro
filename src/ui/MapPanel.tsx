@@ -326,7 +326,7 @@ export function MapPanel({
                         <button
                             className="full-btn"
                             disabled={!canBatchMetadata}
-                            title="Copy shared metadata fields to other mania difficulties in this beatmapset"
+                            title="Copy shared metadata fields to other difficulties in this beatmapset"
                             onClick={onOpenApplyMetadata}
                         >
                             Apply metadata to set…

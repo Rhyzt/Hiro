@@ -307,7 +307,7 @@ export function SvPanel({
                                             sv.multiplier < 0
                                                 ? "#ffc078"
                                                 : sv.multiplier === 0
-                                                  ? "#c4c4d8"
+                                                  ? "var(--text-secondary)"
                                                   : undefined;
                                         return (
                                             <button
