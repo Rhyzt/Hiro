@@ -292,7 +292,14 @@ export function keyLabel(code: string): string {
 
 // --- Configurable Editor Shortcuts ---
 
-export type ShortcutCategory = "file" | "playback" | "tools" | "editing";
+// "library" shortcuts only work in the Library Explorer; the others only in
+// the editor, except GLOBAL_SHORTCUTS
+export type ShortcutCategory =
+    | "file"
+    | "library"
+    | "playback"
+    | "tools"
+    | "editing";
 
 export const SHORTCUT_ACTIONS = [
     "commandPalette",
@@ -349,6 +356,7 @@ export const SHORTCUT_ACTIONS = [
     "mirror",
     "deleteSelected",
     "collabPing",
+    "libraryPreview",
 ] as const;
 
 export type ShortcutAction = (typeof SHORTCUT_ACTIONS)[number];
@@ -430,6 +438,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
         label: "Close map",
         category: "file",
         defaultCombo: { code: "KeyW", ctrl: true },
+    },
+    // Library Explorer
+    {
+        action: "libraryPreview",
+        label: "Show / hide the map preview",
+        category: "library",
+        defaultCombo: { code: "Tab" },
     },
     // Playback & Bookmarks
     {
@@ -711,6 +726,24 @@ const SHORTCUT_DEF_MAP = new Map<ShortcutAction, ShortcutDefinition>(
     SHORTCUT_DEFINITIONS.map((d) => [d.action, d]),
 );
 
+// These work on every screen
+const GLOBAL_SHORTCUTS: ReadonlySet<ShortcutAction> = new Set<ShortcutAction>([
+    "commandPalette",
+    "openOptions",
+    "newChart",
+]);
+
+// Two actions can only clash over a key when some screen listens to both
+export function shortcutsShareScreen(
+    a: ShortcutAction,
+    b: ShortcutAction,
+): boolean {
+    if (GLOBAL_SHORTCUTS.has(a) || GLOBAL_SHORTCUTS.has(b)) return true;
+    const inLibrary = (action: ShortcutAction) =>
+        SHORTCUT_DEF_MAP.get(action)?.category === "library";
+    return inLibrary(a) === inLibrary(b);
+}
+
 function normalizeCombo(combo: ShortcutCombo): ShortcutCombo {
     return {
         code: combo.code,
@@ -774,8 +807,8 @@ export function sanitizeDisabledShortcuts(raw: unknown): ShortcutAction[] {
     return SHORTCUT_ACTIONS.filter((action) => raw.includes(action));
 }
 
-// Assigns `combo` (or null to unbind) to `action`. Any other action currently
-// bound to the same combo becomes unbound (null).
+// Assigns `combo` (or null to unbind) to `action`. Any other action of the
+// same screen currently bound to the same combo becomes unbound (null).
 export function setShortcut(
     overrides: ShortcutOverrides,
     action: ShortcutAction,
@@ -792,6 +825,7 @@ export function setShortcut(
     if (normalized) {
         for (const other of SHORTCUT_DEFINITIONS) {
             if (other.action === action) continue;
+            if (!shortcutsShareScreen(other.action, action)) continue;
             if (sameCombo(resolved[other.action], normalized)) {
                 next[other.action] = null;
             }
@@ -822,6 +856,7 @@ export function shortcutOwner(
     const resolved = resolveShortcuts(overrides);
     for (const def of SHORTCUT_DEFINITIONS) {
         if (def.action === except) continue;
+        if (except && !shortcutsShareScreen(def.action, except)) continue;
         if (sameCombo(resolved[def.action], normalizeCombo(combo))) {
             return def.action;
         }
@@ -842,6 +877,8 @@ export function laneShortcutConflicts(
 ): LaneShortcutConflict[] {
     const out: LaneShortcutConflict[] = [];
     for (const def of SHORTCUT_DEFINITIONS) {
+        // Lane keys place notes in the editor only
+        if (def.category === "library") continue;
         const combo = shortcuts[def.action];
         if (!combo || combo.ctrl || combo.alt || combo.shift) continue;
         const lane = laneKeys.indexOf(combo.code);
@@ -866,6 +903,14 @@ export const FIXED_SHORTCUTS: readonly { keys: string; label: string }[] = [
     {
         keys: "Esc",
         label: "Leave layout editing, close the selection toolbar, show the playfield, cancel range select, then go to Library Explorer",
+    },
+    {
+        keys: "Esc",
+        label: "In the Library Explorer: close the map preview, clear the search box, clear the multi-selection, then go to Home",
+    },
+    {
+        keys: "↑ / ↓",
+        label: "In the Library Explorer: previous / next set; with the map preview open, previous / next difficulty (Shift: set)",
     },
 ];
 
@@ -989,6 +1034,7 @@ export function sanitizeShortcutOverrides(
         const taken = SHORTCUT_DEFINITIONS.some(
             (other) =>
                 other.action !== def.action &&
+                shortcutsShareScreen(other.action, def.action) &&
                 sameCombo(out[other.action], def.defaultCombo),
         );
         if (taken) out[def.action] = null;

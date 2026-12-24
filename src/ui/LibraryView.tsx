@@ -2,17 +2,21 @@ import {
     buildExplorerRows,
     canDeleteDifficultyAlone,
     DEFAULT_LIBRARY_FILTER,
+    defaultDifficulty,
+    DIFF_FILTER_MIN_DIFFS,
     filterBeatmapSets,
+    filteredDifficultyKeys,
     formatBpmRange,
     formatChartLength,
     groupBeatmapSets,
     libraryKindLabel,
     mapEntryKey,
+    matchesFirst,
+    matchingDifficultyKeys,
     nextRandomSeed,
     packGroupId,
     sortBeatmapSets,
     type BeatmapSetGroup,
-    type ExplorerListRow,
     type KeymodeFilter,
     type LibraryFilter,
     type LibraryMapEntry,
@@ -21,12 +25,21 @@ import {
     type PackGroup,
 } from "../core/library";
 import {
+    captureLibraryScroll,
+    restoreLibraryScroll,
+    type ExplorerRowPosition,
+    type LibraryScroll,
+    type LibraryViewState,
+    type SetDiffFilter,
+} from "../core/libraryViewState";
+import {
     isDiffPinned,
     isSetPinned,
     PINNED_LIBRARY_ID,
     pinnedEntries,
     type PinnedMaps,
 } from "../core/pinnedMaps";
+import { formatShortcut, matchesShortcut } from "../core/keybinds";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { AudioPreviewPlayer } from "../platform/audioPreview";
 import {
@@ -36,7 +49,16 @@ import {
 } from "../platform/thumbnailCache";
 import { useCardThumbnail, useRetainedThumbnail } from "./useCardThumbnail";
 import type { ScanProgress } from "../platform/libraryScanner";
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import {
+    useDeferredValue,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type RefObject,
+} from "react";
+import { ChartPreviewPane, type ChartPreviewSettings } from "./ChartPreviewPane";
 import { LibrarySidebar } from "./LibrarySidebar";
 import { OptionsIcon } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
@@ -47,12 +69,12 @@ const SET_ROW_HEIGHT = 62;
 const PACK_ROW_HEIGHT = 50;
 const ROW_GAP = 6;
 const LIST_OVERSCAN = 4;
+// Length of the closing slide of the map preview (LibraryView.css)
+const CHART_PREVIEW_SLIDE_MS = 200;
+// Moving quickly through difficulties only plays the one it stops at
+const DIFF_AUDIO_DELAY_MS = 150;
 
-interface RowLayout {
-    row: ExplorerListRow;
-    top: number;
-    height: number;
-}
+type RowLayout = ExplorerRowPosition;
 
 interface StickyPackInfo {
     pack: PackGroup;
@@ -372,11 +394,16 @@ interface LibraryViewProps {
         folderName: string;
         nonce: number;
     } | null;
+    // The set in focusSet was found and selected
+    onFocusSetHandled?: () => void;
+    // Where the view was when it closed; written when it unmounts
+    viewStateRef: RefObject<LibraryViewState | null>;
     // Audio preview (Off / Diff), set in Options
     autoPreviewDiff?: boolean;
     refreshNotice?: string | null;
     optionsShortcut?: string;
     previewVolume: number;
+    chartPreview: ChartPreviewSettings;
     sortBy?: LibrarySortBy;
     randomSeed?: number;
     onCreateRatesForDiff: (diff: LibraryMapEntry) => void;
@@ -430,10 +457,13 @@ export function LibraryView({
     openingPath,
     activeSession,
     focusSet,
+    onFocusSetHandled,
+    viewStateRef,
     autoPreviewDiff,
     refreshNotice,
     optionsShortcut,
     previewVolume,
+    chartPreview,
     sortBy,
     randomSeed,
     onCreateRatesForDiff,
@@ -460,11 +490,12 @@ export function LibraryView({
     onTogglePinSet,
     onTogglePinDiff,
 }: LibraryViewProps) {
-    const [filter, setFilter] = useState<LibraryFilter>({
-        ...DEFAULT_LIBRARY_FILTER,
+    const [savedView] = useState(() => viewStateRef.current);
+    const [filter, setFilter] = useState<LibraryFilter>(() => ({
+        ...(savedView?.filter ?? DEFAULT_LIBRARY_FILTER),
         libraryId: initialLibraryId,
         sortBy: sortBy ?? DEFAULT_LIBRARY_FILTER.sortBy,
-    });
+    }));
     const [localRandomSeed, setLocalRandomSeed] = useState<number>(() =>
         nextRandomSeed(0),
     );
@@ -490,13 +521,22 @@ export function LibraryView({
         }));
     }
     const [expandedPackIds, setExpandedPackIds] = useState<Set<string>>(
-        () => new Set(),
+        () => new Set(savedView?.expandedPackIds),
     );
     const [collapsedWhileSearching, setCollapsedWhileSearching] = useState<
         Set<string>
-    >(() => new Set());
-    const [selectedSetId, setSelectedSetId] = useState<string | null>(null);
-    const [selectedDiffKey, setSelectedDiffKey] = useState<string | null>(null);
+    >(() => new Set(savedView?.collapsedWhileSearching));
+    const [selectedSetId, setSelectedSetId] = useState<string | null>(
+        savedView?.selectedSetId ?? null,
+    );
+    const [selectedDiffKey, setSelectedDiffKey] = useState<string | null>(
+        savedView?.selectedDiffKey ?? null,
+    );
+    const [diffFilter, setDiffFilter] = useState<SetDiffFilter | null>(
+        savedView?.diffFilter ?? null,
+    );
+    const diffFilterInputRef = useRef<HTMLInputElement>(null);
+    const selectedDiffRowRef = useRef<HTMLDivElement>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(
         null,
     );
@@ -518,18 +558,28 @@ export function LibraryView({
     const [scrollTop, setScrollTop] = useState(0);
     const [viewportHeight, setViewportHeight] = useState(600);
     const searchInputRef = useRef<HTMLInputElement>(null);
+    // Saved scroll position, until the list has rows to apply it to
+    const pendingScrollRef = useRef<LibraryScroll | null>(
+        savedView && savedView.filter.libraryId === initialLibraryId
+            ? savedView.scroll
+            : null,
+    );
 
     const pendingFocusRef = useRef<{
         libraryId: string;
         folderName: string;
     } | null>(null);
+    // The filter reset of that focus is not applied yet
+    const focusFilterPendingRef = useRef(false);
 
     useEffect(() => {
         if (!focusSet) return;
+        pendingScrollRef.current = null;
         pendingFocusRef.current = {
             libraryId: focusSet.libraryId,
             folderName: focusSet.folderName,
         };
+        focusFilterPendingRef.current = true;
         setFilter((prev) => ({
             ...DEFAULT_LIBRARY_FILTER,
             libraryId: focusSet.libraryId,
@@ -560,7 +610,10 @@ export function LibraryView({
     const hasSearchQuery = deferredQuery.trim().length > 0;
 
     // Reset temporary search collapses whenever the search query changes
+    const collapsedQueryRef = useRef(deferredQuery);
     useEffect(() => {
+        if (collapsedQueryRef.current === deferredQuery) return;
+        collapsedQueryRef.current = deferredQuery;
         setCollapsedWhileSearching(new Set());
     }, [deferredQuery]);
 
@@ -762,8 +815,24 @@ export function LibraryView({
         return () => observer.disconnect();
     }, [filteredSets.length === 0]);
 
+    // Back to where the list was when the Library was closed
+    useLayoutEffect(() => {
+        const saved = pendingScrollRef.current;
+        const el = listRef.current;
+        if (!saved || !el || rowLayouts.length === 0) return;
+        pendingScrollRef.current = null;
+        el.scrollTop = restoreLibraryScroll(rowLayouts, saved);
+        setScrollTop(el.scrollTop);
+    }, [rowLayouts]);
+
     // Reset scroll position when search/filter/sort criteria change
+    const scrollCriteriaRef = useRef({ filter, seed: effectiveRandomSeed });
     useEffect(() => {
+        const last = scrollCriteriaRef.current;
+        if (last.filter === filter && last.seed === effectiveRandomSeed) return;
+        scrollCriteriaRef.current = { filter, seed: effectiveRandomSeed };
+        pendingScrollRef.current = null;
+        focusFilterPendingRef.current = false;
         if (pendingFocusRef.current !== null) return;
         if (listRef.current) listRef.current.scrollTop = 0;
         setScrollTop(0);
@@ -789,12 +858,48 @@ export function LibraryView({
             );
             if (found) return found;
         }
-        return selectedSet.difficulties[0];
-    }, [selectedSet, selectedDiffKey]);
+        return defaultDifficulty(selectedSet, deferredQuery);
+    }, [selectedSet, selectedDiffKey, deferredQuery]);
 
     const selectedDiffKeyResolved = selectedDiff
         ? mapEntryKey(selectedDiff)
         : null;
+
+    // Difficulties the library search is about (null: none in particular)
+    const searchedDiffKeys = useMemo(
+        () =>
+            selectedSet
+                ? matchingDifficultyKeys(selectedSet, deferredQuery)
+                : null,
+        [selectedSet, deferredQuery],
+    );
+    const diffFilterShown =
+        selectedSet !== null &&
+        selectedSet.difficulties.length > DIFF_FILTER_MIN_DIFFS;
+    const diffQuery =
+        diffFilterShown && diffFilter?.setId === selectedSet.id
+            ? diffFilter.query
+            : "";
+    const filteredDiffKeys = useMemo(
+        () =>
+            selectedSet ? filteredDifficultyKeys(selectedSet, diffQuery) : null,
+        [selectedSet, diffQuery],
+    );
+    // Highlighted, and listed above the other difficulties. The set's own
+    // filter goes before the library search.
+    const matchedDiffKeys = filteredDiffKeys ?? searchedDiffKeys;
+    const shownDiffs = useMemo(
+        () =>
+            matchesFirst(
+                matchesFirst(selectedSet?.difficulties ?? [], searchedDiffKeys),
+                filteredDiffKeys,
+            ),
+        [selectedSet, searchedDiffKeys, filteredDiffKeys],
+    );
+
+    function changeDiffQuery(query: string) {
+        if (selectedSet) setDiffFilter({ setId: selectedSet.id, query });
+    }
 
     const detailBannerUrl = useBannerThumbnail(
         selectedDiff?.mapPath ?? selectedSet?.difficulties[0]?.mapPath ?? null,
@@ -804,6 +909,10 @@ export function LibraryView({
     useEffect(() => {
         const pending = pendingFocusRef.current;
         if (!pending) return;
+        // The list still shows the previous filter or search
+        if (focusFilterPendingRef.current || deferredQuery !== filter.query) {
+            return;
+        }
         const targetFolder = pending.folderName.toLowerCase();
         const targetSet = filteredSets.find(
             (s) =>
@@ -848,7 +957,34 @@ export function LibraryView({
             el.scrollTop = targetTop;
             setScrollTop(targetTop);
         }
-    }, [filteredSets, rowLayouts, focusSet, expandedPackIds]);
+        onFocusSetHandled?.();
+    }, [
+        filteredSets,
+        rowLayouts,
+        focusSet,
+        expandedPackIds,
+        filter,
+        deferredQuery,
+    ]);
+
+    const captureViewRef = useRef<() => LibraryViewState>(null);
+    captureViewRef.current = () => ({
+        filter,
+        expandedPackIds,
+        collapsedWhileSearching,
+        selectedSetId: selectedSet?.id ?? null,
+        selectedDiffKey: selectedDiffKeyResolved,
+        diffFilter,
+        scroll:
+            pendingScrollRef.current ??
+            captureLibraryScroll(rowLayouts, scrollTop),
+    });
+    useEffect(
+        () => () => {
+            viewStateRef.current = captureViewRef.current?.() ?? null;
+        },
+        [viewStateRef],
+    );
 
     const stickyPack = useMemo<StickyPackInfo | null>(() => {
         if (scrollTop <= 0 || rowLayouts.length === 0) return null;
@@ -896,12 +1032,13 @@ export function LibraryView({
             }
         } else if (!isCurrentlyExpanded && pack.sets[0]) {
             setSelectedSetId(pack.sets[0].id);
-            setSelectedDiffKey(
-                pack.sets[0].difficulties[0]
-                    ? mapEntryKey(pack.sets[0].difficulties[0])
-                    : null,
-            );
+            setSelectedDiffKey(defaultDiffKey(pack.sets[0]));
         }
+    }
+
+    function defaultDiffKey(set: BeatmapSetGroup): string | null {
+        const diff = defaultDifficulty(set, deferredQuery);
+        return diff ? mapEntryKey(diff) : null;
     }
 
     const [previewPlayer] = useState(() => new AudioPreviewPlayer());
@@ -973,18 +1110,97 @@ export function LibraryView({
     }
 
     const selectedSetFirstPath = selectedSet?.difficulties[0]?.mapPath ?? null;
+    const selectedPreviewPathRef = useRef(selectedPreviewPath);
+    selectedPreviewPathRef.current = selectedPreviewPath;
     const selectedSetKey = selectedSet?.id ?? null;
     const togglePreviewRef = useRef(togglePreviewForSelected);
     togglePreviewRef.current = togglePreviewForSelected;
 
+    // Map preview (Tab): covers the detail panel with the selected chart
+    // playing by itself, along the audio preview
+    const [chartPreviewOpen, setChartPreviewOpen] = useState(false);
+    const chartPreviewOpenRef = useRef(chartPreviewOpen);
+    // Stays drawn while it slides out
+    const [chartPreviewMounted, setChartPreviewMounted] = useState(false);
+    // The map preview started the audio while audio preview is off
+    const chartPreviewAudioRef = useRef(false);
+    // Search box to go back to when the map preview closes
+    const chartPreviewFocusRef = useRef<HTMLInputElement | null>(null);
+    const chartPreviewShown = chartPreviewOpen && selectedDiff !== null;
+    const previewStateRef = useRef(previewState);
+    previewStateRef.current = previewState;
+
+    useEffect(() => {
+        if (chartPreviewOpen) {
+            setChartPreviewMounted(true);
+            return;
+        }
+        const timer = window.setTimeout(
+            () => setChartPreviewMounted(false),
+            CHART_PREVIEW_SLIDE_MS,
+        );
+        return () => window.clearTimeout(timer);
+    }, [chartPreviewOpen]);
+
+    function previewIsOn(mapPath: string): boolean {
+        const { status, mapPath: current } = previewStateRef.current;
+        return (
+            current === mapPath && (status === "playing" || status === "loading")
+        );
+    }
+
+    function openChartPreview() {
+        if (!selectedDiff) return;
+        chartPreviewOpenRef.current = true;
+        setChartPreviewOpen(true);
+        // Space controls the preview instead of typing in the search box
+        const active = document.activeElement;
+        chartPreviewFocusRef.current =
+            active === searchInputRef.current ? searchInputRef.current : null;
+        if (active instanceof HTMLInputElement) active.blur();
+        if (previewIsOn(selectedDiff.mapPath)) return;
+        chartPreviewAudioRef.current = !effectiveAutoPreviewDiff;
+        void startPreview(selectedDiff.mapPath, { keepIfSameAudio: true });
+    }
+
+    function closeChartPreview() {
+        chartPreviewOpenRef.current = false;
+        setChartPreviewOpen(false);
+        if (document.activeElement === document.body) {
+            chartPreviewFocusRef.current?.focus();
+        }
+        chartPreviewFocusRef.current = null;
+        if (chartPreviewAudioRef.current) stopPreview();
+        chartPreviewAudioRef.current = false;
+    }
+
+    // Tab keeps moving the focus while it is on a control; from the search
+    // boxes (or nothing) the key opens and closes the preview
+    function isChartPreviewKey(e: KeyboardEvent, target: HTMLElement): boolean {
+        const combo = chartPreview.shortcut;
+        if (!combo || e.defaultPrevented || !matchesShortcut(e, combo)) {
+            return false;
+        }
+        if (combo.ctrl || combo.alt || /^F\d+$/.test(combo.code)) return true;
+        if (
+            target === searchInputRef.current ||
+            target === diffFilterInputRef.current
+        ) {
+            return combo.code === "Tab";
+        }
+        return !["BUTTON", "SELECT", "INPUT", "TEXTAREA", "A"].includes(
+            target.tagName,
+        );
+    }
+
     // Switching sets stops the previous preview; with audio preview on (Diff),
-    // the set's first difficulty (selected by default) starts playing
+    // or the map preview open, the set's selected difficulty starts playing
     useEffect(() => {
         if (!selectedSetKey || !selectedSetFirstPath) {
             stopPreview();
             return;
         }
-        if (!effectiveAutoPreviewDiff) {
+        if (!effectiveAutoPreviewDiff && !chartPreviewOpenRef.current) {
             if (previewState.mapPath) {
                 stopPreview();
             }
@@ -992,11 +1208,39 @@ export function LibraryView({
         }
 
         const timer = window.setTimeout(() => {
-            void startPreview(selectedSetFirstPath);
+            const path =
+                selectedPreviewPathRef.current ?? selectedSetFirstPath;
+            if (chartPreviewOpenRef.current) {
+                // Opening the map preview already started it
+                if (previewIsOn(path)) return;
+                chartPreviewAudioRef.current = !effectiveAutoPreviewDiff;
+            }
+            void startPreview(path);
         }, 160);
         return () => window.clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedSetKey, selectedSetFirstPath, effectiveAutoPreviewDiff]);
+
+    // Whatever changes the selected difficulty inside a set, a preview that is
+    // on follows it: rates have their own audio file and preview point
+    const followedSetKeyRef = useRef(selectedSetKey);
+    useEffect(() => {
+        const sameSet = followedSetKeyRef.current === selectedSetKey;
+        followedSetKeyRef.current = selectedSetKey;
+        if (!sameSet || !selectedPreviewPath) return;
+        const timer = window.setTimeout(() => {
+            if (previewIsOn(selectedPreviewPath)) return;
+            const { mapPath } = previewStateRef.current;
+            if (chartPreviewOpenRef.current) {
+                chartPreviewAudioRef.current = !effectiveAutoPreviewDiff;
+            } else if (mapPath === null || !previewIsOn(mapPath)) {
+                return;
+            }
+            void startPreview(selectedPreviewPath, { keepIfSameAudio: true });
+        }, DIFF_AUDIO_DELAY_MS);
+        return () => window.clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedSetKey, selectedPreviewPath]);
 
     function handleSelectSet(set: BeatmapSetGroup, e?: React.MouseEvent) {
         setContextMenu(null);
@@ -1033,10 +1277,27 @@ export function LibraryView({
 
         if (selectedSet?.id !== set.id) diffAnchorKeyRef.current = null;
         setSelectedSetId(set.id);
-        setSelectedDiffKey(
-            set.difficulties[0] ? mapEntryKey(set.difficulties[0]) : null,
-        );
+        setSelectedDiffKey(defaultDiffKey(set));
     }
+
+    // Searching (or filtering the set's difficulties) selects the first match,
+    // unless the selected difficulty already is one
+    const selectionQueriesRef = useRef({ deferredQuery, diffQuery });
+    useEffect(() => {
+        const last = selectionQueriesRef.current;
+        if (
+            last.deferredQuery === deferredQuery &&
+            last.diffQuery === diffQuery
+        ) {
+            return;
+        }
+        selectionQueriesRef.current = { deferredQuery, diffQuery };
+        if (!selectedDiff || !matchedDiffKeys?.size) return;
+        if (matchedDiffKeys.has(mapEntryKey(selectedDiff))) return;
+        diffAnchorKeyRef.current = null;
+        setSelectedDiffKey(mapEntryKey(shownDiffs[0]));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [deferredQuery, diffQuery]);
 
     function handleSelectDifficulty(
         diff: LibraryMapEntry,
@@ -1047,8 +1308,9 @@ export function LibraryView({
         const canBatch = selectedSet?.libraryKind !== "osu-lazer";
 
         if (e && e.shiftKey && selectedSet && canBatch) {
-            // Range from the last clicked difficulty of this set
-            const list = selectedSet.difficulties;
+            // Range from the last clicked difficulty of this set, in the
+            // order they are listed
+            const list = shownDiffs;
             const anchorKey = diffAnchorKeyRef.current ?? selectedDiffKeyResolved;
             const a = list.findIndex((d) => mapEntryKey(d) === anchorKey);
             const b = list.findIndex((d) => mapEntryKey(d) === key);
@@ -1085,11 +1347,7 @@ export function LibraryView({
                 visibleSetLayouts[idx + 1] ?? visibleSetLayouts[idx - 1];
             if (neighbor && neighbor.row.kind === "set") {
                 setSelectedSetId(neighbor.row.set.id);
-                setSelectedDiffKey(
-                    neighbor.row.set.difficulties[0]
-                        ? mapEntryKey(neighbor.row.set.difficulties[0])
-                        : null,
-                );
+                setSelectedDiffKey(defaultDiffKey(neighbor.row.set));
             } else {
                 setSelectedSetId(null);
                 setSelectedDiffKey(null);
@@ -1111,7 +1369,10 @@ export function LibraryView({
         if (!contextMenu) return;
         const close = () => setContextMenu(null);
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") close();
+            if (e.key !== "Escape") return;
+            // Handled: the same key must not also clear the selection
+            e.preventDefault();
+            close();
         };
         window.addEventListener("mousedown", close);
         window.addEventListener("keydown", onKey);
@@ -1123,9 +1384,40 @@ export function LibraryView({
         };
     }, [contextMenu]);
 
-    // Keyboard navigation: Up/Down through visible sets, Enter opens selected diff,
+    // One step per press: a held key (such as the Esc that left the editor)
+    // does not go on to Home
+    function handleEscape(e: KeyboardEvent, target: HTMLElement) {
+        if (e.defaultPrevented) return;
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+        e.preventDefault();
+        if (e.repeat || contextMenu) return;
+        if (target.tagName === "SELECT") {
+            // May have just closed its dropdown
+            target.blur();
+        } else if (chartPreviewShown) {
+            closeChartPreview();
+        } else if (target === searchInputRef.current && filter.query !== "") {
+            setFilter((prev) => ({ ...prev, query: "" }));
+        } else if (target === diffFilterInputRef.current && diffQuery !== "") {
+            changeDiffQuery("");
+        } else if (hasBatchSelection) {
+            clearBatchSelection();
+        } else {
+            onGoHome();
+        }
+    }
+
+    // Difficulties changed from the map preview, which covers their list
+    useEffect(() => {
+        if (!chartPreviewOpenRef.current) return;
+        selectedDiffRowRef.current?.scrollIntoView({ block: "nearest" });
+    }, [selectedDiffKeyResolved]);
+
+    // Keyboard navigation: Up/Down through visible sets (with the map preview
+    // open, through the set's difficulties: Shift for sets), Enter opens selected diff,
     // Space toggles preview, Ctrl+F focuses the search box, Delete removes the
-    // selected difficulty and Shift+Delete the whole set (both ask first)
+    // selected difficulty and Shift+Delete the whole set (both ask first), Esc
+    // steps back one thing at a time until Home
     useEffect(() => {
         function onKeyDown(e: KeyboardEvent) {
             if (isModalLayerOpen()) return;
@@ -1140,6 +1432,19 @@ export function LibraryView({
                 e.preventDefault();
                 searchInputRef.current?.focus();
                 searchInputRef.current?.select();
+                return;
+            }
+
+            if (e.key === "Escape") {
+                handleEscape(e, target);
+                return;
+            }
+
+            if (selectedDiff && isChartPreviewKey(e, target)) {
+                e.preventDefault();
+                if (e.repeat) return;
+                if (chartPreviewOpen) closeChartPreview();
+                else openChartPreview();
                 return;
             }
 
@@ -1172,6 +1477,17 @@ export function LibraryView({
 
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
+                if (chartPreviewShown && !e.shiftKey) {
+                    const idx = shownDiffs.findIndex(
+                        (d) => mapEntryKey(d) === selectedDiffKeyResolved,
+                    );
+                    const next =
+                        shownDiffs[e.key === "ArrowDown" ? idx + 1 : idx - 1];
+                    if (!next) return;
+                    diffAnchorKeyRef.current = null;
+                    setSelectedDiffKey(mapEntryKey(next));
+                    return;
+                }
                 const currentIdx = visibleSetLayouts.findIndex(
                     (l) =>
                         l.row.kind === "set" &&
@@ -1236,6 +1552,16 @@ export function LibraryView({
         openingPath,
         onOpenMap,
         onDeleteDifficulty,
+        contextMenu,
+        filter.query,
+        diffQuery,
+        shownDiffs,
+        deferredQuery,
+        hasBatchSelection,
+        onGoHome,
+        chartPreviewOpen,
+        chartPreview.shortcut,
+        effectiveAutoPreviewDiff,
     ]);
 
     const startIndex = Math.max(
@@ -1786,16 +2112,19 @@ export function LibraryView({
                                                             }
                                                         }}
                                                         onOpenFirst={() => {
+                                                            const first =
+                                                                defaultDifficulty(
+                                                                    set,
+                                                                    deferredQuery,
+                                                                );
                                                             if (
                                                                 openingPath ===
                                                                     null &&
-                                                                set
-                                                                    .difficulties[0]
+                                                                first
                                                             ) {
                                                                 stopPreview();
                                                                 onOpenMap(
-                                                                    set
-                                                                        .difficulties[0],
+                                                                    first,
                                                                 );
                                                             }
                                                         }}
@@ -1818,7 +2147,10 @@ export function LibraryView({
                                 </div>
                             </div>
 
-                            <aside className="explorer-detail">
+                            <aside
+                                className="explorer-detail"
+                                inert={chartPreviewShown}
+                            >
                                 {!selectedSet ? (
                                     <div className="hub-empty">
                                         Select a song or expand a pack on the
@@ -2038,10 +2370,59 @@ export function LibraryView({
                                             Double-click or Enter to open ·
                                             Ctrl/Shift+Click to multi-select ·
                                             Right-click for options
+                                            {chartPreview.shortcut &&
+                                                ` · ${formatShortcut(chartPreview.shortcut)} to preview the map`}
                                         </div>
 
+                                        {diffFilterShown && (
+                                            <div className="diff-filter-row">
+                                                <div className="explorer-search-wrap">
+                                                    <input
+                                                        ref={diffFilterInputRef}
+                                                        type="text"
+                                                        className="explorer-search"
+                                                        placeholder="Filter difficulties by name or 4k / 7k…"
+                                                        value={diffQuery}
+                                                        onChange={(e) =>
+                                                            changeDiffQuery(
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                    />
+                                                    {diffQuery && (
+                                                        <button
+                                                            className="explorer-search-clear"
+                                                            title="Clear filter"
+                                                            onClick={() =>
+                                                                changeDiffQuery(
+                                                                    "",
+                                                                )
+                                                            }
+                                                        >
+                                                            ✕
+                                                        </button>
+                                                    )}
+                                                </div>
+                                                <span className="diff-filter-count">
+                                                    {filteredDiffKeys?.size ??
+                                                        shownDiffs.length}{" "}
+                                                    of{" "}
+                                                    {
+                                                        selectedSet.difficulties
+                                                            .length
+                                                    }
+                                                </span>
+                                            </div>
+                                        )}
+
                                         <div className="diff-list">
-                                            {selectedSet.difficulties.map(
+                                            {filteredDiffKeys?.size === 0 && (
+                                                <div className="diff-list-hint">
+                                                    No difficulties match this
+                                                    filter.
+                                                </div>
+                                            )}
+                                            {shownDiffs.map(
                                                 (diff) => {
                                                     const diffKey =
                                                         mapEntryKey(diff);
@@ -2063,14 +2444,27 @@ export function LibraryView({
                                                         batchSelectedDiffKeys.has(
                                                             diffKey,
                                                         );
+                                                    const searchClass =
+                                                        !matchedDiffKeys?.size
+                                                            ? ""
+                                                            : matchedDiffKeys.has(
+                                                                    diffKey,
+                                                                )
+                                                              ? " search-match"
+                                                              : " search-dimmed";
 
                                                     return (
                                                         <div
                                                             key={diffKey}
+                                                            ref={
+                                                                isSelectedDiff
+                                                                    ? selectedDiffRowRef
+                                                                    : undefined
+                                                            }
                                                             className="diff-row-wrap"
                                                         >
                                                             <button
-                                                                className={`diff-row${isSelectedDiff ? " selected" : ""}${isBatchSelected ? " batch-selected" : ""}`}
+                                                                className={`diff-row${isSelectedDiff ? " selected" : ""}${isBatchSelected ? " batch-selected" : ""}${searchClass}`}
                                                                 disabled={
                                                                     openingPath !==
                                                                     null
@@ -2171,6 +2565,24 @@ export function LibraryView({
                                     </>
                                 )}
                             </aside>
+                            {selectedSet &&
+                                selectedDiff &&
+                                (chartPreviewOpen || chartPreviewMounted) && (
+                                    <ChartPreviewPane
+                                        title={selectedSet.title}
+                                        diff={selectedDiff}
+                                        settings={chartPreview}
+                                        audio={previewPlayer}
+                                        audioStatus={
+                                            previewState.mapPath ===
+                                            selectedDiff.mapPath
+                                                ? previewState.status
+                                                : "idle"
+                                        }
+                                        closing={!chartPreviewOpen}
+                                        onClose={closeChartPreview}
+                                    />
+                                )}
                         </div>
                     )}
                 </div>
@@ -2354,27 +2766,16 @@ export function LibraryView({
                                 Open First Difficulty
                             </button>
                             <button
-                                disabled={!contextMenu.set.difficulties[0]}
+                                disabled={!selectedPreviewPath}
                                 onClick={() => {
-                                    const first =
-                                        contextMenu.set.difficulties[0];
                                     setContextMenu(null);
-                                    if (first) {
-                                        if (
-                                            previewState.mapPath ===
-                                                first.mapPath &&
-                                            previewState.status === "playing"
-                                        ) {
-                                            stopPreview();
-                                        } else {
-                                            void startPreview(first.mapPath);
-                                        }
-                                    }
+                                    // Right-clicking the set selected it
+                                    togglePreviewForSelected();
                                 }}
                             >
-                                {previewState.mapPath ===
-                                    contextMenu.set.difficulties[0]?.mapPath &&
-                                previewState.status === "playing"
+                                {previewState.mapPath === selectedPreviewPath &&
+                                (previewState.status === "playing" ||
+                                    previewState.status === "loading")
                                     ? "Stop Audio Preview"
                                     : "Play Audio Preview"}
                             </button>

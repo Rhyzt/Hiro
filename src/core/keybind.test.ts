@@ -13,6 +13,8 @@ import {
     resolveLaneKeybinds,
     resolveShortcuts,
     sanitizeDisabledShortcuts,
+    shortcutOwner,
+    shortcutsShareScreen,
     sanitizeLaneKeybinds,
     sanitizeShortcutOverrides,
     setAllLaneKeys,
@@ -116,19 +118,40 @@ describe("configurable editor shortcuts", () => {
         }
     });
 
-    it("binds the rate shortcuts by default and never repeats a default combo", () => {
+    it("binds the rate shortcuts by default and never repeats a default combo on a screen", () => {
         const defaults = resolveShortcuts(undefined);
         expect(formatShortcut(defaults.rateDown)).toBe("Ctrl+-");
         expect(formatShortcut(defaults.rateUp)).toBe("Ctrl+=");
         expect(formatShortcut(defaults.rateReset)).toBe("Ctrl+0");
 
-        const seen = new Set<string>();
-        for (const combo of Object.values(defaults)) {
-            if (combo === null) continue; // no key by default
-            const key = formatShortcut(combo);
-            expect(seen.has(key)).toBe(false);
-            seen.add(key);
+        for (const a of SHORTCUT_ACTIONS) {
+            if (defaults[a] === null) continue; // no key by default
+            for (const b of SHORTCUT_ACTIONS) {
+                if (a === b || !shortcutsShareScreen(a, b)) continue;
+                expect(formatShortcut(defaults[a]), ` / `).not.toBe(
+                    formatShortcut(defaults[b]),
+                );
+            }
         }
+    });
+
+    it("lets the Library Explorer and the editor use the same key", () => {
+        const TAB = { code: "Tab" };
+        const defaults = resolveShortcuts(undefined);
+        expect(defaults.libraryPreview).toEqual(TAB);
+        expect(defaults.toggleHideNotes).toEqual(TAB);
+        expect(shortcutOwner({}, TAB, "libraryPreview")).toBeNull();
+        expect(resetShortcut({}, "toggleHideNotes")).toEqual({});
+
+        // An editor action saved with Tab leaves the library's Tab alone
+        const saved = sanitizeShortcutOverrides({ undo: TAB });
+        expect(resolveShortcuts(saved).toggleHideNotes).toBeNull();
+        expect(resolveShortcuts(saved).libraryPreview).toEqual(TAB);
+
+        // One that works on every screen takes it from both
+        const taken = resolveShortcuts(setShortcut({}, "openOptions", TAB));
+        expect(taken.toggleHideNotes).toBeNull();
+        expect(taken.libraryPreview).toBeNull();
     });
 
     it("reassigns conflicting shortcuts by unbinding the previous action", () => {

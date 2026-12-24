@@ -18,14 +18,15 @@ interface TimelineOverviewProps {
     chart: Chart;
     currentTime: number;
     maxTime: number;
-    // While both are set, the playhead is drawn from player.timeMs() each frame
-    player?: Player;
+    // While both are set, the playhead is drawn from the player each frame
+    player?: Pick<Player, "visualTimeMs">;
     playing?: boolean;
     sections?: readonly ChartSection[];
     // Bar colors: NPS intensity tiers or rice / LN split
     colorMode?: DensityColorMode;
     onSeek: (ms: number) => void;
-    onToggleBookmark: (timeMs: number) => void;
+    // Without it, bookmarks are only shown
+    onToggleBookmark?: (timeMs: number) => void;
 }
 
 function formatTooltipTime(ms: number): string {
@@ -381,6 +382,7 @@ export function TimelineOverview({
 
     function handleContextMenu(e: React.MouseEvent<HTMLCanvasElement>) {
         e.preventDefault();
+        if (!onToggleBookmark) return;
         const rect = e.currentTarget.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const clickedTime = overviewXToTime(x, maxTime, size.width);
@@ -443,7 +445,11 @@ export function TimelineOverview({
         <div
             ref={containerRef}
             className="timeline-overview"
-            title="Click or drag to seek · Right-click to toggle bookmark"
+            title={
+                onToggleBookmark
+                    ? "Click or drag to seek · Right-click to toggle bookmark"
+                    : "Click or drag to seek"
+            }
         >
             <canvas
                 ref={canvasRef}

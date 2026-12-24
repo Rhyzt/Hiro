@@ -457,15 +457,19 @@ function matchesKeymode(keyCount: number, filter: KeymodeFilter): boolean {
     return keyCount === filter;
 }
 
-export function filterBeatmapSets(
-    sets: readonly BeatmapSetGroup[],
-    filter: Pick<LibraryFilter, "query" | "libraryId" | "keymode">,
-): BeatmapSetGroup[] {
-    const tokens = filter.query
+function searchTokens(query: string): string[] {
+    return query
         .trim()
         .toLowerCase()
         .split(/\s+/)
         .filter((t) => t.length > 0);
+}
+
+export function filterBeatmapSets(
+    sets: readonly BeatmapSetGroup[],
+    filter: Pick<LibraryFilter, "query" | "libraryId" | "keymode">,
+): BeatmapSetGroup[] {
+    const tokens = searchTokens(filter.query);
     const hasTokens = tokens.length > 0;
     const km = filter.keymode;
     const singleKeyBit = typeof km === "number" ? 1 << km : 0;
@@ -529,6 +533,75 @@ export function filterBeatmapSets(
     }
 
     return matched;
+}
+
+// Difficulties of a set the library search is about: the ones with the words
+// that are not in the song itself (every word, or any of them when no
+// difficulty has them all: filterBeatmapSets accepts those sets too). Null
+// when the search does not single out any.
+export function matchingDifficultyKeys(
+    set: BeatmapSetGroup,
+    query: string,
+): ReadonlySet<string> | null {
+    const tokens = searchTokens(query).filter(
+        (tok) => !set.baseSearchText.includes(tok),
+    );
+    if (tokens.length === 0) return null;
+    const keysWhere = (matches: (text: string) => boolean) =>
+        new Set(
+            set.difficulties
+                .filter((_, i) => matches(set.diffSearchTexts[i]))
+                .map(mapEntryKey),
+        );
+    const all = keysWhere((text) => tokens.every((tok) => text.includes(tok)));
+    if (all.size > 0) return all;
+    const any = keysWhere((text) => tokens.some((tok) => text.includes(tok)));
+    return any.size > 0 ? any : null;
+}
+
+// Difficulty selected when a set is: the first one the search matches
+export function defaultDifficulty(
+    set: BeatmapSetGroup,
+    query: string,
+): LibraryMapEntry | null {
+    const keys = matchingDifficultyKeys(set, query);
+    return (
+        set.difficulties.find((d) => keys?.has(mapEntryKey(d))) ??
+        set.difficulties[0] ??
+        null
+    );
+}
+
+// Sets with more difficulties than this get their own difficulty filter
+export const DIFF_FILTER_MIN_DIFFS = 8;
+
+// Difficulties with every word of that filter (null: nothing typed)
+export function filteredDifficultyKeys(
+    set: BeatmapSetGroup,
+    query: string,
+): ReadonlySet<string> | null {
+    const tokens = searchTokens(query);
+    if (tokens.length === 0) return null;
+    return new Set(
+        set.difficulties
+            .filter((_, i) =>
+                tokens.every((tok) => set.diffSearchTexts[i].includes(tok)),
+            )
+            .map(mapEntryKey),
+    );
+}
+
+// Matching difficulties on top, the rest below; each part keeps its order
+export function matchesFirst(
+    difficulties: LibraryMapEntry[],
+    keys: ReadonlySet<string> | null,
+): LibraryMapEntry[] {
+    if (!keys || keys.size === 0) return difficulties;
+    const isMatch = (d: LibraryMapEntry) => keys.has(mapEntryKey(d));
+    return [
+        ...difficulties.filter(isMatch),
+        ...difficulties.filter((d) => !isMatch(d)),
+    ];
 }
 
 export function filterAndSortSets(

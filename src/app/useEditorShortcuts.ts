@@ -382,7 +382,9 @@ export function useEditorShortcuts(
         e: KeyboardEvent,
         sc: Record<ShortcutAction, ShortcutCombo | null>,
     ): boolean {
-        for (const combo of Object.values(sc)) {
+        // The Library Explorer's own keys are free in the editor
+        const inEditor = { ...sc, libraryPreview: null };
+        for (const combo of Object.values(inEditor)) {
             if (matchesShortcut(e, combo)) return true;
         }
         return false;

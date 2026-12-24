@@ -651,7 +651,7 @@ export function HomeView({
                                 <button
                                     className="home-menu-btn"
                                     data-home-nav
-                                    onClick={() => onOpenExplorer("all")}
+                                    onClick={() => onOpenExplorer()}
                                 >
                                     <LibraryIcon className="home-menu-icon" />
                                     <span className="home-menu-text">
@@ -668,7 +668,7 @@ export function HomeView({
                             <button
                                 className="home-hero"
                                 data-home-nav
-                                onClick={() => onOpenExplorer("all")}
+                                onClick={() => onOpenExplorer()}
                             >
                                 <HeroPattern />
                                 <span className="home-hero-icon">

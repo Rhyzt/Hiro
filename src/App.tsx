@@ -126,6 +126,7 @@ import {
     visibleDockBlocks,
     type DockSlot,
 } from "./core/uiLayout";
+import { judgementLineVisible } from "./core/skin";
 import { DEFAULT_FIELD_ANCHOR, rateScrollSpeed } from "./core/view";
 import { useUiLayout } from "./app/useUiLayout";
 import { DockStrip, type DockBadgeTone } from "./ui/DockStrip";
@@ -246,6 +247,7 @@ import {
     defaultAudioOffsetForLibrary,
     normalizeMapAudioOffsetKey,
     resolveMapAudioOffset,
+    resolveSkinColumnWidth,
     stepRateOnGrid,
     type Settings,
 } from "./core/settings";
@@ -2999,6 +3001,35 @@ export default function App() {
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
                     previewVolume={effectiveMusicVolume}
+                    chartPreview={{
+                        shortcut: shortcuts.libraryPreview,
+                        skin: playtestSkinCtx,
+                        pxPerMs: settings.playtestPxPerMs,
+                        upscroll: settings.playtestUpscroll,
+                        svOn: settings.playtestSvOn,
+                        fieldOpacity: settings.fieldOpacity,
+                        densityColorMode: settings.densityColorMode,
+                        laneWidthFor: (keyCount) =>
+                            resolveSkinColumnWidth(
+                                settings.skinColumnWidths,
+                                playtestSkinCtx.skin.id,
+                                keyCount,
+                            ),
+                        judgementLineFor: (keyCount) =>
+                            judgementLineVisible(
+                                settings.playtestJudgementLine,
+                                playtestSkinCtx.skin,
+                                keyCount,
+                            ),
+                        audioOffsetFor: (diff) =>
+                            resolveMapAudioOffset(
+                                diff.libraryKind,
+                                settings.libraryAudioOffsets,
+                                mapAudioOffsets[
+                                    normalizeMapAudioOffsetKey(diff.mapPath)
+                                ],
+                            ),
+                    }}
                     onOpenOptions={() => openOptions()}
                     onSaveAndCloseSession={() => void saveAndExitMap(false)}
                     onGoHome={() => navigateTo("home")}

@@ -51,6 +51,7 @@ import {
     type SmTwin,
     type SmTwinChart,
 } from "../core/deleteChart";
+import type { LibraryViewState } from "../core/libraryViewState";
 import type { Chart } from "../core/model";
 import {
     removePins,
@@ -149,6 +150,8 @@ type LibraryViewOwnedKey =
     | "scanProgress"
     | "scanError"
     | "focusSet"
+    | "onFocusSetHandled"
+    | "viewStateRef"
     | "autoPreviewDiff"
     | "refreshNotice"
     | "sortBy"
@@ -324,6 +327,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         folderName: string;
         nonce: number;
     } | null>(null);
+
+    // Library Explorer position (filters, scroll, selection) of this session
+    const libraryViewStateRef = useRef<LibraryViewState | null>(null);
 
     const [addLibraryOpen, setAddLibraryOpen] = useState(false);
     const addLibraryOpenRef = useRef(addLibraryOpen);
@@ -771,6 +777,10 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 folderName,
                 nonce: Date.now(),
             });
+        } else {
+            // Nothing to focus: a search kept from before could hide the maps
+            // that were just added
+            libraryViewStateRef.current = null;
         }
     }
 
@@ -1466,6 +1476,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         scanProgress,
         scanError,
         focusSet: explorerFocusSet,
+        // Once only: opening the Library again must not focus it again
+        onFocusSetHandled: () => setExplorerFocusSet(null),
+        viewStateRef: libraryViewStateRef,
         autoPreviewDiff: settings.libraryAutoPreviewDiff,
         refreshNotice: libraryRefreshNotice,
         sortBy: settings.librarySortBy,
@@ -1505,8 +1518,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         recentMaps,
         scanning,
         scanProgress,
-        onOpenExplorer: (libId = "all") => {
-            setExplorerLibraryId(libId);
+        // Without a library: the last one shown
+        onOpenExplorer: (libId) => {
+            if (libId !== undefined) setExplorerLibraryId(libId);
             navigateTo("library");
         },
         onRemoveRecents: removeRecents,

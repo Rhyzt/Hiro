@@ -46,6 +46,7 @@ const KEYMODES = Array.from(
 
 const CATEGORY_ORDER: readonly { id: ShortcutCategory; title: string }[] = [
     { id: "file", title: "File & Navigation" },
+    { id: "library", title: "Library Explorer" },
     { id: "playback", title: "Playback & Bookmarks" },
     { id: "tools", title: "Tools" },
     { id: "editing", title: "Editing & Selection" },
@@ -628,7 +629,7 @@ export function KeybindsPanel({
                             <h4 className="section-title">Fixed shortcuts</h4>
                             {FIXED_SHORTCUTS.map((fixed) => (
                                 <div
-                                    key={fixed.keys}
+                                    key={fixed.label}
                                     className="kb-shortcut-row"
                                 >
                                     <span className="kb-shortcut-label">
