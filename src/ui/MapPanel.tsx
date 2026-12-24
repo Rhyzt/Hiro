@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { BreakPatch } from "../core/breakEdit";
+import { convertTargetFor } from "../core/convertChart";
 import type {
     BreakPeriod,
     ChartFormat,
@@ -99,6 +100,8 @@ interface MapPanelProps {
     canBatchMetadata: boolean;
     canCreateRates: boolean;
     onCreateRates: () => void;
+    canConvertFormat: boolean;
+    onConvertFormat: () => void;
     onNewDifficulty: () => void;
     onToggleAutoSnap: (divisor: number) => void;
     onIgnoreIssue: (ignoreKey: string) => void;
@@ -147,6 +150,8 @@ export function MapPanel({
     canBatchMetadata,
     canCreateRates,
     onCreateRates,
+    canConvertFormat,
+    onConvertFormat,
     onNewDifficulty,
     onToggleAutoSnap,
     onIgnoreIssue,
@@ -178,6 +183,7 @@ export function MapPanel({
     // transliterated tags in .sm / .ssc
     const isOsu = chartFormat === "osu";
     const isSm = chartFormat === "sm" || chartFormat === "ssc";
+    const convertTarget = convertTargetFor(chartFormat);
     const subTab: MapSubTab =
         view === "structure"
             ? supportsBreaks
@@ -422,6 +428,17 @@ export function MapPanel({
                                 onClick={onCreateRates}
                             >
                                 Create rates…
+                            </button>
+                        )}
+
+                        {convertTarget !== null && (
+                            <button
+                                className="full-btn"
+                                disabled={!canConvertFormat}
+                                title={`Make a .${convertTarget} of this difficulty (the .${chartFormat} stays as it is)`}
+                                onClick={onConvertFormat}
+                            >
+                                Convert to .{convertTarget}…
                             </button>
                         )}
                     </section>

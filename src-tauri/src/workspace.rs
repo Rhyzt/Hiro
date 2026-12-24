@@ -2344,6 +2344,95 @@ pub async fn copy_to_library(
     .map_err(|e| format!("Copy task failed: {e}"))?
 }
 
+// A chart converted to another format, for a library that reads that format
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConvertedSetRequest {
+    // The chart it was made from: the files it uses are next to it
+    pub source_map_path: String,
+    pub library_root: String,
+    pub library_kind: String,
+    pub folder_name: String,
+    pub chart_file_name: String,
+    pub chart_content: String,
+    // Relative to the folder of the source chart
+    pub asset_files: Vec<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ConvertedSet {
+    pub map_path: String,
+    pub folder_name: String,
+    pub folder_base: String,
+    pub missing_assets: Vec<String>,
+}
+
+fn do_create_converted_set(request: &ConvertedSetRequest) -> Result<ConvertedSet, String> {
+    let source_map = Path::new(&request.source_map_path);
+    let library_root = Path::new(&request.library_root);
+    if lazer_realm::lazer_root_and_hash_from_map_path(source_map).is_some() {
+        return Err("osu!lazer maps are read-only. Copy the set to a library first.".to_string());
+    }
+    if !library_root.is_dir() {
+        return Err("The library folder does not exist.".to_string());
+    }
+    let chart_name = sanitize_chart_file_name(&request.chart_file_name);
+    if !library_reads_ext(&request.library_kind, &ext_lower(&chart_name)) {
+        return Err("That library does not read this chart format.".to_string());
+    }
+    let source_dir = source_map
+        .parent()
+        .ok_or_else(|| "Could not determine the source folder.".to_string())?;
+    let canon_source = fs::canonicalize(source_dir)
+        .map_err(|e| format!("Could not resolve the source folder: {e}"))?;
+    let destination = do_resolve_song_destination(library_root, &request.library_kind, None)?;
+
+    let mut staged = StagedFolder::new(Path::new(&destination.target_root))?;
+    let mut missing_assets: Vec<String> = Vec::new();
+    for raw_rel in &request.asset_files {
+        let segments = sanitize_rel_segments(raw_rel)
+            .filter(|s| s.last().is_some_and(|name| !is_chart_ext(&ext_lower(name))));
+        let Some(segments) = segments else {
+            missing_assets.push(raw_rel.clone());
+            continue;
+        };
+        let mut path = source_dir.to_path_buf();
+        path.extend(&segments);
+        let inside = path.is_file()
+            && fs::canonicalize(&path).is_ok_and(|canon| canon.starts_with(&canon_source));
+        if !inside {
+            missing_assets.push(raw_rel.clone());
+            continue;
+        }
+        staged.add_file(&path, &segments)?;
+    }
+    staged.add_bytes(request.chart_content.as_bytes(), std::slice::from_ref(&chart_name))?;
+
+    let (folder_name, dest_dir) = staged.commit(&sanitize_folder_name(&request.folder_name))?;
+    Ok(ConvertedSet {
+        map_path: dest_dir.join(&chart_name).to_string_lossy().to_string(),
+        folder_name,
+        folder_base: destination.folder_base,
+        missing_assets,
+    })
+}
+
+#[tauri::command]
+pub async fn create_converted_set(
+    app: AppHandle,
+    request: ConvertedSetRequest,
+) -> Result<ConvertedSet, String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&request.source_map_path))?;
+        gate.check(Path::new(&request.library_root))?;
+        do_create_converted_set(&request)
+    })
+    .await
+    .map_err(|e| format!("Convert task failed: {e}"))?
+}
+
 const MAX_EXPORT_TEXT_BYTES: usize = 64 * 1024 * 1024; // 64 MiB
 
 #[derive(Serialize)]
@@ -3386,6 +3475,58 @@ mod copy_to_library_tests {
         keep.keep_online_ids = true;
         let copied = do_copy_to_library(&keep).unwrap();
         assert_eq!(fs::read_to_string(&copied.source.primary_map_path).unwrap(), OSU);
+    }
+
+    fn converted(map: &Path, library: &Path, kind: &str, name: &str) -> ConvertedSetRequest {
+        fs::create_dir_all(library).unwrap();
+        ConvertedSetRequest {
+            source_map_path: map.to_string_lossy().to_string(),
+            library_root: library.to_string_lossy().to_string(),
+            library_kind: kind.to_string(),
+            folder_name: "Artist - Title".to_string(),
+            chart_file_name: name.to_string(),
+            chart_content: "AudioFile: song.mp3\n".to_string(),
+            asset_files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn creates_a_converted_set_with_the_files_it_uses() {
+        let tmp = TempRoot::new("convert");
+        let map = tmp.write("a/Set/x.osu", OSU);
+        tmp.write("a/Set/song.mp3", b"audio");
+        tmp.write("a/Set/hits/kick.wav", b"kick");
+        tmp.write("a/Set/unused.png", b"png");
+        tmp.write("a/secret.mp3", b"secret");
+        let library = tmp.0.join("b");
+        let mut request = converted(&map, &library, "quaver", "A - T [D].qua");
+        request.asset_files = ["song.mp3", "hits/kick.wav", "gone.png", "../secret.mp3", "x.osu"]
+            .map(String::from)
+            .to_vec();
+
+        let made = do_create_converted_set(&request).unwrap();
+        assert_eq!(made.folder_name, "Artist - Title");
+        assert_eq!(made.missing_assets, ["gone.png", "../secret.mp3", "x.osu"]);
+        assert_eq!(fs::read_to_string(&made.map_path).unwrap(), request.chart_content);
+        assert_eq!(tmp.names("b/Artist - Title"), ["A - T [D].qua", "hits", "song.mp3"]);
+        assert_eq!(tmp.names("b/Artist - Title/hits"), ["kick.wav"]);
+        assert_eq!(fs::read_to_string(&map).unwrap(), OSU);
+
+        // Again: a folder of its own, the first one is not touched
+        let again = do_create_converted_set(&request).unwrap();
+        assert_eq!(again.folder_name, "Artist - Title (2)");
+        assert_eq!(tmp.names("b"), ["Artist - Title", "Artist - Title (2)"]);
+    }
+
+    #[test]
+    fn refuses_a_library_that_does_not_read_the_converted_chart() {
+        let tmp = TempRoot::new("convert_kind");
+        let map = tmp.write("a/Set/x.osu", OSU);
+        let library = tmp.0.join("b");
+        for (kind, name) in [("osu-stable", "x.qua"), ("quaver", "x.osu"), ("osu-lazer", "x.osu")] {
+            assert!(do_create_converted_set(&converted(&map, &library, kind, name)).is_err());
+        }
+        assert!(tmp.names("b").is_empty());
     }
 
     #[test]

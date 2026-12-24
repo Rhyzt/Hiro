@@ -122,6 +122,7 @@ pub fn run() {
             workspace::delete_beatmapset_folder,
             workspace::delete_osu_file,
             workspace::copy_to_library,
+            workspace::create_converted_set,
             workspace::list_song_packs,
             workspace::resolve_song_destination,
             set_assets::scan_unused_assets,

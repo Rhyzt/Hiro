@@ -1,4 +1,5 @@
 import type { PaletteCommand } from "../core/commandPalette";
+import { convertTargetFor } from "../core/convertChart";
 import {
     formatShortcut,
     type ShortcutAction,
@@ -47,6 +48,8 @@ export interface PaletteCommandActions {
     openRateCreator: () => void;
     openExport: () => void;
     openCopyToLibrary: () => void;
+    // .osu <-> .qua
+    openConvertFormat: () => void;
     openVersionHistory: () => void;
     openMapFolder: () => void;
     requestCloseMap: () => void;
@@ -867,6 +870,7 @@ function buildEditorCommands(
     const isOsuOrQua = activeFormat === "osu" || activeFormat === "qua";
     const isSm = activeFormat === "sm";
     const isSmFamily = activeFormat === "sm" || activeFormat === "ssc";
+    const convertTarget = convertTargetFor(activeFormat);
 
     const cmds: PaletteCommand[] = [
         // File & Session
@@ -928,6 +932,24 @@ function buildEditorCommands(
                 : "No map is open",
             run: actions.openCopyToLibrary,
         },
+        ...(convertTarget !== null
+            ? [
+                  {
+                      id: "file.convert-format",
+                      title: `Convert to .${convertTarget}…`,
+                      category: "File" as const,
+                      keywords: ["format", "osu", "quaver", "qua", "change"],
+                      disabled:
+                          !hasEditableSession ||
+                          session?.collabGuest !== undefined,
+                      disabledReason:
+                          session?.collabGuest !== undefined
+                              ? "Only the host can do that"
+                              : "Requires an editable map",
+                      run: actions.openConvertFormat,
+                  },
+              ]
+            : []),
         {
             id: "file.version-history",
             title: "Version History & Backups…",

@@ -181,6 +181,8 @@ export interface InspectorMapProps {
     canCreateDifficulty: boolean;
     canCreateRates: boolean;
     onCreateRates: () => void;
+    canConvertFormat: boolean;
+    onConvertFormat: () => void;
     onNewDifficulty: () => void;
     onUpdateMetadata: (patch: MetadataPatch) => void;
     onUpdateDifficulty: (patch: DifficultyPatch) => void;
@@ -335,6 +337,8 @@ export function Inspector({
                 canBatchMetadata={map.canBatchMetadata}
                 canCreateRates={map.canCreateRates}
                 onCreateRates={map.onCreateRates}
+                canConvertFormat={map.canConvertFormat}
+                onConvertFormat={map.onConvertFormat}
                 onNewDifficulty={map.onNewDifficulty}
                 onToggleAutoSnap={map.onToggleAutoSnap}
                 onIgnoreIssue={map.onIgnoreIssue}

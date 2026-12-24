@@ -51,6 +51,8 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "file.export", label: "Export…" },
             { id: "file.copy-to-library", label: "Copy to library…" },
             { id: "file.create-rates", label: "Create rates…" },
+            // "Convert to .qua…" / "Convert to .osu…"
+            { id: "file.convert-format" },
             { id: "file.open-folder", label: "Open map folder" },
             { id: "file.version-history", label: "Version history…" },
             "sep",

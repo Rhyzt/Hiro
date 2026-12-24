@@ -69,6 +69,7 @@ import {
     flushSettingsSave,
     scheduleSaveSettings,
     type AppView,
+    type Session,
     type StageToastAction,
 } from "./app/storage";
 import { buildPaletteCommands } from "./app/buildPaletteCommands";
@@ -88,6 +89,7 @@ import { UnsavedChangesModal } from "./ui/UnsavedChangesModal";
 import { CollabOfferModal } from "./ui/CollabOfferModal";
 import { lockForeignSections } from "./core/collab/sectionAccess";
 import { LazerCopyModal } from "./ui/LazerCopyModal";
+import { ConvertFormatModal } from "./ui/ConvertFormatModal";
 import { CopyToLibraryModal } from "./ui/CopyToLibraryModal";
 import { UnusedFilesModal } from "./ui/UnusedFilesModal";
 import {
@@ -103,6 +105,8 @@ import {
     type ParsedModTimestamp,
 } from "./core/modTimestamp";
 import { writeClipboardText } from "./platform/clipboard";
+import { convertedAudioOffset } from "./core/convertChart";
+import { mapEntryKey } from "./core/library";
 import { shiftChartIndexKeys } from "./core/mapData";
 import {
     clampDockWindows,
@@ -162,6 +166,7 @@ import {
     noteEnd,
     supportedNoteTypes,
     supportsRiceOnLn,
+    type Chart,
     type NoteType,
 } from "./core/model";
 import { PlaytestBar, PlaytestPane } from "./ui/PlaytestPane";
@@ -642,6 +647,7 @@ export default function App() {
         closeActiveMap,
         openMapByPath,
         reloadCleanActiveMap,
+        persistSectionsForMap,
         shiftSectionsAfterChartRemoval,
         applyActiveSmTextUpdate,
         withSaveLock,
@@ -1054,8 +1060,10 @@ export default function App() {
         openRateCreatorForActive,
         openExportForActiveSession,
         openCopyForActiveSession,
+        requestConvertFormat,
         canCreateDifficulty,
         canCreateRates,
+        canConvertFormat,
         dropOverlayMessage,
         homeViewFlowProps,
         libraryViewFlowProps,
@@ -1066,6 +1074,7 @@ export default function App() {
         exportModalProps,
         lazerCopyModalProps,
         copyToLibraryModalProps,
+        convertFormatModalProps,
         unusedFilesModalProps,
     } = useWorkspaceFlows({
         view,
@@ -1089,6 +1098,8 @@ export default function App() {
         withSaveLock,
         showStageToast,
         seedImportedMapOffsets,
+        onMapConverted: copyMapDataToConverted,
+        collabHasOthers: collabMembers.some((m) => !m.isSelf),
         missingAudioOpen,
         onMissingAudioDrop: receiveMissingAudioDrop,
         onEditorImageDrop: (imagePath) =>
@@ -1740,6 +1751,45 @@ export default function App() {
         });
     }
 
+    // The converted map starts with what Hiro keeps about the original outside
+    // of its file. Anything left there by an older file of that name is
+    // replaced.
+    function copyMapDataToConverted(
+        source: Session,
+        convertedPath: string,
+        targetLibraryKind: string,
+        convertedSections: Chart["sections"],
+    ) {
+        persistSectionsForMap(convertedPath, convertedSections);
+
+        const fromPrefsKey = normalizeCheckPrefsKey(
+            mapSectionStoreKey(source.mapPath, source.chartIndex),
+        );
+        const toPrefsKey = normalizeCheckPrefsKey(convertedPath);
+        setCheckPrefsStore((prev) => {
+            const { [toPrefsKey]: _replaced, ...rest } = prev;
+            return fromPrefsKey in prev
+                ? { ...rest, [toPrefsKey]: prev[fromPrefsKey] }
+                : rest;
+        });
+
+        chartSessionBridge.setMapAudioOffset(
+            convertedPath,
+            convertedAudioOffset(
+                source.libraryKind,
+                mapAudioOffsets[normalizeMapAudioOffsetKey(source.mapPath)] ??
+                    null,
+                targetLibraryKind,
+                settings.libraryAudioOffsets,
+            ),
+        );
+
+        workTimer.copyKey(
+            source.entryKey,
+            mapEntryKey({ mapPath: convertedPath }),
+        );
+    }
+
     const {
         keyboardMode,
         setKeyboardMode,
@@ -1979,6 +2029,7 @@ export default function App() {
                 openRateCreator: openRateCreatorForActive,
                 openExport: () => void openExportForActiveSession(),
                 openCopyToLibrary: () => void openCopyForActiveSession(),
+                openConvertFormat: requestConvertFormat,
                 openVersionHistory,
                 openMapFolder: () => {
                     if (session) void handleOpenFolder(session.mapPath, true);
@@ -2776,6 +2827,10 @@ export default function App() {
 
     const copyToLibraryModal = copyToLibraryModalProps !== null && (
         <CopyToLibraryModal {...copyToLibraryModalProps} />
+    );
+
+    const convertFormatModal = convertFormatModalProps !== null && (
+        <ConvertFormatModal {...convertFormatModalProps} />
     );
 
     const unusedFilesModal = unusedFilesModalProps !== null && (
@@ -4138,6 +4193,8 @@ export default function App() {
                             canCreateDifficulty,
                             canCreateRates,
                             onCreateRates: openRateCreatorForActive,
+                            canConvertFormat,
+                            onConvertFormat: requestConvertFormat,
                             onNewDifficulty: requestNewDifficulty,
                             onUpdateMetadata: (patch) =>
                                 edit((c) => updateMetadata(c, patch)),
@@ -4442,6 +4499,7 @@ export default function App() {
             {addLibraryModal}
             {exportModal}
             {copyToLibraryModal}
+            {convertFormatModal}
             {lazerOpenModal}
             {optionsModal}
             {feedbackModal}

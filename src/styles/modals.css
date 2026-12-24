@@ -181,6 +181,11 @@
     border: 1px solid var(--border-subtle);
 }
 
+.convert-format-modal .export-warnings {
+    max-height: 18vh;
+    overflow-y: auto;
+}
+
 .unused-files-modal {
     width: min(560px, 92vw);
 }

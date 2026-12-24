@@ -2,6 +2,7 @@ import { remapChartIndexKey, shiftChartIndexKeys } from "../core/mapData";
 import {
     addUsage,
     addWorkTime,
+    copyWorkTimeKey,
     countableWorkMs,
     renameWorkTimeKey,
     resetWorkTimeKey,
@@ -113,6 +114,17 @@ export class ChartWorkTimer {
     renameKey(fromKey: string, toKey: string): void {
         this.store = renameWorkTimeKey(this.store, fromKey, toKey);
         if (this.key === fromKey) this.key = toKey;
+        this.dirty = true;
+        this.flush();
+        this.emit();
+    }
+
+    // The chart `toKey` was made from `fromKey`, which keeps its own time
+    copyKey(fromKey: string, toKey: string): void {
+        this.tick();
+        const next = copyWorkTimeKey(this.store, fromKey, toKey);
+        if (next === this.store) return;
+        this.store = next;
         this.dirty = true;
         this.flush();
         this.emit();

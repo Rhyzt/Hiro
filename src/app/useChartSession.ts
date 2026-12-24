@@ -516,6 +516,11 @@ export interface UseChartSessionResult {
     closeActiveMap: (returnToHub?: boolean) => void;
     openMapByPath: OpenMapByPath;
     reloadCleanActiveMap: (active: Session) => Promise<void>;
+    // Stores the sections of a map (`mapPath` from mapSectionStoreKey)
+    persistSectionsForMap: (
+        mapPath: string,
+        nextSections: readonly ChartSection[] | undefined,
+    ) => void;
     shiftSectionsAfterChartRemoval: (
         mapPath: string,
         removedIndex: number,
@@ -3985,6 +3990,7 @@ export function useChartSession(
         closeActiveMap,
         openMapByPath,
         reloadCleanActiveMap,
+        persistSectionsForMap,
         shiftSectionsAfterChartRemoval,
         applyActiveSmTextUpdate,
         withSaveLock,

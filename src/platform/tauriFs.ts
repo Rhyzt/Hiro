@@ -300,6 +300,28 @@ export async function copyToLibrary(request: {
     return invoke<CopiedToLibrary>("copy_to_library", { request });
 }
 
+export interface ConvertedSet {
+    mapPath: string;
+    folderName: string;
+    // Folder the names of the song folders are relative to
+    folderBase: string;
+    missingAssets: string[];
+}
+
+// A chart converted to another format, with the files it uses, in a new
+// folder of a library that reads that format
+export async function createConvertedSet(request: {
+    sourceMapPath: string;
+    libraryRoot: string;
+    libraryKind: string;
+    folderName: string;
+    chartFileName: string;
+    chartContent: string;
+    assetFiles: string[];
+}): Promise<ConvertedSet> {
+    return invoke<ConvertedSet>("create_converted_set", { request });
+}
+
 export async function listSongPacks(libraryRoot: string): Promise<SongPacks> {
     return invoke<SongPacks>("list_song_packs", { libraryRoot });
 }

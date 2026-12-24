@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
     addWorkTime,
+    copyWorkTimeKey,
     countableWorkMs,
     formatWorkDuration,
     MAX_WORK_TICK_MS,
@@ -24,6 +25,19 @@ describe("workTimer", () => {
         ).toEqual({ d: 9 });
         expect(parseWorkTimeStore("not json")).toEqual({});
         expect(parseWorkTimeStore("[1,2]")).toEqual({});
+    });
+
+    it("copies the time of a chart to the one made from it", () => {
+        const store = { "a.osu": 61000, "a.qua": 5 };
+        expect(copyWorkTimeKey(store, "a.osu", "a.qua")).toEqual({
+            "a.osu": 61000,
+            "a.qua": 61000,
+        });
+        // Nothing to copy: what an older file left there goes too
+        expect(copyWorkTimeKey(store, "b.osu", "a.qua")).toEqual({
+            "a.osu": 61000,
+        });
+        expect(copyWorkTimeKey(store, "a.osu", "a.osu")).toBe(store);
     });
 
     it("counts only active, non-idle time unless playback is running", () => {

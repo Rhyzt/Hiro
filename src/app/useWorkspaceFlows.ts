@@ -9,6 +9,11 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { message, open } from "@tauri-apps/plugin-dialog";
 import {
+    convertChart,
+    convertTargetFor,
+    type ConvertibleFormat,
+} from "../core/convertChart";
+import {
     copyDestinations,
     isChartFileName,
     isolateSmChart,
@@ -64,6 +69,7 @@ import type { AssetToTrash, SetAssetScan } from "../core/unusedAssets";
 import {
     cloneLazerBeatmapset,
     copyToLibrary,
+    createConvertedSet,
     createNewOsuMap,
     createRateAudiosMp3,
     createSiblingOsuDifficulty,
@@ -75,6 +81,10 @@ import {
     tauriFs,
     trashUnusedAssets,
 } from "../platform/tauriFs";
+import type {
+    ConvertFormatModal,
+    ConvertFormatSubmission,
+} from "../ui/ConvertFormatModal";
 import type { CopyToLibraryModal } from "../ui/CopyToLibraryModal";
 import type { ExportModalProps } from "../ui/ExportModal";
 import type { HomeView } from "../ui/HomeView";
@@ -165,6 +175,16 @@ export interface UseWorkspaceFlowsOptions {
         sourceGameKind: string,
         targetLibraryKind: string,
     ) => void;
+    // The open map was converted to a new file: copies what Hiro keeps about
+    // it outside of the file (sections, offset…)
+    onMapConverted: (
+        source: Session,
+        convertedPath: string,
+        targetLibraryKind: string,
+        sections: Chart["sections"],
+    ) => void;
+    // Other mappers are in the collab session
+    collabHasOthers: boolean;
     missingAudioOpen: boolean;
     onMissingAudioDrop: (drop: { id: number; path: string }) => void;
     onEditorImageDrop: (imagePath: string) => void;
@@ -187,8 +207,10 @@ export interface UseWorkspaceFlowsResult {
     openRateCreatorForActive: () => void;
     openExportForActiveSession: () => Promise<void>;
     openCopyForActiveSession: () => Promise<void>;
+    requestConvertFormat: () => void;
     canCreateDifficulty: boolean;
     canCreateRates: boolean;
+    canConvertFormat: boolean;
 
     isFlowModalOpen: () => boolean;
 
@@ -215,6 +237,7 @@ export interface UseWorkspaceFlowsResult {
     exportModalProps: ExportModalProps | null;
     lazerCopyModalProps: ComponentProps<typeof LazerCopyModal> | null;
     copyToLibraryModalProps: ComponentProps<typeof CopyToLibraryModal> | null;
+    convertFormatModalProps: ComponentProps<typeof ConvertFormatModal> | null;
     unusedFilesModalProps: ComponentProps<typeof UnusedFilesModal> | null;
 }
 
@@ -237,6 +260,8 @@ export function useWorkspaceFlows(
         withSaveLock,
         showStageToast,
         seedImportedMapOffsets,
+        onMapConverted,
+        collabHasOthers,
         missingAudioOpen,
     } = options;
     const {
@@ -315,6 +340,11 @@ export function useWorkspaceFlows(
     const [keepOnlineIds, setKeepOnlineIds] = useState(false);
     const [copying, setCopying] = useState(false);
 
+    const [convertOpen, setConvertOpen] = useState(false);
+    const convertOpenRef = useRef(convertOpen);
+    convertOpenRef.current = convertOpen;
+    const [converting, setConverting] = useState(false);
+
     const [unusedFiles, setUnusedFiles] = useState<{
         library: LibrarySource;
         mapPath: string;
@@ -348,6 +378,7 @@ export function useWorkspaceFlows(
             exportOpenRef.current ||
             pendingLazerRef.current !== null ||
             copyTargetRef.current !== null ||
+            convertOpenRef.current ||
             unusedFilesRef.current !== null
         );
     }
@@ -1595,6 +1626,112 @@ export function useWorkspaceFlows(
         }
     }
 
+    function convertDestinations(target: ConvertibleFormat): LibrarySource[] {
+        return copyDestinations(editableLibraries, [`set.${target}`]);
+    }
+
+    function requestConvertFormat() {
+        const active = sessionRef.current;
+        if (!active || active.readOnly || blockCollabGuest(active)) return;
+        if (convertTargetFor(chartFormat(chartRef.current)) === null) return;
+        setConvertOpen(true);
+    }
+
+    async function handleConvertFormat(sub: ConvertFormatSubmission) {
+        const active = sessionRef.current;
+        const target = convertTargetFor(chartFormat(chartRef.current));
+        if (!active || active.readOnly || target === null) return;
+        const targetLibrary = convertDestinations(target).find(
+            (l) => l.id === sub.libraryId,
+        );
+        if (!targetLibrary) return;
+
+        setConverting(true);
+        try {
+            const converted = convertChart(
+                chartRef.current,
+                target,
+                sub.difficulty,
+            );
+            const { artist, title, diffName } = converted.chart.metadata;
+            let mapPath: string;
+            let entry: LibraryMapEntry;
+            let missingAssets: string[] = [];
+            if (targetLibrary.id === active.libraryId) {
+                const created = await createSiblingOsuDifficulty({
+                    currentMapPath: active.mapPath,
+                    osuFileName: converted.fileName,
+                    osuContent: converted.content,
+                });
+                mapPath = created.mapPath;
+                entry = chartToLibraryEntry(
+                    targetLibrary,
+                    created.mapPath,
+                    created.folderName,
+                    converted.chart,
+                );
+            } else {
+                const created = await createConvertedSet({
+                    sourceMapPath: active.mapPath,
+                    libraryRoot: targetLibrary.rootPath,
+                    libraryKind: targetLibrary.kind,
+                    folderName: buildSetFolderName(artist, title),
+                    chartFileName: converted.fileName,
+                    chartContent: converted.content,
+                    assetFiles: converted.assetFiles,
+                });
+                mapPath = created.mapPath;
+                missingAssets = created.missingAssets;
+                entry = importedEntry(
+                    { ...targetLibrary, rootPath: created.folderBase },
+                    created.mapPath,
+                    created.folderName,
+                    converted.chart,
+                    Date.now(),
+                );
+            }
+            // Before opening it, which reads what this copies
+            onMapConverted(
+                active,
+                mapPath,
+                targetLibrary.kind,
+                converted.chart.sections,
+            );
+            upsertLibraryEntries([entry]);
+            syncLibraryFingerprint(targetLibrary);
+            setConvertOpen(false);
+
+            if (missingAssets.length > 0) {
+                await message(
+                    `The .${target} is ready.\n\nThe map names files its folder does not have: ${missingAssets.join(", ")}`,
+                    { title: "Hiro — Convert format", kind: "warning" },
+                );
+            }
+            if (sub.openAfter) {
+                guardUnsaved(
+                    () =>
+                        void onOpenMap(targetLibrary, mapPath, {
+                            keyCount: converted.chart.keyCount,
+                            diffName,
+                        }),
+                    OPEN_ANOTHER_MAP,
+                );
+            } else {
+                showStageToast(
+                    `Created "${folderBaseName(mapPath)}" in ${targetLibrary.name}`,
+                    "ok",
+                );
+            }
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro — Convert format",
+                kind: "error",
+            });
+        } finally {
+            setConverting(false);
+        }
+    }
+
     async function findUnusedFiles(set: BeatmapSetGroup) {
         const lib = libraries.find((l) => l.id === set.libraryId);
         const mapPath = set.difficulties[0]?.mapPath;
@@ -1743,6 +1880,9 @@ export function useWorkspaceFlows(
     const canCreateDifficulty = session !== null && !session.readOnly;
     const canCreateRates =
         session !== null && !session.readOnly && activeFormat === "osu";
+    const convertTarget = convertTargetFor(activeFormat);
+    const canConvertFormat =
+        session !== null && !session.readOnly && convertTarget !== null;
 
     const dropOverlayMessage = !dragOver
         ? null
@@ -1904,6 +2044,31 @@ export function useWorkspaceFlows(
               }
             : null;
 
+    const convertLibraries =
+        convertOpen && convertTarget !== null
+            ? convertDestinations(convertTarget)
+            : [];
+    const convertFormatModalProps: UseWorkspaceFlowsResult["convertFormatModalProps"] =
+        convertOpen && session !== null && convertTarget !== null
+            ? {
+                  chart,
+                  target: convertTarget,
+                  libraries: convertLibraries,
+                  // Next to the original when its library reads the new format
+                  initialLibraryId: convertLibraries.some(
+                      (l) => l.id === session.libraryId,
+                  )
+                      ? session.libraryId
+                      : preferredLibraryId(convertLibraries),
+                  currentLibraryId: session.libraryId,
+                  unsavedChanges: dirty,
+                  endsCollab: collabHasOthers,
+                  converting,
+                  onCancel: () => setConvertOpen(false),
+                  onConvert: (sub) => void handleConvertFormat(sub),
+              }
+            : null;
+
     const unusedFilesModalProps: UseWorkspaceFlowsResult["unusedFilesModalProps"] =
         unusedFiles !== null
             ? {
@@ -1953,8 +2118,10 @@ export function useWorkspaceFlows(
         openRateCreatorForActive,
         openExportForActiveSession,
         openCopyForActiveSession,
+        requestConvertFormat,
         canCreateDifficulty,
         canCreateRates,
+        canConvertFormat,
         isFlowModalOpen,
         dropOverlayMessage,
         homeViewFlowProps,
@@ -1966,6 +2133,7 @@ export function useWorkspaceFlows(
         exportModalProps,
         lazerCopyModalProps,
         copyToLibraryModalProps,
+        convertFormatModalProps,
         unusedFilesModalProps,
     };
 }

@@ -77,6 +77,18 @@ export function renameWorkTimeKey(
     return next;
 }
 
+// A chart made from another one starts with its time (.osu <-> .qua). What an
+// older file of the same name left there is replaced.
+export function copyWorkTimeKey(
+    store: Readonly<WorkTimeStore>,
+    fromKey: string,
+    toKey: string,
+): WorkTimeStore {
+    if (fromKey === toKey) return store as WorkTimeStore;
+    if (!(fromKey in store)) return resetWorkTimeKey(store, toKey);
+    return { ...store, [toKey]: store[fromKey] };
+}
+
 export function resetWorkTimeKey(
     store: Readonly<WorkTimeStore>,
     key: string,

@@ -246,6 +246,16 @@ function byId(commands: PaletteCommand[], id: string): PaletteCommand {
     return found;
 }
 
+describe("convert format command", () => {
+    it("names the other format, and is not there in StepMania", () => {
+        const id = "file.convert-format";
+        expect(byId(editorCommands("osu"), id).title).toBe("Convert to .qua…");
+        expect(byId(editorCommands("qua"), id).title).toBe("Convert to .osu…");
+        expect(editorCommandIds("sm").has(id)).toBe(false);
+        expect(editorCommandIds("ssc").has(id)).toBe(false);
+    });
+});
+
 describe("palette commands for minimap, playback and settings", () => {
     it("toggles and resets the minimaps, showing their state", () => {
         const calls: unknown[][] = [];

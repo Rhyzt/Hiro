@@ -404,7 +404,7 @@ function romanisedMetadata(meta: Metadata, target: "osu" | "qua"): Metadata {
     };
 }
 
-function adaptChartForFormat(
+export function adaptChartForFormat(
     chart: Chart,
     targetFormat: ChartFormat,
     offsetMs: number = 0,
