@@ -14,6 +14,7 @@ import {
 } from "../core/timingEdit";
 import type { BpmDetectionResult } from "../core/bpmDetector";
 import { BpmDetectorSection } from "./BpmDetectorSection";
+import { KiaiMark } from "./commonIcons";
 import { NumberField } from "./NumberField";
 import { OffsetStepper } from "./OffsetStepper";
 import type {
@@ -325,9 +326,11 @@ export function TimingPanel({
                                     </span>
 
                                     <span className="timing-bpm">
-                                        {isKiaiEffect(tp.sound?.effects)
-                                            ? "★ "
-                                            : ""}
+                                        {isKiaiEffect(tp.sound?.effects) && (
+                                            <>
+                                                <KiaiMark />{" "}
+                                            </>
+                                        )}
                                         {formatBpm(tp.bpm)} BPM
                                     </span>
 

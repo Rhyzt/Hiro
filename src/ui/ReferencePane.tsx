@@ -58,6 +58,7 @@ import { MinimapHandle } from "./MinimapHandle";
 import type { MinimapLayout } from "../core/minimap";
 import { Minimap } from "./Minimap";
 import { Modal } from "./Modal";
+import { ArrowLeftIcon, ChevronDownIcon } from "./commonIcons";
 import { NumberField } from "./NumberField";
 
 function formatShortTime(ms: number): string {
@@ -172,19 +173,21 @@ export function ReferencePickerModal({
                 </h3>
                 {externalFile ? (
                     <button
-                        className="btn-compact"
+                        className="btn-compact btn-with-icon"
                         disabled={loading}
                         onClick={onClearExternalFile}
                     >
-                        ← Back
+                        <ArrowLeftIcon size={12} />
+                        Back
                     </button>
                 ) : (
                     mode === "library" && (
                         <button
-                            className="btn-compact"
+                            className="btn-compact btn-with-icon"
                             onClick={() => setMode("set")}
                         >
-                            ← Same folder
+                            <ArrowLeftIcon size={12} />
+                            Same folder
                         </button>
                     )
                 )}
@@ -470,7 +473,7 @@ export function ReferenceBar({
                               ? `${refMap.chart.metadata.title} [${refMap.chart.metadata.diffName}]`
                               : "Select reference chart…"}
                     </span>
-                    <span className="snap-caret">▾</span>
+                    <ChevronDownIcon size={12} className="snap-caret" />
                 </button>
 
                 {refMap && (

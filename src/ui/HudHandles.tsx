@@ -4,6 +4,8 @@ import {
     hudFractionFromPoint,
     type HudElementLayout,
 } from "../core/hudLayout";
+import { CloseIcon } from "./commonIcons";
+import { NotesHiddenIcon, NotesVisibleIcon } from "./editorIcons";
 
 export interface HudHandleBox {
     // Center and unscaled size (px, pane coordinates)
@@ -25,7 +27,7 @@ interface HudHandlesProps<Id extends string> {
     paneHeight: number;
     // null resets the element to its default
     onChange: (id: Id, patch: Partial<HudElementLayout> | null) => void;
-    // Elements that can be removed (stickers) show × instead of the eye
+    // Elements that can be removed (stickers) show a cross instead of the eye
     onRemove?: (id: Id) => void;
     // Right-click on an element
     onContextMenu?: (id: Id, e: MouseEvent<HTMLElement>) => void;
@@ -174,6 +176,12 @@ function HudHandle({
         dragRef.current = null;
     }
 
+    const eyeLabel = onRemove
+        ? `Remove ${box.label}`
+        : box.visible
+          ? `Hide ${box.label}`
+          : `Show ${box.label}`;
+
     return (
         <div
             className={`hud-handle${box.visible ? "" : " hidden-el"}`}
@@ -210,13 +218,8 @@ function HudHandle({
             <button
                 type="button"
                 className="hud-handle-eye"
-                title={
-                    onRemove
-                        ? `Remove ${box.label}`
-                        : box.visible
-                          ? `Hide ${box.label}`
-                          : `Show ${box.label}`
-                }
+                title={eyeLabel}
+                aria-label={eyeLabel}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                     e.stopPropagation();
@@ -224,7 +227,13 @@ function HudHandle({
                     else onChange({ visible: !box.visible });
                 }}
             >
-                {onRemove ? "×" : box.visible ? "👁" : "⊘"}
+                {onRemove ? (
+                    <CloseIcon size={12} className="icon-inline" />
+                ) : box.visible ? (
+                    <NotesVisibleIcon size={12} className="icon-inline" />
+                ) : (
+                    <NotesHiddenIcon size={12} className="icon-inline" />
+                )}
             </button>
             <span
                 className="hud-handle-resize"

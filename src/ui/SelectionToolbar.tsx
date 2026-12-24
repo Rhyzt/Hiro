@@ -5,6 +5,7 @@ import {
     type ShortcutAction,
     type ShortcutCombo,
 } from "../core/keybinds";
+import { DeleteIcon, MirrorIcon } from "./commonIcons";
 import { usePopupPlacement } from "./usePopupPlacement";
 
 interface SelectionToolbarProps {
@@ -110,14 +111,15 @@ export function SelectionToolbar({
             )}
 
             <button
-                className="btn-compact"
+                className="btn-compact btn-with-icon"
                 title={tip("Mirror selected notes horizontally", "mirror")}
                 onClick={(e) => {
                     e.currentTarget.blur();
                     onMirror();
                 }}
             >
-                ⇄ Mirror
+                <MirrorIcon size={12} />
+                Mirror
             </button>
 
             {lanePair && (
@@ -134,14 +136,15 @@ export function SelectionToolbar({
             )}
 
             <button
-                className="btn-compact danger-text"
+                className="btn-compact btn-with-icon danger-text"
                 title={tip("Delete selected notes", "deleteSelected")}
                 onClick={() => {
                     onDelete();
                     onClose();
                 }}
             >
-                ✕ Delete
+                <DeleteIcon size={12} />
+                Delete
             </button>
         </div>,
         document.body,

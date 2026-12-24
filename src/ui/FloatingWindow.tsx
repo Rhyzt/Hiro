@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { DockDropPreview, DockDropTarget } from "../core/uiLayout";
+import { CloseIcon, MinusIcon, PlusIcon } from "./commonIcons";
 
 export const DEFAULT_WIN_WIDTH = 344;
 
@@ -203,22 +204,30 @@ export function FloatingWindow({
                     <button
                         className="btn-step"
                         title={collapsed ? "Expand window" : "Collapse window"}
+                        aria-label={
+                            collapsed ? "Expand window" : "Collapse window"
+                        }
                         onClick={(e) => {
                             e.currentTarget.blur();
                             onToggleCollapse();
                         }}
                     >
-                        {collapsed ? "+" : "−"}
+                        {collapsed ? (
+                            <PlusIcon size={12} />
+                        ) : (
+                            <MinusIcon size={12} />
+                        )}
                     </button>
                     <button
                         className="btn-step"
                         title={closeTitle}
+                        aria-label={closeTitle}
                         onClick={(e) => {
                             e.currentTarget.blur();
                             onClose();
                         }}
                     >
-                        ✕
+                        <CloseIcon size={12} />
                     </button>
                 </div>
             </div>

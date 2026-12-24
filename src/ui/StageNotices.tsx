@@ -1,4 +1,5 @@
 import type { StageToastAction } from "../app/storage";
+import { CloseIcon } from "./commonIcons";
 
 interface StageNoticesProps {
     audioLoading: boolean;
@@ -72,9 +73,10 @@ export function StageNotices({
                     <button
                         className="btn-step"
                         title="Dismiss notice"
+                        aria-label="Dismiss notice"
                         onClick={onDismissExternal}
                     >
-                        ✕
+                        <CloseIcon size={12} className="icon-inline" />
                     </button>
                 </div>
             )}

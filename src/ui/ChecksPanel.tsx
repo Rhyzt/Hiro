@@ -7,6 +7,7 @@ import {
     type ChartIssue,
     type IssueFilter,
 } from "../core/checks";
+import { CloseIcon } from "./commonIcons";
 
 const MAX_RENDERED_ISSUES = 200;
 
@@ -138,9 +139,13 @@ export function ChecksPanel({
                                 <button
                                     className="snap-chip-del"
                                     title={`Stop allowing ${formatSnapLabel(d)}`}
+                                    aria-label={`Stop allowing ${formatSnapLabel(d)}`}
                                     onClick={() => onRemoveAllowedSnap(d)}
                                 >
-                                    ✕
+                                    <CloseIcon
+                                        size={12}
+                                        className="icon-inline"
+                                    />
                                 </button>
                             </span>
                         ))}

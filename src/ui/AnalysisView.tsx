@@ -6,6 +6,7 @@ import type {
     AnalysisWindowBarsBlock,
     AnalysisWindowFrame,
 } from "../core/plugins/types";
+import { ChevronLeftIcon, ChevronRightIcon } from "./commonIcons";
 
 interface AnalysisViewProps {
     blocks: readonly AnalysisBlock[];
@@ -246,9 +247,10 @@ function WindowBarsExplorer({
                     className="btn-step"
                     disabled={activeIdx <= 0}
                     title="Previous window"
+                    aria-label="Previous window"
                     onClick={() => goToIndex(activeIdx - 1)}
                 >
-                    ◀
+                    <ChevronLeftIcon size={12} />
                 </button>
                 <input
                     type="range"
@@ -264,9 +266,10 @@ function WindowBarsExplorer({
                     className="btn-step"
                     disabled={activeIdx >= frames.length - 1}
                     title="Next window"
+                    aria-label="Next window"
                     onClick={() => goToIndex(activeIdx + 1)}
                 >
-                    ▶
+                    <ChevronRightIcon size={12} />
                 </button>
                 <span className="window-counter">
                     {activeIdx + 1}/{frames.length}

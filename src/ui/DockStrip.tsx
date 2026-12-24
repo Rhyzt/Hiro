@@ -8,6 +8,8 @@ import {
     type StripSlot,
 } from "../core/uiLayout";
 import { usePopupPlacement } from "./usePopupPlacement";
+import { PlusIcon, QuickActionIcon } from "./commonIcons";
+import { DOCK_ICONS } from "./dockIcons";
 
 // error / warn: problems or something waiting; info: something new to read
 export type DockBadgeTone = "error" | "warn" | "info";
@@ -49,6 +51,7 @@ interface ItemMenu {
 }
 
 const DRAG_THRESHOLD_PX = 4;
+const DOCK_ICON_SIZE = 16;
 
 // Strip slot under a viewport point (searches both strips), or null
 function slotFromPoint(x: number, y: number): StripSlot | null {
@@ -224,6 +227,7 @@ export function DockStrip({
 
                 if (item.kind === "block") {
                     const block = dockBlockDef(item.id);
+                    const BlockIcon = DOCK_ICONS[item.id];
                     const badge = badges?.[item.id];
                     return (
                         <Fragment key={`block-${item.id}`}>
@@ -253,9 +257,7 @@ export function DockStrip({
                                     if (customizing) onToggle(item.id);
                                 }}
                             >
-                                <span className="dock-icon" aria-hidden="true">
-                                    {block.icon}
-                                </span>
+                                <BlockIcon className="dock-icon" size={DOCK_ICON_SIZE} />
                                 <span className="dock-label">
                                     {block.label}
                                 </span>
@@ -292,9 +294,10 @@ export function DockStrip({
                                 if (!customizing) onRunCommand(item.commandId);
                             }}
                         >
-                            <span className="dock-icon" aria-hidden="true">
-                                ⚡
-                            </span>
+                            <QuickActionIcon
+                                className="dock-icon"
+                                size={DOCK_ICON_SIZE}
+                            />
                             <span className="dock-label">{item.label}</span>
                         </button>
                     </Fragment>
@@ -319,9 +322,7 @@ export function DockStrip({
                         onAddQuickAction();
                     }}
                 >
-                    <span className="dock-icon" aria-hidden="true">
-                        ＋
-                    </span>
+                    <PlusIcon className="dock-icon" size={DOCK_ICON_SIZE} />
                     <span className="dock-label">Quick</span>
                 </button>
             )}

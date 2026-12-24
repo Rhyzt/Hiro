@@ -44,6 +44,7 @@ import {
     type WaveformFilterMode,
     type WaveformPreset,
 } from "../core/waveform";
+import { ChevronDownIcon, ChevronUpIcon, CloseIcon } from "./commonIcons";
 
 interface WaveformSectionProps {
     settings: Settings;
@@ -411,9 +412,11 @@ export function WaveformSection({
                                         : "Custom"}
                                 </strong>
                             </span>
-                            <span className="snap-caret">
-                                {presetsOpen ? "▴" : "▾"}
-                            </span>
+                            {presetsOpen ? (
+                                <ChevronUpIcon size={12} className="snap-caret" />
+                            ) : (
+                                <ChevronDownIcon size={12} className="snap-caret" />
+                            )}
                         </button>
 
                         {presetsOpen && (
@@ -488,13 +491,14 @@ export function WaveformSection({
                                                         type="button"
                                                         className="wf-preset-del"
                                                         title={`Delete preset "${p.name}"`}
+                                                        aria-label={`Delete preset "${p.name}"`}
                                                         onClick={() =>
                                                             handleDeletePreset(
                                                                 p.id,
                                                             )
                                                         }
                                                     >
-                                                        ✕
+                                                        <CloseIcon size={12} className="icon-inline" />
                                                     </button>
                                                 </div>
                                             ))}

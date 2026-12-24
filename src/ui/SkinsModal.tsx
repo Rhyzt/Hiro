@@ -35,6 +35,7 @@ import {
 import { openInFileManager, tauriFs } from "../platform/tauriFs";
 import { drawSkinPreview } from "../render/skinDraw";
 import { Modal } from "./Modal";
+import { CheckIcon, CloseIcon } from "./commonIcons";
 import {
     MAX_COLUMN_WIDTH,
     MIN_COLUMN_WIDTH,
@@ -943,9 +944,14 @@ export function SkinsModal({
                                 }`}
                                 onClick={() => onAssignEditor(previewSkin.id)}
                             >
-                                {editorSkinId === previewSkin.id
-                                    ? "✓ Editor"
-                                    : "Use in Editor"}
+                                {editorSkinId === previewSkin.id ? (
+                                    <>
+                                        <CheckIcon size={12} className="icon-inline" />{" "}
+                                        Editor
+                                    </>
+                                ) : (
+                                    "Use in Editor"
+                                )}
                             </button>
                             <button
                                 className={`btn-compact${
@@ -955,9 +961,14 @@ export function SkinsModal({
                                 }`}
                                 onClick={() => onAssignPlaytest(previewSkin.id)}
                             >
-                                {playtestSkinId === previewSkin.id
-                                    ? "✓ Playtest"
-                                    : "Playtest"}
+                                {playtestSkinId === previewSkin.id ? (
+                                    <>
+                                        <CheckIcon size={12} className="icon-inline" />{" "}
+                                        Playtest
+                                    </>
+                                ) : (
+                                    "Playtest"
+                                )}
                             </button>
                             <button
                                 className={`btn-compact${
@@ -969,9 +980,14 @@ export function SkinsModal({
                                     onAssignReference(previewSkin.id)
                                 }
                             >
-                                {referenceSkinId === previewSkin.id
-                                    ? "✓ Reference"
-                                    : "Reference"}
+                                {referenceSkinId === previewSkin.id ? (
+                                    <>
+                                        <CheckIcon size={12} className="icon-inline" />{" "}
+                                        Reference
+                                    </>
+                                ) : (
+                                    "Reference"
+                                )}
                             </button>
                         </div>
 
@@ -1149,13 +1165,14 @@ export function SkinsModal({
                                                                                 saving
                                                                             }
                                                                             title={`Clear ${label} image`}
+                                                                            aria-label={`Clear ${label} image`}
                                                                             onClick={() =>
                                                                                 void handleClearSlotImage(
                                                                                     slot,
                                                                                 )
                                                                             }
                                                                         >
-                                                                            ✕
+                                                                            <CloseIcon size={12} />
                                                                         </button>
                                                                     )}
                                                                 </div>
@@ -1215,13 +1232,14 @@ export function SkinsModal({
                                                                     saving
                                                                 }
                                                                 title="Back to the default light"
+                                                                aria-label="Back to the default light"
                                                                 onClick={() =>
                                                                     void handleResetStageLight(
                                                                         false,
                                                                     )
                                                                 }
                                                             >
-                                                                ✕
+                                                                <CloseIcon size={12} />
                                                             </button>
                                                         )}
                                                     </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { splitChatText } from "../core/collab/chatText";
 import { CollabAvatar } from "./CollabPeersChip";
+import { CloseIcon } from "./commonIcons";
 
 const POPUP_MS = 7000;
 
@@ -76,9 +77,10 @@ function ChatPopupCard({ popup, onOpen, onDismiss }: ChatPopupCardProps) {
             <button
                 className="chat-popup-close"
                 title="Dismiss"
+                aria-label="Dismiss"
                 onClick={() => onDismiss(popup.id)}
             >
-                ×
+                <CloseIcon size={12} className="icon-inline" />
             </button>
         </div>
     );

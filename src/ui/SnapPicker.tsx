@@ -9,6 +9,7 @@ import {
     resolveSnapDraft,
     directShortcutForSnap,
 } from "../core/snaps";
+import { ChevronDownIcon, CloseIcon, StarIcon } from "./commonIcons";
 
 interface SnapPickerProps {
     divisor: number;
@@ -101,7 +102,7 @@ export function SnapPicker({
                     }}
                 >
                     <span>{formatSnapDivisor(divisor)}</span>
-                    <span className="snap-caret">▾</span>
+                    <ChevronDownIcon size={12} className="snap-caret" />
                 </button>
             </div>
 
@@ -169,9 +170,10 @@ export function SnapPicker({
                                 className="btn-compact"
                                 disabled={!canSaveDraft}
                                 title="Save to custom snaps and apply"
+                                aria-label="Save to custom snaps and apply"
                                 onClick={() => applyDraft(true)}
                             >
-                                ★
+                                <StarIcon size={12} className="icon-inline" />
                             </button>
                         </div>
 
@@ -202,11 +204,12 @@ export function SnapPicker({
                                             <button
                                                 className="snap-chip-del"
                                                 title={`Remove ${formatSnapDivisor(d)}`}
+                                                aria-label={`Remove ${formatSnapDivisor(d)}`}
                                                 onClick={() =>
                                                     onRemoveCustom(d)
                                                 }
                                             >
-                                                ×
+                                                <CloseIcon size={12} className="icon-inline" />
                                             </button>
                                         </div>
                                     );

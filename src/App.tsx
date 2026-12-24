@@ -1591,7 +1591,7 @@ export default function App() {
         uploadCollabAsset,
         refs: { sessionRef, chartRef },
     });
-    // Pause / resume of the mounted PlaytestPane (the ▶ button in playtest)
+    // Pause / resume of the mounted PlaytestPane (the Play button in playtest)
     const playtestPauseRef = useRef<PlaytestPauseHandle | null>(null);
     const [playtestPaused, setPlaytestPaused] = useState(false);
     // Scroll speed the editor and reference panes draw with (the stored
@@ -2666,8 +2666,7 @@ export default function App() {
                 out[side][slot] = {
                     tabs: dockedTabs(uiLayoutState.uiLayout, side, slot).map(
                         (id) => {
-                            const def = dockBlockDef(id);
-                            return { id, name: def.name, icon: def.icon };
+                            return { id, name: dockBlockDef(id).name };
                         },
                     ),
                     activeId:

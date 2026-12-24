@@ -63,6 +63,15 @@ import {
 import { ChartPreviewPane, type ChartPreviewSettings } from "./ChartPreviewPane";
 import { LibraryEmptyPanel } from "./LibraryEmptyPanel";
 import { LibrarySidebar } from "./LibrarySidebar";
+import {
+    ChevronDownIcon,
+    ChevronRightIcon,
+    CloseIcon,
+    FolderIcon,
+    PlayIcon,
+    ShuffleIcon,
+    StopIcon,
+} from "./commonIcons";
 import { OptionsIcon } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
 import { usePopupPlacement } from "./usePopupPlacement";
@@ -223,7 +232,11 @@ function PackRow({
         >
             <div className="pack-row-left">
                 <span className="pack-chevron" aria-hidden="true">
-                    {expanded ? "▾" : "▸"}
+                    {expanded ? (
+                        <ChevronDownIcon size={12} className="icon-inline" />
+                    ) : (
+                        <ChevronRightIcon size={12} className="icon-inline" />
+                    )}
                 </span>
                 <div
                     className="pack-icon"
@@ -233,7 +246,7 @@ function PackRow({
                             : undefined
                     }
                 >
-                    {!iconUrl && <span>▤</span>}
+                    {!iconUrl && <FolderIcon size={18} />}
                 </div>
                 <div className="pack-info">
                     <span className="pack-name">{pack.packName}</span>
@@ -252,7 +265,11 @@ function PackRow({
                         {k}K
                     </span>
                 ))}
-                {sticky && <span className="pack-close-hint">Collapse ✕</span>}
+                {sticky && (
+                    <span className="pack-close-hint">
+                        Collapse <CloseIcon size={12} className="icon-inline" />
+                    </span>
+                )}
             </div>
         </button>
     );
@@ -1820,6 +1837,7 @@ export function LibraryView({
                             <button
                                 className="explorer-search-clear"
                                 title="Clear search"
+                                aria-label="Clear search"
                                 onClick={() =>
                                     setFilter((prev) => ({
                                         ...prev,
@@ -1827,7 +1845,7 @@ export function LibraryView({
                                     }))
                                 }
                             >
-                                ✕
+                                <CloseIcon size={12} className="icon-inline" />
                             </button>
                         )}
                     </div>
@@ -1862,9 +1880,10 @@ export function LibraryView({
                             <button
                                 className="btn explorer-reshuffle-btn"
                                 title="Shuffle order again"
+                                aria-label="Shuffle order again"
                                 onClick={reshuffleRandom}
                             >
-                                ↻
+                                <ShuffleIcon size={14} className="icon-inline" />
                             </button>
                         )}
                     </div>
@@ -1927,9 +1946,10 @@ export function LibraryView({
                         <button
                             className="refresh-notice-close"
                             title="Dismiss"
+                            aria-label="Dismiss"
                             onClick={onDismissRefreshNotice}
                         >
-                            ✕
+                            <CloseIcon size={12} className="icon-inline" />
                         </button>
                     )}
                 </div>
@@ -2266,7 +2286,7 @@ export function LibraryView({
                                         <div className="preview-bar">
                                             <div className="preview-bar-left">
                                                 <button
-                                                    className={`preview-btn${
+                                                    className={`preview-btn btn-with-icon${
                                                         previewState.mapPath ===
                                                             selectedPreviewPath &&
                                                         previewState.status ===
@@ -2286,14 +2306,22 @@ export function LibraryView({
                                                     {previewState.mapPath ===
                                                         selectedPreviewPath &&
                                                     previewState.status ===
-                                                        "playing"
-                                                        ? "■ Stop"
-                                                        : previewState.mapPath ===
-                                                                selectedPreviewPath &&
-                                                            previewState.status ===
-                                                                "loading"
-                                                          ? "Loading…"
-                                                          : "▶ Preview"}
+                                                        "playing" ? (
+                                                        <>
+                                                            <StopIcon size={12} />
+                                                            Stop
+                                                        </>
+                                                    ) : previewState.mapPath ===
+                                                          selectedPreviewPath &&
+                                                      previewState.status ===
+                                                          "loading" ? (
+                                                        "Loading…"
+                                                    ) : (
+                                                        <>
+                                                            <PlayIcon size={12} />
+                                                            Preview
+                                                        </>
+                                                    )}
                                                 </button>
                                                 <span className="preview-status">
                                                     {previewState.mapPath ===
@@ -2475,13 +2503,14 @@ export function LibraryView({
                                                         <button
                                                             className="explorer-search-clear"
                                                             title="Clear filter"
+                                                            aria-label="Clear filter"
                                                             onClick={() =>
                                                                 changeDiffQuery(
                                                                     "",
                                                                 )
                                                             }
                                                         >
-                                                            ✕
+                                                            <CloseIcon size={12} className="icon-inline" />
                                                         </button>
                                                     )}
                                                 </div>

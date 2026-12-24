@@ -72,6 +72,13 @@ import { LaneLights } from "../render/laneLights";
 import { drawPlaytestField } from "../render/playtest";
 import type { SkinRenderContext } from "../render/skinDraw";
 import { HudHandles, type HudHandleBox } from "./HudHandles";
+import {
+    ChevronDownIcon,
+    CloseIcon,
+    PauseIcon,
+    PlayIcon,
+    SkipIcon,
+} from "./commonIcons";
 import { ShowcasePluginSettings } from "./ShowcasePluginSettings";
 import { ShowcasePopover } from "./ShowcasePopover";
 
@@ -906,6 +913,7 @@ export function ShowcaseView({
                                 <button
                                     type="button"
                                     title="Place on the showcase"
+                                    aria-label="Place on the showcase"
                                     onClick={() => placeSticker(file, p)}
                                 >
                                     {stickerDir !== null && (
@@ -919,9 +927,10 @@ export function ShowcaseView({
                                     type="button"
                                     className="showcase-sticker-delete"
                                     title="Delete from the library"
+                                    aria-label="Delete from the library"
                                     onClick={() => void removeFromLibrary(file)}
                                 >
-                                    ×
+                                    <CloseIcon size={12} className="icon-inline" />
                                 </button>
                             </div>
                         ))}
@@ -1305,26 +1314,32 @@ export function ShowcaseView({
                 <span className="pill accent">SHOWCASE</span>
                 <button
                     type="button"
-                    className="btn-compact"
+                    className="btn-compact btn-with-icon"
                     title="Play / pause (Space)"
                     onClick={(e) => {
                         e.currentTarget.blur();
                         togglePlay();
                     }}
                 >
-                    {playing || leadIn ? "❚❚ Pause" : "▶ Play"}
+                    {playing || leadIn ? (
+                        <PauseIcon size={12} />
+                    ) : (
+                        <PlayIcon size={12} />
+                    )}
+                    {playing || leadIn ? "Pause" : "Play"}
                 </button>
                 {canSkip && (
                     <button
                         type="button"
-                        className="btn-compact"
+                        className="btn-compact btn-with-icon"
                         title="Skip the intro without notes (S)"
                         onClick={(e) => {
                             e.currentTarget.blur();
                             skipIntro();
                         }}
                     >
-                        ⏭ Skip intro
+                        <SkipIcon size={12} />
+                        Skip intro
                     </button>
                 )}
                 <button
@@ -1340,10 +1355,11 @@ export function ShowcaseView({
                 </button>
                 <button
                     type="button"
-                    className={`btn-compact${panel === "info" ? " active-seg" : ""}`}
+                    className={`btn-compact btn-with-icon${panel === "info" ? " active-seg" : ""}`}
                     onClick={() => setPanel((p) => (p === "info" ? null : "info"))}
                 >
-                    Map info ▾
+                    Map info
+                    <ChevronDownIcon size={12} />
                 </button>
                 <button
                     type="button"

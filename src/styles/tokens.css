@@ -186,7 +186,7 @@ input[type="number"] {
 }
 
 /* No native spin arrows: values are typed, changed with ↑ / ↓ or with the
-   ◀ / ▶ steppers where they exist (rate, offsets) */
+   steppers where they exist (rate, offsets) */
 input[type="number"]::-webkit-inner-spin-button,
 input[type="number"]::-webkit-outer-spin-button {
     -webkit-appearance: none;
@@ -280,6 +280,11 @@ input[type="checkbox"] {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+}
+
+/* Icon on a line of text, or alone in a button without a grid */
+.icon-inline {
+    vertical-align: -0.18em;
 }
 
 .btn-primary {

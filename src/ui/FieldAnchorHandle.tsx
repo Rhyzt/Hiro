@@ -5,6 +5,7 @@ import {
     fieldLeft,
 } from "../core/view";
 import { fieldAnchorFromPointer, snapFieldAnchor } from "../core/uiLayout";
+import { MoveHorizontalIcon } from "./commonIcons";
 
 interface FieldAnchorHandleProps {
     keyCount: number;
@@ -118,7 +119,8 @@ export function FieldAnchorHandle({
                 onPointerCancel={finishDrag}
                 onDoubleClick={() => onChange(DEFAULT_FIELD_ANCHOR)}
             >
-                ⇆ Playfield
+                <MoveHorizontalIcon size={12} className="icon-inline" />{" "}
+                Playfield
             </div>
         </div>
     );

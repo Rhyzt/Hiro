@@ -267,8 +267,7 @@
 }
 
 .lib-sidebar-handle {
-    font-size: var(--fs-lg);
-    line-height: 1;
+    flex-shrink: 0;
 }
 
 .lib-sidebar-chip {

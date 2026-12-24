@@ -8,11 +8,12 @@ import {
     type DockableBlockId,
     type DockSlot,
 } from "../core/uiLayout";
+import { CloseIcon, FloatWindowIcon, SwapVerticalIcon } from "./commonIcons";
+import { DOCK_ICONS } from "./dockIcons";
 
 export interface DockZoneTab {
     id: DockableBlockId;
     name: string;
-    icon: string;
 }
 
 export interface DockZoneStack {
@@ -173,6 +174,7 @@ export function DockZone({
         const stack = stacks[slot];
         return stack.tabs.map((tab) => {
             const active = tab.id === stack.activeId;
+            const TabIcon = DOCK_ICONS[tab.id];
             return (
                 <div
                     key={tab.id}
@@ -183,6 +185,7 @@ export function DockZone({
                         role="tab"
                         aria-selected={active}
                         className="dock-zone-tab-btn"
+                        aria-label={tab.name}
                         title={
                             collapsed
                                 ? `${tab.name} — not enough room, click to float`
@@ -194,7 +197,7 @@ export function DockZone({
                             else onActivate(tab.id);
                         }}
                     >
-                        <span aria-hidden="true">{tab.icon}</span>
+                        <TabIcon size={14} />
                         {!collapsed && <span>{tab.name}</span>}
                     </button>
                     {!collapsed && active && (
@@ -203,23 +206,25 @@ export function DockZone({
                                 type="button"
                                 className="btn-step"
                                 title="Float this window"
+                                aria-label="Float this window"
                                 onClick={(e) => {
                                     e.currentTarget.blur();
                                     onFloat(tab.id);
                                 }}
                             >
-                                ⇱
+                                <FloatWindowIcon size={12} />
                             </button>
                             <button
                                 type="button"
                                 className="btn-step"
                                 title={`Hide ${tab.name}`}
+                                aria-label={`Hide ${tab.name}`}
                                 onClick={(e) => {
                                     e.currentTarget.blur();
                                     onClose(tab.id);
                                 }}
                             >
-                                ✕
+                                <CloseIcon size={12} />
                             </button>
                         </>
                     )}
@@ -257,13 +262,14 @@ export function DockZone({
                                     type="button"
                                     className="btn-step dock-zone-swap"
                                     title="Swap the top and bottom groups"
+                                    aria-label="Swap the top and bottom groups"
                                     onPointerDown={(e) => e.stopPropagation()}
                                     onClick={(e) => {
                                         e.currentTarget.blur();
                                         onSwap(side);
                                     }}
                                 >
-                                    ⇅
+                                    <SwapVerticalIcon size={14} />
                                 </button>
                             </div>
                         )}

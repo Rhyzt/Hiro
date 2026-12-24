@@ -51,6 +51,7 @@ import { drawPlaytestField, playtestAccuracyWidth } from "../render/playtest";
 import { FieldAnchorHandle } from "./FieldAnchorHandle";
 import { HitPositionHandle } from "./HitPositionHandle";
 import { NumberField } from "./NumberField";
+import { MinusIcon, PlusIcon } from "./commonIcons";
 
 // The player schedules a song this long after play() is called
 const SONG_START_DELAY_MS = 20;
@@ -178,22 +179,24 @@ export function PlaytestBar({
                 >
                     <button
                         className="btn-step"
+                        aria-label="Decrease scroll speed"
                         onClick={(e) => {
                             e.currentTarget.blur();
                             onChangeSpeed(clampPlaytestSpeed(pxPerMs - 0.05));
                         }}
                     >
-                        −
+                        <MinusIcon size={12} />
                     </button>
                     <span className="side-speed-val">{pxPerMs.toFixed(2)}</span>
                     <button
                         className="btn-step"
+                        aria-label="Increase scroll speed"
                         onClick={(e) => {
                             e.currentTarget.blur();
                             onChangeSpeed(clampPlaytestSpeed(pxPerMs + 0.05));
                         }}
                     >
-                        +
+                        <PlusIcon size={12} />
                     </button>
                 </div>
 
@@ -424,7 +427,7 @@ interface PlaytestPaneProps {
     runId: number;
     // Sets the run up at startTimeMs without playing (Play resumes)
     startPaused?: boolean;
-    // Receives this pane's pause toggle (the ▶ button while in playtest)
+    // Receives this pane's pause toggle (the Play button while in playtest)
     pauseRef?: RefObject<PlaytestPauseHandle | null>;
     onPausedChange?: (paused: boolean) => void;
     // Real seconds the run starts before startTimeMs (0 = off)

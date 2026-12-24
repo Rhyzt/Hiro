@@ -26,6 +26,7 @@ import {
     type ShortcutCategory,
     type ShortcutOverrides,
 } from "../core/keybinds";
+import { CloseIcon, ResetIcon } from "./commonIcons";
 
 interface KeybindsPanelProps {
     initialKeyCount: number;
@@ -578,6 +579,7 @@ export function KeybindsPanel({
                                                             combo === null
                                                         }
                                                         title="Unbind shortcut"
+                                                        aria-label={`Unbind ${def.label}`}
                                                         onClick={() => {
                                                             setCapturingAction(
                                                                 null,
@@ -591,12 +593,13 @@ export function KeybindsPanel({
                                                             );
                                                         }}
                                                     >
-                                                        ✕
+                                                        <CloseIcon size={12} />
                                                     </button>
                                                     <button
                                                         className="btn-step"
                                                         disabled={!isCustom}
                                                         title={`Reset to default (${def.defaultCombo ? formatShortcut(def.defaultCombo) : "no key"})`}
+                                                        aria-label={`Reset ${def.label} to default`}
                                                         onClick={() => {
                                                             setCapturingAction(
                                                                 null,
@@ -615,7 +618,7 @@ export function KeybindsPanel({
                                                             );
                                                         }}
                                                     >
-                                                        ↺
+                                                        <ResetIcon size={13} />
                                                     </button>
                                                 </div>
                                             </div>

@@ -15,6 +15,7 @@ import {
 } from "../core/rateChart";
 import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
+import { CloseIcon } from "./commonIcons";
 
 export interface RateGenerationProgress {
     current: number;
@@ -388,9 +389,13 @@ export function RateCreatorModal({
                                     className="rate-chip-del"
                                     disabled={running}
                                     title={`Remove ${formatRateTag(r)}`}
+                                    aria-label={`Remove ${formatRateTag(r)}`}
                                     onClick={() => removeRate(r)}
                                 >
-                                    ✕
+                                    <CloseIcon
+                                        size={12}
+                                        className="icon-inline"
+                                    />
                                 </button>
                             </span>
                         ))}

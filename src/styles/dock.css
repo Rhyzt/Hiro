@@ -66,8 +66,7 @@
 }
 
 .dock-icon {
-    font-size: var(--fs-lg);
-    line-height: 1;
+    flex-shrink: 0;
 }
 
 .dock-label {

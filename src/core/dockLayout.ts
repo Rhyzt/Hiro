@@ -20,7 +20,6 @@ export interface DockBlockDef {
     name: string;
     side: DockSide;
     label: string;
-    icon: string;
     title: string;
 }
 
@@ -30,7 +29,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Compose",
         side: "left",
         label: "Compose",
-        icon: "✎",
         title: "Compose — column & long note transforms",
     },
     {
@@ -38,7 +36,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Hitsounds",
         side: "left",
         label: "Sounds",
-        icon: "♪",
         title: "Hitsounds — additions, keysounds & overrides",
     },
     {
@@ -46,7 +43,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Timing",
         side: "left",
         label: "Timing",
-        icon: "♩",
         title: "Timing — BPM, SV / gimmicks & resnap tools",
     },
     {
@@ -54,7 +50,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Structure",
         side: "left",
         label: "Struct",
-        icon: "▤",
         title: "Structure — sections & breaks",
     },
     {
@@ -62,7 +57,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "History",
         side: "left",
         label: "History",
-        icon: "↺",
         title: "History — every Undo / Redo step; click one to go back to it",
     },
     {
@@ -70,7 +64,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Setup",
         side: "right",
         label: "Setup",
-        icon: "ⓘ",
         title: "Setup — metadata, difficulty, assets & audio sync",
     },
     {
@@ -78,7 +71,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Checks",
         side: "right",
         label: "Checks",
-        icon: "✓",
         title: "Checks — chart checker",
     },
     {
@@ -86,7 +78,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "View",
         side: "right",
         label: "View",
-        icon: "◐",
         title: "View — zoom, playfield & audio visual",
     },
     {
@@ -94,7 +85,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Collab",
         side: "right",
         label: "Collab",
-        icon: "⇄",
         title: "Collab — map together: session, mappers & chat",
     },
     {
@@ -102,7 +92,6 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Plugins",
         side: "right",
         label: "Plugins",
-        icon: "⧉",
         title: "Plugins — catalog & plugin windows",
     },
 ];

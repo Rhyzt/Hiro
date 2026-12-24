@@ -10,6 +10,15 @@ import { EDITOR_MENUS, resolveMenuItems } from "../core/menuBar";
 import type { ChartWorkTimer } from "../app/chartWorkTimer";
 import { WorkTimerPill } from "./WorkTimerPill";
 import { HiroMark } from "./HiroMark";
+import {
+    CommandBadge,
+    DocksIcon,
+    PlaytestIcon,
+    RedoIcon,
+    ReferenceIcon,
+    StopIcon,
+    UndoIcon,
+} from "./commonIcons";
 import { CollabPeersChip, type CollabChipControls } from "./CollabPeersChip";
 import type { CollabMember } from "../app/useCollabSession";
 import { formatClockHHMM } from "../app/storage";
@@ -197,7 +206,11 @@ export function TopBar({
                                                 <span className="menu-item-meta">
                                                     {entry.badge && (
                                                         <span className="menu-badge">
-                                                            {entry.badge}
+                                                            <CommandBadge
+                                                                badge={
+                                                                    entry.badge
+                                                                }
+                                                            />
                                                         </span>
                                                     )}
                                                     {entry.shortcut && (
@@ -287,23 +300,25 @@ export function TopBar({
                     className="btn-icon"
                     disabled={!canUndo}
                     title={tip("Undo", "undo")}
+                    aria-label="Undo"
                     onClick={onUndo}
                 >
-                    ↶
+                    <UndoIcon size={16} />
                 </button>
 
                 <button
                     className="btn-icon"
                     disabled={!canRedo}
                     title={tip("Redo", "redo")}
+                    aria-label="Redo"
                     onClick={onRedo}
                 >
-                    ↷
+                    <RedoIcon size={16} />
                 </button>
 
                 <div className="topbar-sep" />
                 <button
-                    className={`btn-ghost${playtestActive ? " active" : ""}`}
+                    className={`btn-ghost btn-with-icon${playtestActive ? " active" : ""}`}
                     aria-label={playtestActive ? "Stop test" : "Playtest"}
                     title={tip(
                         playtestActive
@@ -316,14 +331,18 @@ export function TopBar({
                         onTogglePlaytest();
                     }}
                 >
-                    {playtestActive ? "■" : "▶"}
+                    {playtestActive ? (
+                        <StopIcon size={14} />
+                    ) : (
+                        <PlaytestIcon size={16} />
+                    )}
                     <span className="topbar-btn-text">
-                        {playtestActive ? " Stop test" : " Playtest"}
+                        {playtestActive ? "Stop test" : "Playtest"}
                     </span>
                 </button>
 
                 <button
-                    className={`btn-ghost${referenceActive ? " active" : ""}`}
+                    className={`btn-ghost btn-with-icon${referenceActive ? " active" : ""}`}
                     aria-label={referenceActive ? "Ref ON" : "Reference"}
                     title={tip(
                         referenceActive
@@ -336,15 +355,16 @@ export function TopBar({
                         onToggleReference();
                     }}
                 >
-                    ◫
+                    <ReferenceIcon size={16} />
                     <span className="topbar-btn-text">
-                        {referenceActive ? " Ref ON" : " Reference"}
+                        {referenceActive ? "Ref ON" : "Reference"}
                     </span>
                 </button>
 
                 <div className="topbar-sep" />
                 <button
-                    className={`btn-ghost${docksOpen ? " active" : ""}`}
+                    className={`btn-ghost btn-with-icon${docksOpen ? " active" : ""}`}
+                    aria-label="Docks"
                     title={
                         docksOpen
                             ? "Hide dock strips and their windows"
@@ -355,7 +375,8 @@ export function TopBar({
                         onToggleDocks();
                     }}
                 >
-                    Docks
+                    <DocksIcon size={16} />
+                    <span className="topbar-btn-text">Docks</span>
                 </button>
             </div>
         </header>

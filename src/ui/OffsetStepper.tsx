@@ -1,4 +1,5 @@
 import { NumberField } from "./NumberField";
+import { ChevronLeftIcon, ChevronRightIcon } from "./commonIcons";
 
 interface OffsetStepperProps {
     // Exact value the arrows step from (may be fractional)
@@ -19,7 +20,7 @@ interface OffsetStepperProps {
 // Rounds away float drift (0.1 + 0.2) without snapping fractional values
 const STEP_PRECISION = 1e6;
 
-// Offset field with ◀ / ▶ arrows: click steps the coarse amount,
+// Offset field with an arrow on each side: click steps the coarse amount,
 // Shift+click the fine amount
 export function OffsetStepper({
     value,
@@ -48,9 +49,10 @@ export function OffsetStepper({
                 type="button"
                 className="btn-step"
                 title={`Shift offset by -${coarseMs} ms (Shift+click: -${fineMs} ms)`}
+                aria-label="Decrease offset"
                 onClick={(e) => step(-1, e.shiftKey)}
             >
-                ◀
+                <ChevronLeftIcon size={12} />
             </button>
             <NumberField
                 value={fieldValue ?? value}
@@ -64,9 +66,10 @@ export function OffsetStepper({
                 type="button"
                 className="btn-step"
                 title={`Shift offset by +${coarseMs} ms (Shift+click: +${fineMs} ms)`}
+                aria-label="Increase offset"
                 onClick={(e) => step(1, e.shiftKey)}
             >
-                ▶
+                <ChevronRightIcon size={12} />
             </button>
         </div>
     );

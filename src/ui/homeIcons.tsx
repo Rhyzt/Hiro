@@ -1,33 +1,4 @@
-import type { ReactNode } from "react";
-
-interface IconProps {
-    size?: number;
-    className?: string;
-}
-
-function Icon({
-    size = 18,
-    className,
-    children,
-}: IconProps & { children: ReactNode }) {
-    return (
-        <svg
-            className={className}
-            width={size}
-            height={size}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            focusable="false"
-        >
-            {children}
-        </svg>
-    );
-}
+import { Icon, type IconProps } from "./Icon";
 
 export function LibraryIcon(props: IconProps) {
     return (
@@ -86,31 +57,6 @@ export function MusicIcon(props: IconProps) {
             <path d="M9 18V5l11-2v13" />
             <circle cx="6" cy="18" r="3" />
             <circle cx="17" cy="16" r="3" />
-        </Icon>
-    );
-}
-
-export function SkipIcon(props: IconProps) {
-    return (
-        <Icon {...props}>
-            <path d="M5 4l10 8-10 8z" />
-            <path d="M19 5v14" />
-        </Icon>
-    );
-}
-
-export function PauseIcon(props: IconProps) {
-    return (
-        <Icon {...props}>
-            <path d="M8 5v14M16 5v14" />
-        </Icon>
-    );
-}
-
-export function PlayIcon(props: IconProps) {
-    return (
-        <Icon {...props}>
-            <path d="M7 4l12 8-12 8z" />
         </Icon>
     );
 }

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { MoveVerticalIcon } from "./commonIcons";
 
 // Distance (px) from the default spot at which the drag snaps to it
 const SNAP_PX = 8;
@@ -84,7 +85,8 @@ export function HitPositionHandle({
                 onPointerCancel={finishDrag}
                 onDoubleClick={() => onChange(null)}
             >
-                ⇅ Hit position
+                <MoveVerticalIcon size={12} className="icon-inline" /> Hit
+                position
             </div>
         </div>
     );

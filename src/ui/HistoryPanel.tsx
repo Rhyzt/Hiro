@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { HistoryPanelView } from "../core/historyLabels";
+import { FlagIcon } from "./commonIcons";
 
 // Steps shown around the present; older / later ones are summarized
 const MAX_SHOWN = 200;
@@ -95,9 +96,11 @@ export function HistoryPanel({
                             {entry.skipped && (
                                 <span
                                     className="history-skipped"
+                                    role="img"
+                                    aria-label="Partly changed by another mapper"
                                     title="Another mapper changed part of this step since: that part stays as they left it"
                                 >
-                                    ⚑
+                                    <FlagIcon size={12} className="icon-inline" />
                                 </span>
                             )}
                         </button>

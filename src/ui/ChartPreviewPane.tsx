@@ -23,6 +23,7 @@ import { LaneLights } from "../render/laneLights";
 import { drawPlaytestField } from "../render/playtest";
 import type { SkinRenderContext } from "../render/skinDraw";
 import { TimelineOverview } from "./TimelineOverview";
+import { CloseIcon } from "./commonIcons";
 
 // Moving quickly through the list only loads the chart it stops at
 const LOAD_DELAY_MS = 150;
@@ -309,12 +310,13 @@ export function ChartPreviewPane({
                 <button
                     className="btn"
                     title={`Close the map preview (${closeKeys})`}
+                    aria-label="Close the map preview"
                     onClick={(e) => {
                         e.currentTarget.blur();
                         onClose();
                     }}
                 >
-                    ✕
+                    <CloseIcon size={12} className="icon-inline" />
                 </button>
             </header>
             <div className="chart-preview-stage">

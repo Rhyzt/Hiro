@@ -7,6 +7,7 @@ import {
     snapMinimapPosition,
     type MinimapLayout,
 } from "../core/minimap";
+import { MoveHorizontalIcon } from "./commonIcons";
 
 interface MinimapHandleProps {
     keyCount: number;
@@ -184,7 +185,7 @@ export function MinimapHandle({
                 onPointerCancel={finishDrag}
                 onDoubleClick={() => onChange(defaults)}
             >
-                ⇆ Minimap
+                <MoveHorizontalIcon size={12} className="icon-inline" /> Minimap
             </div>
         </div>
     );

@@ -5,6 +5,7 @@ import {
     type LibrarySource,
 } from "../core/library";
 import { PINNED_LIBRARY_ID } from "../core/pinnedMaps";
+import { MenuIcon, PinIcon } from "./commonIcons";
 
 const KEYMODE_OPTIONS: readonly { value: KeymodeFilter; label: string }[] = [
     { value: "all", label: "All Keys" },
@@ -90,7 +91,7 @@ export function LibrarySidebar({
             ? null
             : (libraries.find((l) => l.id === libraryId) ?? null);
     const libraryChip = pinnedActive
-        ? "📌"
+        ? <PinIcon size={12} className="icon-inline" />
         : libraryId === "all"
           ? "All"
           : activeLibrary
@@ -152,9 +153,7 @@ export function LibrarySidebar({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setExpanded(true)}
             >
-                <span className="lib-sidebar-handle" aria-hidden="true">
-                    ☰
-                </span>
+                <MenuIcon size={16} className="lib-sidebar-handle" />
                 <span className="lib-sidebar-chip key">{keymodeChip}</span>
                 <span className="lib-sidebar-chip">{libraryChip}</span>
             </button>
@@ -173,7 +172,7 @@ export function LibrarySidebar({
                     >
                         <span className="lib-sidebar-item-main">
                             <span className="lib-sidebar-item-name">
-                                📌 Pinned
+                                <PinIcon size={12} className="icon-inline" /> Pinned
                             </span>
                         </span>
                         <span

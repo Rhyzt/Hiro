@@ -20,6 +20,15 @@ import {
 import { TimelineOverview } from "./TimelineOverview";
 import { chartBeatPositionAt, formatBeatPosition } from "../core/beatPosition";
 import { SnapPicker } from "./SnapPicker";
+import {
+    BookmarkIcon,
+    MinusIcon,
+    NextBookmarkIcon,
+    PauseIcon,
+    PlayIcon,
+    PlusIcon,
+    PrevBookmarkIcon,
+} from "./commonIcons";
 
 interface TransportBarProps {
     playing: boolean;
@@ -36,7 +45,7 @@ interface TransportBarProps {
     customSnaps: readonly number[];
     sections?: readonly ChartSection[];
     shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
-    // Key shown for the ▶ button: in playtest, the playtest pause
+    // Key shown for the Play button: in playtest, the playtest pause
     playKey: string;
     onAddCustomSnap: (divisor: number) => void;
     onRemoveCustomSnap: (divisor: number) => void;
@@ -166,12 +175,13 @@ export function TransportBar({
                 className={`play-btn${playing ? " active" : ""}`}
                 disabled={!canPlay}
                 title={`${playing ? "Pause" : "Play"}${playKey ? ` (${playKey})` : ""}`}
+                aria-label={playing ? "Pause" : "Play"}
                 onClick={(e) => {
                     e.currentTarget.blur();
                     onTogglePlay();
                 }}
             >
-                {playing ? "❚❚" : "▶"}
+                {playing ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
             </button>
 
             <TimeReadout time={time} onGoTo={onGoToTimestamp} />
@@ -200,27 +210,30 @@ export function TransportBar({
                     className="btn-step"
                     disabled={!hasPrevBm}
                     title={tip("Previous bookmark", "prevBookmark")}
+                    aria-label="Previous bookmark"
                     onClick={onPrevBookmark}
                 >
-                    ◀
+                    <PrevBookmarkIcon size={14} />
                 </button>
                 <button
                     className={`btn-compact bookmark-btn${onBookmark ? " active" : ""}`}
+                    aria-label="Toggle bookmark at current time"
                     title={tip(
                         "Toggle bookmark at current time",
                         "toggleBookmark",
                     )}
                     onClick={() => onToggleBookmark()}
                 >
-                    ★
+                    <BookmarkIcon size={14} className="icon-inline" />
                 </button>
                 <button
                     className="btn-step"
                     disabled={!hasNextBm}
                     title={tip("Next bookmark", "nextBookmark")}
+                    aria-label="Next bookmark"
                     onClick={onNextBookmark}
                 >
-                    ▶
+                    <NextBookmarkIcon size={14} />
                 </button>
             </div>
 
@@ -247,11 +260,12 @@ export function TransportBar({
                         className="btn-step"
                         disabled={playbackRate <= MIN_RATE}
                         title={rateTip("Decrease", "rateDown")}
+                        aria-label="Decrease rate"
                         onClick={() =>
                             onRateChange(clampRate(playbackRate - 0.05))
                         }
                     >
-                        ◀
+                        <MinusIcon size={12} />
                     </button>
                     <NumberField
                         value={playbackRate}
@@ -265,11 +279,12 @@ export function TransportBar({
                         className="btn-step"
                         disabled={playbackRate >= MAX_RATE}
                         title={rateTip("Increase", "rateUp")}
+                        aria-label="Increase rate"
                         onClick={() =>
                             onRateChange(clampRate(playbackRate + 0.05))
                         }
                     >
-                        ▶
+                        <PlusIcon size={12} />
                     </button>
                 </div>
                 <span className="unit">x</span>

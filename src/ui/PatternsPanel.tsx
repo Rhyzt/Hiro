@@ -4,6 +4,12 @@ import {
     type NoteHitsoundPatch,
 } from "../core/hitsounds";
 import type { ChartFormat, Note } from "../core/model";
+import {
+    ArrowLeftIcon,
+    ArrowRightIcon,
+    MirrorIcon,
+    MoveHorizontalIcon,
+} from "./commonIcons";
 import { HitsoundsSection } from "./HitsoundsSection";
 
 const JACK_DIVISORS = [2, 3, 4, 6, 8];
@@ -98,21 +104,30 @@ export function PatternsPanel({
                                 title="Mirror horizontally (Ctrl+H)"
                                 onClick={onMirror}
                             >
-                                ⇄ Mirror
+                                <MirrorIcon size={12} className="icon-inline" />{" "}
+                                Mirror
                             </button>
                             <button
                                 disabled={disabled || keyCount <= 1}
                                 title="Rotate lanes left"
                                 onClick={() => onRotate(-1)}
                             >
-                                ◀ Rot L
+                                <ArrowLeftIcon
+                                    size={12}
+                                    className="icon-inline"
+                                />{" "}
+                                Rot L
                             </button>
                             <button
                                 disabled={disabled || keyCount <= 1}
                                 title="Rotate lanes right"
                                 onClick={() => onRotate(1)}
                             >
-                                Rot R ▶
+                                Rot R{" "}
+                                <ArrowRightIcon
+                                    size={12}
+                                    className="icon-inline"
+                                />
                             </button>
                         </div>
 
@@ -130,7 +145,7 @@ export function PatternsPanel({
                                     </option>
                                 ))}
                             </select>
-                            <span className="unit">↔</span>
+                            <MoveHorizontalIcon size={12} className="unit" />
                             <select
                                 disabled={keyCount <= 1}
                                 value={laneB}

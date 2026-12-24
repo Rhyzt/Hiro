@@ -9,6 +9,7 @@ import { ResnapSection } from "./ResnapSection";
 import { BpmDetectorSection } from "./BpmDetectorSection";
 import { NumberField } from "./NumberField";
 import { OffsetStepper } from "./OffsetStepper";
+import { CloseIcon } from "./commonIcons";
 
 type GimmickKind =
     | "stops"
@@ -796,6 +797,7 @@ export function SmTimingPanel({
                                 <button
                                     className="btn-step danger-text"
                                     title="Delete signature"
+                                    aria-label="Delete signature"
                                     onClick={() =>
                                         onApply((c) =>
                                             smEdit.removeSmTimeSignature(
@@ -805,7 +807,7 @@ export function SmTimingPanel({
                                         )
                                     }
                                 >
-                                    ✕
+                                    <CloseIcon size={12} className="icon-inline" />
                                 </button>
                             </div>
                         </div>

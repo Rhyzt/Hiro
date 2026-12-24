@@ -4,6 +4,7 @@ import type { SVPoint } from "../core/model";
 import { clampSv, formatSv, type SvPatch } from "../core/svEdit";
 import { DEFAULT_LINE_SOUND, isKiaiEffect } from "../core/hitsounds";
 import { NumberField } from "./NumberField";
+import { KiaiMark } from "./commonIcons";
 import { OffsetStepper } from "./OffsetStepper";
 
 const ROW_HEIGHT = 28;
@@ -351,9 +352,11 @@ export function SvPanel({
                                                 >
                                                     {isKiaiEffect(
                                                         sv.sound?.effects,
-                                                    )
-                                                        ? "★ "
-                                                        : ""}
+                                                    ) && (
+                                                        <>
+                                                            <KiaiMark />{" "}
+                                                        </>
+                                                    )}
                                                     {formatSv(sv.multiplier)}x
                                                 </span>
                                             </button>

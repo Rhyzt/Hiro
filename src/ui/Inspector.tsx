@@ -49,6 +49,7 @@ import { MAX_PREVIEW_MS } from "../core/mapPreview";
 import { MAX_VIDEO_OFFSET_MS, MIN_VIDEO_OFFSET_MS } from "../core/mapVideo";
 import { usePlaybackClock } from "../app/playbackTime";
 import { FloatingWindow } from "./FloatingWindow";
+import { DOCK_ICONS } from "./dockIcons";
 import { MapPanel, type MapPanelView } from "./MapPanel";
 import type { SectionsCollab } from "./SectionsPanel";
 import { NumberField } from "./NumberField";
@@ -1069,17 +1070,13 @@ export function Inspector({
         <>
             {windows.open.map((win) => {
                 const def = dockBlockDef(win.id);
+                const BlockIcon = DOCK_ICONS[win.id];
                 return (
                     <FloatingWindow
                         key={win.id}
                         title={
                             <>
-                                <span
-                                    className="dock-win-icon"
-                                    aria-hidden="true"
-                                >
-                                    {def.icon}
-                                </span>
+                                <BlockIcon className="dock-win-icon" size={14} />
                                 <strong className="plugin-float-name">
                                     {def.name}
                                 </strong>

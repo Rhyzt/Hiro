@@ -17,6 +17,7 @@ import { loadAppVersion } from "../platform/appWindow";
 import type { ScanProgress } from "../platform/libraryScanner";
 import { tauriFs } from "../platform/tauriFs";
 import { HomeEqualizer } from "./HomeEqualizer";
+import { PauseIcon, PlayIcon, SkipIcon } from "./commonIcons";
 import {
     ExitIcon,
     JoinSessionIcon,
@@ -24,9 +25,6 @@ import {
     MusicIcon,
     NewChartIcon,
     OptionsIcon,
-    PauseIcon,
-    PlayIcon,
-    SkipIcon,
 } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
 import { LibraryEmptyPanel } from "./LibraryEmptyPanel";
@@ -793,6 +791,9 @@ export function HomeView({
                                         ? "Resume music (Space)"
                                         : "Pause music (Space)"
                                 }
+                                aria-label={
+                                    musicPaused ? "Resume music" : "Pause music"
+                                }
                                 {...{ [HOME_MUSIC_TOGGLE_ATTR]: true }}
                                 onClick={(e) => {
                                     e.currentTarget.blur();
@@ -808,6 +809,7 @@ export function HomeView({
                             <button
                                 className="home-chip-btn"
                                 title="Next random song"
+                                aria-label="Next random song"
                                 onClick={(e) => {
                                     e.currentTarget.blur();
                                     music.skip();
@@ -835,6 +837,7 @@ export function HomeView({
                                 <button
                                     className="home-chip-btn"
                                     title="Play random songs from your libraries (Space)"
+                                    aria-label="Play random songs from your libraries"
                                     onClick={(e) => {
                                         e.currentTarget.blur();
                                         music.togglePause();

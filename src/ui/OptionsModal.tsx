@@ -81,6 +81,7 @@ import { CollabWhitelistSection } from "./CollabWhitelistSection";
 import { KeybindsPanel } from "./KeybindsPanel";
 import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
+import { CloseIcon } from "./commonIcons";
 
 export type OptionsTab =
     | "general"
@@ -342,9 +343,10 @@ export function OptionsModal({
                             type="button"
                             className="options-search-clear"
                             title="Clear search"
+                            aria-label="Clear search"
                             onClick={() => setQuery("")}
                         >
-                            ×
+                            <CloseIcon size={12} className="icon-inline" />
                         </button>
                     )}
                 </div>
@@ -1857,6 +1859,7 @@ export function OptionsModal({
                                                     type="button"
                                                     className="snap-color-remove"
                                                     title={`Remove 1/${key} color (falls back to Default)`}
+                                                    aria-label={`Remove 1/${key} color`}
                                                     onClick={() =>
                                                         onChange(
                                                             "snapColors",
@@ -1867,7 +1870,7 @@ export function OptionsModal({
                                                         )
                                                     }
                                                 >
-                                                    ×
+                                                    <CloseIcon size={12} className="icon-inline" />
                                                 </button>
                                             )}
                                         </div>

@@ -5,6 +5,7 @@ import {
     type PaletteCommand,
 } from "../core/commandPalette";
 import type { ModTimestampNote } from "../core/modTimestamp";
+import { CloseIcon, CommandBadge } from "./commonIcons";
 import { Modal } from "./Modal";
 
 interface CommandPaletteProps {
@@ -184,12 +185,13 @@ export function CommandPalette({
                         type="button"
                         className="btn-step"
                         title="Clear search"
+                        aria-label="Clear search"
                         onClick={() => {
                             setQuery("");
                             inputRef.current?.focus();
                         }}
                     >
-                        ✕
+                        <CloseIcon size={12} />
                     </button>
                 )}
             </div>
@@ -258,7 +260,7 @@ export function CommandPalette({
                                                 cmd.badgeTone ?? "default"
                                             }`}
                                         >
-                                            {cmd.badge}
+                                            <CommandBadge badge={cmd.badge} />
                                         </span>
                                     )}
                                     {cmd.shortcut && (

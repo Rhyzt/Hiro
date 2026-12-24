@@ -4,6 +4,7 @@ import type {
     TriState,
 } from "../core/hitsounds";
 import type { ChartFormat } from "../core/model";
+import { PlayIcon } from "./commonIcons";
 import { NumberField } from "./NumberField";
 
 interface HitsoundsSectionProps {
@@ -69,12 +70,13 @@ export function HitsoundsSection({
                         <h3 className="section-title">Additions</h3>
                         <div style={{ display: "flex", gap: 4 }}>
                             <button
-                                className="btn-compact"
+                                className="btn-compact btn-with-icon"
                                 disabled={disabled}
                                 title="Audition hitsound on the first selected note"
                                 onClick={onPreviewSelected}
                             >
-                                ▶ Test
+                                <PlayIcon size={12} />
+                                Test
                             </button>
                             <button
                                 className="btn-compact danger-text"
@@ -171,11 +173,12 @@ export function HitsoundsSection({
                             className="btn-compact"
                             disabled={disabled || !currentFilename}
                             title="Preview selected audio file"
+                            aria-label="Preview selected audio file"
                             onClick={() => {
                                 if (currentFilename) onPreviewFile(currentFilename);
                             }}
                         >
-                            ▶
+                            <PlayIcon size={12} className="icon-inline" />
                         </button>
                     </div>
                 </section>

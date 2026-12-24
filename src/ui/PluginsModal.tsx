@@ -6,6 +6,7 @@ import type {
     PluginCatalogEntry,
 } from "../core/plugins/types";
 import { Modal } from "./Modal";
+import { ChevronDownIcon, ChevronRightIcon } from "./commonIcons";
 
 interface PluginsModalProps {
     catalog: readonly PluginCatalogEntry[];
@@ -278,10 +279,15 @@ export function PluginsModal({
 
             <div className="plugin-api-box">
                 <button
-                    className="btn-compact"
+                    className="btn-compact btn-with-icon"
                     onClick={() => setShowApi((v) => !v)}
                 >
-                    {showApi ? "▾ Hide Plugin API" : "▸ Quick Plugin API"}
+                    {showApi ? (
+                        <ChevronDownIcon size={12} />
+                    ) : (
+                        <ChevronRightIcon size={12} />
+                    )}
+                    {showApi ? "Hide Plugin API" : "Quick Plugin API"}
                 </button>
                 {showApi && (
                     <pre className="plugin-api-pre">{`module.exports = {

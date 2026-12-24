@@ -433,7 +433,7 @@ export function TimelineOverview({
                 : undefined;
 
         tooltipText = `${formatTooltipTime(hoverTime)} · ${nps.toFixed(1)} NPS${
-            nearBm ? " · ★" : ""
+            nearBm ? " · Bookmark" : ""
         }${nearPreview ? " · Preview" : ""}${hoverSec ? ` · ${hoverSec.locked ? "[LOCKED] " : ""}${hoverSec.name}` : ""}`;
         tooltipLeft = Math.min(
             Math.max(hoverX, 58),

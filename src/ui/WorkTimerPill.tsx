@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChartWorkTimer } from "../app/chartWorkTimer";
 import { formatWorkDuration } from "../core/workTimer";
+import { TimerIcon } from "./commonIcons";
 import { usePopupPlacement } from "./usePopupPlacement";
 
 interface WorkTimerPillProps {
@@ -60,7 +61,8 @@ export function WorkTimerPill({ timer }: WorkTimerPillProps) {
                     );
                 }}
             >
-                ⏱ {formatWorkDuration(snap.totalMs)}
+                <TimerIcon size={12} className="icon-inline" />{" "}
+                {formatWorkDuration(snap.totalMs)}
             </button>
             {menuPos && (
                 <span
