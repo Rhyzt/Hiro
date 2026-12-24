@@ -30,6 +30,9 @@ import { pingProgress, type PingStore } from "../core/collab/pings";
 
 // One pulse of a ping's ring or band
 const PING_PULSE_MS = 1000;
+// One rise of an AFK mapper's z's, and how often they are drawn while paused
+const AFK_LOOP_MS = 3600;
+const AFK_FRAME_MS = 66;
 import {
     cursorXFromPointer,
     type PresenceStore,
@@ -890,10 +893,16 @@ export function Field({
             pxPerMsNow,
             laneWidth,
         );
-        if (labelMode !== "picture") return smoothed;
-        return smoothed.map((c) =>
-            c.avatar !== undefined ? { ...c, image: avatarImage(c.avatar) } : c,
-        );
+        const now = performance.now();
+        return smoothed.map((c) => ({
+            ...c,
+            ...(c.afk
+                ? { afkPhase: (now % AFK_LOOP_MS) / AFK_LOOP_MS }
+                : {}),
+            ...(labelMode === "picture" && c.avatar !== undefined
+                ? { image: avatarImage(c.avatar) }
+                : {}),
+        }));
     }
 
     // Collab: the pings showing at this frame
@@ -929,8 +938,10 @@ export function Field({
     useEffect(() => {
         if (!presence && !pings) return;
         let frame = 0;
+        let afkTimer = 0;
         const tick = () => {
             frame = 0;
+            window.clearTimeout(afkTimer);
             redrawRef.current();
             const now = performance.now();
             if (
@@ -938,6 +949,11 @@ export function Field({
                 (pingsRef.current?.active(now).length ?? 0) > 0
             ) {
                 frame = requestAnimationFrame(tick);
+            } else if (
+                presenceRef.current?.snapshot().cursors.some((c) => c.afk)
+            ) {
+                // The AFK marks move slowly: a few frames per second do
+                afkTimer = window.setTimeout(wake, AFK_FRAME_MS);
             }
         };
         // Many updates in one frame: draw once
@@ -950,6 +966,7 @@ export function Field({
             stopPresence?.();
             stopPings?.();
             if (frame !== 0) cancelAnimationFrame(frame);
+            window.clearTimeout(afkTimer);
             smootherRef.current?.clear();
         };
     }, [presence, pings]);

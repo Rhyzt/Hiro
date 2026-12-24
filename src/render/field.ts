@@ -209,6 +209,8 @@ export interface FieldView {
 // Another mapper's cursor, with their picture once it is loaded
 export interface FieldRemoteCursor extends RemoteCursor {
     image?: HTMLImageElement;
+    // AFK: 0 → 1, repeating (the floating z's)
+    afkPhase?: number;
 }
 
 // A ping as drawn on one frame
@@ -254,6 +256,24 @@ function mixHex(color: string, target: number, t: number): string | null {
         return Math.round(v + (target - v) * t);
     };
     return `rgb(${ch(16)}, ${ch(8)}, ${ch(0)})`;
+}
+
+// Collab: a mouse that left the playfield shows darker and see-through, the
+// one of an AFK mapper gray
+const PARKED_ALPHA = 0.6;
+const PARKED_DARKEN = 0.45;
+const AFK_COLOR = "#8b8e98";
+
+// "#rrggbb" darkened by t (0..1), as another "#rrggbb"
+export function darkenHex(color: string, t: number): string {
+    const match = /^#([0-9a-f]{6})$/i.exec(color);
+    if (!match) return color;
+    const n = parseInt(match[1], 16);
+    const ch = (shift: number) =>
+        Math.round(((n >> shift) & 255) * (1 - t))
+            .toString(16)
+            .padStart(2, "0");
+    return `#${ch(16)}${ch(8)}${ch(0)}`;
 }
 
 // Collab cursor ("Lily" design: petal arrow with a black ball), drawn with
@@ -521,9 +541,38 @@ function drawPings(
     ctx.restore();
 }
 
+// AFK: three z's that rise from the pointer one after another, growing and
+// fading out
+function drawAfkMarks(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    phase: number,
+    alpha: number,
+): void {
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = CURSOR_OUTLINE;
+    ctx.fillStyle = "#ffffff";
+    for (let i = 0; i < 3; i++) {
+        const t = (phase + i / 3) % 1;
+        const fade = Math.min(1, t / 0.2, (1 - t) / 0.35);
+        const zx = x + 10 + t * 12 + Math.sin(t * Math.PI * 2) * 2.5;
+        const zy = y - 4 - t * 26;
+        ctx.globalAlpha = alpha * fade;
+        ctx.font = `700 ${(8 + t * 6).toFixed(1)}px system-ui, sans-serif`;
+        ctx.strokeText("z", zx, zy);
+        ctx.fillText("z", zx, zy);
+    }
+    ctx.restore();
+}
+
 // Collab: the other mappers' cursors. A cursor in view is a mouse pointer
 // with the badge below-right of it; one above or below the view becomes an
-// arrow at that edge with the badge under / over it.
+// arrow at that edge with the badge under / over it (not for a mouse that
+// left the playfield or an AFK mapper: the arrow would stay there).
 function drawRemoteCursors(
     ctx: CanvasRenderingContext2D,
     cursors: readonly FieldRemoteCursor[],
@@ -537,19 +586,43 @@ function drawRemoteCursors(
     ctx.save();
     ctx.font = BADGE_FONT;
     ctx.textBaseline = "middle";
-    for (const cursor of cursors) {
-        const y = toY(cursor.time);
+    for (const shown of cursors) {
+        const y = toY(shown.time);
         if (!Number.isFinite(y)) continue;
+        const away = shown.afk === true || shown.parked === true;
+        const cursor: FieldRemoteCursor = shown.afk
+            ? { ...shown, color: AFK_COLOR, label: `${shown.label} · AFK` }
+            : shown.parked
+              ? { ...shown, color: darkenHex(shown.color, PARKED_DARKEN) }
+              : shown;
         const x = Math.max(1, Math.min(width - 1, x0 + cursor.x * laneWidth));
         const size = cursorBadgeSize(ctx, cursor, mode);
         if (y >= 0 && y <= height) {
+            const alpha = away ? PARKED_ALPHA : 1;
+            ctx.globalAlpha = alpha;
             drawMousePointer(ctx, x, y, cursor.color);
             let left = x + 14;
             if (left + size.w > width - 2) left = x - 4 - size.w;
             const top = Math.min(y + 19, height - size.h - 2);
             drawCursorBadge(ctx, cursor, mode, left, top, size.w);
+            if (cursor.afk && mode === "picture") {
+                // The name pill says it already; a picture needs its own
+                const tag = { ...cursor, label: "AFK" };
+                const tagSize = cursorBadgeSize(ctx, tag, "name");
+                let tagLeft = left + size.w + 4;
+                if (tagLeft + tagSize.w > width - 2) {
+                    tagLeft = left - 4 - tagSize.w;
+                }
+                const tagTop = top + (size.h - tagSize.h) / 2;
+                drawCursorBadge(ctx, tag, "name", tagLeft, tagTop, tagSize.w);
+            }
+            ctx.globalAlpha = 1;
+            if (cursor.afkPhase !== undefined) {
+                drawAfkMarks(ctx, x, y, cursor.afkPhase, 0.9);
+            }
             continue;
         }
+        if (away) continue;
         const up = y < 0;
         ctx.globalAlpha = 0.9;
         drawEdgeArrow(ctx, x, up ? 3 : height - 3, up, cursor.color);

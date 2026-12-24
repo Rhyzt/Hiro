@@ -112,10 +112,9 @@ export function Minimap({
     const [scale, setScale] = useState(DEFAULT_MINIMAP_PX_PER_MS);
     const [viewStart, setViewStart] = useState(0);
     const [hoverY, setHoverY] = useState<number | null>(null);
+    // Where the view is now. While playing only this moves (no re-renders);
+    // `viewStart` catches up on pause, so drawing always reads this one.
     const liveViewStartRef = useRef(viewStart);
-    if (!playing) {
-        liveViewStartRef.current = viewStart;
-    }
     const timeOffsetMsRef = useRef(timeOffsetMs);
     timeOffsetMsRef.current = timeOffsetMs;
 
@@ -181,9 +180,14 @@ export function Minimap({
         }
         if (playing && player) return;
         if (draggingRef.current || manualScrollRef.current) return;
-        setViewStart((prev) =>
-            followMinimapStart(prev, currentTime, maxTime, spanMs),
+        const nextStart = followMinimapStart(
+            liveViewStartRef.current,
+            currentTime,
+            maxTime,
+            spanMs,
         );
+        liveViewStartRef.current = nextStart;
+        setViewStart(nextStart);
     }, [currentTime, maxTime, spanMs, seekVersion, playing, player]);
 
     // Native non-passive wheel listener: scroll minimap window, or Ctrl+wheel to zoom it
@@ -727,13 +731,11 @@ export function Minimap({
     // static layer is stale
     useEffect(() => {
         staticRangeRef.current = null;
-        const activeStart =
-            playing && player ? liveViewStartRef.current : viewStart;
         drawDynamicLayer(
             playing && player
                 ? Math.max(0, player.visualTimeMs() + timeOffsetMsRef.current)
                 : currentTime,
-            activeStart,
+            liveViewStartRef.current,
         );
     }, [
         placementWidth,
@@ -754,7 +756,7 @@ export function Minimap({
     // Paused: playhead, bracket, hover and scrolling (blits from the buffer)
     useEffect(() => {
         if (playing && player) return;
-        drawDynamicLayer(currentTime, viewStart);
+        drawDynamicLayer(currentTime, liveViewStartRef.current);
     }, [currentTime, viewStart, pxPerMs, hoverY, playing, player]);
 
     // Dedicated full-Hz rAF loop while playing (zero React re-renders)

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import BUNDLED_RELEASE_NOTES from "../releaseNotes.md?raw";
 import {
+    countNewerVersions,
+    notesOfVersion,
     parseNotesInline,
     parseReleaseNotes,
     releaseNotesSummary,
     shouldShowWhatsNew,
+    splitNotesByVersion,
 } from "./releaseNotes";
 import {
     MAX_UPDATE_NOTES_CHARS,
@@ -74,7 +77,62 @@ describe("parseReleaseNotes", () => {
     });
 });
 
+describe("notes of several versions", () => {
+    const notes = [
+        "Summary.",
+        "",
+        "## New in 1.2",
+        "",
+        "- Two",
+        "",
+        "### Editor",
+        "",
+        "- Three",
+        "",
+        "## New in 1.12",
+        "",
+        "- One",
+    ].join("\r\n");
+
+    it("are split at each version, keeping its own sections", () => {
+        expect(splitNotesByVersion(notes)).toEqual({
+            intro: "Summary.",
+            versions: [
+                { version: "1.2", body: "- Two\n\n### Editor\n\n- Three" },
+                { version: "1.12", body: "- One" },
+            ],
+        });
+        expect(splitNotesByVersion("Only text")).toEqual({
+            intro: "Only text",
+            versions: [],
+        });
+    });
+
+    it("give only the newest one to the update feed", () => {
+        expect(notesOfVersion(notes, "1.2")).toBe(
+            "Summary.\n\n## New in 1.2\n\n- Two\n\n### Editor\n\n- Three",
+        );
+        // The section of the version being released is missing
+        expect(notesOfVersion(notes, "1.3")).toBeNull();
+        expect(notesOfVersion(notes, "1.12")).toBeNull();
+    });
+
+    it("count the ones after the version seen last", () => {
+        const { versions } = splitNotesByVersion(notes);
+        expect(countNewerVersions(versions, "1.2")).toBe(0);
+        expect(countNewerVersions(versions, "1.12")).toBe(1);
+        expect(countNewerVersions(versions, "1.05")).toBe(2);
+        expect(countNewerVersions(versions, null)).toBe(2);
+    });
+});
+
 describe("bundled release notes", () => {
+    it("have a section per version", () => {
+        const { versions } = splitNotesByVersion(BUNDLED_RELEASE_NOTES);
+        expect(versions.length).toBeGreaterThan(1);
+        for (const v of versions) expect(v.body).not.toBe("");
+    });
+
     it("start with a summary that Hiro 1.0.x shows whole", () => {
         const summary = releaseNotesSummary(BUNDLED_RELEASE_NOTES);
         expect(summary).not.toBeNull();

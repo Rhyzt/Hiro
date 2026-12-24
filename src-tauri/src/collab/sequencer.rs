@@ -31,6 +31,7 @@ const MAX_CURSOR_X: f64 = 64.0; // MAX_CURSOR_X
 // Chat: longest message, messages kept for the welcome, and how many
 // messages / pings one client may send per window
 pub const MAX_CHAT_CHARS: usize = 500; // MAX_CHAT_CHARS
+pub const MAX_CHAT_LINES: usize = 10; // MAX_CHAT_LINES
 pub const MAX_CHAT_HISTORY: usize = 200; // MAX_CHAT_HISTORY
 pub const CHAT_RATE_MAX: usize = 5; // CHAT_RATE.max
 pub const PING_RATE_MAX: usize = 3; // PING_RATE.max
@@ -55,14 +56,29 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-// One line of at most MAX_CHAT_CHARS characters (cleanChatText in
-// protocol.ts); None when nothing is left
+// At most MAX_CHAT_LINES lines (the rest go on the last one) and
+// MAX_CHAT_CHARS characters (cleanChatText in protocol.ts); None when
+// nothing is left
 pub fn clean_chat_text(raw: &str) -> Option<String> {
     let flat: String = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect();
-    let text: String = flat.trim().chars().take(MAX_CHAT_CHARS).collect();
+    let mut lines = 1;
+    let text: String = flat
+        .trim()
+        .chars()
+        .map(|c| {
+            if c != '\n' {
+                return c;
+            }
+            lines += 1;
+            if lines > MAX_CHAT_LINES { ' ' } else { '\n' }
+        })
+        .take(MAX_CHAT_CHARS)
+        .collect();
     let text = text.trim_end().to_string();
     (!text.is_empty()).then_some(text)
 }
@@ -302,6 +318,8 @@ struct PresenceIn {
     cursor: Option<Option<Cursor>>,
     #[serde(default)]
     selection: Option<Vec<u64>>,
+    #[serde(default)]
+    afk: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -314,6 +332,8 @@ struct PresenceOut<'a> {
     cursor: Option<Option<Cursor>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     selection: Option<&'a [u64]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    afk: Option<bool>,
 }
 
 fn is_valid_presence(p: &PresenceIn) -> bool {
@@ -329,7 +349,9 @@ fn is_valid_presence(p: &PresenceIn) -> bool {
     let selection_ok = p.selection.as_ref().is_none_or(|ids| {
         ids.len() <= MAX_PRESENCE_SELECTION && ids.iter().all(|&id| id > 0 && id <= MAX_SAFE_INTEGER)
     });
-    cursor_ok && selection_ok && (p.cursor.is_some() || p.selection.is_some())
+    cursor_ok
+        && selection_ok
+        && (p.cursor.is_some() || p.selection.is_some() || p.afk.is_some())
 }
 
 #[derive(Serialize)]
@@ -807,6 +829,7 @@ impl Sequencer {
                     client_id: from,
                     cursor: presence.cursor,
                     selection: presence.selection.as_deref(),
+                    afk: presence.afk,
                 })))
             }
             // The host saved, or has unsaved changes again (host only)
@@ -987,7 +1010,7 @@ mod tests {
         };
         assert_eq!(
             text,
-            r#"{"type":"chat","entry":{"id":1,"clientId":2,"uid":"a","name":"a name","text":"hi there","at":1000}}"#
+            r#"{"type":"chat","entry":{"id":1,"clientId":2,"uid":"a","name":"a name","text":"hi\nthere","at":1000}}"#
         );
         for bad in [
             r#"{"type":"chat","text":"   "}"#,
@@ -1051,6 +1074,14 @@ mod tests {
     fn chat_text_is_one_trimmed_line() {
         assert_eq!(clean_chat_text(" a\tb \n").as_deref(), Some("a b"));
         assert_eq!(clean_chat_text("\n\n"), None);
+        assert_eq!(
+            clean_chat_text(" a\tb\r\nc\n\nd \n").as_deref(),
+            Some("a b\nc\n\nd")
+        );
+        assert_eq!(
+            clean_chat_text("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12").as_deref(),
+            Some("1\n2\n3\n4\n5\n6\n7\n8\n9\n10 11 12")
+        );
     }
 
     #[test]
@@ -1113,6 +1144,13 @@ mod tests {
             left,
             r#"{"type":"presence","clientId":1,"cursor":null,"selection":[3,4]}"#
         );
+        let Outcome::Presence(afk) = seq
+            .handle(1, r#"{"type":"presence","afk":true}"#)
+            .unwrap()
+        else {
+            panic!("expected presence");
+        };
+        assert_eq!(afk, r#"{"type":"presence","clientId":1,"afk":true}"#);
         let too_many = format!(
             r#"{{"type":"presence","selection":[{}]}}"#,
             vec!["1"; MAX_PRESENCE_SELECTION + 1].join(",")
@@ -1124,6 +1162,7 @@ mod tests {
             r#"{"type":"presence","cursor":{"time":1}}"#,
             r#"{"type":"presence","cursor":{"time":1,"lane":2}}"#,
             r#"{"type":"presence","selection":[0]}"#,
+            r#"{"type":"presence","afk":1}"#,
             too_many.as_str(),
         ] {
             assert!(seq.handle(1, bad).is_err(), "accepted {bad}");

@@ -1072,6 +1072,31 @@ h3.release-notes-heading {
     color: var(--text-primary);
 }
 
+.release-notes-version {
+    flex-shrink: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    background: var(--bg-app);
+}
+
+.release-notes-version summary {
+    padding: 7px 10px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+}
+
+.release-notes-version summary:hover {
+    color: var(--accent);
+}
+
+.release-notes-version-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 0 12px 10px;
+}
+
 .release-notes-body code {
     padding: 0 4px;
     border-radius: 3px;

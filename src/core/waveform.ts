@@ -44,7 +44,7 @@ export const MAX_WAVEFORM_THRESHOLD = 0.6;
 export const MIN_FILTER_FREQ = 40;
 export const MAX_FILTER_FREQ = 14000;
 export const MIN_FILTER_Q = 0.4;
-export const MAX_FILTER_Q = 8;
+export const MAX_FILTER_Q = 15;
 
 export const DEFAULT_WAVEFORM_FILTER: WaveformFilterConfig = {
     mode: "off",
@@ -107,7 +107,19 @@ export function clampFilterFreq(hz: number): number {
 }
 
 export function clampFilterQ(q: number): number {
-    return Math.round(clamp(q, MIN_FILTER_Q, MAX_FILTER_Q) * 10) / 10;
+    return Math.round(clamp(q, MIN_FILTER_Q, MAX_FILTER_Q) * 100) / 100;
+}
+
+const LOG_Q_MIN = Math.log(MIN_FILTER_Q);
+const LOG_Q_MAX = Math.log(MAX_FILTER_Q);
+
+// Q on a 0..1 slider, by its logarithm: low values keep most of the travel
+export function filterQToSlider(q: number): number {
+    return (Math.log(clampFilterQ(q)) - LOG_Q_MIN) / (LOG_Q_MAX - LOG_Q_MIN);
+}
+
+export function sliderToFilterQ(t: number): number {
+    return clampFilterQ(Math.exp(LOG_Q_MIN + t * (LOG_Q_MAX - LOG_Q_MIN)));
 }
 
 // Downmixes 1+ audio channels to a single mono Float32Array.

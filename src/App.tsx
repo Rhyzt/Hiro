@@ -252,6 +252,7 @@ import {
 import {
     clampAudioOffset,
     defaultAudioOffsetForLibrary,
+    effectiveChannelVolume,
     normalizeMapAudioOffsetKey,
     resolveMapAudioOffset,
     resolveSkinColumnWidth,
@@ -269,6 +270,10 @@ import { VolumeOverlay } from "./ui/VolumeOverlay";
 import { UpdateNotice } from "./ui/UpdateNotice";
 import { ReleaseNotesModal } from "./ui/ReleaseNotesModal";
 import { MetronomeScheduler } from "./platform/metronome";
+import { ChatSound } from "./platform/chatSound";
+import { MAX_CHAT_POPUPS, newChatMessages } from "./app/chatPopups";
+import { memberColor } from "./core/collab/roster";
+import { ChatPopups, type ChatPopup } from "./ui/ChatPopups";
 import {
     addTimingPoint,
     removeTimingPoint,
@@ -520,6 +525,7 @@ export default function App() {
     const [clock] = useState(() => new PlaybackClock(player));
     const [clicker] = useState(() => new ClickScheduler(player));
     const [metronome] = useState(() => new MetronomeScheduler(player));
+    const [chatSound] = useState(() => new ChatSound(player));
     const [workTimer] = useState(() => new ChartWorkTimer());
 
     // Editor-side resets the chart session triggers when a map opens, reloads
@@ -625,6 +631,7 @@ export default function App() {
         collabHostSave,
         collabPresence,
         reportCollabPointer,
+        reportCollabAfk,
         toggleCollabLoopbackTest,
         startCollabHost,
         requestJoinCollabSession,
@@ -714,7 +721,10 @@ export default function App() {
     function jumpToCollabMember(member: CollabMember) {
         const cursor = collabPresence.cursorOf(member.clientId);
         if (cursor === null) {
-            showStageToast(`${member.label} is not on the playfield`, "warn");
+            showStageToast(
+                `${member.label} has not been on the playfield yet`,
+                "warn",
+            );
             return;
         }
         seek(Math.max(0, cursor.time));
@@ -985,6 +995,16 @@ export default function App() {
     useEffect(() => {
         workTimer.setPlaying(playing);
     }, [workTimer, playing]);
+
+    // Collab: the others see this mapper as AFK after a while without input
+    const reportCollabAfkRef = useRef(reportCollabAfk);
+    reportCollabAfkRef.current = reportCollabAfk;
+    useEffect(() => {
+        const report = () =>
+            reportCollabAfkRef.current(workTimer.snapshot().away);
+        report();
+        return workTimer.subscribe(report);
+    }, [workTimer]);
 
     // Collab: Discord shows a party (a random id per session, never the
     // invite) with how many mappers are in it
@@ -1947,6 +1967,11 @@ export default function App() {
           }
         : null;
 
+    // What the palette does inside Home and the Library Explorer (null while
+    // it is not possible, e.g. nothing is selected)
+    const toggleHomeMusicRef = useRef<(() => void) | null>(null);
+    const toggleLibraryPreviewRef = useRef<(() => void) | null>(null);
+
     // Built for the Command Palette and for the editor menu bar
     // (also while quick action buttons are pinned, so they can be resolved)
     const hasPinnedQuickActions = uiLayoutState.hasQuickActions;
@@ -1974,7 +1999,9 @@ export default function App() {
             canRedo,
             collabRole,
             collabCanSaveCopy: canSaveCollabCopy,
+            collabRoomLocked: collabUi.roomLocked,
             selectedCount: validSelectedIds.size,
+            canSwapColumns: selectedLanes !== null,
             notesHidden,
             playfieldHidden,
             hasClipboard: clipboard.length > 0,
@@ -1990,6 +2017,7 @@ export default function App() {
             layoutPresets: uiLayoutState.presets,
             activeLayoutPresetId: settings.activeLayoutPresetId,
             playtestAuto,
+            playtestPaused,
             editorMinimapHidden:
                 uiLayoutState.uiLayout.minimap[
                     sideMode === "none" ? "editor" : "editorSplit"
@@ -2011,6 +2039,7 @@ export default function App() {
                 openSkins: () => setSkinsOpen(true),
                 openKeybinds: () => openOptions("controls"),
                 checkForUpdates: updater.checkNow,
+                openWhatsNew: whatsNew.showInstalled,
                 openFeedback: () => setFeedbackOpen(true),
                 exitApp: requestAppExit,
                 showVolumeHud: () => showVolumeHud("master"),
@@ -2023,6 +2052,8 @@ export default function App() {
                     void handleToggleHideLazerStableLinks(
                         !settings.hideLazerStableLinks,
                     ),
+                toggleLibraryPreview: () => toggleLibraryPreviewRef.current?.(),
+                toggleHomeMusic: () => toggleHomeMusicRef.current?.(),
 
                 save: () => void save(),
                 requestNewDifficulty,
@@ -2075,6 +2106,9 @@ export default function App() {
                 toggleSelectedHoldType,
                 toggleSelectedFake,
                 mirrorSelected,
+                swapSelectedColumns: () => {
+                    if (selectedLanes !== null) swapSelectedLanes(...selectedLanes);
+                },
                 rotateSelected: (delta) =>
                     edit((c) =>
                         rotateNotes(
@@ -2163,6 +2197,8 @@ export default function App() {
                 openPluginsModal: () => setPluginsModalOpen(true),
                 pickBackground: () => void handlePickBackground(),
                 removeBackground: handleRemoveBackground,
+                pickVideo: () => void handlePickVideo(),
+                removeVideo: handleRemoveVideo,
                 toggleClicks: () => {
                     setSetting("clicksOn", !settings.clicksOn);
                     clicker.reset(player.timeMs());
@@ -2216,6 +2252,9 @@ export default function App() {
                         if (confirmed) workTimer.resetCurrent();
                     })(),
                 togglePlaytestAuto: () => setPlaytestAuto((a) => !a),
+                togglePlaytestPause: () => {
+                    playtestPauseRef.current?.togglePause();
+                },
                 toggleMinimap: (pane) =>
                     uiLayoutState.toggleMinimapHidden(
                         pane === "reference"
@@ -2256,11 +2295,18 @@ export default function App() {
                 downloadCollabVideo,
                 saveCollabCopy: () => void saveCollabGuestCopy(),
                 openCollabPanel: () => openCollabPanelRef.current("session"),
+                openCollabChat: () => openCollabPanelRef.current("chat"),
+                copyCollabInvite: collabUi.copyInvite,
+                renewCollabInvite: collabUi.newInvite,
+                setCollabRoomLocked: collabUi.setRoomLocked,
                 pingCollabCurrentTime: () => pingCollabRef.current(false),
             },
         });
     }, [
         playtestAuto,
+        playtestPaused,
+        selectedLanes,
+        collabUi.roomLocked,
         uiLayoutState.uiLayout.minimap,
         uiLayoutState.uiLayout.fpsPosition,
         uiLayoutState.uiLayout.sidePaneSide,
@@ -2360,9 +2406,10 @@ export default function App() {
     const lastCollabLine =
         collabLines.length > 0 ? collabLines[collabLines.length - 1] : null;
     const collabSelfClientId = collabUi.self?.clientId;
-    // The last chat line read (and the last one a toast was shown for)
+    // The last chat line read (and the last one announced)
     const [collabSeenKey, setCollabSeenKey] = useState<string | null>(null);
-    const toastedLineRef = useRef<string | null>(null);
+    const announcedLineRef = useRef<string | null>(null);
+    const [chatPopups, setChatPopups] = useState<ChatPopup[]>([]);
     const wasInCollabRef = useRef(false);
 
     function openCollabPanel(tab: CollabPanelTab) {
@@ -2375,44 +2422,56 @@ export default function App() {
     openCollabPanelRef.current = openCollabPanel;
 
     // The history a mapper gets when joining counts as read; then each new
-    // message from someone else shows a toast while the chat is not visible
+    // message from someone else pops up while the chat is not visible
     useEffect(() => {
         const justStarted = collabInSession && !wasInCollabRef.current;
         wasInCollabRef.current = collabInSession;
         if (!collabInSession) {
-            toastedLineRef.current = null;
+            announcedLineRef.current = null;
+            setChatPopups([]);
             setCollabSeenKey(null);
             return;
         }
         if (justStarted) {
-            toastedLineRef.current = lastCollabLine?.key ?? null;
+            announcedLineRef.current = lastCollabLine?.key ?? null;
             setCollabSeenKey(lastCollabLine?.key ?? null);
             return;
         }
-        if (lastCollabLine === null || lastCollabLine.key === toastedLineRef.current) {
-            return;
+        const lastKey = announcedLineRef.current;
+        if (lastCollabLine === null || lastCollabLine.key === lastKey) return;
+        announcedLineRef.current = lastCollabLine.key;
+        // Showcase is for recording: nothing pops up or sounds there
+        if (collabChatVisible || showcaseOpen) return;
+        const messages = newChatMessages(collabLines, lastKey, collabSelfClientId);
+        if (messages.length === 0) return;
+        if (sideMode !== "playtest") {
+            chatSound.play(
+                effectiveChannelVolume(
+                    settings.masterVolume,
+                    settings.masterMuted,
+                    settings.collabChatSoundVolume,
+                    settings.collabChatSound,
+                ),
+            );
         }
-        toastedLineRef.current = lastCollabLine.key;
-        if (
-            collabChatVisible ||
-            lastCollabLine.kind !== "message" ||
-            lastCollabLine.entry.clientId === collabSelfClientId
-        ) {
-            return;
-        }
-        const { entry } = lastCollabLine;
-        const sender =
-            collabUi.members.find((m) => m.uid === entry.uid)?.label ?? entry.name;
-        const text =
-            entry.text.length > 80 ? `${entry.text.slice(0, 79)}…` : entry.text;
-        showStageToast(`${sender}: ${text}`, "ok", {
-            label: "Reply",
-            run: () => openCollabPanelRef.current("chat"),
+        if (!settings.collabChatPopups) return;
+        const added = messages.map((entry): ChatPopup => {
+            const member = collabUi.members.find((m) => m.uid === entry.uid);
+            return {
+                id: entry.id,
+                name: member?.label ?? entry.name,
+                color: member?.color ?? memberColor(entry),
+                ...(member?.avatar !== undefined ? { avatar: member.avatar } : {}),
+                text: entry.text,
+            };
         });
+        setChatPopups((prev) => [...prev, ...added].slice(-MAX_CHAT_POPUPS));
     }, [collabInSession, lastCollabLine]);
 
     useEffect(() => {
-        if (collabChatVisible) setCollabSeenKey(lastCollabLine?.key ?? null);
+        if (!collabChatVisible) return;
+        setCollabSeenKey(lastCollabLine?.key ?? null);
+        setChatPopups([]);
     }, [collabChatVisible, lastCollabLine]);
 
     const collabUnread = useMemo(() => {
@@ -2900,9 +2959,17 @@ export default function App() {
         />
     );
 
-    // The update card and the What's new window, on every screen
+    // The update card, the What's new window and new chat messages, on every
+    // screen
     const updateNotice = (
         <>
+            <ChatPopups
+                popups={chatPopups}
+                onOpen={() => openCollabPanel("chat")}
+                onDismiss={(id) =>
+                    setChatPopups((prev) => prev.filter((p) => p.id !== id))
+                }
+            />
             <UpdateNotice
                 state={updater.state}
                 onInstall={updater.install}
@@ -2915,6 +2982,7 @@ export default function App() {
                 <ReleaseNotesModal
                     title={whatsNew.view.title}
                     notes={whatsNew.view.notes}
+                    seenVersion={whatsNew.view.seenVersion}
                     onInstall={whatsNew.view.onInstall}
                     onClose={whatsNew.close}
                 />
@@ -3029,6 +3097,7 @@ export default function App() {
                     onMusicPausedChange={(paused) =>
                         setSetting("homeMusicPaused", paused)
                     }
+                    toggleMusicRef={toggleHomeMusicRef}
                     mapNameMode={settings.homeMapNameMode}
                     onOpenOptions={() => openOptions()}
                     onOpenFeedback={() => setFeedbackOpen(true)}
@@ -3071,6 +3140,7 @@ export default function App() {
                     activeSession={activeSessionSummary}
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
                     previewVolume={effectiveMusicVolume}
+                    toggleChartPreviewRef={toggleLibraryPreviewRef}
                     chartPreview={{
                         shortcut: shortcuts.libraryPreview,
                         skin: playtestSkinCtx,

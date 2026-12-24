@@ -5,6 +5,7 @@ import {
     type ShortcutAction,
     type ShortcutCombo,
 } from "../core/keybinds";
+import { HOME_MAP_NAME_MODES } from "../core/homeMapNames";
 import type { LibrarySource } from "../core/library";
 import { LAYOUT_PRESET_ID_PREFIX } from "../core/menuBar";
 import {
@@ -35,6 +36,7 @@ export interface PaletteCommandActions {
     openSkins: () => void;
     openKeybinds: () => void;
     checkForUpdates: () => void;
+    openWhatsNew: () => void;
     // Report a bug / Suggest a feature (absent hides the command)
     openFeedback?: () => void;
     exitApp: () => void;
@@ -42,6 +44,10 @@ export interface PaletteCommandActions {
     setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
     shuffleLibraryOrder: () => void;
     toggleHideLazerStableLinks: () => void;
+    // Map preview of the difficulty selected in the Library Explorer
+    toggleLibraryPreview: () => void;
+    // Background music of Home
+    toggleHomeMusic: () => void;
 
     save: () => void;
     requestNewDifficulty: () => void;
@@ -88,6 +94,7 @@ export interface PaletteCommandActions {
     toggleSelectedHoldType: () => void;
     toggleSelectedFake: () => void;
     mirrorSelected: () => void;
+    swapSelectedColumns: () => void;
     rotateSelected: (delta: -1 | 1) => void;
     shuffleSelected: () => void;
     convertSelectedToFullLn: () => void;
@@ -108,6 +115,8 @@ export interface PaletteCommandActions {
     openPluginsModal: () => void;
     pickBackground: () => void;
     removeBackground: () => void;
+    pickVideo: () => void;
+    removeVideo: () => void;
     toggleClicks: () => void;
     toggleMetronome: () => void;
     toggleCustomizeLayout: () => void;
@@ -124,6 +133,7 @@ export interface PaletteCommandActions {
     resetFieldPosition: () => void;
     resetWorkTimer: () => void;
     togglePlaytestAuto: () => void;
+    togglePlaytestPause: () => void;
     // Minimap of the editor pane in use (alone / split) or of the reference
     toggleMinimap: (pane: PaletteMinimapPane) => void;
     resetMinimap: (pane: PaletteMinimapPane) => void;
@@ -144,6 +154,10 @@ export interface PaletteCommandActions {
     downloadCollabVideo?: () => void;
     saveCollabCopy?: () => void;
     openCollabPanel?: () => void;
+    openCollabChat?: () => void;
+    copyCollabInvite?: () => void;
+    renewCollabInvite?: () => void;
+    setCollabRoomLocked?: (locked: boolean) => void;
     pingCollabCurrentTime?: () => void;
 }
 
@@ -170,7 +184,11 @@ export interface BuildPaletteCommandsContext {
     collabRole?: "loopback" | "host" | "guest" | null;
     // A guest session (open or just ended) can be saved to the Workspace
     collabCanSaveCopy?: boolean;
+    // Host: no new mappers get in
+    collabRoomLocked?: boolean;
     selectedCount: number;
+    // The selection takes exactly two columns
+    canSwapColumns: boolean;
     notesHidden: boolean;
     playfieldHidden: boolean;
     hasClipboard: boolean;
@@ -186,6 +204,7 @@ export interface BuildPaletteCommandsContext {
     layoutPresets: readonly { id: string; name: string }[];
     activeLayoutPresetId: string | null;
     playtestAuto: boolean;
+    playtestPaused: boolean;
     editorMinimapHidden: boolean;
     referenceMinimapHidden: boolean;
     // The FPS counter was moved away from its default spot
@@ -320,6 +339,13 @@ function updateCommands(actions: PaletteCommandActions): PaletteCommand[] {
             keywords: ["update", "upgrade", "new version", "release"],
             run: actions.checkForUpdates,
         },
+        {
+            id: "app.whats-new",
+            title: "What's New in Hiro…",
+            category: "View",
+            keywords: ["release", "notes", "changelog", "changes", "version"],
+            run: actions.openWhatsNew,
+        },
         ...(actions.openFeedback
             ? [
                   {
@@ -386,6 +412,29 @@ function buildHomeCommands(
             disabled: scanning || libraries.length === 0,
             run: actions.rescanLibraries,
         },
+        {
+            id: "home.music",
+            title: "Pause / Resume Home Music",
+            category: "Audio",
+            keywords: ["song", "background", "play", "stop"],
+            badge: settings.homeMusicPaused ? "Paused" : "ON",
+            badgeTone: settings.homeMusicPaused ? "warn" : "ok",
+            disabled: session !== null,
+            disabledReason: "Home music is off while a map is open",
+            run: actions.toggleHomeMusic,
+        },
+        ...HOME_MAP_NAME_MODES.map(
+            (nameMode): PaletteCommand => ({
+                id: `home.map-names.${nameMode.id}`,
+                title: `Home Map Names: ${nameMode.label}`,
+                category: "View",
+                keywords: ["title", "difficulty", "recent", "name"],
+                badge:
+                    settings.homeMapNameMode === nameMode.id ? "✓" : undefined,
+                badgeTone: "accent",
+                run: () => actions.setSetting("homeMapNameMode", nameMode.id),
+            }),
+        ),
     ];
 
     if (session) {
@@ -563,6 +612,24 @@ function buildLibraryCommands(
                     !settings.libraryAutoPreviewDiff,
                 ),
         },
+        {
+            id: "lib.preview.map",
+            title: "Show / Hide Map Preview",
+            category: "View",
+            subtitle: "The notes of the selected difficulty, playing",
+            keywords: ["chart", "notes", "playfield", "watch"],
+            shortcut: sc("libraryPreview"),
+            run: actions.toggleLibraryPreview,
+        },
+        {
+            id: "view.fps",
+            title: "Toggle FPS Counter",
+            category: "View",
+            badge: settings.showFpsCounter ? "ON" : "OFF",
+            badgeTone: settings.showFpsCounter ? "ok" : "default",
+            run: () =>
+                actions.setSetting("showFpsCounter", !settings.showFpsCounter),
+        },
     ];
 
     if (libraries.some((l) => l.kind === "osu-lazer")) {
@@ -733,6 +800,45 @@ function collabCommands(
             run: actions.openCollabPanel,
         });
     }
+    const hostOnly = "Only for the host of a collab session";
+    if (actions.copyCollabInvite) {
+        cmds.push({
+            id: "collab.copy-invite",
+            title: "Collab: Copy Invite",
+            category: "Tools",
+            keywords: [...keywords, "share", "clipboard", "invite"],
+            disabled: role !== "host",
+            disabledReason: hostOnly,
+            run: actions.copyCollabInvite,
+        });
+    }
+    if (actions.renewCollabInvite) {
+        cmds.push({
+            id: "collab.new-invite",
+            title: "Collab: New Invite",
+            category: "Tools",
+            subtitle: "The old invite stops letting new mappers in",
+            keywords: [...keywords, "renew", "replace", "invite"],
+            disabled: role !== "host",
+            disabledReason: hostOnly,
+            run: actions.renewCollabInvite,
+        });
+    }
+    if (actions.setCollabRoomLocked) {
+        const { setCollabRoomLocked } = actions;
+        const locked = ctx.collabRoomLocked === true;
+        cmds.push({
+            id: "collab.allow-new",
+            title: "Collab: Toggle Allow New Mappers",
+            category: "Tools",
+            keywords: [...keywords, "lock", "close", "room", "join"],
+            badge: locked ? "OFF" : "ON",
+            badgeTone: locked ? "warn" : "ok",
+            disabled: role !== "host",
+            disabledReason: hostOnly,
+            run: () => setCollabRoomLocked(!locked),
+        });
+    }
     if (actions.pingCollabCurrentTime) {
         cmds.push({
             id: "collab.ping",
@@ -774,6 +880,17 @@ function collabHubCommands(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
     const { actions, settings } = ctx;
     if (!actions.joinCollabSession) return [];
     const cmds: PaletteCommand[] = [];
+    if (actions.openCollabChat) {
+        cmds.push({
+            id: "collab.chat",
+            title: "Collab: Open Chat",
+            category: "Tools",
+            keywords: [...COLLAB_KEYWORDS, "message", "talk", "reply"],
+            disabled: ctx.collabRole !== "host" && ctx.collabRole !== "guest",
+            disabledReason: "Not in a collab session",
+            run: actions.openCollabChat,
+        });
+    }
     if (actions.saveCollabCopy) {
         cmds.push({
             id: "collab.save-copy",
@@ -854,6 +971,8 @@ function buildEditorCommands(
         layoutPresets,
         activeLayoutPresetId,
         playtestAuto,
+        playtestPaused,
+        canSwapColumns,
         editorMinimapHidden,
         referenceMinimapHidden,
         fpsPositionCustom,
@@ -1444,6 +1563,15 @@ function buildEditorCommands(
             run: actions.mirrorSelected,
         },
         {
+            id: "patterns.swap",
+            title: "Swap Selection Columns",
+            category: "Patterns",
+            keywords: ["exchange", "lanes", "switch"],
+            disabled: !canEditNotes || !canSwapColumns,
+            disabledReason: "Select notes on exactly two columns",
+            run: actions.swapSelectedColumns,
+        },
+        {
             id: "patterns.rotate-left",
             title: "Rotate Selection Left (-1 Lane)",
             category: "Patterns",
@@ -1852,6 +1980,32 @@ function buildEditorCommands(
                   },
               ]
             : []),
+        ...(isOsu
+            ? [
+                  {
+                      id: "map.video-change",
+                      title: "Change Background Video…",
+                      category: "View" as const,
+                      keywords: ["bga", "mp4", "webm", "mv"],
+                      disabled: !hasEditableSession,
+                      disabledReason: "Read-only map",
+                      run: actions.pickVideo,
+                  },
+              ]
+            : []),
+        ...(isOsu && chart.videoFile
+            ? [
+                  {
+                      id: "map.video-remove",
+                      title: "Remove Background Video",
+                      category: "View" as const,
+                      keywords: ["bga", "unlink"],
+                      disabled: !hasEditableSession,
+                      disabledReason: "Read-only map",
+                      run: actions.removeVideo,
+                  },
+              ]
+            : []),
         {
             id: "map.apply-metadata",
             title: "Apply Metadata to Set…",
@@ -1954,6 +2108,16 @@ function buildEditorCommands(
             : []),
         ...(sideMode === "playtest"
             ? [
+                  {
+                      id: "play.playtest-pause",
+                      title: playtestPaused
+                          ? "Resume Playtest"
+                          : "Pause Playtest",
+                      category: "Navigation" as const,
+                      keywords: ["playtest", "pause", "resume", "stop"],
+                      shortcut: sc("playtestPause"),
+                      run: actions.togglePlaytestPause,
+                  },
                   {
                       id: "play.playtest-auto",
                       title: "Toggle Playtest Auto Play",

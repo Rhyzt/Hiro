@@ -341,6 +341,7 @@ describe("decodeServerMessage", () => {
             '{"type":"presence","clientId":1,"cursor":{"time":1,"x":64.5}}',
             '{"type":"presence","clientId":1,"cursor":{"time":1,"lane":2}}',
             '{"type":"presence","clientId":1,"selection":[0]}',
+            '{"type":"presence","clientId":1,"afk":1}',
             JSON.stringify({ type: "presence", clientId: 1, selection: tooMany }),
         ]) {
             expect(decodeServerMessage(bad), bad).toBeNull();
@@ -348,6 +349,9 @@ describe("decodeServerMessage", () => {
         expect(
             decodeClientMessage('{"type":"presence","cursor":{"time":5,"x":-1.5}}'),
         ).toEqual({ type: "presence", cursor: { time: 5, x: -1.5 } });
+        expect(
+            decodeServerMessage('{"type":"presence","clientId":1,"afk":true}'),
+        ).toEqual({ type: "presence", clientId: 1, afk: true });
     });
 
     it("reads the host's save state", () => {

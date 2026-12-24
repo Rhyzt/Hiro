@@ -12,7 +12,7 @@ export type ChatPart =
     | { kind: "timestamp"; text: string; label: string; stamp: ParsedModTimestamp };
 
 // mm:ss:mmm plus an optional note list, not glued to other digits
-const STAMP_RE = /(?<![\d:])\d{1,3}:\d{2}:\d{3}(?:\s*\([^)]*\))?(?![\d:])/g;
+const STAMP_RE = /(?<![\d:])\d{1,3}:\d{2}:\d{3}(?:[^\S\n]*\([^)\n]*\))?(?![\d:])/g;
 const TIME_RE = /^\d{1,3}:\d{2}:\d{3}/;
 
 export function splitChatText(text: string): ChatPart[] {

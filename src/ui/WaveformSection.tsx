@@ -22,24 +22,23 @@ import {
 import {
     BUILTIN_WAVEFORM_PRESETS,
     clampFilterFreq,
-    clampFilterQ,
     clampWaveformGain,
     clampWaveformOpacity,
     clampWaveformThreshold,
+    filterQToSlider,
     formatFreqHz,
     formatWaveformPresetSummary,
     matchesWaveformPreset,
     MAX_FILTER_FREQ,
-    MAX_FILTER_Q,
     MAX_WAVEFORM_GAIN,
     MAX_WAVEFORM_OPACITY,
     MAX_WAVEFORM_THRESHOLD,
     MIN_FILTER_FREQ,
-    MIN_FILTER_Q,
     MIN_WAVEFORM_GAIN,
     MIN_WAVEFORM_OPACITY,
     MIN_WAVEFORM_THRESHOLD,
     removeWaveformPreset,
+    sliderToFilterQ,
     upsertWaveformPreset,
     type WaveformFilterConfig,
     type WaveformFilterMode,
@@ -111,6 +110,7 @@ export function WaveformSection({
     const [draftName, setDraftName] = useState("");
     const [includeVisuals, setIncludeVisuals] = useState(true);
     const anchorRef = useRef<HTMLDivElement>(null);
+    const popoverRef = useRef<HTMLDivElement>(null);
 
     const visualMode = settings.audioVisualMode;
 
@@ -142,6 +142,19 @@ export function WaveformSection({
     }, [presetsOpen]);
 
     const userPresets = settings.waveformPresets;
+
+    // The panel scrolls down to show the whole list (again when saving a
+    // preset makes it longer), but never past the button that opened it
+    useEffect(() => {
+        const popover = popoverRef.current;
+        const panel = popover?.closest(".plugin-float-body");
+        if (!presetsOpen || !popover || !panel || !anchorRef.current) return;
+        const view = panel.getBoundingClientRect();
+        const hidden = popover.getBoundingClientRect().bottom + 8 - view.bottom;
+        const room = anchorRef.current.getBoundingClientRect().top - 8 - view.top;
+        const top = Math.min(hidden, room);
+        if (top > 0) panel.scrollBy({ top, behavior: "smooth" });
+    }, [presetsOpen, userPresets.length]);
 
     const activePreset = useMemo(() => {
         const userMatch = userPresets.find((p) =>
@@ -405,6 +418,7 @@ export function WaveformSection({
 
                         {presetsOpen && (
                             <div
+                                ref={popoverRef}
                                 className="wf-preset-popover"
                                 role="dialog"
                                 aria-label="Waveform presets"
@@ -570,20 +584,22 @@ export function WaveformSection({
                                     <div className="field-header">
                                         <span>Bandwidth (Q)</span>
                                         <span className="field-value">
-                                            {filter.q.toFixed(1)}
+                                            {filter.q.toFixed(
+                                                filter.q < 2 ? 2 : 1,
+                                            )}
                                         </span>
                                     </div>
                                     <input
                                         type="range"
                                         title="Higher Q = narrower frequency band"
-                                        min={MIN_FILTER_Q}
-                                        max={MAX_FILTER_Q}
-                                        step={0.1}
-                                        value={filter.q}
+                                        min={0}
+                                        max={1}
+                                        step={0.01}
+                                        value={filterQToSlider(filter.q)}
                                         onChange={(e) =>
                                             onChangeFilter({
                                                 ...filter,
-                                                q: clampFilterQ(
+                                                q: sliderToFilterQ(
                                                     Number(e.target.value),
                                                 ),
                                             })

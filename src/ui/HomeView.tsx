@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
     groupRecentMaps,
     mapEntryKey,
@@ -100,6 +100,8 @@ interface HomeViewProps {
     musicVolume: number;
     musicPaused: boolean;
     onMusicPausedChange: (paused: boolean) => void;
+    // Pauses and resumes the music (null while there is none)
+    toggleMusicRef: RefObject<(() => void) | null>;
     mapNameMode: HomeMapNameMode;
     onOpenOptions: () => void;
     // Report a bug / Suggest a feature
@@ -281,6 +283,7 @@ export function HomeView({
     musicVolume,
     musicPaused,
     onMusicPausedChange,
+    toggleMusicRef,
     mapNameMode,
     onOpenOptions,
     onOpenFeedback,
@@ -410,7 +413,6 @@ export function HomeView({
     // Keyboard navigation: Up/Down across menu buttons and recent sets,
     // Left/Right across a set's difficulties, Enter activates the focused
     // button. Space pauses and resumes the music.
-    const toggleMusicRef = useRef<(() => void) | null>(null);
     useEffect(() => {
         function onKeyDown(e: KeyboardEvent) {
             if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) {
@@ -517,6 +519,12 @@ export function HomeView({
     );
     toggleMusicRef.current =
         musicActive && libraryMaps.length > 0 ? music.togglePause : null;
+    useEffect(
+        () => () => {
+            toggleMusicRef.current = null;
+        },
+        [toggleMusicRef],
+    );
     const sessionBgUrl = activeSession?.backgroundUrl ?? null;
     const sessionDiffTitle =
         activeSession && usesDiffName(sessionEntry)

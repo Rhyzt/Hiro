@@ -405,6 +405,8 @@ interface LibraryViewProps {
     optionsShortcut?: string;
     previewVolume: number;
     chartPreview: ChartPreviewSettings;
+    // Shows / hides the map preview (null while no difficulty is selected)
+    toggleChartPreviewRef: RefObject<(() => void) | null>;
     sortBy?: LibrarySortBy;
     randomSeed?: number;
     onCreateRatesForDiff: (diff: LibraryMapEntry) => void;
@@ -469,6 +471,7 @@ export function LibraryView({
     optionsShortcut,
     previewVolume,
     chartPreview,
+    toggleChartPreviewRef,
     sortBy,
     randomSeed,
     onCreateRatesForDiff,
@@ -1181,6 +1184,18 @@ export function LibraryView({
         chartPreviewAudioRef.current = false;
     }
 
+    function toggleChartPreview() {
+        if (chartPreviewOpen) closeChartPreview();
+        else openChartPreview();
+    }
+    toggleChartPreviewRef.current = selectedDiff ? toggleChartPreview : null;
+    useEffect(
+        () => () => {
+            toggleChartPreviewRef.current = null;
+        },
+        [toggleChartPreviewRef],
+    );
+
     // Tab keeps moving the focus while it is on a control; from the search
     // boxes (or nothing) the key opens and closes the preview
     function isChartPreviewKey(e: KeyboardEvent, target: HTMLElement): boolean {
@@ -1450,8 +1465,7 @@ export function LibraryView({
             if (selectedDiff && isChartPreviewKey(e, target)) {
                 e.preventDefault();
                 if (e.repeat) return;
-                if (chartPreviewOpen) closeChartPreview();
-                else openChartPreview();
+                toggleChartPreview();
                 return;
             }
 

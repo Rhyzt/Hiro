@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
     applyGainAndThreshold,
     buildWaveformBuckets,
+    clampFilterQ,
     fillWaveformBucketRange,
+    filterQToSlider,
+    MAX_FILTER_Q,
+    MIN_FILTER_Q,
+    sliderToFilterQ,
     mixToMono,
     rgbBandColor,
     waveformBucketCount,
@@ -118,6 +123,22 @@ describe("waveform core", () => {
         expect(sanitized).toEqual(list2);
 
         expect(removeWaveformPreset(list2, list2[0].id)).toEqual([]);
+    });
+
+    it("keeps Q within its range and moves it on every slider step", () => {
+        expect(clampFilterQ(99)).toBe(MAX_FILTER_Q);
+        expect(clampFilterQ(0)).toBe(MIN_FILTER_Q);
+        expect(filterQToSlider(MIN_FILTER_Q)).toBeCloseTo(0, 5);
+        expect(filterQToSlider(MAX_FILTER_Q)).toBeCloseTo(1, 5);
+        // Values saved before the range grew stay as they are
+        for (const q of [0.7, 1, 2.5, 8]) {
+            expect(sliderToFilterQ(filterQToSlider(q))).toBe(q);
+        }
+        for (let i = 0; i < 100; i++) {
+            expect(sliderToFilterQ((i + 1) / 100)).toBeGreaterThan(
+                sliderToFilterQ(i / 100),
+            );
+        }
     });
 
     it("builds peak and rms buckets with peak >= rms", () => {

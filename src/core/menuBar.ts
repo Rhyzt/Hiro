@@ -172,6 +172,7 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "app.keybinds", label: "Keybinds…" },
             { id: "app.skins", label: "Skins…" },
             "sep",
+            { id: "app.whats-new", label: "What's new…" },
             { id: "app.check-updates", label: "Check for updates…" },
             { id: "app.feedback", label: "Report a bug / Suggest a feature…" },
         ],

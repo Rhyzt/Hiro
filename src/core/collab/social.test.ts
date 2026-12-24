@@ -146,8 +146,11 @@ describe("chat", () => {
         );
     });
 
-    it("is one trimmed line of limited length", () => {
-        expect(cleanChatText("  a\tb\nc  ")).toBe("a b c");
+    it("is trimmed text of limited lines and length", () => {
+        expect(cleanChatText("  a\tb\r\nc\n\nd \n")).toBe("a b\nc\n\nd");
+        expect(cleanChatText("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12")).toBe(
+            "1\n2\n3\n4\n5\n6\n7\n8\n9\n10 11 12",
+        );
         expect(cleanChatText("\n \t")).toBe("");
         expect(Array.from(cleanChatText("😀".repeat(600)))).toHaveLength(
             MAX_CHAT_CHARS,

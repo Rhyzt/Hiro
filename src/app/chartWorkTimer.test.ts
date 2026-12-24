@@ -66,15 +66,18 @@ describe("ChartWorkTimer", () => {
             expect(timer.snapshot().idle).toBe(false);
             vi.advanceTimersByTime(2000);
             expect(timer.snapshot().idle).toBe(true);
+            expect(timer.snapshot().away).toBe(true);
             // Playback counts as activity
             timer.setPlaying(true);
             vi.advanceTimersByTime(1000);
             expect(timer.snapshot().idle).toBe(false);
-            // Leaving the editor is never idle
+            expect(timer.snapshot().away).toBe(false);
+            // Leaving the editor is never idle, but may be away
             timer.setPlaying(false);
             timer.setTarget("c:/s/song.osu#0", false);
             vi.advanceTimersByTime(1000);
             expect(timer.snapshot().idle).toBe(false);
+            expect(timer.snapshot().away).toBe(true);
             timer.stop();
         } finally {
             vi.useRealTimers();

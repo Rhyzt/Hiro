@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CollabUi } from "../app/collabUi";
 import { formatClockHHMM } from "../app/storage";
 import type { ChatLine, CollabMember } from "../app/useCollabSession";
 import { splitChatText } from "../core/collab/chatText";
-import { MAX_CHAT_CHARS, type JoinRequest } from "../core/collab/protocol";
+import {
+    MAX_CHAT_CHARS,
+    MAX_CHAT_LINES,
+    type JoinRequest,
+} from "../core/collab/protocol";
 import { memberColor } from "../core/collab/roster";
 import type { ParsedModTimestamp } from "../core/modTimestamp";
 import type {
@@ -509,7 +513,7 @@ function ChatTab({
     const [draft, setDraft] = useState("");
     const [notice, setNotice] = useState<string | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
-    const inputRef = useRef<HTMLInputElement>(null);
+    const inputRef = useRef<HTMLTextAreaElement>(null);
     const inSession = ui.role !== null;
 
     // New lines scroll into view
@@ -517,6 +521,14 @@ function ChatTab({
         const list = listRef.current;
         if (list) list.scrollTop = list.scrollHeight;
     }, [ui.chat]);
+
+    // The box grows with its lines (up to its max-height)
+    useLayoutEffect(() => {
+        const input = inputRef.current;
+        if (!input) return;
+        input.style.height = "auto";
+        input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
+    }, [draft, inSession]);
 
     function send() {
         const result = ui.sendChat(draft);
@@ -537,7 +549,7 @@ function ChatTab({
             return;
         }
         setNotice(null);
-        setDraft((d) => (d === "" || d.endsWith(" ") ? `${d}${stamp}` : `${d} ${stamp}`));
+        setDraft((d) => (d === "" || /\s$/.test(d) ? `${d}${stamp}` : `${d} ${stamp}`));
         inputRef.current?.focus();
     }
 
@@ -569,20 +581,29 @@ function ChatTab({
             </div>
             {notice !== null && <div className="panel-hint">{notice}</div>}
             <form
-                className="inline-row"
+                className="inline-row collab-chat-form"
                 onSubmit={(e) => {
                     e.preventDefault();
                     send();
                 }}
             >
-                <input
+                <textarea
                     ref={inputRef}
-                    type="text"
-                    style={{ flex: 1, minWidth: 0 }}
+                    rows={1}
                     value={draft}
                     maxLength={MAX_CHAT_CHARS}
                     placeholder="Message"
+                    title="Enter sends, Shift+Enter starts a new line"
                     onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                        if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                        if (!e.shiftKey) {
+                            e.preventDefault();
+                            if (draft.trim() !== "") send();
+                        } else if (draft.split("\n").length >= MAX_CHAT_LINES) {
+                            e.preventDefault();
+                        }
+                    }}
                 />
                 <button type="submit" className="btn-compact" disabled={draft.trim() === ""}>
                     Send

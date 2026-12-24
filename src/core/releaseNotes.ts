@@ -94,6 +94,57 @@ export function releaseNotesSummary(markdown: string): string | null {
     return first.inlines.map((i) => i.text).join("");
 }
 
+// The notes of one version: a "## New in 1.12" heading (the version as the UI
+// shows it) and what follows
+export interface NotesVersion {
+    version: string;
+    body: string;
+}
+
+const VERSION_HEADING = /^##\s+New in\s+(\S+)\s*$/;
+
+// The notes split by version, newest first as in the file. `intro` is what
+// comes before the first one: the summary of the newest version.
+export function splitNotesByVersion(markdown: string): {
+    intro: string;
+    versions: NotesVersion[];
+} {
+    const intro: string[] = [];
+    const versions: { version: string; lines: string[] }[] = [];
+    for (const line of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+        const heading = VERSION_HEADING.exec(line.trim());
+        if (heading) versions.push({ version: heading[1], lines: [] });
+        else (versions[versions.length - 1]?.lines ?? intro).push(line);
+    }
+    return {
+        intro: intro.join("\n").trim(),
+        versions: versions.map(({ version, lines }) => ({
+            version,
+            body: lines.join("\n").trim(),
+        })),
+    };
+}
+
+// The summary and the section of the newest version only (latest.json, see
+// scripts/release.mjs); null when that is not `version`
+export function notesOfVersion(markdown: string, version: string): string | null {
+    const { intro, versions } = splitNotesByVersion(markdown);
+    if (versions[0]?.version !== version) return null;
+    return [intro, `## New in ${version}`, versions[0].body]
+        .filter((part) => part !== "")
+        .join("\n\n");
+}
+
+// How many of the versions (newest first) came out after `seenVersion`; all
+// of them when it is null or older than the notes
+export function countNewerVersions(
+    versions: readonly NotesVersion[],
+    seenVersion: string | null,
+): number {
+    const at = versions.findIndex((v) => v.version === seenVersion);
+    return at === -1 ? versions.length : at;
+}
+
 // What's new opens by itself on the first start of a version: when the
 // version changed since the last start, or on the first start after an
 // update from a Hiro that did not remember it (1.0.x), told apart from a new

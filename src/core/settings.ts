@@ -292,6 +292,10 @@ export interface Settings {
     // Discord: name the other mappers of a collab session (off: only how
     // many there are)
     discordShowCollabUsers: boolean;
+    // New collab chat messages while the chat is not visible
+    collabChatPopups: boolean;
+    collabChatSound: boolean;
+    collabChatSoundVolume: number; // 0 to 1
 }
 
 export type CollabCursorLabel = "name" | "picture";
@@ -433,6 +437,9 @@ export const DEFAULT_SETTINGS: Settings = {
     collabDefaultRole: "editor",
     collabWhitelist: [],
     discordShowCollabUsers: false,
+    collabChatPopups: true,
+    collabChatSound: true,
+    collabChatSoundVolume: 0.5,
 };
 
 // Keeps only JSON-safe primitive values (booleans, finite numbers, strings)
@@ -1036,6 +1043,23 @@ export function parseSettings(raw: string | null): Settings {
                 obj,
                 "discordShowCollabUsers",
                 DEFAULT_SETTINGS.discordShowCollabUsers,
+            ),
+            collabChatPopups: readBoolean(
+                obj,
+                "collabChatPopups",
+                DEFAULT_SETTINGS.collabChatPopups,
+            ),
+            collabChatSound: readBoolean(
+                obj,
+                "collabChatSound",
+                DEFAULT_SETTINGS.collabChatSound,
+            ),
+            collabChatSoundVolume: clampVolume(
+                readNumber(
+                    obj,
+                    "collabChatSoundVolume",
+                    DEFAULT_SETTINGS.collabChatSoundVolume,
+                ),
             ),
             editorSkinId: readString(
                 obj,

@@ -5,7 +5,12 @@ import {
     type PaletteCommandActions,
 } from "../app/buildPaletteCommands";
 import type { PaletteCommand } from "./commandPalette";
-import { resolveShortcuts } from "./keybinds";
+import {
+    resolveShortcuts,
+    SHORTCUT_ACTIONS,
+    type ShortcutAction,
+    type ShortcutCombo,
+} from "./keybinds";
 import {
     EDITOR_MENUS,
     MENU_COMMAND_PALETTE_ID,
@@ -183,6 +188,7 @@ function editorCommands(
         canUndo: true,
         canRedo: true,
         selectedCount: 1,
+        canSwapColumns: true,
         notesHidden: false,
         playfieldHidden: false,
         hasClipboard: true,
@@ -198,6 +204,7 @@ function editorCommands(
         layoutPresets: [],
         activeLayoutPresetId: null,
         playtestAuto: false,
+        playtestPaused: false,
         editorMinimapHidden: false,
         referenceMinimapHidden: false,
         fpsPositionCustom: false,
@@ -223,6 +230,35 @@ describe("EDITOR_MENUS ids", () => {
                 if (!known.has(item.id)) missing.push(`${menu.id}: ${item.id}`);
             }
         }
+        expect(missing).toEqual([]);
+    });
+});
+
+describe("palette coverage of the keyboard shortcuts", () => {
+    // Shortcuts that are no command of the palette, and why
+    const WITHOUT_COMMAND: readonly ShortcutAction[] = [
+        "commandPalette", // opens the palette itself
+    ];
+
+    it("has a command showing every shortcut", () => {
+        // A key of its own for each action, to tell which ones are shown
+        const shortcuts = Object.fromEntries(
+            SHORTCUT_ACTIONS.map((action) => [action, { code: `<${action}>` }]),
+        ) as Record<ShortcutAction, ShortcutCombo>;
+        const shown = new Set(
+            (["osu", "ssc"] as const)
+                .flatMap((format) => [
+                    ...editorCommands(format, { shortcuts }),
+                    ...editorCommands(format, { shortcuts, sideMode: "playtest" }),
+                    ...editorCommands(format, { shortcuts, view: "home" }),
+                    ...editorCommands(format, { shortcuts, view: "library" }),
+                ])
+                .map((c) => c.shortcut),
+        );
+        const missing = SHORTCUT_ACTIONS.filter(
+            (action) =>
+                !shown.has(`<${action}>`) && !WITHOUT_COMMAND.includes(action),
+        );
         expect(missing).toEqual([]);
     });
 });
@@ -399,6 +435,40 @@ describe("palette commands for minimap, playback and settings", () => {
                 ["setSetting", "discordShowMapDetails", false],
             ]);
         }
+    });
+
+    it("reaches what Home, the Library and a collab host can do", () => {
+        const calls: unknown[][] = [];
+        const actions = recordingActions(calls);
+        const home = editorCommands("osu", { view: "home", session: null, actions });
+        byId(home, "home.music").run();
+        byId(home, "home.map-names.smart").run();
+        byId(home, "app.whats-new").run();
+        expect(byId(home, "home.map-names.set").badge).toBe("✓");
+        const library = editorCommands("osu", { view: "library", actions });
+        byId(library, "lib.preview.map").run();
+        byId(library, "view.fps").run();
+        const host = editorCommands("osu", {
+            collabRole: "host",
+            collabRoomLocked: true,
+            actions,
+        });
+        byId(host, "collab.chat").run();
+        byId(host, "collab.copy-invite").run();
+        byId(host, "collab.allow-new").run();
+        expect(calls).toEqual([
+            ["toggleHomeMusic"],
+            ["setSetting", "homeMapNameMode", "smart"],
+            ["openWhatsNew"],
+            ["toggleLibraryPreview"],
+            ["setSetting", "showFpsCounter", true],
+            ["openCollabChat"],
+            ["copyCollabInvite"],
+            ["setCollabRoomLocked", false],
+        ]);
+        const guest = editorCommands("osu", { collabRole: "guest" });
+        expect(byId(guest, "collab.copy-invite").disabled).toBe(true);
+        expect(byId(guest, "collab.chat").disabled).toBe(false);
     });
 
     it("only offers to reset the FPS counter once it was moved", () => {

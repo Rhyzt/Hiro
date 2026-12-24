@@ -46,7 +46,7 @@ export interface CollabChipControls {
     labelMode: CollabCursorLabel;
     onColorChange: (color: string) => void;
     onLabelModeChange: (mode: CollabCursorLabel) => void;
-    // Jump to where another mapper's mouse is
+    // Jump to where another mapper's mouse is (or was last)
     onJumpTo: (member: CollabMember) => void;
     // Chat messages not read yet, and opening the Collab block
     unread: number;

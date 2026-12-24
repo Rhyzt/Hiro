@@ -49,6 +49,10 @@ export interface RemoteCursor extends CollabCursor {
     color: string;
     label: string;
     avatar?: string;
+    // The mouse left the playfield: this is where it was last
+    parked?: boolean;
+    // The mapper has not touched Hiro for a while
+    afk?: boolean;
 }
 
 export interface PresenceSnapshot {
@@ -63,7 +67,10 @@ const EMPTY_SNAPSHOT: PresenceSnapshot = {
 };
 
 interface Entry {
+    // The last spot on the playfield (null: never on it so far)
     cursor: CollabCursor | null;
+    parked: boolean;
+    afk: boolean;
     selection: readonly number[];
 }
 
@@ -86,10 +93,18 @@ export class PresenceStore {
         if (!this.peers.has(clientId)) return;
         const prev = this.entries.get(clientId) ?? {
             cursor: null,
+            parked: false,
+            afk: false,
             selection: [],
         };
         this.entries.set(clientId, {
-            cursor: update.cursor !== undefined ? update.cursor : prev.cursor,
+            // A mouse that leaves keeps its last spot until it comes back
+            cursor: update.cursor ?? prev.cursor,
+            parked:
+                update.cursor !== undefined
+                    ? update.cursor === null
+                    : prev.parked,
+            afk: update.afk ?? prev.afk,
             selection: update.selection ?? prev.selection,
         });
         this.changed();
@@ -101,7 +116,8 @@ export class PresenceStore {
         this.changed();
     }
 
-    // Where another mapper's mouse is now (null: off the playfield)
+    // Where another mapper's mouse is, or was last (null: it has not been on
+    // the playfield)
     cursorOf(clientId: ClientId): CollabCursor | null {
         return this.entries.get(clientId)?.cursor ?? null;
     }
@@ -122,6 +138,8 @@ export class PresenceStore {
                     ...(peer.avatar !== undefined
                         ? { avatar: peer.avatar }
                         : {}),
+                    ...(entry.parked ? { parked: true } : {}),
+                    ...(entry.afk ? { afk: true } : {}),
                 });
             }
             for (const id of entry.selection) selection.set(id, peer.color);
@@ -170,6 +188,7 @@ export interface OutboxClock {
 export class PresenceOutbox {
     private sentCursor: CollabCursor | null = null;
     private sentSelection = "";
+    private sentAfk = false;
     private pending: PresenceUpdate = {};
     private lastSentAt = -Infinity;
     private timerArmed = false;
@@ -201,9 +220,17 @@ export class PresenceOutbox {
         this.flush();
     }
 
+    // Whether this mapper has been away from Hiro for a while
+    setAfk(afk: boolean): void {
+        if (afk === (this.pending.afk ?? this.sentAfk)) return;
+        this.pending.afk = afk;
+        this.flush();
+    }
+
     // Someone joined: send everything again so they see it
     resendAll(): void {
         this.pending = {
+            ...(this.sentAfk ? { afk: true } : {}),
             cursor: this.sentCursor,
             selection: this.sentSelection
                 ? this.sentSelection.split(",").map(Number)
@@ -229,13 +256,18 @@ export class PresenceOutbox {
         }
         const update = this.pending;
         this.pending = {};
-        if (update.cursor === undefined && update.selection === undefined) {
+        if (
+            update.cursor === undefined &&
+            update.selection === undefined &&
+            update.afk === undefined
+        ) {
             return;
         }
         if (update.cursor !== undefined) this.sentCursor = update.cursor;
         if (update.selection !== undefined) {
             this.sentSelection = update.selection.join(",");
         }
+        if (update.afk !== undefined) this.sentAfk = update.afk;
         this.lastSentAt = this.clock.now();
         this.send(update);
     }

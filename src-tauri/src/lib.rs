@@ -16,6 +16,8 @@ mod discord;
 mod fs_util;
 mod minacalc;
 mod collab;
+#[cfg(windows)]
+mod launch_keys;
 
 use std::io::Write;
 use tauri::Manager;
@@ -82,6 +84,10 @@ pub fn run() {
         .setup(|app| {
             install_panic_logger(app.path().app_log_dir().ok());
             collab::cleanup_on_startup(app.handle());
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                launch_keys::pass_to_windows(&window);
+            }
             Ok(())
         })
         .on_page_load(|_webview, payload| {

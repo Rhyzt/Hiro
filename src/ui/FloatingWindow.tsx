@@ -179,7 +179,13 @@ export function FloatingWindow({
             className={`plugin-float-win${className ? ` ${className}` : ""}${
                 dragging ? " dragging" : ""
             }${collapsed ? " collapsed" : ""}`}
-            style={{ left: x, top: y, zIndex: z }}
+            style={{
+                left: x,
+                top: y,
+                zIndex: z,
+                // Ends inside the screen, so its content scrolls to the end
+                maxHeight: `min(100vh - 96px, max(200px, 100vh - ${y + 8}px))`,
+            }}
             role="dialog"
             aria-label={ariaLabel}
             onMouseDown={onFocus}

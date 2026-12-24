@@ -473,6 +473,7 @@ export interface UseChartSessionResult {
     collabPresence: PresenceStore;
     // Where this mapper's mouse is on the playfield (null: outside it)
     reportCollabPointer: (cursor: CollabCursor | null) => void;
+    reportCollabAfk: (afk: boolean) => void;
     toggleCollabLoopbackTest: () => void;
     // `sharedAudioOffsetMs`: the offset guests apply to this map (null:
     // they keep their own)
@@ -3968,6 +3969,7 @@ export function useChartSession(
         collabHostSave: collab.role === "guest" ? collab.hostSave : null,
         collabPresence: collab.presence,
         reportCollabPointer: collab.setPointer,
+        reportCollabAfk: collab.setAfk,
         toggleCollabLoopbackTest,
         startCollabHost,
         requestJoinCollabSession,

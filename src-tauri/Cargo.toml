@@ -46,6 +46,11 @@ getrandom = "0.4"
 # Collab map files: content hashes for the manifest and the download cache
 blake3 = "1"
 
+# The versions wry uses: the launch keys hook takes its WebView2 controller
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.dev]

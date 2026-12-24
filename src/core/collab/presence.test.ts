@@ -35,11 +35,41 @@ describe("PresenceStore", () => {
         expect(store.cursorOf(2)).toEqual({ time: 100, x: 1.5 });
         expect(store.cursorOf(3)).toBeNull();
 
+        // A mouse that leaves the playfield keeps its last spot, parked
         store.apply(2, { cursor: null });
-        expect(store.snapshot().cursors).toEqual([]);
-        expect(store.cursorOf(2)).toBeNull();
+        expect(store.snapshot().cursors).toEqual([
+            {
+                clientId: 2,
+                time: 100,
+                x: 1.5,
+                color: "#f00",
+                label: "Ana",
+                parked: true,
+            },
+        ]);
+        expect(store.cursorOf(2)).toEqual({ time: 100, x: 1.5 });
+        // One that was never on it has none
+        store.apply(3, { cursor: null });
+        expect(store.cursorOf(3)).toBeNull();
+        expect(store.snapshot().cursors).toHaveLength(1);
         // The selection is kept when only the cursor changes
         expect(store.snapshot().selection.get(7)).toBe("#f00");
+
+        // Back on the playfield: live again at the new spot
+        store.apply(2, { cursor: { time: 300, x: 2 } });
+        expect(store.snapshot().cursors[0]).toEqual({
+            clientId: 2,
+            time: 300,
+            x: 2,
+            color: "#f00",
+            label: "Ana",
+        });
+        // AFK stays until the mapper says otherwise
+        store.apply(2, { afk: true });
+        store.apply(2, { selection: [7] });
+        expect(store.snapshot().cursors[0]?.afk).toBe(true);
+        store.apply(2, { afk: false });
+        expect(store.snapshot().cursors[0]).not.toHaveProperty("afk");
 
         store.setPeers([{ clientId: 3, color: "#0f0", label: "Bo" }]);
         expect(store.snapshot().selection.has(7)).toBe(false);
@@ -89,6 +119,21 @@ describe("PresenceOutbox", () => {
         clock.advance(PRESENCE_INTERVAL_MS);
         box.setSelection(new Set());
         expect(sent).toHaveLength(2);
+    });
+
+    it("sends AFK once per change and again for a newcomer", () => {
+        const { clock, sent, box } = outbox();
+        box.setAfk(false);
+        expect(sent).toEqual([]);
+        box.setAfk(true);
+        box.setAfk(true);
+        expect(sent).toEqual([{ afk: true }]);
+        clock.advance(PRESENCE_INTERVAL_MS);
+        box.resendAll();
+        expect(sent[1]).toEqual({ afk: true, cursor: null, selection: [] });
+        clock.advance(PRESENCE_INTERVAL_MS);
+        box.setAfk(false);
+        expect(sent[2]).toEqual({ afk: false });
     });
 
     it("measures the cursor in lane widths and hides it far from the lanes", () => {

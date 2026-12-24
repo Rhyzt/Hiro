@@ -256,6 +256,8 @@ export interface CollabSession {
     isViewer: () => boolean;
     // Where this mapper's mouse is on the playfield (null: outside it)
     setPointer: (cursor: CollabCursor | null) => void;
+    // This mapper is AFK, or back (kept for the sessions that start later)
+    setAfk: (afk: boolean) => void;
     // This mapper changed its name, picture or color: the others see it
     // at once (does nothing outside a session)
     setProfile: (profile: CollabProfile) => void;
@@ -425,6 +427,7 @@ export function useCollabSession(
     const rosterRef = useRef<Roster | null>(null);
     const membersRef = useRef<readonly CollabMember[]>(NO_MEMBERS);
     const outboxRef = useRef<PresenceOutbox | null>(null);
+    const afkRef = useRef(false);
     const profileOutRef = useRef<ProfileOutbox>({
         sentKey: "",
         pending: null,
@@ -875,6 +878,7 @@ export function useCollabSession(
                 },
             },
         );
+        outboxRef.current.setAfk(afkRef.current);
         show(client, selectedIds);
         syncStatus(client);
         const early = live.early.splice(0);
@@ -1123,6 +1127,12 @@ export function useCollabSession(
         outboxRef.current?.setCursor(cursor);
     }
 
+    function setAfk(afk: boolean) {
+        afkRef.current = afk;
+        if (liveRef.current?.reconnecting === true) return;
+        outboxRef.current?.setAfk(afk);
+    }
+
     function resetProfileOutbox(sentKey: string) {
         const out = profileOutRef.current;
         if (out.timer !== null) window.clearTimeout(out.timer);
@@ -1293,6 +1303,7 @@ export function useCollabSession(
         presence,
         pings,
         setPointer,
+        setAfk,
         setProfile,
         setHostSaveState,
         setRole,

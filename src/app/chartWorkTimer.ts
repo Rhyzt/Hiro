@@ -30,6 +30,8 @@ export interface WorkTimerSnapshot {
     // Editor open on a chart with no input for WORK_IDLE_LIMIT_MS and paused
     // (window focus does not matter, unlike `counting`)
     idle: boolean;
+    // No input for WORK_IDLE_LIMIT_MS and paused, on any screen (collab: AFK)
+    away: boolean;
 }
 
 // Tracks active editing time per difficulty outside React state, so the
@@ -45,6 +47,7 @@ export class ChartWorkTimer {
     private sessionMs = 0;
     private counting = false;
     private idle = false;
+    private away = false;
     private dirty = false;
     private timer: number | null = null;
     private removeFlushHook: (() => void) | null = null;
@@ -160,6 +163,7 @@ export class ChartWorkTimer {
             sessionMs: this.sessionMs,
             counting: this.counting,
             idle: this.idle,
+            away: this.away,
         };
     }
 
@@ -197,11 +201,9 @@ export class ChartWorkTimer {
                       now,
                   );
         const counting = gained > 0;
-        const idle =
-            this.key !== null &&
-            this.active &&
-            !this.playing &&
-            now - this.lastActivityMs >= WORK_IDLE_LIMIT_MS;
+        const away =
+            !this.playing && now - this.lastActivityMs >= WORK_IDLE_LIMIT_MS;
+        const idle = this.key !== null && this.active && away;
         if (gained > 0 && this.key) {
             this.store = addWorkTime(this.store, this.key, gained);
             this.sessionMs += gained;
@@ -225,9 +227,15 @@ export class ChartWorkTimer {
             for (const listener of this.usageListeners) listener();
         }
         if (now - this.lastPersistMs >= PERSIST_EVERY_MS) this.flush();
-        if (gained > 0 || counting !== this.counting || idle !== this.idle) {
+        if (
+            gained > 0 ||
+            counting !== this.counting ||
+            idle !== this.idle ||
+            away !== this.away
+        ) {
             this.counting = counting;
             this.idle = idle;
+            this.away = away;
             this.emit();
         }
     }

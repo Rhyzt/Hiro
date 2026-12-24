@@ -25,7 +25,8 @@ import type { IdBlock } from "./noteIds";
 // `rejected`
 // v10: an item added where the batch failed to remove one takes the place of
 // the item there (ItemListDraft in chartOps.ts)
-// v11: the song preview (previewTimeMs, previewLengthMs) as chart fields
+// v11: the song preview (previewTimeMs, previewLengthMs) as chart fields;
+// chat messages of several lines; `afk` in presence
 export const COLLAB_PROTOCOL_VERSION = 11;
 // Invites start with this (wire.rs INVITE_PREFIX)
 export const COLLAB_INVITE_PREFIX = "HIRO2-";
@@ -42,6 +43,7 @@ export const MAX_CURSOR_X = 64;
 // Chat (sequencer.rs): longest message, messages kept for the welcome, and
 // how many messages / pings one client may send per window
 export const MAX_CHAT_CHARS = 500;
+export const MAX_CHAT_LINES = 10;
 export const MAX_CHAT_HISTORY = 200;
 export const CHAT_RATE = { max: 5, windowMs: 5000 } as const;
 export const PING_RATE = { max: 3, windowMs: 5000 } as const;
@@ -165,6 +167,8 @@ export interface CollabWelcome {
 export interface PresenceUpdate {
     cursor?: CollabCursor | null;
     selection?: number[];
+    // The mapper has not touched Hiro for a while (or is back)
+    afk?: boolean;
 }
 
 export type ClientMessage =
@@ -399,16 +403,25 @@ function decodePeer(v: unknown): CollabPeer | null {
     };
 }
 
-// One line of at most MAX_CHAT_CHARS characters (surrogate pairs kept
-// whole), like clean_chat_text in sequencer.rs; "" when nothing is left
+// At most MAX_CHAT_LINES lines (the rest go on the last one) and
+// MAX_CHAT_CHARS characters (surrogate pairs kept whole), like
+// clean_chat_text in sequencer.rs; "" when nothing is left
 export function cleanChatText(raw: string): string {
-    const flat = Array.from(raw, (c) => {
+    const flat = Array.from(raw.replace(/\r\n?/g, "\n"), (c) => {
         const code = c.codePointAt(0) ?? 0;
+        if (c === "\n") return c;
         return code < 0x20 || (code >= 0x7f && code <= 0x9f) ? " " : c;
     })
         .join("")
         .trim();
-    return Array.from(flat).slice(0, MAX_CHAT_CHARS).join("").trimEnd();
+    const lines = flat.split("\n");
+    const text = [
+        ...lines.slice(0, MAX_CHAT_LINES - 1),
+        ...(lines.length >= MAX_CHAT_LINES
+            ? [lines.slice(MAX_CHAT_LINES - 1).join(" ")]
+            : []),
+    ].join("\n");
+    return Array.from(text).slice(0, MAX_CHAT_CHARS).join("").trimEnd();
 }
 
 function decodeChatEntry(v: unknown): ChatEntry | null {
@@ -478,7 +491,7 @@ function decodeSelection(v: unknown): number[] | undefined {
     return v as number[];
 }
 
-// The fields of a presence message; null when one is malformed or both
+// The fields of a presence message; null when one is malformed or all
 // are missing
 function decodePresence(msg: Record<string, unknown>): PresenceUpdate | null {
     const out: PresenceUpdate = {};
@@ -492,7 +505,11 @@ function decodePresence(msg: Record<string, unknown>): PresenceUpdate | null {
         if (selection === undefined) return null;
         out.selection = selection;
     }
-    return out.cursor === undefined && out.selection === undefined ? null : out;
+    if (msg.afk !== undefined) {
+        if (typeof msg.afk !== "boolean") return null;
+        out.afk = msg.afk;
+    }
+    return Object.keys(out).length === 0 ? null : out;
 }
 
 // `{ dirty, savedAt }` of a message or welcome; null when malformed

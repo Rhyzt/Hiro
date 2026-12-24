@@ -9,8 +9,9 @@
 //    when set, else from HIRO_UPDATER_KEY, else from
 //    %USERPROFILE%\.tauri\hiro-updater.key.
 // 3. Writes latest.json, the feed every installed Hiro reads to find updates.
-//    Its notes are src/releaseNotes.md (the same notes the app shows in
-//    What's new after updating) unless --notes is given. Hiro 1.0.x shows
+//    Its notes are the summary and the section of this version in
+//    src/releaseNotes.md (which the app shows in What's new after updating)
+//    unless --notes is given. Hiro 1.0.x shows
 //    only their first 280 characters, so they start with a short summary.
 // 4. Copies the installer, its .sig and latest.json to release/v<version>/.
 //
@@ -22,6 +23,9 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+// Node 22.18+ runs these TypeScript files as they are
+import { formatDisplayVersion } from "../src/core/appVersion.ts";
+import { notesOfVersion } from "../src/core/releaseNotes.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = "Rhyzt/Hiro";
@@ -34,11 +38,16 @@ function fail(text) {
     process.exit(1);
 }
 
-function readNotes(argv) {
+function readNotes(argv, version) {
     const idx = argv.indexOf("--notes");
     if (idx === -1) {
         if (!existsSync(RELEASE_NOTES_PATH)) return "";
-        return readFileSync(RELEASE_NOTES_PATH, "utf8").replace(/\r\n?/g, "\n").trim();
+        const shown = formatDisplayVersion(version);
+        const notes = notesOfVersion(readFileSync(RELEASE_NOTES_PATH, "utf8"), shown);
+        if (notes === null) {
+            fail(`src/releaseNotes.md does not start with a "## New in ${shown}" section`);
+        }
+        return notes;
     }
     const value = argv[idx + 1];
     if (value === undefined || value.startsWith("--")) fail("--notes needs a text");
@@ -52,13 +61,13 @@ function run(command, args, options = {}) {
 }
 
 function main() {
-    const notes = readNotes(process.argv.slice(2));
     const conf = JSON.parse(readFileSync(join(ROOT, "src-tauri", "tauri.conf.json"), "utf8"));
     const version = conf.version;
     const productName = conf.productName;
     if (typeof version !== "string" || !/^\d+\.\d+\.\d+/.test(version)) {
         fail(`tauri.conf.json has no semver version (found ${JSON.stringify(version)})`);
     }
+    const notes = readNotes(process.argv.slice(2), version);
 
     // The private key may be given as its content or as a file path
     const env = { ...process.env };

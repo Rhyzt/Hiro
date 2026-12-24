@@ -539,6 +539,67 @@ export function OptionsModal({
                         <CollabWhitelistSection settings={settings} onChange={onChange} />
 
                         <section className="options-section">
+                            <h4 className="section-title">Chat</h4>
+                            <label
+                                className="check-row"
+                                title="Shows new messages on every screen while the chat is not open"
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.collabChatPopups}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "collabChatPopups",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Show new messages as popups</span>
+                            </label>
+                            <label
+                                className="check-row"
+                                title="Silent during a playtest and in Showcase mode"
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={settings.collabChatSound}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "collabChatSound",
+                                            e.target.checked,
+                                        )
+                                    }
+                                />
+                                <span>Play a sound for new messages</span>
+                            </label>
+                            <div className="field-row">
+                                <div className="field-header">
+                                    <span>Message sound volume</span>
+                                    <span className="field-value">
+                                        {Math.round(
+                                            settings.collabChatSoundVolume * 100,
+                                        )}
+                                        %
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.01}
+                                    value={settings.collabChatSoundVolume}
+                                    disabled={!settings.collabChatSound}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "collabChatSoundVolume",
+                                            Number(e.target.value),
+                                        )
+                                    }
+                                />
+                            </div>
+                        </section>
+
+                        <section className="options-section">
                             <h4 className="section-title">Discord</h4>
                             <label
                                 className="check-row"
