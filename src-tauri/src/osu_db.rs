@@ -150,6 +150,15 @@ pub fn find_osu_db(songs_root: &Path) -> Option<PathBuf> {
     None
 }
 
+// The folder the paths of osu!.db are relative to
+pub fn osu_songs_dir(songs_root: &Path, db_path: &Path) -> PathBuf {
+    if db_path.parent() == Some(songs_root) && songs_root.join("Songs").is_dir() {
+        songs_root.join("Songs")
+    } else {
+        songs_root.to_path_buf()
+    }
+}
+
 pub struct OsuDbScan {
     pub maps: Vec<ScannedOsuMap>,
     // Songs folder the db's relative folder names point into
@@ -188,12 +197,7 @@ pub fn scan_from_osu_db(
     r.skip_string()?; // player_name
     let num_beatmaps = r.read_u32()? as usize;
 
-    let effective_root = if db_path.parent() == Some(songs_root) && songs_root.join("Songs").is_dir()
-    {
-        songs_root.join("Songs")
-    } else {
-        songs_root.to_path_buf()
-    };
+    let effective_root = osu_songs_dir(songs_root, db_path);
 
     let started = Instant::now();
     let mut existing_top_dirs: HashSet<String> = HashSet::new();

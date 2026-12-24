@@ -613,22 +613,24 @@ export function useWorkspaceFlows(
         }
     }
 
-    // Where new songs of a library go. StepMania keeps them in packs, inside
-    // the songs folder of the game; `indexed` is the library seen from the
-    // folder its scanner names them from.
+    // Where new songs of a library go: its songs folder, as a library can be
+    // the folder of the game. StepMania keeps them in packs inside it.
+    // `indexed` is the library seen from the folder its scanner names them
+    // from.
     async function songDestination(
         target: LibrarySource,
         pack: string | null,
     ): Promise<{ root: string; songRoot?: string; indexed: LibrarySource }> {
-        if (target.kind !== "stepmania") {
-            return { root: target.rootPath, indexed: target };
-        }
         const songs = await resolveSongDestination(target, null);
+        const indexed = { ...target, rootPath: songs.folderBase };
+        if (target.kind !== "stepmania") {
+            return { root: songs.targetRoot, indexed };
+        }
         const chosen = await resolveSongDestination(target, pack);
         return {
             root: songs.targetRoot,
             songRoot: chosen.targetRoot,
-            indexed: { ...target, rootPath: chosen.folderBase },
+            indexed,
         };
     }
 
@@ -925,20 +927,13 @@ export function useWorkspaceFlows(
             if (opened) {
                 const resolvedIdx = resolvedChartIndex(opened);
                 const entry: LibraryMapEntry = {
-                    ...(targetLibrary.kind === "stepmania"
-                        ? importedEntry(
-                              destination.indexed,
-                              created.mapPath,
-                              created.folderName,
-                              opened,
-                              Date.now(),
-                          )
-                        : chartToLibraryEntry(
-                              targetLibrary,
-                              created.mapPath,
-                              created.folderName,
-                              opened,
-                          )),
+                    ...importedEntry(
+                        destination.indexed,
+                        created.mapPath,
+                        created.folderName,
+                        opened,
+                        Date.now(),
+                    ),
                     ...(resolvedIdx !== undefined
                         ? { chartIndex: resolvedIdx }
                         : {}),
@@ -1400,9 +1395,10 @@ export function useWorkspaceFlows(
 
         setCloningLazer(true);
         try {
+            const destination = await songDestination(targetLibrary, null);
             const cloned = await cloneLazerBeatmapset(
                 action.mapPath,
-                targetLibrary.rootPath,
+                destination.root,
             );
             const addedEntries: LibraryMapEntry[] = [];
             for (const osuPath of cloned.osuPaths) {
@@ -1410,11 +1406,12 @@ export function useWorkspaceFlows(
                     const text = await tauriFs.readText(osuPath);
                     const parsed = parseOsu(text);
                     addedEntries.push(
-                        chartToLibraryEntry(
-                            targetLibrary,
+                        importedEntry(
+                            destination.indexed,
                             osuPath,
                             cloned.folderName,
                             parsed,
+                            Date.now(),
                         ),
                     );
                 } catch {
@@ -1435,7 +1432,10 @@ export function useWorkspaceFlows(
                     "ok",
                 );
             } else {
-                revealSetInExplorer(targetLibrary.id, cloned.folderName);
+                revealSetInExplorer(
+                    targetLibrary.id,
+                    addedEntries[0]?.folderName ?? cloned.folderName,
+                );
                 setView("library");
             }
         } catch (e) {

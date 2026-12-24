@@ -2016,10 +2016,7 @@ fn remove_stale_staging(parent: &Path, max_age: Duration) {
 fn songs_folder(library_root: &Path, library_kind: &str) -> (PathBuf, PathBuf) {
     let songs = match library_kind {
         "osu-stable" => osu_db::find_osu_db(library_root)
-            .filter(|db| {
-                db.parent() == Some(library_root) && library_root.join("Songs").is_dir()
-            })
-            .map(|_| library_root.join("Songs")),
+            .map(|db| osu_db::osu_songs_dir(library_root, &db)),
         "quaver" => ext_db::find_quaver_db(library_root)
             .map(|db| ext_db::quaver_songs_dir(library_root, &db)),
         "stepmania" => ext_db::find_etterna_db(library_root)
@@ -3465,6 +3462,30 @@ mod copy_to_library_tests {
         let dest = do_resolve_song_destination(&nodb, "stepmania", Some("Pack")).unwrap();
         assert_eq!(Path::new(&dest.target_root), nodb.join("Songs").join("Pack"));
         assert_eq!(Path::new(&dest.folder_base), nodb);
+    }
+
+    #[test]
+    fn finds_the_songs_folder_of_osu_and_quaver() {
+        for (kind, db) in [("osu-stable", "osu!.db"), ("quaver", "quaver.db")] {
+            let tmp = TempRoot::new(kind);
+            tmp.write(&format!("game/{db}"), b"");
+            // A set that happens to be called like the folder
+            fs::create_dir_all(tmp.0.join("game/Songs/Songs")).unwrap();
+            let game = tmp.0.join("game");
+            let songs = game.join("Songs");
+            for root in [&game, &songs] {
+                let dest = do_resolve_song_destination(root, kind, None).unwrap();
+                assert_eq!(Path::new(&dest.target_root), songs, "{kind}");
+                assert_eq!(Path::new(&dest.folder_base), songs, "{kind}");
+            }
+
+            // A plain folder of maps takes them itself
+            let plain = tmp.0.join("plain");
+            fs::create_dir_all(&plain).unwrap();
+            let dest = do_resolve_song_destination(&plain, kind, None).unwrap();
+            assert_eq!(Path::new(&dest.target_root), plain, "{kind}");
+            assert_eq!(Path::new(&dest.folder_base), plain, "{kind}");
+        }
     }
 
     #[test]
