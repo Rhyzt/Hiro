@@ -715,6 +715,11 @@ button.collab-chip-row:hover {
     border-color: var(--accent);
 }
 
+.rail-btn.active:hover:not(:disabled) {
+    background: var(--accent-strong);
+    border-color: var(--accent-hi);
+}
+
 .rail-icon {
     display: block;
     color: var(--text-muted);
@@ -1380,6 +1385,11 @@ button.collab-chip-row:hover {
     color: #ffffff;
 }
 
+.play-btn.active:hover:not(:disabled) {
+    background: var(--accent-hi);
+    border-color: var(--accent-hi);
+}
+
 .time-readout {
     min-width: 72px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -1616,6 +1626,11 @@ button.collab-chip-row:hover {
     background: var(--accent-soft);
     border-color: var(--accent);
     color: var(--text-primary);
+}
+
+.snap-cell.active:hover:not(:disabled) {
+    background: var(--accent-strong);
+    border-color: var(--accent-hi);
 }
 
 .snap-custom-row {

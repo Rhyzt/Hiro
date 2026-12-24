@@ -481,6 +481,16 @@
     border-color: var(--accent);
 }
 
+.wf-preset-item.active:hover:not(:disabled) {
+    background: var(--accent-strong);
+    border-color: var(--accent-hi);
+}
+
+/* Custom presets: the row has the active border */
+.wf-preset-row.active .wf-preset-item:hover:not(:disabled) {
+    background: var(--accent-strong);
+}
+
 .wf-preset-row .wf-preset-item {
     border-radius: 0;
 }

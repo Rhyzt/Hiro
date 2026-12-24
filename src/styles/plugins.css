@@ -71,6 +71,11 @@
     border-color: var(--accent);
 }
 
+.plugin-row-btn.active:hover:not(:disabled) {
+    background: var(--accent-strong);
+    border-color: var(--accent-hi);
+}
+
 .plugin-row-btn.highlighted:not(.active) {
     background: var(--bg-elevated);
     border-color: var(--border-strong);

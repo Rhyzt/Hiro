@@ -252,6 +252,12 @@ input[type="checkbox"] {
     border-color: var(--accent);
 }
 
+.btn-ghost.active:hover:not(:disabled),
+.active-seg:hover:not(:disabled) {
+    background: var(--accent-strong);
+    border-color: var(--accent-hi);
+}
+
 .btn-icon {
     width: 26px;
     height: 26px;

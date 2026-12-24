@@ -1131,6 +1131,11 @@
     box-shadow: inset 3px 0 0 var(--accent-hi);
 }
 
+.diff-row.selected:not(.batch-selected):hover:not(:disabled) {
+    background: var(--accent-strong);
+    border-color: var(--accent-hi);
+}
+
 /* The search or the set's filter is about some difficulties (on top) */
 .diff-row.search-match .diff-name {
     color: var(--accent-text);
