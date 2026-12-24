@@ -69,6 +69,10 @@ import {
     type LibraryMapEntry,
     type LibrarySource,
 } from "../core/library";
+import {
+    HOME_MAP_NAME_MODES,
+    type HomeMapNameMode,
+} from "../core/homeMapNames";
 import type { ScanProgress } from "../platform/libraryScanner";
 import type { DefaultHitsoundControls } from "../app/useDefaultHitsound";
 import { AudioOutputSection } from "./AudioOutputSection";
@@ -464,6 +468,33 @@ export function OptionsModal({
                                     {editableLibraries.map((lib) => (
                                         <option key={lib.id} value={lib.id}>
                                             {lib.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        </section>
+
+                        <section className="options-section">
+                            <h4 className="section-title">Home</h4>
+                            <label
+                                className="field-row"
+                                title="Smart shows the difficulty name for packs (sets with several songs) and the set title for the rest"
+                            >
+                                <span className="field-label">
+                                    Name shown for open &amp; recent maps
+                                </span>
+                                <select
+                                    value={settings.homeMapNameMode}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "homeMapNameMode",
+                                            e.target.value as HomeMapNameMode,
+                                        )
+                                    }
+                                >
+                                    {HOME_MAP_NAME_MODES.map((mode) => (
+                                        <option key={mode.id} value={mode.id}>
+                                            {mode.label}
                                         </option>
                                     ))}
                                 </select>
@@ -1186,22 +1217,6 @@ export function OptionsModal({
                                         }
                                     />
                                     <span>Metronome</span>
-                                </label>
-                                <label
-                                    className="check-row"
-                                    title="Play random songs from your libraries on Home while no map is open"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={settings.homeMusicEnabled}
-                                        onChange={(e) =>
-                                            onChange(
-                                                "homeMusicEnabled",
-                                                e.target.checked,
-                                            )
-                                        }
-                                    />
-                                    <span>Home background music</span>
                                 </label>
                             </div>
                         </section>

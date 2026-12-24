@@ -7,6 +7,10 @@ import {
     type RecentMapEntry,
     type RecentMapGroup,
 } from "../core/library";
+import {
+    showsDifficultyName,
+    type HomeMapNameMode,
+} from "../core/homeMapNames";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { loadAppVersion } from "../platform/appWindow";
 import type { ScanProgress } from "../platform/libraryScanner";
@@ -17,21 +21,26 @@ import {
     JoinSessionIcon,
     LibraryIcon,
     MusicIcon,
-    MutedIcon,
     NewChartIcon,
     OptionsIcon,
+    PauseIcon,
+    PlayIcon,
     SkipIcon,
-    VolumeIcon,
 } from "./homeIcons";
 import { HiroMark } from "./HiroMark";
 import { UsageTotalsLine, type UsageTotalsSource } from "./UsageTotals";
 import { useCardThumbnail } from "./useCardThumbnail";
 import { usePopupPlacement } from "./usePopupPlacement";
-import { useAmbientBackgrounds, useHomeMusic } from "./useHomeAmbient";
+import {
+    HOME_MUSIC_TOGGLE_ATTR,
+    useAmbientBackgrounds,
+    useHomeMusic,
+} from "./useHomeAmbient";
 import "./LibraryView.css";
 import "./HomeView.css";
 
 interface OpenSessionSummary {
+    entryKey: string;
     title: string;
     diffName: string;
     keyCount: number;
@@ -89,8 +98,9 @@ interface HomeViewProps {
     newChartShortcut?: string;
     // Effective Master x Music volume for the background music
     musicVolume: number;
-    homeMusicEnabled: boolean;
-    onToggleHomeMusic: () => void;
+    musicPaused: boolean;
+    onMusicPausedChange: (paused: boolean) => void;
+    mapNameMode: HomeMapNameMode;
     onOpenOptions: () => void;
     // Report a bug / Suggest a feature
     onOpenFeedback?: () => void;
@@ -117,6 +127,21 @@ function isTextInput(target: HTMLElement): boolean {
     return type !== "checkbox" && type !== "range" && type !== "button";
 }
 
+// Space belongs to the focused control: an input, or a button reached with
+// the keyboard. A button that was only clicked does not keep it.
+function focusedControlUsesSpace(): boolean {
+    const el = document.activeElement;
+    if (!(el instanceof HTMLElement) || el === document.body) return false;
+    return (
+        el.isContentEditable ||
+        el.matches("input, textarea, select, :focus-visible")
+    );
+}
+
+function setKeyOf(entry: LibraryMapEntry): string {
+    return `${entry.libraryId}::${entry.folderName}`;
+}
+
 function focusItem(el: HTMLElement) {
     el.focus();
     el.scrollIntoView({ block: "nearest" });
@@ -124,6 +149,8 @@ function focusItem(el: HTMLElement) {
 
 interface RecentGroupRowProps {
     group: RecentMapGroup;
+    // Heads the group with its latest difficulty instead of the set title
+    showDiffName: boolean;
     libraryRoot: string | undefined;
     beatmapsetId: number | undefined;
     missingKeys: ReadonlySet<string>;
@@ -135,6 +162,7 @@ interface RecentGroupRowProps {
 
 function RecentGroupRow({
     group,
+    showDiffName,
     libraryRoot,
     beatmapsetId,
     missingKeys,
@@ -152,6 +180,9 @@ function RecentGroupRow({
         beatmapsetId,
     );
     const busy = openingPath !== null;
+    const diffTitle = showDiffName
+        ? (primary ?? group.entries[0]).diffName
+        : "";
 
     return (
         <div
@@ -174,7 +205,9 @@ function RecentGroupRow({
                 disabled={busy || allMissing}
                 title={
                     primary
-                        ? `Open [${primary.diffName}]`
+                        ? diffTitle
+                            ? `Open ${group.title} [${primary.diffName}]`
+                            : `Open [${primary.diffName}]`
                         : "This map can no longer be found on disk"
                 }
                 onClick={() => {
@@ -183,7 +216,9 @@ function RecentGroupRow({
                 onContextMenu={(e) => onGroupContextMenu(e, group)}
             >
                 <div className="recent-main">
-                    <span className="recent-title">{group.title}</span>
+                    <span className="recent-title">
+                        {diffTitle || group.title}
+                    </span>
                     <span className="recent-meta">
                         {group.artist} · mapped by {group.mapper}
                     </span>
@@ -244,8 +279,9 @@ export function HomeView({
     optionsShortcut,
     newChartShortcut,
     musicVolume,
-    homeMusicEnabled,
-    onToggleHomeMusic,
+    musicPaused,
+    onMusicPausedChange,
+    mapNameMode,
     onOpenOptions,
     onOpenFeedback,
     onNewChart,
@@ -291,6 +327,30 @@ export function HomeView({
             ),
         [recentMaps, indexByKey],
     );
+
+    const sessionEntry = activeSession
+        ? indexByKey.get(activeSession.entryKey)
+        : undefined;
+    // Every indexed difficulty of the sets shown here (Smart names only)
+    const shownSets = useMemo(() => {
+        const sets = new Map<string, LibraryMapEntry[]>();
+        if (mapNameMode !== "smart") return sets;
+        for (const recent of recentMaps) {
+            const entry = indexByKey.get(mapEntryKey(recent));
+            if (entry) sets.set(setKeyOf(entry), []);
+        }
+        if (sessionEntry) sets.set(setKeyOf(sessionEntry), []);
+        if (sets.size === 0) return sets;
+        for (const map of libraryMaps) sets.get(setKeyOf(map))?.push(map);
+        return sets;
+    }, [mapNameMode, recentMaps, sessionEntry, indexByKey, libraryMaps]);
+
+    function usesDiffName(entry: LibraryMapEntry | undefined): boolean {
+        return showsDifficultyName(
+            mapNameMode,
+            (entry && shownSets.get(setKeyOf(entry))) ?? [],
+        );
+    }
 
     useEffect(() => {
         let cancelled = false;
@@ -348,7 +408,9 @@ export function HomeView({
     }, [contextMenu]);
 
     // Keyboard navigation: Up/Down across menu buttons and recent sets,
-    // Left/Right across a set's difficulties, Enter activates the focused button
+    // Left/Right across a set's difficulties, Enter activates the focused
+    // button. Space pauses and resumes the music.
+    const toggleMusicRef = useRef<(() => void) | null>(null);
     useEffect(() => {
         function onKeyDown(e: KeyboardEvent) {
             if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) {
@@ -357,6 +419,16 @@ export function HomeView({
             if (isModalLayerOpen()) return;
             if (contextMenuRef.current) return;
             if (isTextInput(e.target as HTMLElement)) return;
+            if (e.code === "Space") {
+                const toggleMusic = toggleMusicRef.current;
+                if (e.shiftKey || !toggleMusic || focusedControlUsesSpace()) {
+                    return;
+                }
+                // Also keeps a button focused by a click from being pressed
+                e.preventDefault();
+                if (!e.repeat) toggleMusic();
+                return;
+            }
             const root = rootRef.current;
             if (!root) return;
             const active =
@@ -435,9 +507,21 @@ export function HomeView({
         libraryMaps,
         activeSession === null,
     );
-    const musicActive = activeSession === null && homeMusicEnabled;
-    const music = useHomeMusic(libraryMaps, musicActive, musicVolume);
+    const musicActive = activeSession === null;
+    const music = useHomeMusic(
+        libraryMaps,
+        musicActive,
+        musicVolume,
+        musicPaused,
+        onMusicPausedChange,
+    );
+    toggleMusicRef.current =
+        musicActive && libraryMaps.length > 0 ? music.togglePause : null;
     const sessionBgUrl = activeSession?.backgroundUrl ?? null;
+    const sessionDiffTitle =
+        activeSession && usesDiffName(sessionEntry)
+            ? activeSession.diffName
+            : "";
 
     const explorerDesc =
         scanning && scanProgress
@@ -553,11 +637,14 @@ export function HomeView({
                                             {activeSession.keyCount}K
                                         </span>
                                         <span className="home-resume-title">
-                                            {activeSession.title}
+                                            {sessionDiffTitle ||
+                                                activeSession.title}
                                         </span>
-                                        <span className="home-resume-diff">
-                                            [{activeSession.diffName}]
-                                        </span>
+                                        {!sessionDiffTitle && (
+                                            <span className="home-resume-diff">
+                                                [{activeSession.diffName}]
+                                            </span>
+                                        )}
                                     </span>
                                 </button>
 
@@ -665,13 +752,22 @@ export function HomeView({
                             </span>
                             <button
                                 className="home-chip-btn"
-                                title="Home music: On — click to turn off"
+                                title={
+                                    musicPaused
+                                        ? "Resume music (Space)"
+                                        : "Pause music (Space)"
+                                }
+                                {...{ [HOME_MUSIC_TOGGLE_ATTR]: true }}
                                 onClick={(e) => {
                                     e.currentTarget.blur();
-                                    onToggleHomeMusic();
+                                    music.togglePause();
                                 }}
                             >
-                                <VolumeIcon size={14} />
+                                {musicPaused ? (
+                                    <PlayIcon size={14} />
+                                ) : (
+                                    <PauseIcon size={14} />
+                                )}
                             </button>
                             <button
                                 className="home-chip-btn"
@@ -686,29 +782,32 @@ export function HomeView({
                         </div>
                     )}
 
-                    {activeSession === null && !homeMusicEnabled && (
-                        <div className="home-now-playing compact">
-                            <MusicIcon
-                                size={14}
-                                className="home-now-playing-icon"
-                            />
-                            <span className="home-now-playing-text">
-                                <span className="home-now-playing-artist">
-                                    Home music: Off
+                    {musicActive &&
+                        musicPaused &&
+                        !music.nowPlaying &&
+                        libraryMaps.length > 0 && (
+                            <div className="home-now-playing compact">
+                                <MusicIcon
+                                    size={14}
+                                    className="home-now-playing-icon"
+                                />
+                                <span className="home-now-playing-text">
+                                    <span className="home-now-playing-artist">
+                                        Music paused
+                                    </span>
                                 </span>
-                            </span>
-                            <button
-                                className="home-chip-btn active"
-                                title="Home music: Off — click to play random songs from your libraries"
-                                onClick={(e) => {
-                                    e.currentTarget.blur();
-                                    onToggleHomeMusic();
-                                }}
-                            >
-                                <MutedIcon size={14} />
-                            </button>
-                        </div>
-                    )}
+                                <button
+                                    className="home-chip-btn"
+                                    title="Play random songs from your libraries (Space)"
+                                    onClick={(e) => {
+                                        e.currentTarget.blur();
+                                        music.togglePause();
+                                    }}
+                                >
+                                    <PlayIcon size={14} />
+                                </button>
+                            </div>
+                        )}
 
                     {usageSource && <UsageTotalsLine source={usageSource} />}
                     <footer className="home-footer">
@@ -802,17 +901,21 @@ export function HomeView({
                     ) : (
                         <div className="home-recents-list">
                             {recentGroups.map((group) => {
-                                const indexed = group.entries
-                                    .map((e) => indexByKey.get(mapEntryKey(e)))
-                                    .find(
-                                        (m) =>
-                                            m?.beatmapsetId !== undefined &&
-                                            m.beatmapsetId > 0,
-                                    );
+                                const known = group.entries.map((e) =>
+                                    indexByKey.get(mapEntryKey(e)),
+                                );
+                                const indexed = known.find(
+                                    (m) =>
+                                        m?.beatmapsetId !== undefined &&
+                                        m.beatmapsetId > 0,
+                                );
                                 return (
                                     <RecentGroupRow
                                         key={group.id}
                                         group={group}
+                                        showDiffName={usesDiffName(
+                                            known.find((m) => m !== undefined),
+                                        )}
                                         libraryRoot={libraryRootById.get(
                                             group.libraryId,
                                         )}
@@ -843,7 +946,11 @@ export function HomeView({
             {musicActive && (
                 <HomeEqualizer
                     analyser={music.analyser}
-                    active={music.nowPlaying !== null && musicVolume > 0}
+                    active={
+                        music.nowPlaying !== null &&
+                        !musicPaused &&
+                        musicVolume > 0
+                    }
                 />
             )}
 

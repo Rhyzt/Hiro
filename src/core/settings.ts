@@ -28,6 +28,7 @@ import {
     type SpectrogramScale,
 } from "./spectrogram";
 import type { LibrarySortBy } from "./library";
+import type { HomeMapNameMode } from "./homeMapNames";
 import {
     cleanProfileColor,
     cleanProfileName,
@@ -211,8 +212,13 @@ export interface Settings {
     masterVolume: number; // 0 to 1
     masterMuted: boolean;
     musicMuted: boolean;
-    // Random background music on Home while no map is open
+    // On/off switch of the Home music up to 1.1.2. No longer shown or changed;
+    // only the starting value of homeMusicPaused comes from it
     homeMusicEnabled: boolean;
+    // The random music on Home was paused, and stays so until it is resumed
+    homeMusicPaused: boolean;
+    // Name Home shows for the open map and the recent maps
+    homeMapNameMode: HomeMapNameMode;
     // MediaDevices audio output id; "" follows the system default device
     audioOutputDeviceId: string;
     // Use the user's file in appDataDir/hitsounds as the default hitsound
@@ -367,6 +373,8 @@ export const DEFAULT_SETTINGS: Settings = {
     masterMuted: false,
     musicMuted: false,
     homeMusicEnabled: true,
+    homeMusicPaused: false,
+    homeMapNameMode: "set",
     audioOutputDeviceId: "",
     customDefaultHitsound: false,
     skinColumnWidths: {},
@@ -1079,6 +1087,22 @@ export function parseSettings(raw: string | null): Settings {
                 "homeMusicEnabled",
                 DEFAULT_SETTINGS.homeMusicEnabled,
             ),
+            // Older settings that had the music off start paused
+            homeMusicPaused: readBoolean(
+                obj,
+                "homeMusicPaused",
+                !readBoolean(
+                    obj,
+                    "homeMusicEnabled",
+                    DEFAULT_SETTINGS.homeMusicEnabled,
+                ),
+            ),
+            homeMapNameMode:
+                obj.homeMapNameMode === "set" ||
+                obj.homeMapNameMode === "difficulty" ||
+                obj.homeMapNameMode === "smart"
+                    ? obj.homeMapNameMode
+                    : DEFAULT_SETTINGS.homeMapNameMode,
             audioOutputDeviceId: readString(
                 obj,
                 "audioOutputDeviceId",

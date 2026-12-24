@@ -363,7 +363,7 @@
     margin-top: 0;
 }
 
-/* Home music turned off: small chip that only offers to turn it back on */
+/* Home music paused before any song loaded: small chip that only starts it */
 .home-now-playing.compact {
     align-self: flex-start;
 }
@@ -422,10 +422,6 @@
     border-color: var(--accent);
     background: rgba(var(--accent-rgb), 0.16);
     outline: none;
-}
-
-.home-chip-btn.active {
-    color: #ff9aaa;
 }
 
 /* Time in Hiro / editing totals, right above the footer */

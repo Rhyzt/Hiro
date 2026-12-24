@@ -94,6 +94,19 @@ export interface HomeMusicState {
     nowPlaying: HomeMusicTrack | null;
     analyser: AnalyserNode | null;
     skip: () => void;
+    // Pauses, or goes on from the same position
+    togglePause: () => void;
+}
+
+// Marks the pause button (see ignoreGesture in HomeMusicPlayer)
+export const HOME_MUSIC_TOGGLE_ATTR = "data-home-music-toggle";
+
+function isPauseGesture(e: Event): boolean {
+    return (
+        (e instanceof KeyboardEvent && e.code === "Space") ||
+        (e.target instanceof Element &&
+            e.target.closest(`[${HOME_MUSIC_TOGGLE_ATTR}]`) !== null)
+    );
 }
 
 // Plays random library songs back to back from their preview point.
@@ -102,14 +115,21 @@ export function useHomeMusic(
     maps: readonly LibraryMapEntry[],
     enabled: boolean,
     volume: number,
+    paused: boolean,
+    onPausedChange: (paused: boolean) => void,
 ): HomeMusicState {
     const mapsRef = useRef(maps);
     mapsRef.current = maps;
     const volumeRef = useRef(volume);
     volumeRef.current = volume;
+    const pausedRef = useRef(paused);
+    pausedRef.current = paused;
+    const onPausedChangeRef = useRef(onPausedChange);
+    onPausedChangeRef.current = onPausedChange;
     const hasMaps = maps.length > 0;
     const playerRef = useRef<HomeMusicPlayer | null>(null);
     const skipRef = useRef<() => void>(() => {});
+    const togglePauseRef = useRef<() => void>(() => {});
     const [nowPlaying, setNowPlaying] = useState<HomeMusicTrack | null>(null);
     const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
 
@@ -125,9 +145,17 @@ export function useHomeMusic(
         let disposed = false;
         let seq = 0;
         let history: string[] = [];
+        // A song is loaded or on its way
+        let hasSong = false;
+
+        function setPaused(next: boolean) {
+            pausedRef.current = next;
+            onPausedChangeRef.current(next);
+        }
 
         async function playNext() {
             const mySeq = ++seq;
+            hasSong = true;
             for (let attempt = 0; attempt < MAX_PICK_ATTEMPTS; attempt++) {
                 const pick = pickRandomMap(mapsRef.current, history);
                 if (!pick) break;
@@ -143,27 +171,52 @@ export function useHomeMusic(
                     return;
                 }
             }
-            if (!disposed && mySeq === seq) setNowPlaying(null);
+            if (!disposed && mySeq === seq) {
+                hasSong = false;
+                setNowPlaying(null);
+            }
         }
 
         player.onEnded = () => {
             void playNext();
         };
+        player.ignoreGesture = isPauseGesture;
         skipRef.current = () => {
+            if (pausedRef.current) {
+                // Drops the paused song first so it is not heard again
+                player.stop();
+                player.resume();
+                setPaused(false);
+            }
             void playNext();
         };
-        void playNext();
+        togglePauseRef.current = () => {
+            if (pausedRef.current) {
+                setPaused(false);
+                player.resume();
+                if (!hasSong) void playNext();
+            } else if (player.isWaitingForGesture()) {
+                player.resume();
+            } else {
+                player.pause();
+                setPaused(true);
+            }
+        };
+        // Paused in an earlier session: nothing loads until it is resumed
+        if (!pausedRef.current) void playNext();
 
         return () => {
             disposed = true;
             player.dispose();
             playerRef.current = null;
             skipRef.current = () => {};
+            togglePauseRef.current = () => {};
             setNowPlaying(null);
             setAnalyser(null);
         };
     }, [enabled, hasMaps]);
 
     const skip = useCallback(() => skipRef.current(), []);
-    return { nowPlaying, analyser, skip };
+    const togglePause = useCallback(() => togglePauseRef.current(), []);
+    return { nowPlaying, analyser, skip, togglePause };
 }

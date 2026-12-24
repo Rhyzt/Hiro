@@ -2953,13 +2953,11 @@ export default function App() {
                     optionsShortcut={formatShortcut(shortcuts.openOptions)}
                     newChartShortcut={formatShortcut(shortcuts.newChart)}
                     musicVolume={effectiveMusicVolume}
-                    homeMusicEnabled={settings.homeMusicEnabled}
-                    onToggleHomeMusic={() =>
-                        setSetting(
-                            "homeMusicEnabled",
-                            !settings.homeMusicEnabled,
-                        )
+                    musicPaused={settings.homeMusicPaused}
+                    onMusicPausedChange={(paused) =>
+                        setSetting("homeMusicPaused", paused)
                     }
+                    mapNameMode={settings.homeMapNameMode}
                     onOpenOptions={() => openOptions()}
                     onOpenFeedback={() => setFeedbackOpen(true)}
                     onExit={requestAppExit}

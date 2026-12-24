@@ -11,7 +11,15 @@ interface AudioPreviewInfo {
 export type HomeMusicResult = "playing" | "unavailable" | "cancelled";
 
 const FADE_IN_TAU_SEC = 0.35;
+const RESUME_TAU_SEC = 0.08;
 const VOLUME_TAU_SEC = 0.05;
+// Fade of the first song that sounds after Hiro starts
+const OPENING_FADE_SEC = 3;
+const OPENING_FADE_STEPS = 12;
+
+type FadeKind = "song" | "resume";
+
+let openingFadeDone = false;
 
 function waitForMetadata(audio: HTMLAudioElement): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -42,6 +50,9 @@ function waitForMetadata(audio: HTMLAudioElement): Promise<void> {
 export class HomeMusicPlayer {
     private ctx: AudioContext | null = null;
     private analyser: AnalyserNode | null = null;
+    // Fades (0 to 1) and volume are separate, so a volume change does not
+    // cut a fade short
+    private fade: GainNode | null = null;
     private gain: GainNode | null = null;
     private audio: HTMLAudioElement | null = null;
     private source: MediaElementAudioSourceNode | null = null;
@@ -49,11 +60,19 @@ export class HomeMusicPlayer {
     private token = 0;
     private volume = 0.7;
     private disposed = false;
+    private paused = false;
+    // The media element is producing sound (the context may still be blocked)
+    private sounding = false;
+    // Fade that starts once the song is really heard
+    private pendingFade: FadeKind | null = null;
     private gestureCleanup: (() => void) | null = null;
     private unregisterSink: (() => void) | null = null;
 
     // Fired when the current song reaches its end
     onEnded: (() => void) | null = null;
+    // Gestures that must not unlock a blocked autoplay: the ones that already
+    // pause and resume, which would undo it right away
+    ignoreGesture: ((e: Event) => boolean) | null = null;
 
     getAnalyser(): AnalyserNode | null {
         return this.analyser;
@@ -71,7 +90,7 @@ export class HomeMusicPlayer {
     }
 
     private ensureGraph(): { ctx: AudioContext; analyser: AnalyserNode } {
-        if (!this.ctx || !this.analyser || !this.gain) {
+        if (!this.ctx || !this.analyser || !this.fade || !this.gain) {
             const ctx = new AudioContext();
             const analyser = ctx.createAnalyser();
             // ~11.7 Hz bins at 48 kHz: the low (bass) bars get distinct bins
@@ -81,26 +100,108 @@ export class HomeMusicPlayer {
             // levels do not pin every bar at the top
             analyser.minDecibels = -85;
             analyser.maxDecibels = -15;
+            const fade = ctx.createGain();
+            fade.gain.value = 0;
             const gain = ctx.createGain();
-            gain.gain.value = 0;
-            // Analyser sits before the gain so the bars do not shrink with volume
-            analyser.connect(gain);
+            gain.gain.value = this.volume;
+            // Analyser sits before the gains so the bars do not shrink with volume
+            analyser.connect(fade);
+            fade.connect(gain);
             gain.connect(ctx.destination);
+            ctx.onstatechange = () => this.handleSound();
             this.ctx = ctx;
             this.analyser = analyser;
+            this.fade = fade;
             this.gain = gain;
             this.unregisterSink = registerAudioSink(ctx);
         }
         return { ctx: this.ctx, analyser: this.analyser };
     }
 
+    // Mutes the song until it is heard, when the fade really starts
+    private prepareFade(kind: FadeKind): void {
+        if (!this.ctx || !this.fade) return;
+        const now = this.ctx.currentTime;
+        this.fade.gain.cancelScheduledValues(now);
+        this.fade.gain.setValueAtTime(0, now);
+        this.pendingFade = kind;
+    }
+
+    // Runs when the element starts playing and when the context changes state:
+    // there is sound once both are running
+    private handleSound(): void {
+        if (!this.sounding || this.ctx?.state !== "running") return;
+        this.clearGestureUnlock();
+        const kind = this.pendingFade;
+        if (!kind || !this.fade) return;
+        this.pendingFade = null;
+
+        const param = this.fade.gain;
+        const now = this.ctx.currentTime;
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(0, now);
+        if (kind === "song" && !openingFadeDone) {
+            openingFadeDone = true;
+            // Squared curve: a straight ramp already sounds loud early on
+            for (let i = 1; i <= OPENING_FADE_STEPS; i++) {
+                const t = i / OPENING_FADE_STEPS;
+                param.linearRampToValueAtTime(
+                    t * t,
+                    now + t * OPENING_FADE_SEC,
+                );
+            }
+            return;
+        }
+        param.setTargetAtTime(
+            1,
+            now,
+            kind === "resume" ? RESUME_TAU_SEC : FADE_IN_TAU_SEC,
+        );
+    }
+
+    private async startPlayback(audio: HTMLAudioElement): Promise<void> {
+        if (this.ctx && this.ctx.state !== "running") {
+            void this.ctx.resume().catch(() => {});
+        }
+        try {
+            await audio.play();
+        } catch {
+            // Blocked autoplay, or paused / replaced meanwhile
+        }
+        if (this.audio !== audio || this.paused) return;
+        if (audio.paused || this.ctx?.state !== "running") {
+            this.unlockOnGesture();
+        }
+    }
+
+    // Autoplay was blocked and the song waits for the first user interaction
+    isWaitingForGesture(): boolean {
+        return this.gestureCleanup !== null;
+    }
+
+    // Keeps the song and its position. A song still loading stays silent too.
+    pause(): void {
+        this.paused = true;
+        this.sounding = false;
+        this.clearGestureUnlock();
+        this.audio?.pause();
+    }
+
+    resume(): void {
+        this.paused = false;
+        this.clearGestureUnlock();
+        // Without a source the song is still loading: play() starts it
+        if (!this.audio || !this.source) return;
+        if (!this.pendingFade) this.prepareFade("resume");
+        void this.startPlayback(this.audio);
+    }
+
     // Resumes playback on the first user interaction if autoplay was blocked
     private unlockOnGesture(): void {
         if (this.gestureCleanup || this.disposed) return;
-        const resume = () => {
-            this.clearGestureUnlock();
-            void this.ctx?.resume().catch(() => {});
-            if (this.audio?.paused) void this.audio.play().catch(() => {});
+        const resume = (e: Event) => {
+            if (this.ignoreGesture?.(e)) return;
+            this.resume();
         };
         window.addEventListener("pointerdown", resume, true);
         window.addEventListener("keydown", resume, true);
@@ -116,8 +217,11 @@ export class HomeMusicPlayer {
     }
 
     private clearPlayback(): void {
+        this.sounding = false;
+        this.pendingFade = null;
         if (this.audio) {
             this.audio.onended = null;
+            this.audio.onplaying = null;
             this.audio.pause();
             this.audio.src = "";
             this.audio.load();
@@ -145,9 +249,14 @@ export class HomeMusicPlayer {
         this.onEnded = null;
         this.unregisterSink?.();
         this.unregisterSink = null;
-        if (this.ctx) void this.ctx.close().catch(() => {});
+        this.ignoreGesture = null;
+        if (this.ctx) {
+            this.ctx.onstatechange = null;
+            void this.ctx.close().catch(() => {});
+        }
         this.ctx = null;
         this.analyser = null;
+        this.fade = null;
         this.gain = null;
     }
 
@@ -201,27 +310,16 @@ export class HomeMusicPlayer {
                 if (this.token !== token || this.audio !== audio) return;
                 this.onEnded?.();
             };
+            audio.onplaying = () => {
+                if (this.audio !== audio || this.paused) return;
+                this.sounding = true;
+                this.handleSound();
+            };
 
-            if (this.gain) {
-                const now = ctx.currentTime;
-                this.gain.gain.cancelScheduledValues(now);
-                this.gain.gain.setValueAtTime(0, now);
-                this.gain.gain.setTargetAtTime(
-                    this.volume,
-                    now,
-                    FADE_IN_TAU_SEC,
-                );
-            }
-
-            if (ctx.state !== "running") void ctx.resume().catch(() => {});
-            try {
-                await audio.play();
-            } catch {
-                if (token !== this.token) return "cancelled";
-                this.unlockOnGesture();
-            }
+            this.prepareFade("song");
+            // Paused while loading: resume() starts it
+            if (!this.paused) await this.startPlayback(audio);
             if (token !== this.token) return "cancelled";
-            if (ctx.state !== "running") this.unlockOnGesture();
             return "playing";
         } catch {
             if (token === this.token) this.clearPlayback();

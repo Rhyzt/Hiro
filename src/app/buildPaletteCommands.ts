@@ -451,19 +451,6 @@ function buildHomeCommands(
             keywords: ["quit", "close", "app"],
             run: actions.exitApp,
         },
-        {
-            id: "audio.home-music",
-            title: "Toggle Home Music",
-            category: "Audio",
-            keywords: ["background", "random", "songs"],
-            badge: settings.homeMusicEnabled ? "ON" : "OFF",
-            badgeTone: settings.homeMusicEnabled ? "ok" : "default",
-            run: () =>
-                actions.setSetting(
-                    "homeMusicEnabled",
-                    !settings.homeMusicEnabled,
-                ),
-        },
         ...optionsTabCommands(actions),
     );
 

@@ -140,6 +140,8 @@ describe("settings", () => {
             masterMuted: true,
             musicMuted: true,
             homeMusicEnabled: false,
+            homeMusicPaused: false,
+            homeMapNameMode: "smart",
             audioOutputDeviceId: "speakers-2",
             customDefaultHitsound: true,
             disabledPluginIds: ["user.sample-note-stats"],
@@ -237,6 +239,26 @@ describe("settings", () => {
         );
         expect(parsed.discordPresenceEnabled).toBe(true);
         expect(parsed.discordShowMapDetails).toBe(true);
+    });
+
+    it("starts the Home music paused when an older version had it off", () => {
+        const paused = (raw: object) =>
+            parseSettings(JSON.stringify(raw)).homeMusicPaused;
+        expect(paused({})).toBe(false);
+        expect(paused({ homeMusicEnabled: true })).toBe(false);
+        expect(paused({ homeMusicEnabled: false })).toBe(true);
+        // Once resumed, the old switch no longer matters
+        expect(paused({ homeMusicEnabled: false, homeMusicPaused: false })).toBe(
+            false,
+        );
+    });
+
+    it("shows set titles on Home unless a known mode was saved", () => {
+        const mode = (homeMapNameMode?: string) =>
+            parseSettings(JSON.stringify({ homeMapNameMode })).homeMapNameMode;
+        expect(mode()).toBe("set");
+        expect(mode("difficulty")).toBe("difficulty");
+        expect(mode("other")).toBe("set");
     });
 
     it("keeps chord hitsounds scaled by chord size by default", () => {

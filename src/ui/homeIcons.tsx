@@ -99,21 +99,18 @@ export function SkipIcon(props: IconProps) {
     );
 }
 
-export function VolumeIcon(props: IconProps) {
+export function PauseIcon(props: IconProps) {
     return (
         <Icon {...props}>
-            <path d="M11 5L6 9H2v6h4l5 4z" />
-            <path d="M15.5 8.5a5 5 0 0 1 0 7" />
-            <path d="M19 5a10 10 0 0 1 0 14" />
+            <path d="M8 5v14M16 5v14" />
         </Icon>
     );
 }
 
-export function MutedIcon(props: IconProps) {
+export function PlayIcon(props: IconProps) {
     return (
         <Icon {...props}>
-            <path d="M11 5L6 9H2v6h4l5 4z" />
-            <path d="M23 9l-6 6M17 9l6 6" />
+            <path d="M7 4l12 8-12 8z" />
         </Icon>
     );
 }
