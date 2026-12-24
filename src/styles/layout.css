@@ -561,7 +561,7 @@ button.collab-chip-row:hover {
 
 @media (max-width: 1159px) {
     .topbar-notes,
-    .topbar.in-collab .topbar-btn-text {
+    .topbar-btn-text {
         display: none;
     }
 }
@@ -575,6 +575,10 @@ button.collab-chip-row:hover {
 @media (max-width: 999px) {
     .topbar-keys {
         display: none;
+    }
+
+    .menu-bar .menu-title {
+        padding: 4px 6px;
     }
 }
 
@@ -665,10 +669,16 @@ button.collab-chip-row:hover {
     position: absolute;
     top: calc(100% + 4px);
     left: 0;
-    min-width: 220px;
+    min-width: 240px;
     max-height: calc(100vh - 60px);
     overflow-y: auto;
     z-index: var(--z-menu);
+}
+
+/* The mouse and the arrow keys move the same focus: only one item is lit */
+.menu-dropdown > button:focus {
+    outline: none;
+    background: var(--bg-control-hover);
 }
 
 /* Middle Workspace */

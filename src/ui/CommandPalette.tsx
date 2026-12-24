@@ -5,7 +5,7 @@ import {
     type PaletteCommand,
 } from "../core/commandPalette";
 import type { ModTimestampNote } from "../core/modTimestamp";
-import { CloseIcon, CommandBadge } from "./commonIcons";
+import { CloseIcon, DotIcon } from "./commonIcons";
 import { Modal } from "./Modal";
 
 interface CommandPaletteProps {
@@ -216,6 +216,7 @@ export function CommandPalette({
                                 type="button"
                                 role="option"
                                 aria-selected={isActive}
+                                aria-checked={cmd.checked ?? cmd.selected}
                                 className={`palette-item${
                                     isActive ? " active" : ""
                                 }${cmd.disabled ? " disabled" : ""}`}
@@ -260,7 +261,21 @@ export function CommandPalette({
                                                 cmd.badgeTone ?? "default"
                                             }`}
                                         >
-                                            <CommandBadge badge={cmd.badge} />
+                                            {cmd.badge}
+                                        </span>
+                                    )}
+                                    {cmd.checked !== undefined && (
+                                        <span
+                                            className={`palette-badge ${
+                                                cmd.checked ? "ok" : "default"
+                                            }`}
+                                        >
+                                            {cmd.checked ? "On" : "Off"}
+                                        </span>
+                                    )}
+                                    {cmd.selected && (
+                                        <span className="palette-dot">
+                                            <DotIcon size={14} />
                                         </span>
                                     )}
                                     {cmd.shortcut && (

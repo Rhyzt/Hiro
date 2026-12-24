@@ -23,6 +23,8 @@ export type ResolvedMenuEntry =
           label: string;
           shortcut?: string;
           badge?: string;
+          checked?: boolean;
+          selected?: boolean;
           disabled: boolean;
           disabledReason?: string;
           run: () => void;
@@ -50,7 +52,6 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             "sep",
             { id: "file.export", label: "Export…" },
             { id: "file.copy-to-library", label: "Copy to library…" },
-            { id: "file.create-rates", label: "Create rates…" },
             // "Convert to .qua…" / "Convert to .osu…"
             { id: "file.convert-format" },
             { id: "file.open-folder", label: "Open map folder" },
@@ -91,8 +92,8 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "view.inspector", label: "Dock panels" },
             { id: "view.plugins-drawer", label: "Plugins panel" },
             "sep",
-            { id: "view.hide-notes", label: "Hide notes" },
-            { id: "view.hide-playfield", label: "Hide playfield" },
+            { id: "view.hide-notes", label: "Show notes" },
+            { id: "view.hide-playfield", label: "Show playfield" },
             { id: "view.minimap-editor", label: "Editor minimap" },
             { id: "view.minimap-reference", label: "Reference minimap" },
             { id: "view.zoom-in", label: "Zoom in" },
@@ -111,11 +112,7 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             "sep",
             { id: "view.fps", label: "FPS counter" },
             "sep",
-            { id: "layout.customize", label: "Customize layout" },
             { id: "view.swap-panes", label: "Swap panes" },
-            { id: "layout.reset", label: "Reset layout" },
-            { id: "layout.presets", label: "Layout presets…" },
-            { prefix: LAYOUT_PRESET_ID_PREFIX },
         ],
     },
     {
@@ -125,11 +122,6 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "play.toggle" },
             { id: "play.playtest-cursor", label: "Playtest from cursor" },
             { id: "play.playtest-start", label: "Playtest from start" },
-            "sep",
-            { id: "ref.toggle" },
-            { id: "ref.picker", label: "Change reference chart…" },
-            { id: "ref.sync", label: "Reference sync" },
-            { id: "ref.align", label: "Align reference red line" },
             "sep",
             { id: "nav.bookmark-toggle", label: "Toggle bookmark" },
             { id: "nav.bookmark-prev", label: "Previous bookmark" },
@@ -160,6 +152,13 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
         items: [
             { id: MENU_COMMAND_PALETTE_ID, label: "Command Palette…" },
             "sep",
+            { id: "file.create-rates", label: "Create rates…" },
+            "sep",
+            { id: "ref.toggle", label: "Reference map" },
+            { id: "ref.picker", label: "Change reference chart…" },
+            { id: "ref.sync", label: "Reference sync" },
+            { id: "ref.align", label: "Align reference red line" },
+            "sep",
             { id: "view.plugins-drawer", label: "Plugins panel" },
             { id: "plugins.manage", label: "Manage plugins…" },
         ],
@@ -172,6 +171,16 @@ export const EDITOR_MENUS: readonly MenuDef[] = [
             { id: "app.keybinds", label: "Keybinds…" },
             { id: "app.skins", label: "Skins…" },
             "sep",
+            { id: "layout.customize", label: "Customize layout" },
+            { id: "layout.reset", label: "Reset layout" },
+            { id: "layout.presets", label: "Layout presets…" },
+            { prefix: LAYOUT_PRESET_ID_PREFIX },
+        ],
+    },
+    {
+        id: "help",
+        label: "Help",
+        items: [
             { id: "app.whats-new", label: "What's new…" },
             { id: "app.check-updates", label: "Check for updates…" },
             { id: "app.feedback", label: "Report a bug / Suggest a feature…" },
@@ -196,6 +205,8 @@ export function resolveMenuItems(
         label: label ?? cmd.title,
         shortcut: cmd.shortcut,
         badge: cmd.badge,
+        checked: cmd.checked,
+        selected: cmd.selected,
         disabled: Boolean(cmd.disabled),
         disabledReason: cmd.disabled ? cmd.disabledReason : undefined,
         run: cmd.run,
@@ -221,4 +232,45 @@ export function resolveMenuItems(
     }
     while (out.length > 0 && out[out.length - 1].kind === "sep") out.pop();
     return out;
+}
+
+// Menu that ← / → goes to; wraps around at both ends.
+export function stepMenu(
+    menus: readonly MenuDef[],
+    currentId: string,
+    direction: -1 | 1,
+): string {
+    const idx = menus.findIndex((m) => m.id === currentId);
+    return menus[(idx + direction + menus.length) % menus.length].id;
+}
+
+export type MenuItemKey = "ArrowUp" | "ArrowDown" | "Home" | "End";
+
+export function isMenuItemKey(key: string): key is MenuItemKey {
+    return (
+        key === "ArrowUp" ||
+        key === "ArrowDown" ||
+        key === "Home" ||
+        key === "End"
+    );
+}
+
+// Item a key goes to from the focused one (null: none yet). Wraps around at
+// both ends, and skips separators and disabled items.
+export function stepMenuItem(
+    entries: readonly ResolvedMenuEntry[],
+    currentId: string | null,
+    key: MenuItemKey,
+): string | null {
+    const ids: string[] = [];
+    for (const entry of entries) {
+        if (entry.kind === "item" && !entry.disabled) ids.push(entry.id);
+    }
+    if (ids.length === 0) return null;
+    const last = ids.length - 1;
+    const idx = currentId === null ? -1 : ids.indexOf(currentId);
+    if (key === "Home") return ids[0];
+    if (key === "End") return ids[last];
+    if (key === "ArrowDown") return ids[idx === last ? 0 : idx + 1];
+    return ids[idx <= 0 ? last : idx - 1];
 }

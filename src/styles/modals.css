@@ -1635,6 +1635,12 @@ button.options-search-clear:hover:not(:disabled) {
     background: var(--warn-bg);
 }
 
+/* The option in use of an exclusive group */
+.palette-dot {
+    display: inline-grid;
+    color: var(--accent-hi);
+}
+
 .palette-kbd {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: var(--fs-xs);

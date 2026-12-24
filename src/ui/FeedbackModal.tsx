@@ -62,7 +62,7 @@ const FIELDS: Record<FeedbackKind, readonly FieldDef[]> = {
     ],
 };
 
-// Settings → Report a bug / Suggest a feature: a short form that opens a
+// Help → Report a bug / Suggest a feature: a short form that opens a
 // prefilled GitHub issue in the browser (reviewed and sent from there)
 export function FeedbackModal({
     screen,

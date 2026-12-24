@@ -6,13 +6,21 @@ import {
     type ShortcutCombo,
 } from "../core/keybinds";
 import { mapTooltip, songLabel } from "../core/mapHeading";
-import { EDITOR_MENUS, resolveMenuItems } from "../core/menuBar";
+import {
+    EDITOR_MENUS,
+    isMenuItemKey,
+    resolveMenuItems,
+    stepMenu,
+    stepMenuItem,
+} from "../core/menuBar";
 import type { ChartWorkTimer } from "../app/chartWorkTimer";
+import { modalLayerCount, useModalLayer } from "../app/modalLayer";
 import { WorkTimerPill } from "./WorkTimerPill";
 import { HiroMark } from "./HiroMark";
 import {
-    CommandBadge,
+    CheckIcon,
     DocksIcon,
+    DotIcon,
     PlaytestIcon,
     RedoIcon,
     ReferenceIcon,
@@ -98,6 +106,10 @@ export function TopBar({
 }: TopBarProps) {
     const [openMenu, setOpenMenu] = useState<string | null>(null);
     const menuBarRef = useRef<HTMLDivElement>(null);
+    // What had the focus before the menu opened (Esc gives it back)
+    const returnFocusRef = useRef<HTMLElement | null>(null);
+    const focusFirstRef = useRef(false);
+    const onMenuKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
 
     useEffect(() => {
         onMenuOpenChange(openMenu !== null);
@@ -106,22 +118,38 @@ export function TopBar({
     useEffect(() => {
         if (openMenu === null) return;
         function onMouseDown(e: MouseEvent) {
-            if (!menuBarRef.current?.contains(e.target as Node))
+            if (!menuBarRef.current?.contains(e.target as Node)) {
                 setOpenMenu(null);
-        }
-        function onKeyDown(e: KeyboardEvent) {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setOpenMenu(null);
+                blurMenuBar();
             }
         }
+        const onKeyDown = (e: KeyboardEvent) => onMenuKeyRef.current(e);
         window.addEventListener("mousedown", onMouseDown);
         window.addEventListener("keydown", onKeyDown, true);
         return () => {
             window.removeEventListener("mousedown", onMouseDown);
             window.removeEventListener("keydown", onKeyDown, true);
         };
+    }, [openMenu]);
+
+    // An open menu owns the keyboard like a modal does: no key reaches the
+    // editor or playtest shortcuts
+    useModalLayer({
+        open: openMenu !== null,
+        onEscape: () => {
+            setOpenMenu(null);
+            const back = returnFocusRef.current;
+            if (back?.isConnected) back.focus({ preventScroll: true });
+            else blurMenuBar();
+        },
+        trapFocusRef: menuBarRef,
+    });
+
+    // After ← / →, once the new menu is on screen
+    useEffect(() => {
+        if (!focusFirstRef.current) return;
+        focusFirstRef.current = false;
+        focusMenuItem(stepMenuItem(activeEntries, null, "Home"));
     }, [openMenu]);
 
     function tip(label: string, action: ShortcutAction): string {
@@ -133,6 +161,64 @@ export function TopBar({
     const activeEntries = activeMenu
         ? resolveMenuItems(activeMenu.items, menuCommands)
         : [];
+    const hasMarks = activeEntries.some(
+        (e) =>
+            e.kind === "item" &&
+            (e.checked !== undefined || e.selected !== undefined),
+    );
+
+    function menuButtons(): HTMLButtonElement[] {
+        return Array.from(
+            menuBarRef.current?.querySelectorAll<HTMLButtonElement>(
+                "[data-menu-item]",
+            ) ?? [],
+        );
+    }
+
+    // Without an item to go to, the open menu's title keeps the focus
+    function focusMenuItem(id: string | null) {
+        const target =
+            menuButtons().find((b) => b.dataset.menuItem === id) ??
+            menuBarRef.current?.querySelector<HTMLButtonElement>(
+                ".menu-title.active",
+            );
+        target?.focus();
+    }
+
+    function blurMenuBar() {
+        const active = document.activeElement;
+        if (active && menuBarRef.current?.contains(active)) {
+            (active as HTMLElement).blur();
+        }
+    }
+
+    // Enter and Space are the focused button's own
+    onMenuKeyRef.current = (e) => {
+        // Something opened above the menu has the keyboard
+        if (openMenu === null || modalLayerCount() !== 1) return;
+        if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            focusFirstRef.current = true;
+            setOpenMenu(
+                stepMenu(EDITOR_MENUS, openMenu, e.key === "ArrowLeft" ? -1 : 1),
+            );
+        } else if (isMenuItemKey(e.key)) {
+            const current = menuButtons().find(
+                (b) => b === document.activeElement,
+            );
+            focusMenuItem(
+                stepMenuItem(
+                    activeEntries,
+                    current?.dataset.menuItem ?? null,
+                    e.key,
+                ),
+            );
+        } else {
+            return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+    };
 
     const nameTip = mapTooltip({ artist, title, diffName, mapper });
     // The bar gives up its labels sooner with collab's extra chips and pills
@@ -155,7 +241,22 @@ export function TopBar({
                     <HiroMark size={22} />
                 </button>
 
-                <div className="menu-bar" ref={menuBarRef} role="menubar">
+                <div
+                    className="menu-bar"
+                    ref={menuBarRef}
+                    role="menubar"
+                    onMouseDown={() => {
+                        // Before the click moves the focus
+                        if (openMenu !== null) return;
+                        const active = document.activeElement;
+                        returnFocusRef.current =
+                            active instanceof HTMLElement &&
+                            active !== document.body &&
+                            !menuBarRef.current?.contains(active)
+                                ? active
+                                : null;
+                    }}
+                >
                     {EDITOR_MENUS.map((menu) => (
                         <div key={menu.id} className="menu-anchor">
                             <button
@@ -166,13 +267,22 @@ export function TopBar({
                                 aria-haspopup="menu"
                                 aria-expanded={openMenu === menu.id}
                                 onClick={(e) => {
-                                    e.currentTarget.blur();
-                                    setOpenMenu((cur) =>
-                                        cur === menu.id ? null : menu.id,
-                                    );
+                                    if (openMenu === menu.id) {
+                                        e.currentTarget.blur();
+                                        setOpenMenu(null);
+                                        return;
+                                    }
+                                    // Opened with the keyboard
+                                    if (openMenu === null && e.detail === 0) {
+                                        returnFocusRef.current = e.currentTarget;
+                                    }
+                                    setOpenMenu(menu.id);
                                 }}
-                                onMouseEnter={() => {
-                                    if (openMenu !== null) setOpenMenu(menu.id);
+                                onMouseEnter={(e) => {
+                                    if (openMenu === null || openMenu === menu.id)
+                                        return;
+                                    e.currentTarget.focus();
+                                    setOpenMenu(menu.id);
                                 }}
                             >
                                 {menu.label}
@@ -194,23 +304,54 @@ export function TopBar({
                                         ) : (
                                             <button
                                                 key={entry.id}
-                                                role="menuitem"
+                                                data-menu-item={entry.id}
+                                                role={
+                                                    entry.checked !== undefined
+                                                        ? "menuitemcheckbox"
+                                                        : entry.selected !==
+                                                            undefined
+                                                          ? "menuitemradio"
+                                                          : "menuitem"
+                                                }
+                                                aria-checked={
+                                                    entry.checked ??
+                                                    entry.selected
+                                                }
+                                                tabIndex={-1}
                                                 disabled={entry.disabled}
                                                 title={entry.disabledReason}
+                                                onMouseMove={(e) => {
+                                                    if (
+                                                        document.activeElement !==
+                                                        e.currentTarget
+                                                    ) {
+                                                        e.currentTarget.focus({
+                                                            preventScroll: true,
+                                                        });
+                                                    }
+                                                }}
                                                 onClick={() => {
                                                     setOpenMenu(null);
                                                     entry.run();
                                                 }}
                                             >
-                                                <span>{entry.label}</span>
+                                                {hasMarks && (
+                                                    <span className="menu-mark">
+                                                        {entry.checked && (
+                                                            <CheckIcon size={14} />
+                                                        )}
+                                                        {entry.selected && (
+                                                            <DotIcon size={14} />
+                                                        )}
+                                                    </span>
+                                                )}
+                                                <span className="menu-label">
+                                                    {entry.label}
+                                                </span>
                                                 <span className="menu-item-meta">
                                                     {entry.badge && (
                                                         <span className="menu-badge">
-                                                            <CommandBadge
-                                                                badge={
-                                                                    entry.badge
-                                                                }
-                                                            />
+                                                            {entry.badge}
                                                         </span>
                                                     )}
                                                     {entry.shortcut && (

@@ -280,6 +280,15 @@ export function CheckIcon(props: IconProps) {
     );
 }
 
+// The option in use of an exclusive group
+export function DotIcon(props: IconProps) {
+    return (
+        <Icon {...props}>
+            <circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none" />
+        </Icon>
+    );
+}
+
 export function StarIcon(props: IconProps) {
     return (
         <Icon {...props}>
@@ -336,16 +345,6 @@ export function KiaiMark() {
     return (
         <span role="img" aria-label="Kiai">
             <StarIcon size={12} className="icon-inline" />
-        </span>
-    );
-}
-
-// Badge of a menu or palette command: "✓" marks the option in use
-export function CommandBadge({ badge }: { badge: string }) {
-    if (badge !== "✓") return badge;
-    return (
-        <span role="img" aria-label="Selected">
-            <CheckIcon size={12} className="icon-inline" />
         </span>
     );
 }

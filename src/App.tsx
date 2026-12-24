@@ -3315,7 +3315,12 @@ export default function App() {
                 }}
                 collabViewer={collabUi.self?.role === "viewer"}
                 collabHostSave={collabHostSave}
-                onMenuOpenChange={setMenuBarOpen}
+                onMenuOpenChange={(open) => {
+                    // The key release does not reach the editor while a menu
+                    // is open
+                    if (open) clearHeldLanes();
+                    setMenuBarOpen(open);
+                }}
                 onTogglePlaytest={() => {
                     if (sideMode === "playtest") exitPlaytest(clock.getNow());
                     else startPlaytest(clock.getNow());

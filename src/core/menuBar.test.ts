@@ -4,7 +4,7 @@ import {
     type BuildPaletteCommandsContext,
     type PaletteCommandActions,
 } from "../app/buildPaletteCommands";
-import type { PaletteCommand } from "./commandPalette";
+import { filterPaletteCommands, type PaletteCommand } from "./commandPalette";
 import {
     resolveShortcuts,
     SHORTCUT_ACTIONS,
@@ -16,6 +16,8 @@ import {
     MENU_COMMAND_PALETTE_ID,
     MENU_OPEN_IMPORT_ID,
     resolveMenuItems,
+    stepMenu,
+    stepMenuItem,
 } from "./menuBar";
 import type { Chart, ChartFormat } from "./model";
 import { createReferenceSyncState } from "./reference";
@@ -40,7 +42,86 @@ describe("EDITOR_MENUS", () => {
             "Playback",
             "Tools",
             "Settings",
+            "Help",
         ]);
+    });
+
+    function idsOf(menuId: string): string[] {
+        const menu = EDITOR_MENUS.find((m) => m.id === menuId);
+        return (menu?.items ?? []).map((item) =>
+            item === "sep" ? "sep" : "prefix" in item ? item.prefix : item.id,
+        );
+    }
+
+    it("keeps layout in Settings, reference and rates in Tools", () => {
+        expect(idsOf("settings")).toEqual([
+            "app.options",
+            "app.keybinds",
+            "app.skins",
+            "sep",
+            "layout.customize",
+            "layout.reset",
+            "layout.presets",
+            "layout.preset.",
+        ]);
+        expect(idsOf("help")).toEqual([
+            "app.whats-new",
+            "app.check-updates",
+            "app.feedback",
+        ]);
+        for (const id of [
+            "file.create-rates",
+            "ref.toggle",
+            "ref.picker",
+            "ref.sync",
+            "ref.align",
+        ]) {
+            expect(idsOf("tools")).toContain(id);
+            expect(idsOf("file")).not.toContain(id);
+            expect(idsOf("playback")).not.toContain(id);
+        }
+        expect(idsOf("view")).toContain("view.swap-panes");
+        expect(idsOf("view").some((id) => id.startsWith("layout."))).toBe(false);
+    });
+});
+
+describe("menu keyboard navigation", () => {
+    const entries = resolveMenuItems(
+        [{ id: "off" }, { id: "a" }, "sep", { id: "b" }, { id: "off2" }, { id: "c" }],
+        [
+            cmd("off", { disabled: true }),
+            cmd("a"),
+            cmd("b"),
+            cmd("off2", { disabled: true }),
+            cmd("c"),
+        ],
+    );
+
+    it("goes through the items, skipping separators and disabled ones", () => {
+        expect(stepMenuItem(entries, null, "ArrowDown")).toBe("a");
+        expect(stepMenuItem(entries, "a", "ArrowDown")).toBe("b");
+        expect(stepMenuItem(entries, "b", "ArrowDown")).toBe("c");
+        expect(stepMenuItem(entries, "c", "ArrowUp")).toBe("b");
+        expect(stepMenuItem(entries, null, "ArrowUp")).toBe("c");
+    });
+
+    it("wraps around and jumps to the ends", () => {
+        expect(stepMenuItem(entries, "c", "ArrowDown")).toBe("a");
+        expect(stepMenuItem(entries, "a", "ArrowUp")).toBe("c");
+        expect(stepMenuItem(entries, "b", "Home")).toBe("a");
+        expect(stepMenuItem(entries, "b", "End")).toBe("c");
+    });
+
+    it("has nowhere to go without enabled items", () => {
+        expect(stepMenuItem([], null, "ArrowDown")).toBeNull();
+        expect(stepMenuItem(entries.slice(0, 1), null, "Home")).toBeNull();
+    });
+
+    it("changes menu to both sides, wrapping around", () => {
+        expect(stepMenu(EDITOR_MENUS, "file", 1)).toBe("edit");
+        expect(stepMenu(EDITOR_MENUS, "edit", -1)).toBe("file");
+        expect(stepMenu(EDITOR_MENUS, "file", -1)).toBe("help");
+        expect(stepMenu(EDITOR_MENUS, "help", 1)).toBe("file");
     });
 });
 
@@ -107,7 +188,7 @@ describe("resolveMenuItems", () => {
             ],
             [
                 cmd("layout.presets"),
-                cmd("layout.preset.a", { badge: "✓" }),
+                cmd("layout.preset.a", { selected: true }),
                 cmd("layout.preset.b"),
                 cmd("other"),
             ],
@@ -118,7 +199,7 @@ describe("resolveMenuItems", () => {
             "layout.preset.b",
             "other",
         ]);
-        expect(entries[1]).toMatchObject({ badge: "✓" });
+        expect(entries[1]).toMatchObject({ selected: true });
         expect(
             resolveMenuItems([{ prefix: "layout.preset." }], [cmd("x")]),
         ).toEqual([]);
@@ -300,9 +381,9 @@ describe("palette commands for minimap, playback and settings", () => {
             actions: recordingActions(calls),
         });
         const editor = byId(commands, "view.minimap-editor");
-        expect(editor.badge).toBe("Hidden");
+        expect(editor.checked).toBe(false);
         expect(editor.shortcut).toBe("Ctrl+M");
-        expect(byId(commands, "view.minimap-reference").badge).toBe("Shown");
+        expect(byId(commands, "view.minimap-reference").checked).toBe(true);
         editor.run();
         byId(commands, "view.minimap-reference").run();
         byId(commands, "view.reset-minimap").run();
@@ -328,8 +409,8 @@ describe("palette commands for minimap, playback and settings", () => {
         const ids = new Set(playtest.map((c) => c.id));
         expect(ids.has("play.playtest-sv")).toBe(true);
         expect(ids.has("play.playtest-hitsounds")).toBe(true);
-        expect(byId(playtest, "play.playtest-judgment.default").badge).toBe(
-            "✓",
+        expect(byId(playtest, "play.playtest-judgment.default").selected).toBe(
+            true,
         );
         expect(byId(playtest, "play.playtest-judgment.mapOd").title).toBe(
             "Playtest Judgment: Map OD8",
@@ -367,7 +448,7 @@ describe("palette commands for minimap, playback and settings", () => {
         ]);
     });
 
-    it("toggles stored settings and reflects them in the badge", () => {
+    it("toggles stored settings and reflects them in the state", () => {
         const calls: unknown[][] = [];
         const commands = editorCommands("osu", {
             sideMode: "playtest",
@@ -378,8 +459,8 @@ describe("palette commands for minimap, playback and settings", () => {
             },
             actions: recordingActions(calls),
         });
-        expect(byId(commands, "audio.mute-master").badge).toBe("Muted");
-        expect(byId(commands, "audio.mute-music").badge).toBe("On");
+        expect(byId(commands, "audio.mute-master").checked).toBe(true);
+        expect(byId(commands, "audio.mute-music").checked).toBe(false);
         expect(byId(commands, "app.discord-details").disabled).toBe(true);
         for (const id of [
             "audio.mute-master",
@@ -419,7 +500,7 @@ describe("palette commands for minimap, playback and settings", () => {
                 settings: { ...DEFAULT_SETTINGS, musicMuted: true },
                 actions: recordingActions(calls),
             });
-            expect(byId(commands, "audio.mute-music").badge).toBe("Muted");
+            expect(byId(commands, "audio.mute-music").checked).toBe(true);
             for (const id of [
                 "audio.mute-master",
                 "audio.mute-music",
@@ -444,7 +525,7 @@ describe("palette commands for minimap, playback and settings", () => {
         byId(home, "home.music").run();
         byId(home, "home.map-names.smart").run();
         byId(home, "app.whats-new").run();
-        expect(byId(home, "home.map-names.set").badge).toBe("✓");
+        expect(byId(home, "home.map-names.set").selected).toBe(true);
         const library = editorCommands("osu", { view: "library", actions });
         byId(library, "lib.preview.map").run();
         byId(library, "view.fps").run();
@@ -481,5 +562,163 @@ describe("palette commands for minimap, playback and settings", () => {
                 "view.reset-fps-position",
             ).disabled,
         ).toBe(false);
+    });
+});
+
+// Every command of every view, with each pane open
+function allCommands(
+    overrides: Partial<BuildPaletteCommandsContext> = {},
+): PaletteCommand[] {
+    return [
+        ...editorCommands("osu", overrides),
+        ...editorCommands("ssc", overrides),
+        ...editorCommands("osu", { ...overrides, sideMode: "playtest" }),
+        ...editorCommands("osu", { ...overrides, view: "home" }),
+        ...editorCommands("osu", {
+            ...overrides,
+            view: "library",
+            libraries: [
+                { id: "lazer", kind: "osu-lazer" },
+            ] as unknown as BuildPaletteCommandsContext["libraries"],
+        }),
+    ];
+}
+
+describe("on / off and option states", () => {
+    it("never mixes both states, nor writes a state as text", () => {
+        const wrong = allCommands().filter(
+            (c) =>
+                (c.checked !== undefined && c.selected !== undefined) ||
+                /^(on|off|shown|hidden|open|closed|active|muted|✓)$/i.test(
+                    c.badge ?? "",
+                ),
+        );
+        expect(wrong.map((c) => c.id)).toEqual([]);
+    });
+
+    it("checks what is shown, and mute while it is muted", () => {
+        const shown = editorCommands("osu");
+        const hidden = editorCommands("osu", {
+            notesHidden: true,
+            playfieldHidden: true,
+            settings: { ...DEFAULT_SETTINGS, masterMuted: true },
+        });
+        for (const [id, title] of [
+            ["view.hide-notes", "Show Notes"],
+            ["view.hide-playfield", "Show Playfield"],
+        ]) {
+            expect(byId(shown, id)).toMatchObject({ title, checked: true });
+            expect(byId(hidden, id)).toMatchObject({ title, checked: false });
+        }
+        expect(byId(shown, "audio.mute-master").checked).toBe(false);
+        expect(byId(hidden, "audio.mute-master").checked).toBe(true);
+    });
+
+    it("selects one option of each group", () => {
+        const commands = editorCommands("osu", {
+            mode: "ln",
+            settings: { ...DEFAULT_SETTINGS, audioVisualMode: "spectrogram" },
+            layoutPresets: [
+                { id: "a", name: "A" },
+                { id: "b", name: "B" },
+            ],
+            activeLayoutPresetId: "b",
+        });
+        const selected = (prefix: string) =>
+            commands
+                .filter((c) => c.id.startsWith(prefix) && c.selected)
+                .map((c) => c.id);
+        expect(selected("tool.")).toEqual(["tool.ln"]);
+        expect(selected("view.audio-")).toEqual(["view.audio-spectrogram"]);
+        expect(selected("layout.preset.")).toEqual(["layout.preset.b"]);
+    });
+
+    it("gives the menus the same state as the palette", () => {
+        const [notes, off] = resolveMenuItems(
+            [{ id: "view.hide-notes" }, { id: "view.audio-off" }],
+            editorCommands("osu", {
+                notesHidden: true,
+                settings: { ...DEFAULT_SETTINGS, audioVisualMode: "off" },
+            }),
+        );
+        expect(notes).toMatchObject({ checked: false, selected: undefined });
+        expect(off).toMatchObject({ checked: undefined, selected: true });
+    });
+});
+
+describe("commands found by their former titles", () => {
+    // Titles up to 1.1.2 of the commands that were renamed
+    const FORMER_TITLES: readonly (readonly [id: string, title: string])[] = [
+        ["audio.mute-master", "Toggle Mute All Audio"],
+        ["audio.mute-music", "Toggle Mute Music"],
+        ["app.discord", "Toggle Discord Rich Presence"],
+        ["app.discord-details", "Toggle Discord Map Details (Title & Difficulty)"],
+        ["view.fps", "Toggle FPS Counter"],
+        ["home.music", "Pause / Resume Home Music"],
+        ["lib.preview.diff", "Toggle Library Audio Preview (Off / Diff)"],
+        ["lib.lazer-links", "Toggle Hide osu!lazer Stable Links"],
+        ["dev.collab-loopback", "Toggle Collab Test Mode (Loopback)"],
+        ["collab.allow-new", "Collab: Toggle Allow New Mappers"],
+        ["collab.auto-download", "Collab: Toggle Auto-download New Map Files"],
+        ["collab.auto-accept", "Collab: Toggle Auto-accept Uploads from Guests"],
+        ["ref.toggle", "Open Reference Map"],
+        ["ref.toggle", "Close Reference Map"],
+        ["ref.sync", "Toggle Reference Sync"],
+        ["ref.sv", "Toggle Reference SV"],
+        ["tool.keyboard", "Toggle Keyboard Placement Mode"],
+        ["timing.sv-preview", "Toggle SV Preview"],
+        ["view.upscroll", "Toggle Upscroll / Downscroll"],
+        ["view.playtest-upscroll", "Toggle Playtest Upscroll / Downscroll"],
+        ["view.timing-lines", "Toggle Timing Lines (Red / Green / Gimmicks)"],
+        ["view.rate-scroll", "Toggle Scroll Speed Kept at Any Rate"],
+        ["view.hide-notes", "Toggle Hide Notes (Inspect Audio)"],
+        ["view.hide-playfield", "Toggle Hide Playfield (Clean BG / Video)"],
+        ["view.minimap-editor", "Toggle Editor Minimap"],
+        ["view.minimap-reference", "Toggle Reference Minimap"],
+        ["view.video", "Toggle Background Video"],
+        ["view.inspector", "Toggle Dock Panels"],
+        ["view.plugins-drawer", "Toggle Plugins Panel"],
+        ["view.fast-scroll", "Toggle Fast Scroll While Playing"],
+        ["view.invert-scroll", "Toggle Invert Wheel Scroll"],
+        ["play.playtest-auto", "Toggle Playtest Auto Play"],
+        ["play.playtest-sv", "Toggle Playtest SV"],
+        ["play.playtest-hitsounds", "Toggle Playtest Hitsounds"],
+        ["audio.clicks", "Toggle Hitsound Clicks"],
+        ["audio.map-hitsounds", "Toggle Map Custom Hitsounds"],
+        ["audio.equal-chord-volume", "Toggle Same Volume for Chords"],
+        ["audio.metronome", "Toggle Metronome (Beats)"],
+        ["audio.pitch", "Toggle Keep Pitch (WSOLA)"],
+        ["file.autosave", "Toggle Autosave"],
+        ["edit.smart-paste", "Toggle Smart Paste Adaptation"],
+        ["edit.rice-on-ln", "Toggle Rice on LN Bodies"],
+        ["edit.free-ghost", "Toggle Free Placement Ghost"],
+    ];
+
+    it("has each word of the former title in the title or a keyword", () => {
+        const commands = allCommands();
+        const missing: string[] = [];
+        for (const [id, title] of FORMER_TITLES) {
+            const command = byId(commands, id);
+            const text = [command.title, ...(command.keywords ?? [])]
+                .join(" ")
+                .toLowerCase();
+            for (const word of title.toLowerCase().split(/[^a-z!-]+/)) {
+                if (!text.includes(word)) missing.push(`${id}: ${word}`);
+            }
+        }
+        expect(missing).toEqual([]);
+    });
+
+    it("lists them first for what people used to type", () => {
+        const commands = editorCommands("osu");
+        for (const [query, id] of [
+            ["hide notes", "view.hide-notes"],
+            ["hide playfield", "view.hide-playfield"],
+            ["toggle metronome", "audio.metronome"],
+            ["open reference", "ref.toggle"],
+            ["downscroll", "view.upscroll"],
+        ]) {
+            expect(filterPaletteCommands(commands, query)[0].id).toBe(id);
+        }
     });
 });

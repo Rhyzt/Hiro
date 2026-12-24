@@ -273,20 +273,18 @@ function muteCommands(
     return [
         {
             id: "audio.mute-master",
-            title: "Toggle Mute All Audio",
+            title: "Mute All Audio",
             category: "Audio",
             keywords: ["mute", "master", "volume", "silence"],
-            badge: settings.masterMuted ? "Muted" : "On",
-            badgeTone: settings.masterMuted ? "warn" : "default",
+            checked: settings.masterMuted,
             run: () => actions.setSetting("masterMuted", !settings.masterMuted),
         },
         {
             id: "audio.mute-music",
-            title: "Toggle Mute Music",
+            title: "Mute Music",
             category: "Audio",
             keywords: ["mute", "music", "song", "volume"],
-            badge: settings.musicMuted ? "Muted" : "On",
-            badgeTone: settings.musicMuted ? "warn" : "default",
+            checked: settings.musicMuted,
             run: () => actions.setSetting("musicMuted", !settings.musicMuted),
         },
     ];
@@ -300,11 +298,10 @@ function discordCommands(
     return [
         {
             id: "app.discord",
-            title: "Toggle Discord Rich Presence",
+            title: "Discord Rich Presence",
             category: "View",
             keywords: ["discord", "presence", "rpc", "status", "activity"],
-            badge: settings.discordPresenceEnabled ? "ON" : "OFF",
-            badgeTone: settings.discordPresenceEnabled ? "ok" : "default",
+            checked: settings.discordPresenceEnabled,
             run: () =>
                 actions.setSetting(
                     "discordPresenceEnabled",
@@ -313,11 +310,10 @@ function discordCommands(
         },
         {
             id: "app.discord-details",
-            title: "Toggle Discord Map Details (Title & Difficulty)",
+            title: "Discord Map Details (Title & Difficulty)",
             category: "View",
             keywords: ["discord", "privacy", "title", "difficulty"],
-            badge: settings.discordShowMapDetails ? "Shown" : "Hidden",
-            badgeTone: settings.discordShowMapDetails ? "ok" : "default",
+            checked: settings.discordShowMapDetails,
             disabled: !settings.discordPresenceEnabled,
             disabledReason: "Discord Rich Presence is off",
             run: () =>
@@ -414,11 +410,10 @@ function buildHomeCommands(
         },
         {
             id: "home.music",
-            title: "Pause / Resume Home Music",
+            title: "Home Music",
             category: "Audio",
-            keywords: ["song", "background", "play", "stop"],
-            badge: settings.homeMusicPaused ? "Paused" : "ON",
-            badgeTone: settings.homeMusicPaused ? "warn" : "ok",
+            keywords: ["pause", "resume", "song", "background", "play", "stop"],
+            checked: !settings.homeMusicPaused,
             disabled: session !== null,
             disabledReason: "Home music is off while a map is open",
             run: actions.toggleHomeMusic,
@@ -429,9 +424,7 @@ function buildHomeCommands(
                 title: `Home Map Names: ${nameMode.label}`,
                 category: "View",
                 keywords: ["title", "difficulty", "recent", "name"],
-                badge:
-                    settings.homeMapNameMode === nameMode.id ? "✓" : undefined,
-                badgeTone: "accent",
+                selected: settings.homeMapNameMode === nameMode.id,
                 run: () => actions.setSetting("homeMapNameMode", nameMode.id),
             }),
         ),
@@ -490,10 +483,9 @@ function buildHomeCommands(
         ...updateCommands(actions),
         {
             id: "view.fps",
-            title: "Toggle FPS Counter",
+            title: "FPS Counter",
             category: "View",
-            badge: settings.showFpsCounter ? "ON" : "OFF",
-            badgeTone: settings.showFpsCounter ? "ok" : "default",
+            checked: settings.showFpsCounter,
             run: () =>
                 actions.setSetting("showFpsCounter", !settings.showFpsCounter),
         },
@@ -557,40 +549,35 @@ function buildLibraryCommands(
             id: "lib.sort.title",
             title: "Sort Library by Title (A–Z)",
             category: "View",
-            badge: settings.librarySortBy === "title" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: settings.librarySortBy === "title",
             run: () => actions.setSetting("librarySortBy", "title"),
         },
         {
             id: "lib.sort.artist",
             title: "Sort Library by Artist (A–Z)",
             category: "View",
-            badge: settings.librarySortBy === "artist" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: settings.librarySortBy === "artist",
             run: () => actions.setSetting("librarySortBy", "artist"),
         },
         {
             id: "lib.sort.mapper",
             title: "Sort Library by Mapper (A–Z)",
             category: "View",
-            badge: settings.librarySortBy === "mapper" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: settings.librarySortBy === "mapper",
             run: () => actions.setSetting("librarySortBy", "mapper"),
         },
         {
             id: "lib.sort.recent",
             title: "Sort Library by Recently Modified",
             category: "View",
-            badge: settings.librarySortBy === "recent" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: settings.librarySortBy === "recent",
             run: () => actions.setSetting("librarySortBy", "recent"),
         },
         {
             id: "lib.sort.bpm",
             title: "Sort Library by BPM",
             category: "View",
-            badge: settings.librarySortBy === "bpm" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: settings.librarySortBy === "bpm",
             run: () => actions.setSetting("librarySortBy", "bpm"),
         },
         {
@@ -598,14 +585,15 @@ function buildLibraryCommands(
             title: "Shuffle Library Order (Random)",
             category: "View",
             keywords: ["random", "shuffle"],
+            selected: settings.librarySortBy === "random",
             run: actions.shuffleLibraryOrder,
         },
         {
             id: "lib.preview.diff",
-            title: "Toggle Library Audio Preview (Off / Diff)",
+            title: "Library Audio Preview (Diff)",
             category: "Audio",
-            badge: settings.libraryAutoPreviewDiff ? "ON" : "OFF",
-            badgeTone: settings.libraryAutoPreviewDiff ? "ok" : "default",
+            keywords: ["off"],
+            checked: settings.libraryAutoPreviewDiff,
             run: () =>
                 actions.setSetting(
                     "libraryAutoPreviewDiff",
@@ -623,10 +611,9 @@ function buildLibraryCommands(
         },
         {
             id: "view.fps",
-            title: "Toggle FPS Counter",
+            title: "FPS Counter",
             category: "View",
-            badge: settings.showFpsCounter ? "ON" : "OFF",
-            badgeTone: settings.showFpsCounter ? "ok" : "default",
+            checked: settings.showFpsCounter,
             run: () =>
                 actions.setSetting("showFpsCounter", !settings.showFpsCounter),
         },
@@ -635,10 +622,9 @@ function buildLibraryCommands(
     if (libraries.some((l) => l.kind === "osu-lazer")) {
         cmds.push({
             id: "lib.lazer-links",
-            title: "Toggle Hide osu!lazer Stable Links",
+            title: "Hide osu!lazer Stable Links",
             category: "View",
-            badge: settings.hideLazerStableLinks ? "ON" : "OFF",
-            badgeTone: settings.hideLazerStableLinks ? "ok" : "default",
+            checked: settings.hideLazerStableLinks,
             disabled: scanning,
             run: actions.toggleHideLazerStableLinks,
         });
@@ -723,13 +709,12 @@ function collabCommands(
     if (actions.toggleCollabLoopbackTest) {
         cmds.push({
             id: "dev.collab-loopback",
-            title: "Toggle Collab Test Mode (Loopback)",
+            title: "Collab Test Mode (Loopback)",
             category: "Tools",
             subtitle:
                 "Edits run through the collab op pipeline with a local sequencer",
             keywords: [...keywords, "loopback", "ops"],
-            badge: role === "loopback" ? "ON" : "OFF",
-            badgeTone: role === "loopback" ? "ok" : "default",
+            checked: role === "loopback",
             disabled:
                 role === "host" ||
                 role === "guest" ||
@@ -829,11 +814,10 @@ function collabCommands(
         const locked = ctx.collabRoomLocked === true;
         cmds.push({
             id: "collab.allow-new",
-            title: "Collab: Toggle Allow New Mappers",
+            title: "Collab: Allow New Mappers",
             category: "Tools",
             keywords: [...keywords, "lock", "close", "room", "join"],
-            badge: locked ? "OFF" : "ON",
-            badgeTone: locked ? "warn" : "ok",
+            checked: !locked,
             disabled: role !== "host",
             disabledReason: hostOnly,
             run: () => setCollabRoomLocked(!locked),
@@ -906,12 +890,11 @@ function collabHubCommands(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
     cmds.push(
         {
             id: "collab.auto-download",
-            title: "Collab: Toggle Auto-download New Map Files",
+            title: "Collab: Auto-download New Map Files",
             category: "Tools",
             subtitle: "As a guest, download files the host adds during a session",
             keywords: [...COLLAB_KEYWORDS, "download", "files", "automatic"],
-            badge: settings.collabAutoDownloadFiles ? "ON" : "OFF",
-            badgeTone: settings.collabAutoDownloadFiles ? "ok" : "default",
+            checked: settings.collabAutoDownloadFiles,
             run: () =>
                 actions.setSetting(
                     "collabAutoDownloadFiles",
@@ -920,12 +903,11 @@ function collabHubCommands(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
         },
         {
             id: "collab.auto-accept",
-            title: "Collab: Toggle Auto-accept Uploads from Guests",
+            title: "Collab: Auto-accept Uploads from Guests",
             category: "Tools",
             subtitle: "As the host, take guests' backgrounds and hitsounds without asking",
             keywords: [...COLLAB_KEYWORDS, "upload", "accept", "automatic", "host"],
-            badge: settings.collabAutoAcceptUploads ? "ON" : "OFF",
-            badgeTone: settings.collabAutoAcceptUploads ? "ok" : "default",
+            checked: settings.collabAutoAcceptUploads,
             run: () =>
                 actions.setSetting(
                     "collabAutoAcceptUploads",
@@ -1147,14 +1129,10 @@ function buildEditorCommands(
         },
         {
             id: "ref.toggle",
-            title:
-                sideMode === "reference"
-                    ? "Close Reference Map"
-                    : "Open Reference Map",
+            title: "Reference Map",
             category: "Navigation",
-            keywords: ["ref", "compare", "split"],
-            badge: sideMode === "reference" ? "ON" : "OFF",
-            badgeTone: sideMode === "reference" ? "ok" : "default",
+            keywords: ["ref", "compare", "split", "open", "close"],
+            checked: sideMode === "reference",
             shortcut: sc("toggleReference"),
             run: actions.toggleReferenceMode,
         },
@@ -1169,13 +1147,10 @@ function buildEditorCommands(
                   },
                   {
                       id: "ref.sync",
-                      title: "Toggle Reference Sync",
+                      title: "Reference Sync",
                       category: "Navigation" as const,
                       keywords: ["ref", "unsync"],
-                      badge: refSync.synced ? "Synced" : "Unsynced",
-                      badgeTone: refSync.synced
-                          ? ("ok" as const)
-                          : ("warn" as const),
+                      checked: refSync.synced,
                       shortcut: sc("toggleReferenceSync"),
                       disabled: !refMap,
                       run: actions.toggleReferenceSync,
@@ -1190,13 +1165,10 @@ function buildEditorCommands(
                   },
                   {
                       id: "ref.sv",
-                      title: "Toggle Reference SV",
+                      title: "Reference SV",
                       category: "Navigation" as const,
                       keywords: ["ref", "scroll velocity", "sv"],
-                      badge: settings.referenceSvOn ? "ON" : "OFF",
-                      badgeTone: settings.referenceSvOn
-                          ? ("ok" as const)
-                          : ("default" as const),
+                      checked: settings.referenceSvOn,
                       run: () =>
                           actions.setSetting(
                               "referenceSvOn",
@@ -1352,8 +1324,7 @@ function buildEditorCommands(
             id: "tool.edit",
             title: "Tool: Edit / Select",
             category: "Tools",
-            badge: mode === "edit" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: mode === "edit",
             shortcut: sc("modeEdit"),
             run: () => actions.setMode("edit"),
         },
@@ -1361,8 +1332,7 @@ function buildEditorCommands(
             id: "tool.rice",
             title: "Tool: Rice Note",
             category: "Tools",
-            badge: mode === "rice" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: mode === "rice",
             shortcut: sc("modeRice"),
             run: () => actions.setMode("rice"),
         },
@@ -1370,8 +1340,7 @@ function buildEditorCommands(
             id: "tool.ln",
             title: "Tool: Long Note (LN)",
             category: "Tools",
-            badge: mode === "ln" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: mode === "ln",
             shortcut: sc("modeLn"),
             run: () => actions.setMode("ln"),
         },
@@ -1381,8 +1350,7 @@ function buildEditorCommands(
                       id: "tool.roll",
                       title: "Tool: Roll (.sm / .ssc)",
                       category: "Tools" as const,
-                      badge: mode === "roll" ? "Active" : undefined,
-                      badgeTone: "accent" as const,
+                      selected: mode === "roll",
                       shortcut: sc("modeRoll"),
                       run: () => actions.setMode("roll"),
                   },
@@ -1394,8 +1362,7 @@ function buildEditorCommands(
                       id: "tool.mine",
                       title: "Tool: Mine",
                       category: "Tools" as const,
-                      badge: mode === "mine" ? "Active" : undefined,
-                      badgeTone: "accent" as const,
+                      selected: mode === "mine",
                       shortcut: sc("modeMine"),
                       run: () => actions.setMode("mine"),
                   },
@@ -1407,8 +1374,7 @@ function buildEditorCommands(
                       id: "tool.lift",
                       title: "Tool: Lift (.sm / .ssc)",
                       category: "Tools" as const,
-                      badge: mode === "lift" ? "Active" : undefined,
-                      badgeTone: "accent" as const,
+                      selected: mode === "lift",
                       shortcut: sc("modeLift"),
                       run: () => actions.setMode("lift"),
                   },
@@ -1416,11 +1382,10 @@ function buildEditorCommands(
             : []),
         {
             id: "tool.keyboard",
-            title: "Toggle Keyboard Placement Mode",
+            title: "Keyboard Placement Mode",
             category: "Tools",
             keywords: ["livemap", "keys", "kb"],
-            badge: keyboardMode ? "ON" : "OFF",
-            badgeTone: keyboardMode ? "ok" : "default",
+            checked: keyboardMode,
             shortcut: sc("toggleKeyboardMode"),
             run: actions.toggleKeyboardMode,
         },
@@ -1629,11 +1594,10 @@ function buildEditorCommands(
         // Timing, Breaks & Sections
         {
             id: "timing.sv-preview",
-            title: "Toggle SV Preview",
+            title: "SV Preview",
             category: "Timing",
             keywords: ["sv", "scroll", "gimmicks"],
-            badge: svPreview ? "ON" : "OFF",
-            badgeTone: svPreview ? "ok" : "default",
+            checked: svPreview,
             run: actions.toggleSvPreview,
         },
         ...(isOsuOrQua
@@ -1712,8 +1676,7 @@ function buildEditorCommands(
             title: "Audio Visual: Off",
             category: "View",
             keywords: ["waveform", "spectrogram", "hide"],
-            badge: settings.audioVisualMode === "off" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: settings.audioVisualMode === "off",
             run: () => {
                 actions.setSetting("audioVisualMode", "off");
                 actions.setSetting("waveformOn", false);
@@ -1724,9 +1687,7 @@ function buildEditorCommands(
             title: "Audio Visual: Waveform",
             category: "View",
             keywords: ["wf", "rgb"],
-            badge:
-                settings.audioVisualMode === "waveform" ? "Active" : undefined,
-            badgeTone: "accent",
+            selected: settings.audioVisualMode === "waveform",
             run: () => {
                 actions.setSetting("audioVisualMode", "waveform");
                 actions.setSetting("waveformOn", true);
@@ -1737,11 +1698,7 @@ function buildEditorCommands(
             title: "Audio Visual: Spectrogram",
             category: "View",
             keywords: ["spec", "fft", "frequency"],
-            badge:
-                settings.audioVisualMode === "spectrogram"
-                    ? "Active"
-                    : undefined,
-            badgeTone: "accent",
+            selected: settings.audioVisualMode === "spectrogram",
             run: () => {
                 actions.setSetting("audioVisualMode", "spectrogram");
                 actions.setSetting("waveformOn", false);
@@ -1779,28 +1736,24 @@ function buildEditorCommands(
                 title: `Spectrogram Palette: ${palette.label}`,
                 category: "View",
                 keywords: ["spectrogram", "palette", "colors", "theme"],
-                badge:
-                    settings.spectrogramPalette === palette.id ? "✓" : undefined,
-                badgeTone: "accent",
+                selected: settings.spectrogramPalette === palette.id,
                 run: () => actions.setSetting("spectrogramPalette", palette.id),
             }),
         ),
         {
             id: "view.upscroll",
-            title: "Toggle Upscroll / Downscroll",
+            title: "Upscroll",
             category: "View",
-            keywords: ["scroll", "direction"],
-            badge: settings.upscroll ? "Upscroll" : "Downscroll",
-            badgeTone: settings.upscroll ? "accent" : "default",
+            keywords: ["downscroll", "scroll", "direction"],
+            checked: settings.upscroll,
             run: () => actions.setSetting("upscroll", !settings.upscroll),
         },
         {
             id: "view.playtest-upscroll",
-            title: "Toggle Playtest Upscroll / Downscroll",
+            title: "Playtest Upscroll",
             category: "View",
-            keywords: ["scroll", "direction", "playtest", "test"],
-            badge: settings.playtestUpscroll ? "Upscroll" : "Downscroll",
-            badgeTone: settings.playtestUpscroll ? "accent" : "default",
+            keywords: ["downscroll", "scroll", "direction", "playtest", "test"],
+            checked: settings.playtestUpscroll,
             run: () =>
                 actions.setSetting(
                     "playtestUpscroll",
@@ -1809,11 +1762,10 @@ function buildEditorCommands(
         },
         {
             id: "view.timing-lines",
-            title: "Toggle Timing Lines (Red / Green / Gimmicks)",
+            title: "Timing Lines (Red / Green / Gimmicks)",
             category: "View",
             keywords: ["bpm", "sv", "lines"],
-            badge: settings.showTimingLines ? "ON" : "OFF",
-            badgeTone: settings.showTimingLines ? "ok" : "default",
+            checked: settings.showTimingLines,
             run: () =>
                 actions.setSetting(
                     "showTimingLines",
@@ -1822,9 +1774,10 @@ function buildEditorCommands(
         },
         {
             id: "view.rate-scroll",
-            title: "Toggle Scroll Speed Kept at Any Rate",
+            title: "Keep Scroll Speed at Any Rate",
             category: "View",
             keywords: [
+                "kept",
                 "rate",
                 "speed",
                 "scroll",
@@ -1833,8 +1786,7 @@ function buildEditorCommands(
                 "judgment",
                 "windows",
             ],
-            badge: settings.rateIndependentScroll ? "ON" : "OFF",
-            badgeTone: settings.rateIndependentScroll ? "ok" : "default",
+            checked: settings.rateIndependentScroll,
             run: () =>
                 actions.setSetting(
                     "rateIndependentScroll",
@@ -1872,31 +1824,29 @@ function buildEditorCommands(
         },
         {
             id: "view.hide-notes",
-            title: "Toggle Hide Notes (Inspect Audio)",
+            title: "Show Notes",
             category: "View",
-            badge: notesHidden ? "Hidden" : "Shown",
-            badgeTone: notesHidden ? "warn" : "default",
+            keywords: ["hide", "inspect", "audio"],
+            checked: !notesHidden,
             shortcut: sc("toggleHideNotes"),
             run: actions.toggleNotesHidden,
         },
         {
             id: "view.hide-playfield",
-            title: "Toggle Hide Playfield (Clean BG / Video)",
+            title: "Show Playfield",
             category: "View",
-            keywords: ["bg", "clean", "video"],
-            badge: playfieldHidden ? "Hidden" : "Shown",
-            badgeTone: playfieldHidden ? "warn" : "default",
+            keywords: ["hide", "bg", "clean", "video"],
+            checked: !playfieldHidden,
             shortcut: sc("toggleHidePlayfield"),
             run: actions.togglePlayfieldHidden,
         },
         {
             id: "view.minimap-editor",
-            title: "Toggle Editor Minimap",
+            title: "Show Editor Minimap",
             category: "View",
             subtitle: editorPaneLabel,
             keywords: ["minimap", "overview", "preview", "hide", "show"],
-            badge: editorMinimapHidden ? "Hidden" : "Shown",
-            badgeTone: editorMinimapHidden ? "warn" : "default",
+            checked: !editorMinimapHidden,
             shortcut: sc("toggleMinimap"),
             run: () => actions.toggleMinimap("editor"),
         },
@@ -1904,40 +1854,36 @@ function buildEditorCommands(
             ? [
                   {
                       id: "view.minimap-reference",
-                      title: "Toggle Reference Minimap",
+                      title: "Show Reference Minimap",
                       category: "View" as const,
                       keywords: ["minimap", "reference", "ref", "hide", "show"],
-                      badge: referenceMinimapHidden ? "Hidden" : "Shown",
-                      badgeTone: referenceMinimapHidden
-                          ? ("warn" as const)
-                          : ("default" as const),
+                      checked: !referenceMinimapHidden,
                       run: () => actions.toggleMinimap("reference"),
                   },
               ]
             : []),
         {
             id: "view.video",
-            title: "Toggle Background Video",
+            title: "Background Video",
             category: "View",
             keywords: ["mv", "mp4", "webm"],
-            badge: settings.videoEnabled ? "ON" : "OFF",
-            badgeTone: settings.videoEnabled ? "ok" : "default",
+            checked: settings.videoEnabled,
             run: () =>
                 actions.setSetting("videoEnabled", !settings.videoEnabled),
         },
         {
             id: "view.inspector",
-            title: "Toggle Dock Panels",
+            title: "Dock Panels",
             category: "View",
             keywords: ["inspector", "panels", "dock", "sidebar"],
-            badge: inspectorOpen ? "Open" : "Closed",
+            checked: inspectorOpen,
             run: actions.toggleInspector,
         },
         {
             id: "view.plugins-drawer",
-            title: "Toggle Plugins Panel",
+            title: "Plugins Panel",
             category: "Plugins",
-            badge: pluginsOpen ? "Open" : "Closed",
+            checked: pluginsOpen,
             run: actions.togglePluginsDrawer,
         },
         {
@@ -2074,11 +2020,10 @@ function buildEditorCommands(
         },
         {
             id: "view.fast-scroll",
-            title: "Toggle Fast Scroll While Playing",
+            title: "Fast Scroll While Playing",
             category: "View",
             keywords: ["wheel", "beats", "scroll"],
-            badge: settings.fastScrollOnPlay ? "ON" : "OFF",
-            badgeTone: settings.fastScrollOnPlay ? "ok" : "default",
+            checked: settings.fastScrollOnPlay,
             run: () =>
                 actions.setSetting(
                     "fastScrollOnPlay",
@@ -2087,11 +2032,10 @@ function buildEditorCommands(
         },
         {
             id: "view.invert-scroll",
-            title: "Toggle Invert Wheel Scroll",
+            title: "Invert Wheel Scroll",
             category: "View",
             keywords: ["wheel", "direction", "scroll"],
-            badge: settings.invertScroll ? "ON" : "OFF",
-            badgeTone: settings.invertScroll ? "ok" : "default",
+            checked: settings.invertScroll,
             run: () =>
                 actions.setSetting("invertScroll", !settings.invertScroll),
         },
@@ -2120,24 +2064,18 @@ function buildEditorCommands(
                   },
                   {
                       id: "play.playtest-auto",
-                      title: "Toggle Playtest Auto Play",
+                      title: "Playtest Auto Play",
                       category: "Navigation" as const,
                       keywords: ["autoplay", "bot", "demo"],
-                      badge: playtestAuto ? "ON" : "OFF",
-                      badgeTone: playtestAuto
-                          ? ("ok" as const)
-                          : ("default" as const),
+                      checked: playtestAuto,
                       run: actions.togglePlaytestAuto,
                   },
                   {
                       id: "play.playtest-sv",
-                      title: "Toggle Playtest SV",
+                      title: "Playtest SV",
                       category: "Navigation" as const,
                       keywords: ["playtest", "scroll velocity", "sv"],
-                      badge: settings.playtestSvOn ? "ON" : "OFF",
-                      badgeTone: settings.playtestSvOn
-                          ? ("ok" as const)
-                          : ("default" as const),
+                      checked: settings.playtestSvOn,
                       run: () =>
                           actions.setSetting(
                               "playtestSvOn",
@@ -2146,13 +2084,10 @@ function buildEditorCommands(
                   },
                   {
                       id: "play.playtest-hitsounds",
-                      title: "Toggle Playtest Hitsounds",
+                      title: "Playtest Hitsounds",
                       category: "Navigation" as const,
                       keywords: ["playtest", "hs", "hitsound", "clicks"],
-                      badge: settings.playtestHitsoundsOn ? "ON" : "OFF",
-                      badgeTone: settings.playtestHitsoundsOn
-                          ? ("ok" as const)
-                          : ("default" as const),
+                      checked: settings.playtestHitsoundsOn,
                       run: () =>
                           actions.setSetting(
                               "playtestHitsoundsOn",
@@ -2171,11 +2106,7 @@ function buildEditorCommands(
                           title: `Playtest Judgment: ${label}`,
                           category: "Navigation",
                           keywords: ["playtest", "judgment", "windows", "od"],
-                          badge:
-                              settings.playtestJudgmentMode === judgment
-                                  ? "✓"
-                                  : undefined,
-                          badgeTone: "accent",
+                          selected: settings.playtestJudgmentMode === judgment,
                           run: () =>
                               actions.setSetting(
                                   "playtestJudgmentMode",
@@ -2188,30 +2119,27 @@ function buildEditorCommands(
         ...optionsTabCommands(actions),
         {
             id: "audio.clicks",
-            title: "Toggle Hitsound Clicks",
+            title: "Hitsound Clicks",
             category: "Audio",
             keywords: ["hs", "hitsound"],
-            badge: settings.clicksOn ? "ON" : "OFF",
-            badgeTone: settings.clicksOn ? "ok" : "default",
+            checked: settings.clicksOn,
             run: actions.toggleClicks,
         },
         {
             id: "audio.map-hitsounds",
-            title: "Toggle Map Custom Hitsounds",
+            title: "Map Custom Hitsounds",
             category: "Audio",
             keywords: ["hs", "keysound"],
-            badge: settings.mapHitsoundsOn ? "ON" : "OFF",
-            badgeTone: settings.mapHitsoundsOn ? "ok" : "default",
+            checked: settings.mapHitsoundsOn,
             run: () =>
                 actions.setSetting("mapHitsoundsOn", !settings.mapHitsoundsOn),
         },
         {
             id: "audio.equal-chord-volume",
-            title: "Toggle Same Volume for Chords",
+            title: "Same Volume for Chords",
             category: "Audio",
             keywords: ["hs", "hitsound", "chord", "jump", "volume", "loud"],
-            badge: settings.equalChordVolume ? "ON" : "OFF",
-            badgeTone: settings.equalChordVolume ? "ok" : "default",
+            checked: settings.equalChordVolume,
             run: () =>
                 actions.setSetting(
                     "equalChordVolume",
@@ -2220,21 +2148,19 @@ function buildEditorCommands(
         },
         {
             id: "audio.metronome",
-            title: "Toggle Metronome (Beats)",
+            title: "Metronome (Beats)",
             category: "Audio",
             keywords: ["beats", "tick"],
-            badge: settings.metronomeOn ? "ON" : "OFF",
-            badgeTone: settings.metronomeOn ? "ok" : "default",
+            checked: settings.metronomeOn,
             run: actions.toggleMetronome,
         },
         {
             id: "audio.pitch",
-            title: "Toggle Keep Pitch (WSOLA)",
+            title: "Keep Pitch (WSOLA)",
             category: "Audio",
             keywords: ["rate", "speed"],
             shortcut: sc("togglePreservePitch"),
-            badge: settings.preservePitch ? "ON" : "OFF",
-            badgeTone: settings.preservePitch ? "ok" : "default",
+            checked: settings.preservePitch,
             run: () =>
                 actions.setSetting("preservePitch", !settings.preservePitch),
         },
@@ -2277,31 +2203,28 @@ function buildEditorCommands(
         },
         {
             id: "file.autosave",
-            title: "Toggle Autosave",
+            title: "Autosave",
             category: "File",
             keywords: ["autosave", "background", "backup", "save"],
-            badge: settings.autosaveEnabled ? "ON" : "OFF",
-            badgeTone: settings.autosaveEnabled ? "ok" : "default",
+            checked: settings.autosaveEnabled,
             run: () =>
                 actions.setSetting("autosaveEnabled", !settings.autosaveEnabled),
         },
         {
             id: "edit.smart-paste",
-            title: "Toggle Smart Paste Adaptation",
+            title: "Smart Paste Adaptation",
             category: "Edit",
             keywords: ["paste", "convert", "rolls", "fake", "formats"],
-            badge: settings.smartPasteAdapt ? "ON" : "OFF",
-            badgeTone: settings.smartPasteAdapt ? "ok" : "default",
+            checked: settings.smartPasteAdapt,
             run: () =>
                 actions.setSetting("smartPasteAdapt", !settings.smartPasteAdapt),
         },
         {
             id: "edit.rice-on-ln",
-            title: "Toggle Rice on LN Bodies",
+            title: "Rice on LN Bodies",
             category: "Edit",
             keywords: ["overlap", "stack", "long note", "place"],
-            badge: settings.riceOnLn ? "ON" : "OFF",
-            badgeTone: settings.riceOnLn ? "ok" : "default",
+            checked: settings.riceOnLn,
             shortcut: sc("toggleRiceOnLn"),
             disabled: !supportsRiceOnLn(activeFormat),
             disabledReason: "StepMania drops an LN with a rice on it",
@@ -2309,11 +2232,10 @@ function buildEditorCommands(
         },
         {
             id: "edit.free-ghost",
-            title: "Toggle Free Placement Ghost",
+            title: "Free Placement Ghost",
             category: "Edit",
             keywords: ["snap", "mouse", "cursor", "preview", "place"],
-            badge: settings.freeGhost ? "Free" : "Snapped",
-            badgeTone: settings.freeGhost ? "accent" : "default",
+            checked: settings.freeGhost,
             shortcut: sc("toggleFreeGhost"),
             run: () => actions.setSetting("freeGhost", !settings.freeGhost),
         },
@@ -2343,10 +2265,9 @@ function buildEditorCommands(
         },
         {
             id: "view.fps",
-            title: "Toggle FPS Counter",
+            title: "FPS Counter",
             category: "View",
-            badge: settings.showFpsCounter ? "ON" : "OFF",
-            badgeTone: settings.showFpsCounter ? "ok" : "default",
+            checked: settings.showFpsCounter,
             run: () =>
                 actions.setSetting("showFpsCounter", !settings.showFpsCounter),
         },
@@ -2355,8 +2276,7 @@ function buildEditorCommands(
             title: "Layout: Customize Layout",
             category: "View",
             keywords: ["dock", "strip", "playfield", "move", "panels", "edit"],
-            badge: customizingLayout ? "ON" : "OFF",
-            badgeTone: customizingLayout ? "accent" : "default",
+            checked: customizingLayout,
             run: actions.toggleCustomizeLayout,
         },
         {
@@ -2379,8 +2299,7 @@ function buildEditorCommands(
                 title: `Layout: ${preset.name}`,
                 category: "View",
                 keywords: ["preset", "profile", "dock"],
-                badge: preset.id === activeLayoutPresetId ? "✓" : undefined,
-                badgeTone: "accent",
+                selected: preset.id === activeLayoutPresetId,
                 run: () => actions.applyLayoutPreset(preset.id),
             }),
         ),
@@ -2431,6 +2350,16 @@ function buildEditorCommands(
 export function buildPaletteCommands(
     ctx: BuildPaletteCommandsContext,
 ): PaletteCommand[] {
+    // On / off commands are named after what they turn on, and still found
+    // by "toggle"
+    return buildViewCommands(ctx).map((cmd) =>
+        cmd.checked === undefined
+            ? cmd
+            : { ...cmd, keywords: [...(cmd.keywords ?? []), "toggle"] },
+    );
+}
+
+function buildViewCommands(ctx: BuildPaletteCommandsContext): PaletteCommand[] {
     const sc: ShortcutLookup = (action) =>
         formatShortcut(ctx.shortcuts[action]) || undefined;
 

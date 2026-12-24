@@ -20,7 +20,7 @@ export interface WhatsNewView {
 
 export interface UseWhatsNewResult {
     view: WhatsNewView | null;
-    // The installed version's notes again (Settings menu, Command Palette)
+    // The installed version's notes again (Help menu, Command Palette)
     showInstalled: () => void;
     // The notes of an available update (update notice)
     showUpdateNotes: (version: string, notes: string, onInstall: () => void) => void;

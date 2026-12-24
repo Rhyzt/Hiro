@@ -29,6 +29,10 @@ export interface PaletteCommand {
     shortcut?: string;
     badge?: string;
     badgeTone?: PaletteBadgeTone;
+    // On / off commands: whether what the title names is on
+    checked?: boolean;
+    // One option of an exclusive group: whether it is the one in use
+    selected?: boolean;
     disabled?: boolean;
     disabledReason?: string;
     isPlugin?: boolean;
