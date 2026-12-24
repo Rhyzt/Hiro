@@ -115,7 +115,7 @@ function patchEmptyQuaAudio(text: string, audioFile: string): string {
 // The library entry of an imported chart. Its folder is the one of its own
 // file relative to the library, as the Rust scanners name it
 // (relative_folder_name): a package can hold several songs in subfolders.
-function importedEntry(
+export function importedEntry(
     library: LibrarySource,
     mapPath: string,
     importFolder: string,

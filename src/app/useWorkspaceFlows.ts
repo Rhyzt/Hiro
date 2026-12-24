@@ -9,6 +9,12 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { message, open } from "@tauri-apps/plugin-dialog";
 import {
+    copyDestinations,
+    isChartFileName,
+    isolateSmChart,
+    type CopyScope,
+} from "../core/copyToLibrary";
+import {
     detectChartFormat,
     parseChartText,
     resolvedChartIndex,
@@ -20,6 +26,7 @@ import { parseSmCharts } from "../core/formats/sm";
 import {
     classifyImportPath,
     finalizeExtractedPackage,
+    importedEntry,
     indexImportedChartSource,
     prepareNativeChartImport,
 } from "../core/importPackage";
@@ -53,16 +60,22 @@ import {
     isUnityRate,
     scaleOsuChartForRate,
 } from "../core/rateChart";
+import type { AssetToTrash, SetAssetScan } from "../core/unusedAssets";
 import {
     cloneLazerBeatmapset,
+    copyToLibrary,
     createNewOsuMap,
     createRateAudiosMp3,
     createSiblingOsuDifficulty,
     extractChartPackage,
     importChartSource,
     readExternalChartText,
+    resolveSongDestination,
+    scanUnusedAssets,
     tauriFs,
+    trashUnusedAssets,
 } from "../platform/tauriFs";
+import type { CopyToLibraryModal } from "../ui/CopyToLibraryModal";
 import type { ExportModalProps } from "../ui/ExportModal";
 import type { HomeView } from "../ui/HomeView";
 import { ImportTargetModal } from "../ui/ImportTargetModal";
@@ -82,7 +95,8 @@ import type {
     RateGenerationProgress,
     RateGenerationSummary,
 } from "../ui/RateCreatorModal";
-import { isConfirmOpen } from "./confirmDialog";
+import type { UnusedFilesModal } from "../ui/UnusedFilesModal";
+import { confirmDialog, isConfirmOpen } from "./confirmDialog";
 import { isCollabGuestSession, type AppView, type Session } from "./storage";
 import type { UseLibraryResult } from "./useLibrary";
 
@@ -94,6 +108,25 @@ interface RateTarget {
     library: LibrarySource;
     mapPath: string;
     chart: Chart;
+}
+
+// A set to copy to another library, and the chart it was asked from
+interface CopyTarget {
+    mapPath: string;
+    chartIndex?: number;
+    title: string;
+    artist: string;
+    diffName: string;
+    keyCount: number;
+    // The open map: its name on screen may not be saved yet
+    fromEditor?: boolean;
+    // Every chart file of the folder
+    chartFiles: string[];
+}
+
+function isSameFolder(mapPathA: string, mapPathB: string): boolean {
+    const key = (p: string) => dirName(p).replace(/\\/g, "/").toLowerCase();
+    return key(mapPathA) === key(mapPathB);
 }
 
 export type OpenMapByPath = (
@@ -108,6 +141,8 @@ export interface UseWorkspaceFlowsOptions {
     navigateTo: (next: AppView) => void;
     session: Session | null;
     chart: Chart;
+    // The open map has changes that are not on disk
+    dirty: boolean;
     library: Pick<
         UseLibraryResult,
         | "libraries"
@@ -151,6 +186,7 @@ export interface UseWorkspaceFlowsResult {
     requestNewDifficulty: () => void;
     openRateCreatorForActive: () => void;
     openExportForActiveSession: () => Promise<void>;
+    openCopyForActiveSession: () => Promise<void>;
     canCreateDifficulty: boolean;
     canCreateRates: boolean;
 
@@ -169,6 +205,8 @@ export interface UseWorkspaceFlowsResult {
         | "onExportSet"
         | "onOpenMap"
         | "onCloneLazerSet"
+        | "onCopyToLibrary"
+        | "onFindUnusedFiles"
     >;
     importModalProps: ComponentProps<typeof ImportTargetModal> | null;
     newChartModalProps: ComponentProps<typeof NewChartModal> | null;
@@ -176,6 +214,8 @@ export interface UseWorkspaceFlowsResult {
     rateCreatorModalProps: ComponentProps<typeof RateCreatorModal> | null;
     exportModalProps: ExportModalProps | null;
     lazerCopyModalProps: ComponentProps<typeof LazerCopyModal> | null;
+    copyToLibraryModalProps: ComponentProps<typeof CopyToLibraryModal> | null;
+    unusedFilesModalProps: ComponentProps<typeof UnusedFilesModal> | null;
 }
 
 export function useWorkspaceFlows(
@@ -189,6 +229,7 @@ export function useWorkspaceFlows(
         navigateTo,
         session,
         chart,
+        dirty,
         library,
         onOpenMap,
         guardUnsaved,
@@ -215,6 +256,7 @@ export function useWorkspaceFlows(
     const [importTargetId, setImportTargetId] =
         useState<string>(HIRO_LIBRARY_ID);
     const [rememberImportTarget, setRememberImportTarget] = useState(false);
+    const [importPack, setImportPack] = useState<string | null>(null);
     const [dragOver, setDragOver] = useState(false);
     const dropSeqRef = useRef(0);
 
@@ -264,6 +306,26 @@ export function useWorkspaceFlows(
         useState<string>(HIRO_LIBRARY_ID);
     const [cloningLazer, setCloningLazer] = useState(false);
 
+    const [copyTarget, setCopyTarget] = useState<CopyTarget | null>(null);
+    const copyTargetRef = useRef(copyTarget);
+    copyTargetRef.current = copyTarget;
+    const [copyScope, setCopyScope] = useState<CopyScope>("set");
+    const [copyLibraryId, setCopyLibraryId] = useState<string>(HIRO_LIBRARY_ID);
+    const [copyPack, setCopyPack] = useState<string | null>(null);
+    const [keepOnlineIds, setKeepOnlineIds] = useState(false);
+    const [copying, setCopying] = useState(false);
+
+    const [unusedFiles, setUnusedFiles] = useState<{
+        library: LibrarySource;
+        mapPath: string;
+        title: string;
+        scan: SetAssetScan | null;
+        blocked: string | null;
+    } | null>(null);
+    const unusedFilesRef = useRef(unusedFiles);
+    unusedFilesRef.current = unusedFiles;
+    const [deletingUnused, setDeletingUnused] = useState(false);
+
     // Event handlers registered once would see old values; these refs keep
     // them pointing at the latest ones.
     const viewRef = useRef<AppView>(view);
@@ -284,7 +346,9 @@ export function useWorkspaceFlows(
             pendingImportOpenRef.current ||
             newDiffOpenRef.current ||
             exportOpenRef.current ||
-            pendingLazerRef.current !== null
+            pendingLazerRef.current !== null ||
+            copyTargetRef.current !== null ||
+            unusedFilesRef.current !== null
         );
     }
 
@@ -549,9 +613,29 @@ export function useWorkspaceFlows(
         }
     }
 
+    // Where new songs of a library go. StepMania keeps them in packs, inside
+    // the songs folder of the game; `indexed` is the library seen from the
+    // folder its scanner names them from.
+    async function songDestination(
+        target: LibrarySource,
+        pack: string | null,
+    ): Promise<{ root: string; songRoot?: string; indexed: LibrarySource }> {
+        if (target.kind !== "stepmania") {
+            return { root: target.rootPath, indexed: target };
+        }
+        const songs = await resolveSongDestination(target, null);
+        const chosen = await resolveSongDestination(target, pack);
+        return {
+            root: songs.targetRoot,
+            songRoot: chosen.targetRoot,
+            indexed: { ...target, rootPath: chosen.folderBase },
+        };
+    }
+
     async function importEntriesIntoLibrary(
         paths: readonly string[],
         targetLibrary: LibrarySource,
+        pack: string | null = null,
     ) {
         if (paths.length === 0) return;
 
@@ -564,6 +648,7 @@ export function useWorkspaceFlows(
         let importedAnyWholeFolder = false;
 
         try {
+            const destination = await songDestination(targetLibrary, pack);
             for (const filePath of paths) {
                 const kind = classifyImportPath(filePath);
                 if (!kind) continue;
@@ -572,11 +657,12 @@ export function useWorkspaceFlows(
                     if (kind === "package") {
                         const extracted = await extractChartPackage(
                             filePath,
-                            targetLibrary.rootPath,
+                            destination.root,
+                            destination.songRoot,
                         );
                         const finalized = await finalizeExtractedPackage(
                             tauriFs,
-                            targetLibrary,
+                            destination.indexed,
                             extracted,
                         );
                         seedImportedMapOffsets(
@@ -601,7 +687,8 @@ export function useWorkspaceFlows(
                         );
                         const copied = await importChartSource({
                             sourceChartPath: filePath,
-                            targetLibraryRoot: targetLibrary.rootPath,
+                            targetLibraryRoot:
+                                destination.songRoot ?? destination.root,
                             fallbackFolderName: prepared.folderBaseName,
                             referencedAssets: prepared.assetFiles,
                         });
@@ -612,7 +699,7 @@ export function useWorkspaceFlows(
 
                         const indexed = await indexImportedChartSource(
                             tauriFs,
-                            targetLibrary,
+                            destination.indexed,
                             copied,
                         );
                         seedImportedMapOffsets(
@@ -669,6 +756,11 @@ export function useWorkspaceFlows(
                     kind: importedEntries.length > 0 ? "warning" : "error",
                 });
             }
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro — Import",
+                kind: "error",
+            });
         } finally {
             setImportingPackage(false);
         }
@@ -699,12 +791,14 @@ export function useWorkspaceFlows(
         const preferred = defaultTargetLibraryId
             ? editableLibraries.find((l) => l.id === defaultTargetLibraryId)
             : undefined;
-        if (preferred) {
+        // A StepMania library still has to be asked for the pack
+        if (preferred && preferred.kind !== "stepmania") {
             void importEntriesIntoLibrary(supported, preferred);
             return;
         }
 
         const fallbackId =
+            preferred?.id ??
             editableLibraries.find((l) => l.id === HIRO_LIBRARY_ID)?.id ??
             editableLibraries[0]?.id ??
             HIRO_LIBRARY_ID;
@@ -807,8 +901,12 @@ export function useWorkspaceFlows(
                 chartToCreate.metadata.diffName,
             );
 
+            const destination = await songDestination(
+                targetLibrary,
+                sub.pack,
+            );
             const created = await createNewOsuMap({
-                targetLibraryRoot: targetLibrary.rootPath,
+                targetLibraryRoot: destination.songRoot ?? destination.root,
                 folderBaseName: folderBaseNameStr,
                 osuFileName: chartFileName,
                 osuContent: chartContent,
@@ -827,12 +925,20 @@ export function useWorkspaceFlows(
             if (opened) {
                 const resolvedIdx = resolvedChartIndex(opened);
                 const entry: LibraryMapEntry = {
-                    ...chartToLibraryEntry(
-                        targetLibrary,
-                        created.mapPath,
-                        created.folderName,
-                        opened,
-                    ),
+                    ...(targetLibrary.kind === "stepmania"
+                        ? importedEntry(
+                              destination.indexed,
+                              created.mapPath,
+                              created.folderName,
+                              opened,
+                              Date.now(),
+                          )
+                        : chartToLibraryEntry(
+                              targetLibrary,
+                              created.mapPath,
+                              created.folderName,
+                              opened,
+                          )),
                     ...(resolvedIdx !== undefined
                         ? { chartIndex: resolvedIdx }
                         : {}),
@@ -1259,6 +1365,17 @@ export function useWorkspaceFlows(
         );
     }
 
+    // osu!lazer sets are .osu files
+    const lazerDestinations = copyDestinations(editableLibraries, ["set.osu"]);
+
+    // The default destination when it is one of these, else the first
+    function preferredLibraryId(among: readonly LibrarySource[]): string {
+        const preferred = defaultEditableLibraryId();
+        return among.some((l) => l.id === preferred)
+            ? preferred
+            : (among[0]?.id ?? HIRO_LIBRARY_ID);
+    }
+
     function promptLazerAction(
         mode: "open" | "clone-only",
         library: LibrarySource,
@@ -1269,7 +1386,7 @@ export function useWorkspaceFlows(
             keyCount: number;
         },
     ) {
-        setLazerTargetLibId(defaultEditableLibraryId());
+        setLazerTargetLibId(preferredLibraryId(lazerDestinations));
         setPendingLazerAction({ mode, library, ...info });
     }
 
@@ -1306,6 +1423,7 @@ export function useWorkspaceFlows(
             }
             if (addedEntries.length > 0) {
                 upsertLibraryEntries(addedEntries);
+                syncLibraryFingerprint(targetLibrary);
             }
 
             setPendingLazerAction(null);
@@ -1340,6 +1458,220 @@ export function useWorkspaceFlows(
             diffName: first.diffName,
             keyCount: first.keyCount,
         });
+    }
+
+    function destinationsFor(
+        target: CopyTarget,
+        scope: CopyScope,
+    ): LibrarySource[] {
+        return copyDestinations(
+            editableLibraries,
+            scope === "set" ? target.chartFiles : [target.mapPath],
+        );
+    }
+
+    async function requestCopy(
+        source: Omit<CopyTarget, "chartFiles">,
+        scope: CopyScope,
+    ) {
+        const files = await tauriFs
+            .list(dirName(source.mapPath))
+            .catch((): string[] => []);
+        const chartFiles = files.filter(isChartFileName);
+        const target: CopyTarget = {
+            ...source,
+            chartFiles: chartFiles.length > 0 ? chartFiles : [source.mapPath],
+        };
+        setCopyScope(scope);
+        setCopyLibraryId(preferredLibraryId(destinationsFor(target, scope)));
+        setCopyPack(null);
+        setKeepOnlineIds(false);
+        setCopyTarget(target);
+    }
+
+    async function openCopyForActiveSession() {
+        const active = sessionRef.current;
+        if (!active || blockCollabGuest(active)) return;
+        const { metadata, keyCount } = chartRef.current;
+        if (active.libraryKind === "osu-lazer") {
+            const lib = libraries.find((l) => l.id === active.libraryId);
+            if (!lib) return;
+            promptLazerAction("clone-only", lib, {
+                mapPath: active.mapPath,
+                title: metadata.title,
+                diffName: metadata.diffName,
+                keyCount,
+            });
+            return;
+        }
+        await requestCopy(
+            {
+                mapPath: active.mapPath,
+                chartIndex: active.chartIndex,
+                title: metadata.title || "Untitled",
+                artist: metadata.artist,
+                diffName: metadata.diffName,
+                keyCount,
+                fromEditor: true,
+            },
+            "set",
+        );
+    }
+
+    async function handleCopyToLibrary() {
+        const source = copyTargetRef.current;
+        const target = libraries.find((l) => l.id === copyLibraryId);
+        if (!source || !target) return;
+
+        setCopying(true);
+        try {
+            const oneChart = copyScope === "chart";
+            const smBytes =
+                oneChart && /\.(sm|ssc)$/i.test(source.mapPath)
+                    ? await tauriFs.readBytes?.(source.mapPath)
+                    : undefined;
+            const chartBytes =
+                smBytes !== undefined
+                    ? isolateSmChart(smBytes, {
+                          chartIndex: source.chartIndex,
+                          keyCount: source.keyCount,
+                          diffName: source.fromEditor
+                              ? undefined
+                              : source.diffName,
+                      })
+                    : null;
+            const copied = await copyToLibrary({
+                sourceMapPath: source.mapPath,
+                libraryRoot: target.rootPath,
+                libraryKind: target.kind,
+                pack: target.kind === "stepmania" ? copyPack : null,
+                chartFolderName: oneChart
+                    ? buildSetFolderName(source.artist, source.title)
+                    : null,
+                chartBytes,
+                keepOnlineIds,
+            });
+            const indexed = await indexImportedChartSource(
+                tauriFs,
+                { ...target, rootPath: copied.folderBase },
+                copied,
+            ).catch((e: unknown) => {
+                throw new Error(
+                    `The copy was made in "${copied.folderPath}", but Hiro could not list it: ${e instanceof Error ? e.message : String(e)}`,
+                );
+            });
+            seedImportedMapOffsets(indexed.quaMapPaths, "quaver", target.kind);
+            upsertLibraryEntries(indexed.entries);
+            syncLibraryFingerprint(target);
+            setCopyTarget(null);
+            revealSetInExplorer(target.id, indexed.folderName);
+            navigateTo("library");
+
+            const notes = [
+                ...(copied.missingAssets.length > 0
+                    ? [
+                          `The chart names files its folder does not have: ${copied.missingAssets.join(", ")}`,
+                      ]
+                    : []),
+                ...(copied.skippedLinks.length > 0
+                    ? [
+                          `Links to other folders were left out: ${copied.skippedLinks.join(", ")}`,
+                      ]
+                    : []),
+            ];
+            if (notes.length > 0) {
+                await message(`The copy is ready.\n\n${notes.join("\n\n")}`, {
+                    title: "Hiro — Copy to library",
+                    kind: "warning",
+                });
+            }
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro — Copy to library",
+                kind: "error",
+            });
+        } finally {
+            setCopying(false);
+        }
+    }
+
+    async function findUnusedFiles(set: BeatmapSetGroup) {
+        const lib = libraries.find((l) => l.id === set.libraryId);
+        const mapPath = set.difficulties[0]?.mapPath;
+        if (!lib || !mapPath) return;
+        const request = {
+            library: lib,
+            mapPath,
+            title: set.title,
+            scan: null,
+            blocked: null,
+        };
+        const active = sessionRef.current;
+        if (active && isSameFolder(active.mapPath, mapPath)) {
+            setUnusedFiles({
+                ...request,
+                blocked:
+                    "It is open in the Editor, where an Undo may still need one of its files. Close the map first.",
+            });
+            return;
+        }
+
+        setUnusedFiles(request);
+        let scan: SetAssetScan | null = null;
+        let blocked: string | null = null;
+        try {
+            scan = await scanUnusedAssets(lib.rootPath, mapPath);
+        } catch (e) {
+            blocked = e instanceof Error ? e.message : String(e);
+        }
+        // Unless it was closed, or opened for another set, in the meantime
+        setUnusedFiles((prev) =>
+            prev === request ? { ...request, scan, blocked } : prev,
+        );
+    }
+
+    async function handleTrashUnusedFiles(files: AssetToTrash[]) {
+        const current = unusedFilesRef.current;
+        if (!current || files.length === 0) return;
+        const doubtful = files.filter((f) => f.doubtful).length;
+        const confirmed = await confirmDialog(
+            `Move ${files.length} ${files.length === 1 ? "file" : "files"} of "${current.title}" to the Recycle Bin?` +
+                (doubtful > 0
+                    ? `\n\n${doubtful} of them may still be needed by the set.`
+                    : ""),
+            { title: "Remove unused files", okLabel: "Remove", danger: true },
+        );
+        if (!confirmed) return;
+
+        setDeletingUnused(true);
+        try {
+            const { removed, kept } = await trashUnusedAssets(
+                current.library.rootPath,
+                current.mapPath,
+                files,
+            );
+            if (removed.length > 0) syncLibraryFingerprint(current.library);
+            setUnusedFiles(null);
+            if (kept.length > 0) {
+                const shown = kept
+                    .slice(0, 12)
+                    .map((k) => `${k.relPath}: ${k.reason}`);
+                if (kept.length > shown.length) {
+                    shown.push(`…and ${kept.length - shown.length} more`);
+                }
+                await message(
+                    `${removed.length} moved to the Recycle Bin, ${kept.length} left in place:\n\n${shown.join("\n")}`,
+                    { title: "Hiro — Remove unused files", kind: "warning" },
+                );
+            }
+        } catch (e) {
+            await message(e instanceof Error ? e.message : String(e), {
+                title: "Hiro — Remove unused files",
+                kind: "error",
+            });
+        } finally {
+            setDeletingUnused(false);
+        }
     }
 
     function openFromExplorer(entry: LibraryMapEntry) {
@@ -1429,6 +1761,8 @@ export function useWorkspaceFlows(
                   libraries: editableLibraries,
                   targetId: importTargetId,
                   remember: rememberImportTarget,
+                  pack: importPack,
+                  onChangePack: setImportPack,
                   importing: importingPackage,
                   onChangeTargetId: setImportTargetId,
                   onChangeRemember: setRememberImportTarget,
@@ -1443,7 +1777,7 @@ export function useWorkspaceFlows(
                           setDefaultTargetLibraryId(target.id);
                       }
                       setPendingImportPaths([]);
-                      void importEntriesIntoLibrary(paths, target);
+                      void importEntriesIntoLibrary(paths, target, importPack);
                   },
               }
             : null;
@@ -1513,7 +1847,7 @@ export function useWorkspaceFlows(
                   title: pendingLazerAction.title,
                   diffName: pendingLazerAction.diffName,
                   keyCount: pendingLazerAction.keyCount,
-                  libraries: editableLibraries,
+                  libraries: lazerDestinations,
                   targetLibraryId: lazerTargetLibId,
                   cloning: cloningLazer,
                   onChangeTargetLibraryId: setLazerTargetLibId,
@@ -1527,6 +1861,58 @@ export function useWorkspaceFlows(
                       void handleCloneLazerAndMaybeOpen(
                           pendingLazerAction.mode === "open",
                       ),
+              }
+            : null;
+
+    const copyLibraries =
+        copyTarget !== null ? destinationsFor(copyTarget, copyScope) : [];
+    const copyToLibraryModalProps: UseWorkspaceFlowsResult["copyToLibraryModalProps"] =
+        copyTarget !== null
+            ? {
+                  title: copyTarget.title,
+                  diffName: copyTarget.diffName,
+                  keyCount: copyTarget.keyCount,
+                  scope: copyScope,
+                  libraries: copyLibraries,
+                  targetLibraryId: copyLibraryId,
+                  pack: copyPack,
+                  keepOnlineIds,
+                  hasOnlineIds: (copyScope === "set"
+                      ? copyTarget.chartFiles
+                      : [copyTarget.mapPath]
+                  ).some((f) => /\.(osu|qua)$/i.test(f)),
+                  unsavedChanges:
+                      dirty &&
+                      session !== null &&
+                      (copyScope === "set"
+                          ? isSameFolder(session.mapPath, copyTarget.mapPath)
+                          : session.mapPath.toLowerCase() ===
+                            copyTarget.mapPath.toLowerCase()),
+                  copying,
+                  onChangeScope: (scope) => {
+                      setCopyScope(scope);
+                      const next = destinationsFor(copyTarget, scope);
+                      if (!next.some((l) => l.id === copyLibraryId)) {
+                          setCopyLibraryId(preferredLibraryId(next));
+                      }
+                  },
+                  onChangeTargetLibraryId: setCopyLibraryId,
+                  onChangePack: setCopyPack,
+                  onChangeKeepOnlineIds: setKeepOnlineIds,
+                  onCancel: () => setCopyTarget(null),
+                  onCopy: () => void handleCopyToLibrary(),
+              }
+            : null;
+
+    const unusedFilesModalProps: UseWorkspaceFlowsResult["unusedFilesModalProps"] =
+        unusedFiles !== null
+            ? {
+                  title: unusedFiles.title,
+                  scan: unusedFiles.scan,
+                  blocked: unusedFiles.blocked,
+                  deleting: deletingUnused,
+                  onDelete: (files) => void handleTrashUnusedFiles(files),
+                  onClose: () => setUnusedFiles(null),
               }
             : null;
 
@@ -1544,6 +1930,19 @@ export function useWorkspaceFlows(
             onExportSet: (set) => void openExportForLibrarySet(set),
             onOpenMap: openFromExplorer,
             onCloneLazerSet: handleCloneLazerSet,
+            onCopyToLibrary: (diff, scope) =>
+                void requestCopy(
+                    {
+                        mapPath: diff.mapPath,
+                        chartIndex: diff.chartIndex,
+                        title: diff.title,
+                        artist: diff.artist,
+                        diffName: diff.diffName,
+                        keyCount: diff.keyCount,
+                    },
+                    scope,
+                ),
+            onFindUnusedFiles: (set) => void findUnusedFiles(set),
         };
 
     return {
@@ -1553,6 +1952,7 @@ export function useWorkspaceFlows(
         requestNewDifficulty,
         openRateCreatorForActive,
         openExportForActiveSession,
+        openCopyForActiveSession,
         canCreateDifficulty,
         canCreateRates,
         isFlowModalOpen,
@@ -1565,5 +1965,7 @@ export function useWorkspaceFlows(
         rateCreatorModalProps,
         exportModalProps,
         lazerCopyModalProps,
+        copyToLibraryModalProps,
+        unusedFilesModalProps,
     };
 }

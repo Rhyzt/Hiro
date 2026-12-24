@@ -39,6 +39,7 @@ import {
     pinnedEntries,
     type PinnedMaps,
 } from "../core/pinnedMaps";
+import type { CopyScope } from "../core/copyToLibrary";
 import { formatShortcut, matchesShortcut } from "../core/keybinds";
 import { isModalLayerOpen } from "../app/modalLayer";
 import { AudioPreviewPlayer } from "../platform/audioPreview";
@@ -416,6 +417,10 @@ interface LibraryViewProps {
     onDismissRefreshNotice?: () => void;
     onExportSet: (set: BeatmapSetGroup) => void;
     onCloneLazerSet: (set: BeatmapSetGroup) => void;
+    // Asks where to copy the set of this chart, or only the chart
+    onCopyToLibrary: (diff: LibraryMapEntry, scope: CopyScope) => void;
+    // Lists the files no chart of the set uses, to delete them
+    onFindUnusedFiles: (set: BeatmapSetGroup) => void;
     onChangeLibraryFilter?: (libraryId: string | "all") => void;
     onOpenFolder: (mapPath: string) => void;
     onDeleteSet: (set: BeatmapSetGroup) => void;
@@ -474,6 +479,8 @@ export function LibraryView({
     onOpenOptions,
     onDismissRefreshNotice,
     onCloneLazerSet,
+    onCopyToLibrary,
+    onFindUnusedFiles,
     onExportSet,
     onChangeLibraryFilter,
     onOpenFolder,
@@ -2326,6 +2333,44 @@ export function LibraryView({
                                                         Export…
                                                     </button>
 
+                                                    <button
+                                                        className="hub-btn"
+                                                        disabled={
+                                                            openingPath !== null
+                                                        }
+                                                        title="Copy this beatmapset, or one difficulty with its files, into a library"
+                                                        onClick={() => {
+                                                            const d =
+                                                                selectedDiff ??
+                                                                selectedSet
+                                                                    .difficulties[0];
+                                                            if (!d) return;
+                                                            stopPreview();
+                                                            onCopyToLibrary(
+                                                                d,
+                                                                "set",
+                                                            );
+                                                        }}
+                                                    >
+                                                        Copy to…
+                                                    </button>
+
+                                                    <button
+                                                        className="hub-btn"
+                                                        disabled={
+                                                            openingPath !== null
+                                                        }
+                                                        title="Find files no chart of this beatmapset uses and move them to the Recycle Bin"
+                                                        onClick={() => {
+                                                            stopPreview();
+                                                            onFindUnusedFiles(
+                                                                selectedSet,
+                                                            );
+                                                        }}
+                                                    >
+                                                        Unused files…
+                                                    </button>
+
                                                     {selectedDiff?.mapPath
                                                         .toLowerCase()
                                                         .endsWith(".osu") && (
@@ -2679,6 +2724,18 @@ export function LibraryView({
                                 Export Set…
                             </button>
 
+                            <button
+                                disabled={openingPath !== null}
+                                onClick={() => {
+                                    const d = contextMenu.diff;
+                                    setContextMenu(null);
+                                    stopPreview();
+                                    onCopyToLibrary(d, "chart");
+                                }}
+                            >
+                                Copy to Library…
+                            </button>
+
                             {contextMenu.diff.mapPath
                                 .toLowerCase()
                                 .endsWith(".osu") && (
@@ -2833,6 +2890,24 @@ export function LibraryView({
                                         Export Set…
                                     </button>
 
+                                    <button
+                                        disabled={
+                                            openingPath !== null ||
+                                            !contextMenu.set.difficulties[0]
+                                        }
+                                        onClick={() => {
+                                            const first =
+                                                contextMenu.set.difficulties[0];
+                                            setContextMenu(null);
+                                            stopPreview();
+                                            if (first) {
+                                                onCopyToLibrary(first, "set");
+                                            }
+                                        }}
+                                    >
+                                        Copy to Library…
+                                    </button>
+
                                     {contextMenu.set.difficulties.some((d) =>
                                         d.mapPath
                                             .toLowerCase()
@@ -2884,6 +2959,17 @@ export function LibraryView({
                                     </button>
 
                                     <div className="explorer-context-sep" />
+                                    <button
+                                        disabled={openingPath !== null}
+                                        onClick={() => {
+                                            const s = contextMenu.set;
+                                            setContextMenu(null);
+                                            stopPreview();
+                                            onFindUnusedFiles(s);
+                                        }}
+                                    >
+                                        Remove Unused Files…
+                                    </button>
                                     <button
                                         className="danger"
                                         disabled={openingPath !== null}

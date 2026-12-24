@@ -607,7 +607,7 @@ fn scan_osu_dir(
 // Quaver (.qua) scanner
 // ---------------------------------------------------------------------------
 
-fn strip_yaml_comment(line: &str) -> &str {
+pub(crate) fn strip_yaml_comment(line: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
     let bytes = line.as_bytes();
@@ -634,7 +634,7 @@ fn strip_yaml_comment(line: &str) -> &str {
     line
 }
 
-fn unquote_yaml(raw: &str) -> String {
+pub(crate) fn unquote_yaml(raw: &str) -> String {
     let s = raw.trim();
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
         return s[1..s.len() - 1]
@@ -1482,7 +1482,7 @@ fn is_first_on_line(bytes: &[u8], pos: usize) -> bool {
         .is_some_and(|&b| b == b'\n' || b == b'\r')
 }
 
-fn parse_msd_tags_fast(
+pub(crate) fn parse_msd_tags_fast(
     text: &str,
     is_ssc: bool,
     include_notes_body: bool,

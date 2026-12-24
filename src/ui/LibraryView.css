@@ -943,11 +943,15 @@
 
 .detail-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
     padding: 8px 14px;
     border-bottom: 1px solid var(--border-subtle);
+}
+
+.detail-actions > .danger {
+    margin-left: auto;
 }
 
 .diff-row-wrap {

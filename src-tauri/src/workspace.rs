@@ -4,9 +4,9 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
-use crate::lazer_realm;
+use crate::{ext_db, fs_util, lazer_realm, osu_db, set_assets};
 use crate::path_guard::PathGate;
 
 #[derive(Serialize)]
@@ -908,7 +908,7 @@ fn is_ignored_archive_entry(segments: &[String]) -> bool {
     false
 }
 
-fn ext_lower(path: &str) -> String {
+pub(crate) fn ext_lower(path: &str) -> String {
     Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -916,16 +916,16 @@ fn ext_lower(path: &str) -> String {
         .unwrap_or_default()
 }
 
-fn is_audio_ext(ext: &str) -> bool {
+pub(crate) fn is_audio_ext(ext: &str) -> bool {
     matches!(ext, "mp3" | "ogg" | "wav" | "flac" | "m4a")
 }
 
-fn is_image_ext(ext: &str) -> bool {
+pub(crate) fn is_image_ext(ext: &str) -> bool {
     matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "bmp")
 }
 
 // Same list collab shares as video (collab/assets.rs)
-fn is_video_ext(ext: &str) -> bool {
+pub(crate) fn is_video_ext(ext: &str) -> bool {
     matches!(
         ext,
         "mp4" | "webm" | "avi" | "flv" | "mkv" | "m4v" | "mov" | "mpg" | "mpeg"
@@ -948,9 +948,12 @@ fn is_mania_osu_header(header: &str) -> bool {
     false
 }
 
+// `single_song_root`: where a package holding one song goes instead (the
+// StepMania pack the user chose). One with several songs is a pack already.
 fn do_extract_chart_package(
     source_archive_path: &Path,
     target_library_root: &Path,
+    single_song_root: Option<&Path>,
 ) -> Result<ExtractedChartPackage, String> {
     if !source_archive_path.is_file() {
         return Err("The selected package file does not exist.".to_string());
@@ -1040,6 +1043,16 @@ fn do_extract_chart_package(
         }
     } else {
         None
+    };
+
+    let depth_in_folder = |p: &EntryPlan| p.segments.len() - usize::from(common_root.is_some());
+    let holds_several_songs = files_to_extract.iter().any(|p| {
+        depth_in_folder(p) >= 2
+            && is_chart_ext(&ext_lower(p.segments.last().map(String::as_str).unwrap_or("")))
+    });
+    let target_library_root = match single_song_root {
+        Some(root) if !holds_several_songs => root,
+        _ => target_library_root,
     };
 
     let raw_folder_name = common_root
@@ -1140,14 +1153,19 @@ pub async fn extract_chart_package(
     app: AppHandle,
     source_archive_path: String,
     target_library_root: String,
+    single_song_root: Option<String>,
 ) -> Result<ExtractedChartPackage, String> {
     let gate = PathGate::from_app(&app);
     tauri::async_runtime::spawn_blocking(move || {
         gate.check(Path::new(&source_archive_path))?;
         gate.check(Path::new(&target_library_root))?;
+        if let Some(root) = single_song_root.as_deref() {
+            gate.check(Path::new(root))?;
+        }
         do_extract_chart_package(
             Path::new(&source_archive_path),
             Path::new(&target_library_root),
+            single_song_root.as_deref().map(Path::new),
         )
     })
     .await
@@ -1178,7 +1196,7 @@ pub async fn read_external_chart_text(source_path: String) -> Result<String, Str
     .map_err(|e| format!("Read chart task failed: {e}"))?
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedChartSource {
     pub folder_name: String,
@@ -1191,7 +1209,7 @@ pub struct ImportedChartSource {
     pub audio_files: Vec<String>,
 }
 
-fn is_chart_ext(ext: &str) -> bool {
+pub(crate) fn is_chart_ext(ext: &str) -> bool {
     matches!(ext, "osu" | "qua" | "sm" | "ssc")
 }
 
@@ -1679,7 +1697,7 @@ fn do_open_in_file_manager(path: String) -> Result<(), String> {
 
 // osu!lazer stores every file of every set side by side under files/<hash>,
 // so the "set folder" of a lazer map holds other maps' files too
-fn reject_lazer_paths(library_root: &Path, map_path: &Path) -> Result<(), String> {
+pub(crate) fn reject_lazer_paths(library_root: &Path, map_path: &Path) -> Result<(), String> {
     if lazer_realm::find_lazer_root(library_root).is_some()
         || lazer_realm::lazer_root_and_hash_from_map_path(map_path).is_some()
     {
@@ -1753,7 +1771,7 @@ fn do_delete_beatmapset_folder(library_root: &Path, map_path: &Path) -> Result<(
 // The OS trash (Recycle Bin on Windows). The verbatim "\\?\" prefix that
 // canonicalize adds is stripped first: the shell API does not accept it.
 #[cfg(not(test))]
-fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
+pub(crate) fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
     let raw = path.to_string_lossy();
     let plain = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
@@ -1768,7 +1786,7 @@ fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
 // Unit tests delete their temporary files for real instead of filling the
 // developer's Recycle Bin
 #[cfg(test)]
-fn move_to_trash(path: &Path) -> std::io::Result<()> {
+pub(crate) fn move_to_trash(path: &Path) -> std::io::Result<()> {
     if path.is_dir() {
         fs::remove_dir_all(path)
     } else {
@@ -1832,6 +1850,501 @@ pub async fn delete_osu_file(
     })
     .await
     .map_err(|e| format!("Delete file task failed: {e}"))?
+}
+
+// ---------------------------------------------------------------------------
+// Copying sets and charts between libraries
+// ---------------------------------------------------------------------------
+
+const STAGING_PREFIX: &str = ".hiro-copy-";
+// While staged, charts have this after their extension, so neither Hiro nor a
+// game scanning the library picks up a set that is still being copied
+const STAGED_CHART_SUFFIX: &str = ".hiro-tmp";
+const STAGING_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+// A folder being written next to its final place (same volume), which only
+// gets its real name once everything is in it. Dropped without `commit`, it
+// disappears.
+pub(crate) struct StagedFolder {
+    parent: PathBuf,
+    // Parent folder made for this copy (a new pack)
+    created_parent: bool,
+    stage: PathBuf,
+    charts: Vec<PathBuf>,
+}
+
+impl StagedFolder {
+    pub(crate) fn new(parent: &Path) -> Result<Self, String> {
+        let created_parent = !parent.exists();
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not prepare target library folder: {e}"))?;
+        remove_stale_staging(parent, STAGING_MAX_AGE);
+        let pid = std::process::id();
+        for n in 0..1000 {
+            let stage = parent.join(format!("{STAGING_PREFIX}{pid}-{n}"));
+            match fs::create_dir(&stage) {
+                Ok(()) => {
+                    return Ok(StagedFolder {
+                        parent: parent.to_path_buf(),
+                        created_parent,
+                        stage,
+                        charts: Vec::new(),
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("Could not create the folder for the copy: {e}")),
+            }
+        }
+        Err("Could not create the folder for the copy.".to_string())
+    }
+
+    // Where a file of the copy goes for now, with its subfolder made
+    fn place(&mut self, segments: &[String]) -> Result<PathBuf, String> {
+        let mut path = self.stage.clone();
+        path.extend(segments);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Could not create subfolder: {e}"))?;
+        }
+        if !is_chart_ext(&ext_lower(&path.to_string_lossy())) {
+            return Ok(path);
+        }
+        let staged = staged_chart_path(&path);
+        // Names that only differ in case are the same file on Windows
+        if !staged.exists() {
+            self.charts.push(path);
+        }
+        Ok(staged)
+    }
+
+    pub(crate) fn add_file(&mut self, src: &Path, segments: &[String]) -> Result<(), String> {
+        let name = segments.join("/");
+        let dst = self.place(segments)?;
+        let copied =
+            fs::copy(src, &dst).map_err(|e| format!("Could not copy \"{name}\": {e}"))?;
+        let expected = fs::metadata(src)
+            .map_err(|e| format!("Could not check \"{name}\": {e}"))?
+            .len();
+        let meta = fs::metadata(&dst).map_err(|e| format!("Could not check \"{name}\": {e}"))?;
+        if copied != expected || meta.len() != expected {
+            return Err(format!("\"{name}\" was not copied in full."));
+        }
+        // The copy is there to be edited
+        let mut permissions = meta.permissions();
+        if permissions.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(&dst, permissions);
+        }
+        Ok(())
+    }
+
+    fn add_bytes(&mut self, bytes: &[u8], segments: &[String]) -> Result<(), String> {
+        let dst = self.place(segments)?;
+        fs_util::write_synced(&dst, bytes)
+            .map_err(|e| format!("Could not write \"{}\": {e}", segments.join("/")))
+    }
+
+    // Gives the folder its final name: "Name", or "Name (2)"... when taken
+    pub(crate) fn commit(mut self, base_name: &str) -> Result<(String, PathBuf), String> {
+        for chart in std::mem::take(&mut self.charts) {
+            fs::rename(staged_chart_path(&chart), &chart)
+                .map_err(|e| format!("Could not finish the copy: {e}"))?;
+        }
+        let mut attempts = 0;
+        loop {
+            let (folder_name, dest) = unique_dest_folder(&self.parent, base_name)?;
+            match fs::rename(&self.stage, &dest) {
+                Ok(()) => return Ok((folder_name, dest)),
+                // An antivirus or indexer may still hold one of the new files
+                Err(_) if attempts < 10 => {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => return Err(format!("Could not finish the copy: {e}")),
+            }
+        }
+    }
+}
+
+impl Drop for StagedFolder {
+    fn drop(&mut self) {
+        // After a commit there is nothing left at this path
+        if self.stage.exists() {
+            let _ = fs::remove_dir_all(&self.stage);
+        }
+        if self.created_parent {
+            // Only works while it is empty
+            let _ = fs::remove_dir(&self.parent);
+        }
+    }
+}
+
+fn staged_chart_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(STAGED_CHART_SUFFIX);
+    PathBuf::from(name)
+}
+
+// What a crash or a power cut in the middle of a copy left behind. Recent
+// ones may belong to another Hiro that is still copying.
+fn remove_stale_staging(parent: &Path, max_age: Duration) {
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_staging = name.strip_prefix(STAGING_PREFIX).is_some_and(|rest| {
+            rest.split_once('-').is_some_and(|(pid, n)| {
+                [pid, n]
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
+        });
+        if !is_staging || !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
+        let age = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|age| age >= max_age) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+// Where the songs of a library live, and the folder its scanner names them
+// from: a library can be the folder of the game, with "Songs" inside
+fn songs_folder(library_root: &Path, library_kind: &str) -> (PathBuf, PathBuf) {
+    let songs = match library_kind {
+        "osu-stable" => osu_db::find_osu_db(library_root)
+            .filter(|db| {
+                db.parent() == Some(library_root) && library_root.join("Songs").is_dir()
+            })
+            .map(|_| library_root.join("Songs")),
+        "quaver" => ext_db::find_quaver_db(library_root)
+            .map(|db| ext_db::quaver_songs_dir(library_root, &db)),
+        "stepmania" => ext_db::find_etterna_db(library_root)
+            .map(|db| ext_db::etterna_songs_dir(library_root, &db)),
+        _ => return (library_root.to_path_buf(), library_root.to_path_buf()),
+    };
+    if let Some(songs) = songs {
+        return (songs.clone(), songs);
+    }
+    // Without the database of the game, the scan starts at the library root
+    let songs = library_root.join("Songs");
+    if songs.is_dir() {
+        (songs, library_root.to_path_buf())
+    } else {
+        (library_root.to_path_buf(), library_root.to_path_buf())
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SongDestination {
+    // Folder the song folder goes in
+    pub target_root: String,
+    // Folder the names of the song folders are relative to
+    pub folder_base: String,
+}
+
+fn do_resolve_song_destination(
+    library_root: &Path,
+    library_kind: &str,
+    pack: Option<&str>,
+) -> Result<SongDestination, String> {
+    if library_kind == "osu-lazer" || lazer_realm::find_lazer_root(library_root).is_some() {
+        return Err("Maps cannot be copied into osu!lazer.".to_string());
+    }
+    let (songs, base) = songs_folder(library_root, library_kind);
+    let pack = pack.map(str::trim).filter(|p| !p.is_empty());
+    let target = match pack {
+        Some(pack) if library_kind == "stepmania" => {
+            let exact = sanitize_rel_segments(pack).is_some_and(|segments| segments == [pack])
+                && songs.join(pack).is_dir();
+            if exact {
+                songs.join(pack)
+            } else {
+                songs.join(sanitize_folder_name(pack))
+            }
+        }
+        _ => songs,
+    };
+    Ok(SongDestination {
+        target_root: target.to_string_lossy().to_string(),
+        folder_base: base.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn resolve_song_destination(
+    app: AppHandle,
+    library_root: String,
+    library_kind: String,
+    pack: Option<String>,
+) -> Result<SongDestination, String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&library_root))?;
+        do_resolve_song_destination(Path::new(&library_root), &library_kind, pack.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Destination lookup failed: {e}"))?
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SongPacks {
+    pub packs: Vec<String>,
+    // Some songs sit right in the songs folder, without a pack
+    pub has_loose_songs: bool,
+}
+
+fn do_list_song_packs(library_root: &Path) -> Result<SongPacks, String> {
+    let (songs, _) = songs_folder(library_root, "stepmania");
+    let mut out = SongPacks {
+        packs: Vec::new(),
+        has_loose_songs: false,
+    };
+    let entries =
+        fs::read_dir(&songs).map_err(|e| format!("Could not read the songs folder: {e}"))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        // Links are skipped like the scanner does
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) || name.starts_with(STAGING_PREFIX) {
+            continue;
+        }
+        let is_song = fs::read_dir(entry.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|f| is_chart_ext(&ext_lower(&f.file_name().to_string_lossy())));
+        if is_song {
+            out.has_loose_songs = true;
+        } else {
+            out.packs.push(name);
+        }
+    }
+    out.packs.sort_by_key(|name| name.to_lowercase());
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn list_song_packs(app: AppHandle, library_root: String) -> Result<SongPacks, String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&library_root))?;
+        do_list_song_packs(Path::new(&library_root))
+    })
+    .await
+    .map_err(|e| format!("Pack list failed: {e}"))?
+}
+
+// The chart without the ids that link it to its page online. Works on bytes:
+// older files may not be UTF-8, and everything else must stay as it is.
+fn clear_online_ids(bytes: &[u8], ext: &str) -> Vec<u8> {
+    let ids: &[(&[u8], &[u8])] = match ext {
+        "osu" => &[(b"BeatmapID", b"0"), (b"BeatmapSetID", b"-1")],
+        "qua" => &[(b"MapId", b"-1"), (b"MapSetId", b"-1")],
+        _ => return bytes.to_vec(),
+    };
+    let mut in_metadata = ext == "qua";
+    let mut out = Vec::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        let body = line.trim_ascii_end();
+        if ext == "osu" && body.trim_ascii_start().starts_with(b"[") {
+            in_metadata = body.trim_ascii().eq_ignore_ascii_case(b"[Metadata]");
+        }
+        let colon = body.iter().position(|&b| b == b':').filter(|_| in_metadata);
+        let id = colon.and_then(|colon| {
+            let key = &body[..colon];
+            // Nested keys of a .qua are not the ids of the map
+            let key = if ext == "osu" { key.trim_ascii() } else { key };
+            ids.iter().find(|(name, _)| *name == key).map(|(_, value)| (colon, value))
+        });
+        let Some((colon, value)) = id else {
+            out.extend_from_slice(line);
+            continue;
+        };
+        let spaces = body[colon + 1..].iter().take_while(|&&b| b == b' ').count();
+        out.extend_from_slice(&body[..colon + 1 + spaces]);
+        if ext == "qua" && spaces == 0 {
+            out.push(b' ');
+        }
+        out.extend_from_slice(value);
+        out.extend_from_slice(&line[body.len()..]);
+    }
+    out
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyToLibraryRequest {
+    pub source_map_path: String,
+    pub library_root: String,
+    pub library_kind: String,
+    // StepMania: the pack folder, new or existing
+    pub pack: Option<String>,
+    // Name for the folder of a single chart; None copies the whole folder
+    pub chart_folder_name: Option<String>,
+    // The chart file to write instead of the one on disk, one character per
+    // byte (one chart cut out of a .sm / .ssc)
+    pub chart_bytes: Option<String>,
+    pub keep_online_ids: bool,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiedToLibrary {
+    #[serde(flatten)]
+    pub source: ImportedChartSource,
+    pub folder_base: String,
+    // Audio and images the chart names that its folder does not have
+    pub missing_assets: Vec<String>,
+    // Links to other places, left out of the copy
+    pub skipped_links: Vec<String>,
+}
+
+fn library_reads_ext(library_kind: &str, ext: &str) -> bool {
+    match library_kind {
+        "hiro" => is_chart_ext(ext),
+        "osu-stable" => ext == "osu",
+        "quaver" => ext == "qua",
+        "stepmania" => matches!(ext, "sm" | "ssc"),
+        _ => false,
+    }
+}
+
+fn do_copy_to_library(request: &CopyToLibraryRequest) -> Result<CopiedToLibrary, String> {
+    let source_map = Path::new(&request.source_map_path);
+    let library_root = Path::new(&request.library_root);
+    if lazer_realm::lazer_root_and_hash_from_map_path(source_map).is_some() {
+        return Err("osu!lazer sets are copied from their own dialog.".to_string());
+    }
+    if !source_map.is_file() {
+        return Err("The chart file no longer exists.".to_string());
+    }
+    if !library_root.is_dir() {
+        return Err("The library folder does not exist.".to_string());
+    }
+    if !library_reads_ext(&request.library_kind, &ext_lower(&request.source_map_path)) {
+        return Err("That library does not read this chart format.".to_string());
+    }
+    let source_dir = source_map
+        .parent()
+        .ok_or_else(|| "Could not determine the source folder.".to_string())?;
+    let source_name = source_map
+        .file_name()
+        .ok_or_else(|| "Invalid chart file name.".to_string())?;
+    let destination = do_resolve_song_destination(
+        library_root,
+        &request.library_kind,
+        request.pack.as_deref(),
+    )?;
+
+    let (files, missing_assets, skipped_links, raw_name) = match &request.chart_folder_name {
+        Some(name) => {
+            let picked = set_assets::files_for_chart(source_map)?;
+            (picked.files, picked.missing, Vec::new(), name.clone())
+        }
+        None => {
+            // The folder of the library, or a pack, is not one set
+            let canon_source = fs::canonicalize(source_dir)
+                .map_err(|e| format!("Could not resolve the source folder: {e}"))?;
+            let canon_library = fs::canonicalize(library_root)
+                .map_err(|e| format!("Could not resolve library root: {e}"))?;
+            if canon_library.starts_with(&canon_source) || has_nested_charts(&canon_source) {
+                return Err(
+                    "This folder also contains other beatmapsets, so it cannot be copied as one set. Copy its charts one by one instead."
+                        .to_string(),
+                );
+            }
+            let listing = set_assets::list_folder(source_dir, false)?;
+            let name = source_dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            (listing.files, Vec::new(), listing.links, name)
+        }
+    };
+
+    let mut staged = StagedFolder::new(Path::new(&destination.target_root))?;
+    let mut chart_segments: Vec<Vec<String>> = Vec::new();
+    let mut audio_files: Vec<String> = Vec::new();
+    for file in &files {
+        let ext = file.ext();
+        if is_ignored_archive_entry(&file.segments) || file.rel().ends_with(STAGED_CHART_SUFFIX) {
+            continue;
+        }
+        if is_audio_ext(&ext) && file.segments.len() == 1 {
+            audio_files.push(file.rel());
+        }
+        if !is_chart_ext(&ext) {
+            staged.add_file(&file.path, &file.segments)?;
+            continue;
+        }
+        let bytes = match &request.chart_bytes {
+            Some(text) if file.path == source_map => text
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)))
+                .collect::<Result<Vec<u8>, _>>()
+                .map_err(|_| "Invalid chart contents.".to_string())?,
+            _ => fs::read(&file.path)
+                .map_err(|e| format!("Could not read \"{}\": {e}", file.rel()))?,
+        };
+        let bytes = if request.keep_online_ids {
+            bytes
+        } else {
+            clear_online_ids(&bytes, &ext)
+        };
+        staged.add_bytes(&bytes, &file.segments)?;
+        chart_segments.push(file.segments.clone());
+    }
+    if chart_segments.is_empty() {
+        return Err("No charts were found in this folder.".to_string());
+    }
+
+    let (folder_name, dest_dir) = staged.commit(&sanitize_folder_name(&raw_name))?;
+    let mut source = ImportedChartSource {
+        folder_name,
+        folder_path: dest_dir.to_string_lossy().to_string(),
+        imported_whole_folder: request.chart_folder_name.is_none(),
+        primary_map_path: dest_dir.join(source_name).to_string_lossy().to_string(),
+        osu_paths: Vec::new(),
+        qua_paths: Vec::new(),
+        sm_paths: Vec::new(),
+        audio_files,
+    };
+    for segments in chart_segments {
+        let mut path = dest_dir.clone();
+        path.extend(&segments);
+        let path = path.to_string_lossy().to_string();
+        match ext_lower(&path).as_str() {
+            "osu" => source.osu_paths.push(path),
+            "qua" => source.qua_paths.push(path),
+            _ => source.sm_paths.push(path),
+        }
+    }
+    Ok(CopiedToLibrary {
+        source,
+        folder_base: destination.folder_base,
+        missing_assets,
+        skipped_links,
+    })
+}
+
+#[tauri::command]
+pub async fn copy_to_library(
+    app: AppHandle,
+    request: CopyToLibraryRequest,
+) -> Result<CopiedToLibrary, String> {
+    let gate = PathGate::from_app(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        gate.check(Path::new(&request.source_map_path))?;
+        gate.check(Path::new(&request.library_root))?;
+        do_copy_to_library(&request)
+    })
+    .await
+    .map_err(|e| format!("Copy task failed: {e}"))?
 }
 
 const MAX_EXPORT_TEXT_BYTES: usize = 64 * 1024 * 1024; // 64 MiB
@@ -2742,5 +3255,240 @@ mod import_source_tests {
         assert_eq!(fs::read_to_string(&created_qua.map_path).unwrap(), "qua-content");
 
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod copy_to_library_tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("hiro_copy_{tag}_{nanos}"));
+            fs::create_dir_all(&dir).unwrap();
+            TempRoot(dir)
+        }
+
+        fn write(&self, rel: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
+            let path = self.0.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            path
+        }
+
+        fn names(&self, rel: &str) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(self.0.join(rel))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn request(map: &Path, library: &Path, kind: &str) -> CopyToLibraryRequest {
+        fs::create_dir_all(library).unwrap();
+        CopyToLibraryRequest {
+            source_map_path: map.to_string_lossy().to_string(),
+            library_root: library.to_string_lossy().to_string(),
+            library_kind: kind.to_string(),
+            pack: None,
+            chart_folder_name: None,
+            chart_bytes: None,
+            keep_online_ids: false,
+        }
+    }
+
+    const OSU: &str = "osu file format v14\r\n[General]\r\nAudioFilename: song.mp3\r\nMode: 3\r\n\
+        [Metadata]\r\nTitle:BeatmapID:7\r\nBeatmapID:123\r\nBeatmapSetID:456\r\n[HitObjects]\r\n";
+
+    #[test]
+    fn copies_a_whole_set_and_never_overwrites() {
+        let tmp = TempRoot::new("set");
+        let map = tmp.write("a/Set/x.osu", OSU);
+        tmp.write("a/Set/song.mp3", b"audio");
+        tmp.write("a/Set/sb/deep/s.png", b"png");
+        tmp.write("a/Set/Thumbs.db", b"junk");
+        let target = tmp.0.join("b");
+        tmp.write("b/Set/mine.txt", b"mine");
+
+        let copied = do_copy_to_library(&request(&map, &target, "osu-stable")).unwrap();
+        assert_eq!(copied.source.folder_name, "Set (2)");
+        assert_eq!(copied.source.osu_paths.len(), 1);
+        assert!(Path::new(&copied.source.primary_map_path).is_file());
+        assert_eq!(tmp.names("b"), ["Set", "Set (2)"]);
+        assert_eq!(tmp.names("b/Set"), ["mine.txt"]);
+        assert_eq!(tmp.names("b/Set (2)"), ["sb", "song.mp3", "x.osu"]);
+        assert_eq!(fs::read(tmp.0.join("b/Set (2)/sb/deep/s.png")).unwrap(), b"png");
+        // The original is left alone
+        assert_eq!(fs::read_to_string(&map).unwrap(), OSU);
+
+        // Into its own library too
+        let again = do_copy_to_library(&request(&map, &tmp.0.join("a"), "hiro")).unwrap();
+        assert_eq!(again.source.folder_name, "Set (2)");
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_nothing_behind() {
+        let tmp = TempRoot::new("fail");
+        let library = tmp.0.join("Songs");
+        let pack = library.join("New Pack");
+        fs::create_dir_all(&library).unwrap();
+        let mut staged = StagedFolder::new(&pack).unwrap();
+        let src = tmp.write("x.osu", OSU);
+        staged.add_file(&src, &["x.osu".to_string()]).unwrap();
+        // No chart is visible while the copy is not finished
+        assert!(!has_nested_charts(&library));
+        assert!(staged.add_file(&tmp.0.join("gone.mp3"), &["gone.mp3".to_string()]).is_err());
+        drop(staged);
+        assert!(tmp.names("Songs").is_empty());
+    }
+
+    #[test]
+    fn clears_what_a_crashed_copy_left() {
+        let tmp = TempRoot::new("stale");
+        tmp.write(".hiro-copy-12-0/x.osu.hiro-tmp", b"x");
+        tmp.write(".hiro-copy-mine/x.osu", b"x");
+        tmp.write("Set/x.osu", b"x");
+        remove_stale_staging(&tmp.0, STAGING_MAX_AGE);
+        assert_eq!(tmp.names("").len(), 3);
+        remove_stale_staging(&tmp.0, Duration::ZERO);
+        assert_eq!(tmp.names(""), [".hiro-copy-mine", "Set"]);
+    }
+
+    #[test]
+    fn online_ids_are_cleared_unless_kept() {
+        let cleared = OSU
+            .replace("\r\nBeatmapID:123", "\r\nBeatmapID:0")
+            .replace("BeatmapSetID:456", "BeatmapSetID:-1");
+        assert_eq!(clear_online_ids(OSU.as_bytes(), "osu"), cleared.as_bytes());
+
+        let qua = b"MapId: 5\nMapSetId: 9\nTitle: \xff\nX:\n  MapId: 5\n";
+        assert_eq!(
+            clear_online_ids(qua, "qua"),
+            b"MapId: -1\nMapSetId: -1\nTitle: \xff\nX:\n  MapId: 5\n"
+        );
+        assert_eq!(clear_online_ids(b"BeatmapID:5\n", "osu"), b"BeatmapID:5\n");
+
+        let tmp = TempRoot::new("ids");
+        let map = tmp.write("a/Set/x.osu", OSU);
+        let mut keep = request(&map, &tmp.0.join("b"), "hiro");
+        keep.keep_online_ids = true;
+        let copied = do_copy_to_library(&keep).unwrap();
+        assert_eq!(fs::read_to_string(&copied.source.primary_map_path).unwrap(), OSU);
+    }
+
+    #[test]
+    fn copies_one_chart_with_its_files() {
+        let tmp = TempRoot::new("chart");
+        let map = tmp.write("a/Set/x.osu", OSU);
+        tmp.write("a/Set/y.osu", OSU.replace("song.mp3", "y.mp3"));
+        tmp.write("a/Set/song.mp3", b"audio");
+        tmp.write("a/Set/y.mp3", b"audio");
+        let mut one = request(&map, &tmp.0.join("b"), "osu-stable");
+        one.chart_folder_name = Some("Artist - Title: A/B".to_string());
+        let copied = do_copy_to_library(&one).unwrap();
+        assert_eq!(copied.source.folder_name, "Artist - Title_ A_B");
+        assert_eq!(tmp.names("b/Artist - Title_ A_B"), ["song.mp3", "x.osu"]);
+        assert!(copied.missing_assets.is_empty());
+
+        // One chart of a .sm, byte for byte as sent
+        let sm = tmp.write("a/Song/s.sm", b"#TITLE:\xe9;\n#NOTES:1;\n#NOTES:2;\n");
+        let mut cut = request(&sm, &tmp.0.join("c"), "stepmania");
+        cut.chart_folder_name = Some("Song".to_string());
+        cut.chart_bytes = Some("#TITLE:\u{e9};\n#NOTES:2;\n".to_string());
+        cut.pack = Some("My: Pack".to_string());
+        let copied = do_copy_to_library(&cut).unwrap();
+        assert_eq!(fs::read(&copied.source.primary_map_path).unwrap(), b"#TITLE:\xe9;\n#NOTES:2;\n");
+        assert_eq!(tmp.names("c/My_ Pack"), ["Song"]);
+    }
+
+    #[test]
+    fn refuses_wrong_destinations_and_folders_with_other_sets() {
+        let tmp = TempRoot::new("refuse");
+        let map = tmp.write("a/Set/x.osu", OSU);
+        let err = |r: &CopyToLibraryRequest| do_copy_to_library(r).unwrap_err();
+        assert!(err(&request(&map, &tmp.0.join("b"), "quaver")).contains("format"));
+        assert!(err(&request(&map, &tmp.0.join("b"), "osu-lazer")).contains("format"));
+        tmp.write("lazer/client.realm", b"T-DB");
+        fs::create_dir_all(tmp.0.join("lazer/files")).unwrap();
+        assert!(err(&request(&map, &tmp.0.join("lazer"), "hiro")).contains("lazer"));
+
+        // A loose chart next to the sets of its library
+        let loose = tmp.write("a/loose.osu", OSU);
+        fs::create_dir_all(tmp.0.join("b")).unwrap();
+        assert!(err(&request(&loose, &tmp.0.join("b"), "hiro")).contains("other beatmapsets"));
+        assert!(tmp.names("b").is_empty());
+    }
+
+    #[test]
+    fn finds_the_songs_folder_and_the_packs_of_a_library() {
+        let tmp = TempRoot::new("packs");
+        tmp.write("game/Cache/cache.db", b"");
+        tmp.write("game/Songs/Pack B/Song/s.sm", b"x");
+        tmp.write("game/Songs/pack a/Song/s.ssc", b"x");
+        fs::create_dir_all(tmp.0.join("game/Songs/Empty")).unwrap();
+        let game = tmp.0.join("game");
+        let songs = game.join("Songs");
+
+        for root in [&game, &songs] {
+            let listed = do_list_song_packs(root).unwrap();
+            assert_eq!(listed.packs, ["Empty", "pack a", "Pack B"]);
+            assert!(!listed.has_loose_songs);
+            let dest = do_resolve_song_destination(root, "stepmania", Some("Pack B")).unwrap();
+            assert_eq!(Path::new(&dest.target_root), songs.join("Pack B"));
+            assert_eq!(Path::new(&dest.folder_base), songs);
+        }
+        // A pack name cannot leave the songs folder
+        let dest = do_resolve_song_destination(&songs, "stepmania", Some("..\\..\\x")).unwrap();
+        assert_eq!(Path::new(&dest.target_root).parent(), Some(songs.as_path()));
+
+        tmp.write("game/Songs/Loose/s.sm", b"x");
+        assert!(do_list_song_packs(&game).unwrap().has_loose_songs);
+
+        // Without the database, folders are named from the library root
+        tmp.write("nodb/Songs/Pack/Song/s.sm", b"x");
+        let nodb = tmp.0.join("nodb");
+        let dest = do_resolve_song_destination(&nodb, "stepmania", Some("Pack")).unwrap();
+        assert_eq!(Path::new(&dest.target_root), nodb.join("Songs").join("Pack"));
+        assert_eq!(Path::new(&dest.folder_base), nodb);
+    }
+
+    #[test]
+    fn a_package_with_one_song_goes_in_the_chosen_pack() {
+        let tmp = TempRoot::new("zip");
+        let zip_with = |name: &str, files: &[&str]| {
+            let path = tmp.0.join(name);
+            let mut zip = ZipWriter::new(File::create(&path).unwrap());
+            for file in files {
+                zip.start_file(*file, SimpleFileOptions::default()).unwrap();
+                zip.write_all(b"#TITLE:T;").unwrap();
+            }
+            zip.finish().unwrap();
+            path
+        };
+        let songs = tmp.0.join("Songs");
+        let pack = songs.join("My Pack");
+
+        let song = zip_with("song.zip", &["Song/s.sm", "Song/song.ogg"]);
+        let out = do_extract_chart_package(&song, &songs, Some(&pack)).unwrap();
+        assert_eq!(Path::new(&out.folder_path), pack.join("Song"));
+
+        let whole = zip_with("pack.zip", &["Other/A/a.sm", "Other/B/b.sm"]);
+        let out = do_extract_chart_package(&whole, &songs, Some(&pack)).unwrap();
+        assert_eq!(Path::new(&out.folder_path), songs.join("Other"));
     }
 }

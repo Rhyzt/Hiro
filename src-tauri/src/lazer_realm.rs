@@ -1,4 +1,5 @@
 use crate::library::{parse_osu_header, AudioPreviewInfo, RawScanProgress, ScannedLibraryMap};
+use crate::workspace::StagedFolder;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -2305,21 +2306,6 @@ fn sanitize_rel_segments(raw: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn unique_dest_folder(root: &Path, base_name: &str) -> Result<(String, PathBuf), String> {
-    let mut candidate_name = base_name.to_string();
-    let mut candidate_path = root.join(&candidate_name);
-    let mut suffix = 2u32;
-    while candidate_path.exists() {
-        candidate_name = format!("{base_name} ({suffix})");
-        candidate_path = root.join(&candidate_name);
-        suffix = suffix.saturating_add(1);
-        if suffix > 10_000 {
-            return Err("Could not allocate a unique destination folder.".to_string());
-        }
-    }
-    Ok((candidate_name, candidate_path))
-}
-
 fn do_clone_lazer_beatmapset(
     lazer_map_path: &Path,
     target_library_root: &Path,
@@ -2343,65 +2329,49 @@ fn do_clone_lazer_beatmapset(
     };
     let base_folder = sanitize_folder_name(&raw_folder);
 
-    fs::create_dir_all(target_library_root)
-        .map_err(|e| format!("Could not prepare target library folder: {e}"))?;
-    let (folder_name, dest_dir) = unique_dest_folder(target_library_root, &base_folder)?;
-    fs::create_dir_all(&dest_dir)
-        .map_err(|e| format!("Could not create beatmapset folder: {e}"))?;
+    // Built aside and renamed at the end, so an interrupted copy is never
+    // listed as a set
+    let mut staged = StagedFolder::new(target_library_root)?;
+    let mut osu_files: Vec<Vec<String>> = Vec::new();
+    let mut opened_file: Option<Vec<String>> = None;
 
-    let copy_res = (|| -> Result<ClonedLazerBeatmapSet, String> {
-        let mut osu_paths = Vec::new();
-        let mut opened_map_path: Option<String> = None;
-
-        for (rel_name, fhash) in &set.files {
-            let Some(segments) = sanitize_rel_segments(rel_name) else {
-                continue;
-            };
-            if segments.is_empty() {
-                continue;
-            }
-            let src = lazer_hash_path(&index.lazer_root, fhash);
-            if !src.is_file() {
-                continue;
-            }
-            let mut dst = dest_dir.clone();
-            for seg in &segments {
-                dst.push(seg);
-            }
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Could not create subfolder: {e}"))?;
-            }
-            fs::copy(&src, &dst)
-                .map_err(|e| format!("Could not copy {rel_name}: {e}"))?;
-
-            if rel_name.to_ascii_lowercase().ends_with(".osu") {
-                let dst_str = dst.to_string_lossy().to_string();
-                if fhash == &target_hash && opened_map_path.is_none() {
-                    opened_map_path = Some(dst_str.clone());
-                }
-                osu_paths.push(dst_str);
-            }
+    for (rel_name, fhash) in &set.files {
+        let Some(segments) = sanitize_rel_segments(rel_name) else {
+            continue;
+        };
+        if segments.is_empty() {
+            continue;
         }
+        let src = lazer_hash_path(&index.lazer_root, fhash);
+        if !src.is_file() {
+            continue;
+        }
+        staged.add_file(&src, &segments)?;
 
-        let opened = opened_map_path
-            .or_else(|| osu_paths.first().cloned())
-            .ok_or_else(|| "No .osu files were found in this osu!lazer beatmapset.".to_string())?;
-
-        Ok(ClonedLazerBeatmapSet {
-            folder_name: folder_name.clone(),
-            folder_path: dest_dir.to_string_lossy().to_string(),
-            opened_map_path: opened,
-            osu_paths,
-        })
-    })();
-
-    if let Err(err) = copy_res {
-        let _ = fs::remove_dir_all(&dest_dir);
-        return Err(err);
+        if rel_name.to_ascii_lowercase().ends_with(".osu") {
+            if fhash == &target_hash && opened_file.is_none() {
+                opened_file = Some(segments.clone());
+            }
+            osu_files.push(segments);
+        }
     }
 
-    copy_res
+    let opened = opened_file
+        .or_else(|| osu_files.first().cloned())
+        .ok_or_else(|| "No .osu files were found in this osu!lazer beatmapset.".to_string())?;
+
+    let (folder_name, dest_dir) = staged.commit(&base_folder)?;
+    let final_path = |segments: &[String]| {
+        let mut path = dest_dir.clone();
+        path.extend(segments);
+        path.to_string_lossy().to_string()
+    };
+    Ok(ClonedLazerBeatmapSet {
+        folder_name,
+        folder_path: dest_dir.to_string_lossy().to_string(),
+        opened_map_path: final_path(&opened),
+        osu_paths: osu_files.iter().map(|segments| final_path(segments)).collect(),
+    })
 }
 
 #[tauri::command]

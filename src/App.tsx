@@ -88,6 +88,8 @@ import { UnsavedChangesModal } from "./ui/UnsavedChangesModal";
 import { CollabOfferModal } from "./ui/CollabOfferModal";
 import { lockForeignSections } from "./core/collab/sectionAccess";
 import { LazerCopyModal } from "./ui/LazerCopyModal";
+import { CopyToLibraryModal } from "./ui/CopyToLibraryModal";
+import { UnusedFilesModal } from "./ui/UnusedFilesModal";
 import {
     recordRecentCommand,
     type PaletteCommand,
@@ -1051,6 +1053,7 @@ export default function App() {
         requestNewDifficulty,
         openRateCreatorForActive,
         openExportForActiveSession,
+        openCopyForActiveSession,
         canCreateDifficulty,
         canCreateRates,
         dropOverlayMessage,
@@ -1062,12 +1065,15 @@ export default function App() {
         rateCreatorModalProps,
         exportModalProps,
         lazerCopyModalProps,
+        copyToLibraryModalProps,
+        unusedFilesModalProps,
     } = useWorkspaceFlows({
         view,
         setView,
         navigateTo,
         session,
         chart,
+        dirty,
         library: {
             libraries,
             editableLibraries,
@@ -1972,6 +1978,7 @@ export default function App() {
                 requestNewDifficulty,
                 openRateCreator: openRateCreatorForActive,
                 openExport: () => void openExportForActiveSession(),
+                openCopyToLibrary: () => void openCopyForActiveSession(),
                 openVersionHistory,
                 openMapFolder: () => {
                     if (session) void handleOpenFolder(session.mapPath, true);
@@ -2767,6 +2774,14 @@ export default function App() {
         <LazerCopyModal {...lazerCopyModalProps} />
     );
 
+    const copyToLibraryModal = copyToLibraryModalProps !== null && (
+        <CopyToLibraryModal {...copyToLibraryModalProps} />
+    );
+
+    const unusedFilesModal = unusedFilesModalProps !== null && (
+        <UnusedFilesModal {...unusedFilesModalProps} />
+    );
+
     const missingAudioModal = missingAudioModalProps !== null && (
         <MissingAudioModal {...missingAudioModalProps} />
     );
@@ -3050,6 +3065,8 @@ export default function App() {
                 {feedbackModal}
                 {skinsModal}
                 {fpsOverlayFor("library")}
+                {copyToLibraryModal}
+                {unusedFilesModal}
                 {batchLibraryModal}
                 {commandPaletteModal}
                 {rateCreatorModal}
@@ -4424,6 +4441,7 @@ export default function App() {
             {missingAudioModal}
             {addLibraryModal}
             {exportModal}
+            {copyToLibraryModal}
             {lazerOpenModal}
             {optionsModal}
             {feedbackModal}

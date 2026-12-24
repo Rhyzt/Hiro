@@ -181,6 +181,30 @@
     border: 1px solid var(--border-subtle);
 }
 
+.unused-files-modal {
+    width: min(560px, 92vw);
+}
+
+.unused-files-modal .batch-list {
+    max-height: 26vh;
+}
+
+.unused-file-name {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.unused-file-name small {
+    display: block;
+    color: var(--text-muted);
+}
+
+.unused-file-size {
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
 .batch-diff-row {
     min-width: 0;
 }

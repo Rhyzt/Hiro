@@ -5,6 +5,7 @@ mod ext_db;
 mod lazer_realm;
 mod osu_db;
 mod skins;
+mod set_assets;
 mod showcase;
 mod workspace;
 mod plugins;
@@ -120,6 +121,11 @@ pub fn run() {
             workspace::open_in_file_manager,
             workspace::delete_beatmapset_folder,
             workspace::delete_osu_file,
+            workspace::copy_to_library,
+            workspace::list_song_packs,
+            workspace::resolve_song_destination,
+            set_assets::scan_unused_assets,
+            set_assets::trash_unused_assets,
             workspace::export_chart_package,
             workspace::write_export_file,
             workspace::write_text_file_synced,

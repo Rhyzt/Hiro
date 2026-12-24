@@ -21,6 +21,7 @@ import {
 import { readAudioMetadata } from "../platform/tauriFs";
 import { Modal } from "./Modal";
 import { NumberField } from "./NumberField";
+import { SongPackField } from "./SongPackField";
 
 export interface NewChartSubmission {
     format: ChartFormat;
@@ -38,6 +39,8 @@ export interface NewChartSubmission {
     audioPath: string;
     backgroundPath?: string;
     targetLibraryId: string;
+    // StepMania libraries: the pack folder ("" for none)
+    pack: string | null;
     setAsDefault: boolean;
 }
 
@@ -85,6 +88,7 @@ export function NewChartModal({
     const [hp, setHp] = useState(DEFAULT_NEW_HP);
     const [od, setOd] = useState(DEFAULT_NEW_OD);
     const [targetLibraryId, setTargetLibraryId] = useState(initialTargetId);
+    const [pack, setPack] = useState<string | null>(null);
     const initialTargetLib = libraries.find((l) => l.id === initialTargetId);
     const [format, setFormat] = useState<ChartFormat>(() =>
         defaultFormatForLibraryKind(initialTargetLib?.kind),
@@ -176,8 +180,13 @@ export function NewChartModal({
         setBackgroundPath(picked);
     }
 
+    const activeTarget = libraries.find((l) => l.id === targetLibraryId);
+    const needsPack = activeTarget?.kind === "stepmania";
     const canSubmit =
-        !creating && audioPath.trim() !== "" && targetLibraryId !== "";
+        !creating &&
+        audioPath.trim() !== "" &&
+        targetLibraryId !== "" &&
+        (!needsPack || pack !== null);
 
     function handleSubmit() {
         if (!canSubmit) return;
@@ -198,11 +207,10 @@ export function NewChartModal({
             audioPath,
             backgroundPath: backgroundPath || undefined,
             targetLibraryId,
+            pack: needsPack ? pack : null,
             setAsDefault,
         });
     }
-
-    const activeTarget = libraries.find((l) => l.id === targetLibraryId);
 
     return (
         <Modal
@@ -486,6 +494,15 @@ export function NewChartModal({
                             </span>
                         </label>
                     </div>
+                )}
+
+                {activeTarget && needsPack && (
+                    <SongPackField
+                        library={activeTarget}
+                        pack={pack}
+                        disabled={creating}
+                        onChange={setPack}
+                    />
                 )}
             </div>
 

@@ -1,15 +1,19 @@
 import { classifyImportPath } from "../core/importPackage";
 import { folderBaseName, type LibrarySource } from "../core/library";
 import { Modal } from "./Modal";
+import { SongPackField } from "./SongPackField";
 
 interface ImportTargetModalProps {
     pendingPaths: readonly string[];
     libraries: readonly LibrarySource[];
     targetId: string;
     remember: boolean;
+    // StepMania libraries: the pack folder, null while none is chosen
+    pack: string | null;
     importing: boolean;
     onChangeTargetId: (id: string) => void;
     onChangeRemember: (remember: boolean) => void;
+    onChangePack: (pack: string | null) => void;
     onCancel: () => void;
     onConfirm: () => void;
 }
@@ -19,15 +23,19 @@ export function ImportTargetModal({
     libraries,
     targetId,
     remember,
+    pack,
     importing,
     onChangeTargetId,
     onChangeRemember,
+    onChangePack,
     onCancel,
     onConfirm,
 }: ImportTargetModalProps) {
     const singleChartFilePending =
         pendingPaths.length === 1 &&
         classifyImportPath(pendingPaths[0]) !== "package";
+    const target = libraries.find((l) => l.id === targetId);
+    const needsPack = target?.kind === "stepmania";
 
     return (
         <Modal
@@ -69,6 +77,23 @@ export function ImportTargetModal({
                 </select>
             </label>
 
+            {target && needsPack && (
+                <>
+                    <SongPackField
+                        library={target}
+                        pack={pack}
+                        disabled={importing}
+                        onChange={onChangePack}
+                    />
+                    {!singleChartFilePending && (
+                        <p className="panel-hint">
+                            A package with several songs is added as a pack of
+                            its own.
+                        </p>
+                    )}
+                </>
+            )}
+
             <label className="check-row">
                 <input
                     type="checkbox"
@@ -77,7 +102,9 @@ export function ImportTargetModal({
                     onChange={(e) => onChangeRemember(e.target.checked)}
                 />
                 <span>
-                    Set as default destination (don&apos;t ask next time)
+                    {needsPack
+                        ? "Set as default destination"
+                        : "Set as default destination (don't ask next time)"}
                 </span>
             </label>
 
@@ -87,7 +114,7 @@ export function ImportTargetModal({
                 </button>
                 <button
                     className="btn-primary"
-                    disabled={importing}
+                    disabled={importing || (needsPack && pack === null)}
                     onClick={onConfirm}
                 >
                     Import to Library

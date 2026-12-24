@@ -46,6 +46,7 @@ export interface PaletteCommandActions {
     requestNewDifficulty: () => void;
     openRateCreator: () => void;
     openExport: () => void;
+    openCopyToLibrary: () => void;
     openVersionHistory: () => void;
     openMapFolder: () => void;
     requestCloseMap: () => void;
@@ -915,6 +916,17 @@ function buildEditorCommands(
             keywords: ["osz", "qp", "zip", "txt", "json", "csv"],
             disabled: !session,
             run: actions.openExport,
+        },
+        {
+            id: "file.copy-to-library",
+            title: "Copy Set or Chart to Library…",
+            category: "File",
+            keywords: ["duplicate", "transfer", "osu", "quaver", "stepmania"],
+            disabled: !session || session.collabGuest !== undefined,
+            disabledReason: session
+                ? "Only the host can do that"
+                : "No map is open",
+            run: actions.openCopyToLibrary,
         },
         {
             id: "file.version-history",

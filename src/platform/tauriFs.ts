@@ -18,9 +18,20 @@ import type {
     ImportedChartSource,
 } from "../core/importPackage";
 import { backupFolderName } from "../core/backup";
+import type {
+    CopiedToLibrary,
+    SongDestination,
+    SongPacks,
+} from "../core/copyToLibrary";
 import type { SmTwin } from "../core/deleteChart";
+import type { LibrarySource } from "../core/library";
 import type { FileOps } from "../core/saveMap";
 import { decodeUtf8Strict } from "../core/textEncoding";
+import type {
+    AssetToTrash,
+    SetAssetScan,
+    TrashAssetsResult,
+} from "../core/unusedAssets";
 
 // The real disk, built on the Tauri file plugin.
 export const tauriFs: FileOps = {
@@ -185,13 +196,17 @@ export async function copyVideoIntoMapDir(
     });
 }
 
+// `singleSongRoot`: where a package with one song goes instead (a StepMania
+// pack); one with several songs is a pack of its own
 export async function extractChartPackage(
     sourceArchivePath: string,
     targetLibraryRoot: string,
+    singleSongRoot?: string,
 ): Promise<ExtractedChartPackage> {
     return invoke<ExtractedChartPackage>("extract_chart_package", {
         sourceArchivePath,
         targetLibraryRoot,
+        singleSongRoot: singleSongRoot ?? null,
     });
 }
 
@@ -268,6 +283,59 @@ export async function deleteOsuFile(
 export async function findSmTwins(smPaths: string[]): Promise<SmTwin[]> {
     if (smPaths.length === 0) return [];
     return invoke<SmTwin[]>("find_sm_twins", { smPaths });
+}
+
+// Copies a set, or one chart with its files, into a library. The copy only
+// shows up there once it is complete, and never replaces an existing folder.
+export async function copyToLibrary(request: {
+    sourceMapPath: string;
+    libraryRoot: string;
+    libraryKind: string;
+    pack: string | null;
+    // null copies the whole folder of the chart
+    chartFolderName: string | null;
+    chartBytes: string | null;
+    keepOnlineIds: boolean;
+}): Promise<CopiedToLibrary> {
+    return invoke<CopiedToLibrary>("copy_to_library", { request });
+}
+
+export async function listSongPacks(libraryRoot: string): Promise<SongPacks> {
+    return invoke<SongPacks>("list_song_packs", { libraryRoot });
+}
+
+// Folder a new song of this library goes in
+export async function resolveSongDestination(
+    library: Pick<LibrarySource, "rootPath" | "kind">,
+    pack: string | null,
+): Promise<SongDestination> {
+    return invoke<SongDestination>("resolve_song_destination", {
+        libraryRoot: library.rootPath,
+        libraryKind: library.kind,
+        pack,
+    });
+}
+
+// Files of the set no chart uses. Fails, with the reason, when that cannot be
+// told for sure.
+export async function scanUnusedAssets(
+    libraryRoot: string,
+    mapPath: string,
+): Promise<SetAssetScan> {
+    return invoke<SetAssetScan>("scan_unused_assets", { libraryRoot, mapPath });
+}
+
+// To the Recycle Bin. The set is checked again first; files in use stay.
+export async function trashUnusedAssets(
+    libraryRoot: string,
+    mapPath: string,
+    files: AssetToTrash[],
+): Promise<TrashAssetsResult> {
+    return invoke<TrashAssetsResult>("trash_unused_assets", {
+        libraryRoot,
+        mapPath,
+        files,
+    });
 }
 
 export interface ExportPackageResult {
