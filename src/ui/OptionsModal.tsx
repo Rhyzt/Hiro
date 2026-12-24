@@ -335,6 +335,7 @@ export function OptionsModal({
                     <input
                         type="text"
                         className="options-search"
+                        data-autofocus
                         placeholder="Search options…"
                         aria-label="Search options"
                         value={query}
