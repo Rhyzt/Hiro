@@ -151,28 +151,6 @@
     position: fixed;
     z-index: var(--z-menu);
     min-width: 190px;
-    padding: 4px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-}
-
-.dock-item-menu button {
-    width: 100%;
-    padding: 6px 8px;
-    text-align: left;
-    background: transparent;
-    border-color: transparent;
-    border-radius: var(--radius-sm);
-}
-
-.dock-item-menu button:hover:not(:disabled) {
-    background: var(--bg-control-hover);
-    border-color: transparent;
 }
 
 .dock-item-rename {

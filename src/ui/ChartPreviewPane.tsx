@@ -307,7 +307,7 @@ export function ChartPreviewPane({
                     </span>
                 </div>
                 <button
-                    className="hub-btn"
+                    className="btn"
                     title={`Close the map preview (${closeKeys})`}
                     onClick={(e) => {
                         e.currentTarget.blur();

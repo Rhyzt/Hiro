@@ -1,0 +1,69 @@
+/* Shared look of every menu (menu bar, dock strips, Home, Library, Showcase).
+   Position, layer and size stay in each menu's own class */
+.menu {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.menu > button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    text-align: left;
+    padding: 6px 8px;
+    background: transparent;
+    border-color: transparent;
+    border-radius: var(--radius-sm);
+}
+
+.menu > button:hover:not(:disabled) {
+    background: var(--bg-control-hover);
+    border-color: transparent;
+}
+
+.menu > button.danger {
+    color: var(--danger-text);
+}
+
+.menu > button.danger:hover:not(:disabled) {
+    background: var(--danger-bg);
+}
+
+.menu kbd {
+    font-family: inherit;
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+}
+
+.menu-sep {
+    height: 1px;
+    background: var(--border-subtle);
+    margin: 3px 4px;
+}
+
+.menu-item-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: 16px;
+}
+
+.menu-badge {
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+    padding: 0 5px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+}
+
+.menu-empty {
+    padding: 6px 8px;
+    color: var(--text-muted);
+}

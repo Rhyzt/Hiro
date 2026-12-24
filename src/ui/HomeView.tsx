@@ -894,7 +894,7 @@ export function HomeView({
                                             Clear all recent maps?
                                         </span>
                                         <button
-                                            className="hub-btn danger"
+                                            className="btn danger-text"
                                             onClick={() => {
                                                 setConfirmingClear(false);
                                                 onRemoveRecents(
@@ -905,7 +905,7 @@ export function HomeView({
                                             Clear
                                         </button>
                                         <button
-                                            className="hub-btn"
+                                            className="btn"
                                             onClick={() =>
                                                 setConfirmingClear(false)
                                             }
@@ -917,7 +917,7 @@ export function HomeView({
                                     <>
                                         {missingCount > 0 && (
                                             <button
-                                                className="hub-btn"
+                                                className="btn"
                                                 title="Remove recent maps that no longer exist on disk"
                                                 onClick={() =>
                                                     onRemoveRecents([
@@ -929,7 +929,7 @@ export function HomeView({
                                             </button>
                                         )}
                                         <button
-                                            className="hub-btn"
+                                            className="btn"
                                             onClick={() =>
                                                 setConfirmingClear(true)
                                             }
@@ -1009,7 +1009,7 @@ export function HomeView({
             {contextMenu && contextMenuPos && (
                 <div
                     ref={contextMenuElRef}
-                    className="explorer-context-menu"
+                    className="menu explorer-context-menu"
                     style={{ left: contextMenuPos.x, top: contextMenuPos.y }}
                     onMouseDown={(e) => e.stopPropagation()}
                 >
@@ -1036,7 +1036,7 @@ export function HomeView({
                             >
                                 Open Latest Difficulty
                             </button>
-                            <div className="explorer-context-sep" />
+                            <div className="menu-sep" />
                             <button
                                 className="danger"
                                 onClick={() => {
@@ -1068,7 +1068,7 @@ export function HomeView({
                             >
                                 Open [{contextMenu.entry.diffName}]
                             </button>
-                            <div className="explorer-context-sep" />
+                            <div className="menu-sep" />
                             <button
                                 className="danger"
                                 onClick={() => {

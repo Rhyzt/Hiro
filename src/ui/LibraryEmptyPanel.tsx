@@ -38,7 +38,7 @@ export function LibraryEmptyPanel({
             <div className="library-empty-actions">
                 {externalEmpty && (
                     <button
-                        className="hub-btn primary"
+                        className="btn btn-primary"
                         data-home-nav
                         onClick={onRescan}
                     >
@@ -46,20 +46,20 @@ export function LibraryEmptyPanel({
                     </button>
                 )}
                 <button
-                    className={`hub-btn${externalEmpty ? "" : " primary"}`}
+                    className={`btn${externalEmpty ? "" : " btn-primary"}`}
                     data-home-nav={externalEmpty ? undefined : true}
                     onClick={onAddLibrary}
                 >
                     Add Songs folder
                 </button>
                 <button
-                    className="hub-btn"
+                    className="btn"
                     title="Import .osu, .osz, .qua, .qp, .sm, .ssc or .zip files"
                     onClick={onImport}
                 >
                     Import
                 </button>
-                <button className="hub-btn" onClick={onNewChart}>
+                <button className="btn" onClick={onNewChart}>
                     New chart
                 </button>
             </div>

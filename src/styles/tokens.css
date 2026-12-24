@@ -266,10 +266,25 @@ input[type="checkbox"] {
     font-size: var(--fs-xs);
 }
 
+.btn {
+    padding: 5px 10px;
+}
+
+.btn-with-icon {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
 .btn-primary {
     background: var(--accent);
     border-color: var(--accent);
     color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background: var(--accent-hi);
+    border-color: var(--accent-hi);
 }
 
 .btn-danger-solid {

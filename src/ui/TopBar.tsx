@@ -170,7 +170,7 @@ export function TopBar({
                             </button>
 
                             {openMenu === menu.id && (
-                                <div className="menu-dropdown" role="menu">
+                                <div className="menu menu-dropdown" role="menu">
                                     {activeEntries.length === 0 && (
                                         <span className="menu-empty">
                                             Nothing available

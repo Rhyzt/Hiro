@@ -1629,7 +1629,7 @@ export function LibraryView({
                 >
                     {pinned ? "Unpin Difficulty" : "Pin Difficulty"}
                 </button>
-                <div className="explorer-context-sep" />
+                <div className="menu-sep" />
             </>
         );
     }
@@ -1685,7 +1685,7 @@ export function LibraryView({
                 >
                     Batch Edit Metadata ({count} charts)…
                 </button>
-                <div className="explorer-context-sep" />
+                <div className="menu-sep" />
                 <button
                     className="danger"
                     disabled={busy}
@@ -1756,7 +1756,7 @@ export function LibraryView({
                             </button>
 
                             <button
-                                className="hub-btn"
+                                className="btn"
                                 title={
                                     activeSession.dirty
                                         ? "Save changes and close the active map"
@@ -1771,12 +1771,12 @@ export function LibraryView({
                         </>
                     )}
 
-                    <button className="hub-btn" onClick={onAddLibrary}>
+                    <button className="btn" onClick={onAddLibrary}>
                         + Add Library
                     </button>
 
                     <button
-                        className="hub-btn"
+                        className="btn"
                         disabled={scanning || libraries.length === 0}
                         onClick={onRescan}
                     >
@@ -1785,7 +1785,7 @@ export function LibraryView({
 
                     {onOpenOptions && (
                         <button
-                            className="hub-btn with-icon"
+                            className="btn btn-with-icon"
                             title={
                                 optionsShortcut
                                     ? `Options (${optionsShortcut})`
@@ -1860,7 +1860,7 @@ export function LibraryView({
                         </select>
                         {filter.sortBy === "random" && (
                             <button
-                                className="hub-btn explorer-reshuffle-btn"
+                                className="btn explorer-reshuffle-btn"
                                 title="Shuffle order again"
                                 onClick={reshuffleRandom}
                             >
@@ -1998,7 +1998,7 @@ export function LibraryView({
                                         </span>
                                         <div className="batch-selection-actions">
                                             <button
-                                                className="hub-btn"
+                                                className="btn"
                                                 onClick={
                                                     selectAllVisibleEditableSets
                                                 }
@@ -2007,13 +2007,13 @@ export function LibraryView({
                                                 {filteredSets.length})
                                             </button>
                                             <button
-                                                className="hub-btn"
+                                                className="btn"
                                                 onClick={clearBatchSelection}
                                             >
                                                 Clear
                                             </button>
                                             <button
-                                                className="hub-btn primary"
+                                                className="btn btn-primary"
                                                 disabled={
                                                     batchEditTargets.every(
                                                         (s) =>
@@ -2317,7 +2317,7 @@ export function LibraryView({
                                             {selectedSet.libraryKind ===
                                             "osu-lazer" ? (
                                                 <button
-                                                    className="hub-btn"
+                                                    className="btn"
                                                     disabled={
                                                         !selectedPreviewPath ||
                                                         openingPath !== null
@@ -2335,7 +2335,7 @@ export function LibraryView({
                                             ) : (
                                                 <>
                                                     <button
-                                                        className="hub-btn"
+                                                        className="btn"
                                                         disabled={
                                                             !selectedPreviewPath
                                                         }
@@ -2354,7 +2354,7 @@ export function LibraryView({
                                                     </button>
 
                                                     <button
-                                                        className="hub-btn"
+                                                        className="btn"
                                                         disabled={
                                                             !selectedPreviewPath ||
                                                             openingPath !== null
@@ -2371,7 +2371,7 @@ export function LibraryView({
                                                     </button>
 
                                                     <button
-                                                        className="hub-btn"
+                                                        className="btn"
                                                         disabled={
                                                             openingPath !== null
                                                         }
@@ -2393,7 +2393,7 @@ export function LibraryView({
                                                     </button>
 
                                                     <button
-                                                        className="hub-btn"
+                                                        className="btn"
                                                         disabled={
                                                             openingPath !== null
                                                         }
@@ -2412,7 +2412,7 @@ export function LibraryView({
                                                         .toLowerCase()
                                                         .endsWith(".osu") && (
                                                         <button
-                                                            className="hub-btn"
+                                                            className="btn"
                                                             disabled={
                                                                 openingPath !==
                                                                 null
@@ -2430,7 +2430,7 @@ export function LibraryView({
                                                     )}
 
                                                     <button
-                                                        className="hub-btn danger"
+                                                        className="btn danger-text"
                                                         disabled={
                                                             openingPath !== null
                                                         }
@@ -2673,7 +2673,7 @@ export function LibraryView({
             {contextMenu && contextMenuPos && (
                 <div
                     ref={contextMenuRef}
-                    className="explorer-context-menu"
+                    className="menu explorer-context-menu"
                     style={{ left: contextMenuPos.x, top: contextMenuPos.y }}
                     onMouseDown={(e) => e.stopPropagation()}
                 >
@@ -2688,7 +2688,7 @@ export function LibraryView({
                             >
                                 Toggle Pack
                             </button>
-                            <div className="explorer-context-sep" />
+                            <div className="menu-sep" />
                             <button
                                 onClick={() => {
                                     const p = contextMenu.pack;
@@ -2812,7 +2812,7 @@ export function LibraryView({
                                 contextMenu.diff,
                             ) && (
                                 <>
-                                    <div className="explorer-context-sep" />
+                                    <div className="menu-sep" />
                                     <button
                                         className="danger"
                                         disabled={openingPath !== null}
@@ -2885,7 +2885,7 @@ export function LibraryView({
                                     ? "Unpin Set"
                                     : "Pin Set (all difficulties)"}
                             </button>
-                            <div className="explorer-context-sep" />
+                            <div className="menu-sep" />
                             {contextMenu.set.libraryKind === "osu-lazer" ? (
                                 <button
                                     disabled={openingPath !== null}
@@ -2995,7 +2995,7 @@ export function LibraryView({
                                             : "Batch Edit Metadata…"}
                                     </button>
 
-                                    <div className="explorer-context-sep" />
+                                    <div className="menu-sep" />
                                     <button
                                         disabled={openingPath !== null}
                                         onClick={() => {

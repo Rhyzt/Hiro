@@ -329,7 +329,7 @@ export function DockStrip({
             {menu && menuItem && menuPos && (
                 <div
                     ref={menuRef}
-                    className="dock-item-menu"
+                    className="menu dock-item-menu"
                     style={{ left: menuPos.x, top: menuPos.y }}
                     role="menu"
                 >
