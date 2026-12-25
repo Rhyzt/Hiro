@@ -26,8 +26,11 @@ interface DockZoneProps {
     width: number;
     // Largest width the stage still allows (resizing never exceeds it)
     maxWidth: number;
-    // Not enough room: shows only the tab bar and tabs float on click
+    // Not enough room: shows only the tab bar
     collapsed: boolean;
+    // While collapsed: a click on a tab unfolds this column (folding the
+    // other one); without room for a single column the tab floats instead
+    canExpand: boolean;
     // Height of the top group as a fraction of the column
     split: number;
     stacks: Record<DockSlot, DockZoneStack>;
@@ -49,6 +52,7 @@ export function DockZone({
     width,
     maxWidth,
     collapsed,
+    canExpand,
     split,
     stacks,
     onActivate,
@@ -187,13 +191,15 @@ export function DockZone({
                         className="dock-zone-tab-btn"
                         aria-label={tab.name}
                         title={
-                            collapsed
-                                ? `${tab.name} — not enough room, click to float`
-                                : tab.name
+                            !collapsed
+                                ? tab.name
+                                : canExpand
+                                  ? `${tab.name} — click to show it (folds the other side)`
+                                  : `${tab.name} — not enough room, click to float`
                         }
                         onClick={(e) => {
                             e.currentTarget.blur();
-                            if (collapsed) onFloat(tab.id);
+                            if (collapsed && !canExpand) onFloat(tab.id);
                             else onActivate(tab.id);
                         }}
                     >

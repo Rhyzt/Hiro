@@ -218,13 +218,15 @@ export interface InspectorPatternsProps {
 
 export interface InspectorWindowsProps {
     open: readonly DockWindowState[];
-    // Layout customize mode: windows can be docked by dropping them at an edge
+    // Layout customize mode: windows dock from farther away from the edge
     customizing: boolean;
     onFocus: (id: DockBlockId) => void;
     onMove: (id: DockBlockId, x: number, y: number) => void;
     onToggleCollapse: (id: DockBlockId) => void;
     onClose: (id: DockBlockId) => void;
     onDock: (id: DockBlockId, target: DockDropTarget) => void;
+    // Header button: docks on the side of the block's strip button
+    onDockToStripSide: (id: DockBlockId) => void;
     // Dock group (and column area) a window dragged to this point would take
     previewDock: (clientX: number, clientY: number) => DockDropPreview | null;
 }
@@ -741,8 +743,9 @@ export function Inspector({
                         className="dock-float-win"
                         bodyClassName="dock-float-body"
                         closeTitle={`Close ${def.name}`}
+                        onDock={() => windows.onDockToStripSide(win.id)}
                         dockDrop={{
-                            enabled: windows.customizing,
+                            mustLeaveEdge: !windows.customizing,
                             preview: windows.previewDock,
                             onDrop: (target) => windows.onDock(win.id, target),
                         }}

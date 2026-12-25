@@ -1,6 +1,6 @@
-// Hiro's own yes / no questions, callable from hooks and plain functions.
-// ConfirmHost (ui/ConfirmModal.tsx) shows them one at a time, over every
-// screen and modal.
+// Hiro's own yes / no questions and messages that must be read, callable from
+// hooks and plain functions. ConfirmHost (ui/ConfirmModal.tsx) shows them one
+// at a time, over every screen and modal. Short notices go to toasts.ts.
 
 export interface ConfirmOptions {
     title: string;
@@ -14,8 +14,15 @@ export interface ConfirmOptions {
 // "dismiss": closed with Esc, without picking a button
 export type ConfirmAnswer = "ok" | "cancel" | "dismiss";
 
+export interface AlertOptions {
+    title: string;
+    okLabel?: string;
+}
+
 export interface ConfirmRequest {
     id: number;
+    // "alert": only has the OK button
+    kind: "confirm" | "alert";
     text: string;
     options: ConfirmOptions;
 }
@@ -33,14 +40,30 @@ function setQueue(next: readonly PendingConfirm[]): void {
     for (const listener of listeners) listener();
 }
 
+function ask(
+    kind: ConfirmRequest["kind"],
+    text: string,
+    options: ConfirmOptions,
+): Promise<ConfirmAnswer> {
+    return new Promise((resolve) => {
+        setQueue([...queue, { id: nextId++, kind, text, options, resolve }]);
+    });
+}
+
 // For the questions where Esc is not the same as the cancel button
 export function confirmDialogAnswer(
     text: string,
     options: ConfirmOptions,
 ): Promise<ConfirmAnswer> {
-    return new Promise((resolve) => {
-        setQueue([...queue, { id: nextId++, text, options, resolve }]);
-    });
+    return ask("confirm", text, options);
+}
+
+// A message to read before going on: resolves when the user closes it
+export async function alertDialog(
+    text: string,
+    { title, okLabel = "OK" }: AlertOptions,
+): Promise<void> {
+    await ask("alert", text, { title, okLabel });
 }
 
 // True only when the action was confirmed (Esc counts as cancel)

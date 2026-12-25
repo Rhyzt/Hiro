@@ -51,12 +51,14 @@ function ConfirmModal({ request, onAnswer }: ConfirmModalProps) {
             <h3 className="batch-modal-title">{title}</h3>
             <p className="confirm-text">{request.text}</p>
             <div className="modal-actions">
-                <button
-                    data-autofocus={danger ? true : undefined}
-                    onClick={() => onAnswer("cancel")}
-                >
-                    {cancelLabel}
-                </button>
+                {request.kind === "confirm" && (
+                    <button
+                        data-autofocus={danger ? true : undefined}
+                        onClick={() => onAnswer("cancel")}
+                    >
+                        {cancelLabel}
+                    </button>
+                )}
                 <button
                     className={danger ? "btn-danger-solid" : "btn-primary"}
                     data-autofocus={danger ? undefined : true}
@@ -69,11 +71,23 @@ function ConfirmModal({ request, onAnswer }: ConfirmModalProps) {
     );
 }
 
+let mountedHosts = 0;
+
 // Mounted once next to App, so a question works on every screen
 export function ConfirmHost() {
     const request = useSyncExternalStore(subscribeConfirm, currentConfirm);
 
-    useEffect(() => dismissAllConfirms, []);
+    // Strict Mode unmounts and mounts again at once: that must not dismiss
+    // a message raised during startup
+    useEffect(() => {
+        mountedHosts++;
+        return () => {
+            mountedHosts--;
+            queueMicrotask(() => {
+                if (mountedHosts === 0) dismissAllConfirms();
+            });
+        };
+    }, []);
 
     if (request === null) return null;
     return (

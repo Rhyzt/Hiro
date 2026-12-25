@@ -9,10 +9,8 @@ function render(props: Partial<ComponentProps<typeof StageNotices>>): string {
             audioLoading: false,
             rangePoint: null,
             externalChange: null,
-            toast: null,
             onReloadMap: () => {},
             onDismissExternal: () => {},
-            onHideToast: () => {},
             ...props,
         }),
     );
@@ -42,29 +40,14 @@ describe("StageNotices", () => {
         expect(missing).toContain("Dismiss notice");
     });
 
-    it("shows the toast with its kind and its button", () => {
-        const plain = render({ toast: { text: "Autosaved", kind: "ok" } });
-        expect(plain).toContain("Autosaved");
-        expect(plain).not.toContain("<button");
-        const withAction = render({
-            toast: {
-                text: "Exported",
-                kind: "warn",
-                action: { label: "Open folder", run: () => {} },
-            },
-        });
-        expect(withAction).toContain("stage-toast warn has-action");
-        expect(withAction).toContain("Open folder");
-    });
-
     it("stacks every notice at once", () => {
         const all = render({
             audioLoading: true,
+            rangePoint: "first",
             externalChange: "modified",
-            toast: { text: "Autosaved", kind: "ok" },
         });
         expect(all).toContain("Loading audio…");
         expect(all).toContain("Map file changed outside Hiro");
-        expect(all).toContain("Autosaved");
+        expect(all).toContain("the first point");
     });
 });

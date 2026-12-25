@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+    alertDialog,
     answerConfirm,
     confirmDialog,
     confirmDialogAnswer,
@@ -55,6 +56,24 @@ describe("confirm dialog queue", () => {
         expect(await second).toBe(false);
     });
 
+    it("holds the flow until a message is closed, in turn", async () => {
+        const question = confirmDialog("First", OPTIONS);
+        const closed = vi.fn();
+        const message = alertDialog("Second", { title: "Import" }).then(closed);
+        answerConfirm(currentConfirm()!.id, "ok");
+        await question;
+        expect(currentConfirm()).toMatchObject({
+            kind: "alert",
+            text: "Second",
+            options: { title: "Import", okLabel: "OK" },
+        });
+        expect(isConfirmOpen()).toBe(true);
+        expect(closed).not.toHaveBeenCalled();
+        answerConfirm(currentConfirm()!.id, "dismiss");
+        await message;
+        expect(closed).toHaveBeenCalledTimes(1);
+        expect(isConfirmOpen()).toBe(false);
+    });
     it("dismisses every question when the host goes away", async () => {
         const all = Promise.all([
             confirmDialog("First", OPTIONS),

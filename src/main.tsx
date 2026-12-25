@@ -6,6 +6,7 @@ import { installGlobalErrorLogging } from "./app/crashRecovery";
 import { installDifficultyBackends } from "./platform/difficultyBackends";
 import { ConfirmHost } from "./ui/ConfirmModal";
 import { CrashBoundary } from "./ui/CrashBoundary";
+import { ToastHost } from "./ui/ToastHost";
 
 installGlobalErrorLogging();
 installDifficultyBackends();
@@ -22,6 +23,7 @@ void initMapDataStorage().finally(() => {
         <React.StrictMode>
             <CrashBoundary>
                 <App />
+                <ToastHost />
                 <ConfirmHost />
             </CrashBoundary>
         </React.StrictMode>,

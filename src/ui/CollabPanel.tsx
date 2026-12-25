@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type RefObject,
+} from "react";
 import type { CollabUi } from "../app/collabUi";
 import { formatClockHHMM } from "../app/storage";
 import type { ChatLine, CollabMember } from "../app/useCollabSession";
@@ -26,6 +32,8 @@ interface CollabPanelProps {
     tab: CollabPanelTab;
     onChangeTab: (tab: CollabPanelTab) => void;
     unreadCount: number;
+    // The unsent message: outlives the chat, which unmounts behind other tabs
+    draftRef: RefObject<string>;
     // The timestamp Ctrl+C copies for the selection ("" without one)
     selectionTimestamp: () => string;
     // Seeks there and selects the notes it lists (like the time readout)
@@ -506,15 +514,20 @@ function GuestSession({ ui, settings, onChangeSetting }: SessionViewProps) {
 
 function ChatTab({
     ui,
+    draftRef,
     selectionTimestamp,
     onOpenTimestamp,
     onPingCurrentTime,
 }: CollabPanelProps) {
-    const [draft, setDraft] = useState("");
+    const [draft, setDraft] = useState(draftRef.current);
     const [notice, setNotice] = useState<string | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const inSession = ui.role !== null;
+
+    useEffect(() => {
+        draftRef.current = draft;
+    }, [draft, draftRef]);
 
     // New lines scroll into view
     useEffect(() => {

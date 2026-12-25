@@ -6,7 +6,7 @@ import {
     type RefObject,
     type SetStateAction,
 } from "react";
-import { message, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
     applyBackgroundToSiblings,
     listSiblingBackgroundMaps,
@@ -24,8 +24,9 @@ import {
     copyVideoIntoMapDir,
     tauriFs,
 } from "../platform/tauriFs";
-import { confirmDialog } from "./confirmDialog";
+import { alertDialog, confirmDialog } from "./confirmDialog";
 import { isCollabGuestSession, type Session } from "./storage";
+import { notifyError } from "./toasts";
 import type { UseChartSessionResult } from "./useChartSession";
 
 export interface UseStageMediaOptions {
@@ -223,10 +224,7 @@ export function useStageMedia(
                 "ok",
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Background",
-                kind: "error",
-            });
+            await notifyError(e, "Could not set the background");
         }
     }
     async function handlePickBackground() {
@@ -311,9 +309,8 @@ export function useStageMedia(
         );
         invalidateThumbnails(summary.updatedPaths);
         if (summary.errors.length > 0) {
-            await message(summary.errors.join("\n"), {
-                title: "Hiro — Apply Background",
-                kind: "warning",
+            await alertDialog(summary.errors.join("\n"), {
+                title: "Apply background",
             });
         }
         showStageToast(
@@ -375,10 +372,7 @@ export function useStageMedia(
                 "ok",
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Video",
-                kind: "error",
-            });
+            await notifyError(e, "Could not set the video");
         }
     }
 

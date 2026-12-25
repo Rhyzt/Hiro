@@ -7,7 +7,7 @@ import {
     type Dispatch,
     type SetStateAction,
 } from "react";
-import { message, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
     changedLibraryMapPaths,
     computeLibraryDelta,
@@ -114,7 +114,8 @@ import {
     type AppView,
     type Session,
 } from "./storage";
-import { confirmDialog } from "./confirmDialog";
+import { alertDialog, confirmDialog } from "./confirmDialog";
+import { notifyError, showToast } from "./toasts";
 
 export interface UseLibraryOptions {
     settings: Settings;
@@ -742,10 +743,10 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             if (cancelled) return;
             setLibraryLoaded(true);
             console.error("[hiro] could not load the libraries", e);
-            await message(
+            await alertDialog(
                 `Hiro could not load your libraries: ${e instanceof Error ? e.message : String(e)}`,
-                { title: "Hiro", kind: "error" },
-            ).catch(() => {});
+                { title: "Libraries" },
+            );
         });
         return () => {
             cancelled = true;
@@ -864,10 +865,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             newLibName.trim() || undefined,
         );
         if (!created) {
-            await message("That folder is already registered as a library.", {
-                title: "Hiro",
-                kind: "info",
-            });
+            showToast("That folder is already registered as a library.", "warn");
             return;
         }
 
@@ -883,9 +881,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         const target = libraries.find((l) => l.id === id);
         if (!target) return;
         if (target.kind === "hiro") {
-            await message(
+            showToast(
                 "Hiro Workspace is Hiro's built-in folder and cannot be removed.",
-                { title: "Hiro", kind: "info" },
+                "warn",
             );
             return;
         }
@@ -911,10 +909,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             const pathToOpen = isMapFile ? dirName(targetPath) : targetPath;
             await openInFileManager(pathToOpen);
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not open the folder");
         }
     }
 
@@ -972,10 +967,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         } catch (e) {
             libraryMapsRef.current = prevMaps;
             setLibraryMaps(prevMaps);
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not delete the beatmapset");
             return;
         }
 
@@ -1034,10 +1026,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                     if (twinPlan.kind === "chart") cutFiles.push(twin.mapPath);
                 }
             } catch (e) {
-                await message(e instanceof Error ? e.message : String(e), {
-                    title: "Hiro",
-                    kind: "error",
-                });
+                await notifyError(e, "Could not delete the difficulty");
                 return null;
             }
         }
@@ -1045,9 +1034,9 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         // Another chart of the same file is open with edits: its in-memory
         // copy of the file would bring the removed chart back on save
         if (cutFiles.some(isSessionFile) && optionsRef.current.dirty) {
-            await message(
+            showToast(
                 `Save or close [${optionsRef.current.chart.metadata.diffName}] first: it is stored in the same file as [${diff.diffName}].`,
-                { title: "Hiro", kind: "warning" },
+                "warn",
             );
             return null;
         }
@@ -1071,10 +1060,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                     twin,
                 );
             } catch (e) {
-                await message(e instanceof Error ? e.message : String(e), {
-                    title: "Hiro",
-                    kind: "error",
-                });
+                await notifyError(e, "Could not delete the difficulty");
                 return;
             }
             if (!(await deleteChart(lib, twin, twinPlan))) return;
@@ -1103,10 +1089,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         } catch (e) {
             libraryMapsRef.current = prevMaps;
             setLibraryMaps(prevMaps);
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not delete the difficulty");
             return false;
         }
 
@@ -1181,16 +1164,16 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         }
         for (const { diff, set } of items) {
             if ((selectedPerSet.get(set.id) ?? 0) >= set.difficulties.length) {
-                await message(
+                showToast(
                     `Every difficulty of "${set.title}" is selected. Delete the whole beatmapset instead (right-click the set).`,
-                    { title: "Hiro — Delete Difficulties", kind: "warning" },
+                    "warn",
                 );
                 return;
             }
             if (!canDeleteDifficultyAlone(set, diff)) {
-                await message(
+                showToast(
                     `[${diff.diffName}] from "${set.title}" cannot be deleted on its own.`,
-                    { title: "Hiro — Delete Difficulties", kind: "warning" },
+                    "warn",
                 );
                 return;
             }
@@ -1283,10 +1266,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         } catch (e) {
             libraryMapsRef.current = prevMaps;
             setLibraryMaps(prevMaps);
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not delete the difficulty");
             return false;
         }
 

@@ -7,7 +7,6 @@ import {
     type SetStateAction,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { message } from "@tauri-apps/plugin-dialog";
 import {
     convertMapToUtf8,
     previewLegacyMetadata,
@@ -213,10 +212,12 @@ import {
 } from "./storage";
 import type { OpenMapByPath } from "./useWorkspaceFlows";
 import {
+    alertDialog,
     confirmDialog,
     confirmDialogAnswer,
     isConfirmOpen,
 } from "./confirmDialog";
+import { notifyError, showToast, type ToastKind } from "./toasts";
 import { registerRecoverySource } from "./crashRecovery";
 import { readClipboardText, writeClipboardText } from "../platform/clipboard";
 import {
@@ -415,7 +416,7 @@ export interface UseChartSessionOptions {
     isAutosaveBlocked: () => boolean;
     showStageToast: (
         text: string,
-        kind?: "ok" | "warn",
+        kind?: ToastKind,
         action?: StageToastAction,
     ) => void;
     onRequestLazerCopy: (library: LibrarySource, info: LazerActionInfo) => void;
@@ -1163,8 +1164,7 @@ export function useChartSession(
         setCollabJoinError(null);
     }
 
-    // A join that failed: the Join dialog shows why (opened when the
-    // editor, where toasts are seen, is not shown)
+    // A join that failed: outside the editor the Join dialog shows why
     function failCollabJoin(text: string) {
         setCollabJoinError(text);
         if (viewRef.current === "editor") showStageToast(text, "warn");
@@ -2219,10 +2219,7 @@ export function useChartSession(
         if (savingRef.current) await savingDoneRef.current;
         const session = sessionRef.current;
         if (session === null) {
-            await message("Open a map from your library first.", {
-                title: "Hiro",
-                kind: "info",
-            });
+            showToast("Open a map from your library first.", "warn");
             return false;
         }
         if (collab.isGuest() || isCollabGuestSession(session)) {
@@ -2252,9 +2249,9 @@ export function useChartSession(
                 setConvertEncodingOpen(true);
                 return false;
             }
-            await message(
+            showToast(
                 "This map is open in read-only mode and cannot be saved.",
-                { title: "Hiro — Read-only", kind: "info" },
+                "warn",
             );
             return false;
         }
@@ -2521,11 +2518,7 @@ export function useChartSession(
             collab.breakMerge();
             return true;
         } catch (e) {
-            // The fs plugin rejects with a plain string, not an Error
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await alertDialog(errorText(e), { title: "Could not save the map" });
             return false;
         } finally {
             endSaving();
@@ -2633,7 +2626,7 @@ export function useChartSession(
         } catch (e) {
             console.error("Autosave failed:", e);
             if (!isStillShown(shown)) return;
-            showStageToast("Autosave failed — save manually (Ctrl+S)", "warn");
+            showStageToast("Autosave failed — save manually (Ctrl+S)", "error");
         } finally {
             endSaving();
         }
@@ -2727,10 +2720,7 @@ export function useChartSession(
             setExternalChange(null);
             showStageToast("Reloaded from disk", "ok");
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not reload the map");
         }
     }
 
@@ -3248,7 +3238,7 @@ export function useChartSession(
                 return;
             }
             closeActiveMap(true);
-            await message(text, { title: "Hiro", kind: "error" });
+            await alertDialog(text, { title: "Audio could not be loaded" });
             return;
         }
         const song = outcome.value;
@@ -3287,10 +3277,10 @@ export function useChartSession(
 
         const relative = relativePathInside(library.rootPath, mapPath);
         if (relative === null) {
-            await message("That file is outside your library folder.", {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(
+                "That file is outside your library folder.",
+                "Could not open the map",
+            );
             return null;
         }
 
@@ -3503,7 +3493,7 @@ export function useChartSession(
             audioCancel.cancel();
             if (e instanceof MissingAudioError) {
                 if (detectChartFormat(mapPath) !== "osu") {
-                    await message(e.message, { title: "Hiro", kind: "error" });
+                    await notifyError(e, "Could not open the map");
                     return null;
                 }
                 const [folderCandidates, siblings] = await Promise.all([
@@ -3527,11 +3517,7 @@ export function useChartSession(
                 });
                 return null;
             }
-            // The fs plugin rejects with a plain string, not an Error
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not open the map");
             return null;
         } finally {
             setOpeningPath(null);

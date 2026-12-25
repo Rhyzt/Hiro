@@ -1995,6 +1995,7 @@ button.collab-chip-row:hover {
     pointer-events: auto;
 }
 
+.toast,
 .stage-toast,
 .stage-alert {
     display: inline-flex;
@@ -2010,20 +2011,26 @@ button.collab-chip-row:hover {
     backdrop-filter: blur(6px);
 }
 
-.stage-toast.ok {
+.toast.ok {
     border-color: var(--ok-border);
 }
 
-.stage-toast.warn,
+.toast.warn,
 .stage-alert {
     border-color: var(--warn-border);
 }
 
+.toast.error {
+    border-color: var(--danger-border);
+}
+
 .stage-alert,
-.stage-toast.has-action {
+.toast.error,
+.toast.has-action {
     pointer-events: auto;
 }
 
+.toast-dot,
 .stage-toast-dot,
 .stage-alert-dot {
     width: 7px;
@@ -2032,7 +2039,7 @@ button.collab-chip-row:hover {
     flex-shrink: 0;
 }
 
-.stage-toast.ok .stage-toast-dot {
+.toast.ok .toast-dot {
     background: var(--ok);
     box-shadow: 0 0 6px rgba(var(--ok-rgb), 0.7);
 }
@@ -2041,11 +2048,66 @@ button.collab-chip-row:hover {
     border-color: var(--warn-border);
 }
 
-.stage-toast.warn .stage-toast-dot,
+.toast.error .toast-dot {
+    background: var(--danger);
+    box-shadow: 0 0 6px rgba(var(--danger-rgb), 0.7);
+}
+
+.toast.warn .toast-dot,
 .stage-toast.range-hint .stage-toast-dot,
 .stage-alert-dot {
     background: var(--warn);
     box-shadow: 0 0 6px rgba(var(--warn-rgb), 0.7);
+}
+
+/* Short notices (ui/ToastHost.tsx), on every screen. Above modals, below the
+   confirmations */
+.toast-host {
+    position: fixed;
+    top: calc(var(--topbar-h) + 10px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: var(--z-toast);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    width: min(460px, 92vw);
+    pointer-events: none;
+}
+
+.toast {
+    max-width: 100%;
+    line-height: 1.4;
+}
+
+.toast.error {
+    background: rgba(var(--bg-surface-rgb), 0.97);
+}
+
+.toast button {
+    flex-shrink: 0;
+}
+
+.toast-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.toast-title {
+    display: block;
+}
+
+.toast-count,
+.toast-waiting {
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+}
+
+.toast-waiting {
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: rgba(var(--bg-surface-rgb), 0.92);
 }
 
 /* In-app updater card (ui/UpdateNotice.tsx), on every screen. Below modals

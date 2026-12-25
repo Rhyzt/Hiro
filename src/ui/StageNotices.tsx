@@ -1,4 +1,3 @@
-import type { StageToastAction } from "../app/storage";
 import { CloseIcon } from "./commonIcons";
 
 interface StageNoticesProps {
@@ -6,36 +5,22 @@ interface StageNoticesProps {
     // Range select: which of its two points comes next (null: not selecting)
     rangePoint: "first" | "second" | null;
     externalChange: "modified" | "missing" | null;
-    toast: {
-        text: string;
-        kind: "ok" | "warn";
-        action?: StageToastAction;
-    } | null;
     onReloadMap: () => void;
     onDismissExternal: () => void;
-    onHideToast: () => void;
 }
 
-// Floating notices of the editor stage. Shown over the playfield, and next to
-// the "Show playfield" button while it is hidden
+// Lasting notices of the editor stage (short ones: ToastHost). Shown over the
+// playfield, and next to the "Show playfield" button while it is hidden
 export function StageNotices({
     audioLoading,
     rangePoint,
     externalChange,
-    toast,
     onReloadMap,
     onDismissExternal,
-    onHideToast,
 }: StageNoticesProps) {
-    if (
-        !audioLoading &&
-        rangePoint === null &&
-        externalChange === null &&
-        toast === null
-    ) {
+    if (!audioLoading && rangePoint === null && externalChange === null) {
         return null;
     }
-    const action = toast?.action;
 
     return (
         <div className="stage-notices">
@@ -78,26 +63,6 @@ export function StageNotices({
                     >
                         <CloseIcon size={12} className="icon-inline" />
                     </button>
-                </div>
-            )}
-            {toast !== null && (
-                <div
-                    className={`stage-toast ${toast.kind}${action ? " has-action" : ""}`}
-                    role="status"
-                >
-                    <span className="stage-toast-dot" />
-                    <span>{toast.text}</span>
-                    {action && (
-                        <button
-                            className="btn-compact"
-                            onClick={() => {
-                                onHideToast();
-                                action.run();
-                            }}
-                        >
-                            {action.label}
-                        </button>
-                    )}
                 </div>
             )}
         </div>

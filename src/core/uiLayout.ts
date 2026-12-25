@@ -134,8 +134,12 @@ export const COLLAPSED_ZONE_WIDTH = 32;
 export const MIN_STAGE_WIDTH = 360;
 // Tool rail (56) + both dock strips (56 each)
 export const DOCK_CHROME_WIDTH = 168;
-// Pointer distance from a window edge that docks a dragged window
+// Pointer distance from a window edge that docks a dragged window while
+// customizing the layout
 export const DOCK_DROP_EDGE = 160;
+// The same outside customize mode: as wide as one button strip, so windows
+// moved around the stage do not dock by accident
+export const DOCK_DROP_EDGE_NARROW = 56;
 // Vertical extent of the work area (top bar above, transport bar below)
 export const DOCK_AREA_TOP = 38;
 export const DOCK_AREA_BOTTOM_INSET = 44;
@@ -195,6 +199,9 @@ function defaultBlock(id: DockableBlockId): DockBlockLayout {
     };
 }
 
+// Base for reading older data: panels a saved layout does not know, and
+// settings from before layouts existed, stay floating as they always were.
+// New installs and "Reset layout" use newInstallUiLayout instead.
 export function defaultUiLayout(): UiLayout {
     const strips: Record<DockSide, StripItem[]> = { left: [], right: [] };
     for (const block of DOCK_BLOCKS) {
@@ -221,6 +228,19 @@ export function defaultUiLayout(): UiLayout {
         showcase: defaultShowcaseLayout(),
         sidePaneSide: DEFAULT_SIDE_PANE_SIDE,
     };
+}
+
+// Layout of new installs and of "Reset layout": nothing open, and every panel
+// opens docked on the side of its strip button
+export function newInstallUiLayout(): UiLayout {
+    const base = defaultUiLayout();
+    return normalizeZones({
+        ...base,
+        blocks: base.blocks.map((b) => ({
+            ...b,
+            placement: stripSideOf(base, b.id),
+        })),
+    });
 }
 
 // Applies a showcase change (same layout when nothing changed)
@@ -416,8 +436,9 @@ export function dockDropPreview(
     clientX: number,
     clientY: number,
     viewport: DockViewport,
+    edge: number = DOCK_DROP_EDGE,
 ): DockDropPreview | null {
-    const target = dockDropTarget(clientX, clientY, viewport);
+    const target = dockDropTarget(clientX, clientY, viewport, edge);
     if (!target) return null;
     const otherHasTabs =
         dockedTabs(layout, target.side, otherSlot(target.slot)).length > 0;
@@ -936,10 +957,12 @@ export interface ResolvedZoneWidths {
 }
 
 // Widths actually rendered: zones without open tabs take no space and open
-// zones shrink (or fold into a tab bar) so the stage keeps MIN_STAGE_WIDTH
+// zones shrink (or fold into a tab bar) so the stage keeps MIN_STAGE_WIDTH.
+// When only one of the two fits, `keepSide` is the one that stays unfolded.
 export function resolveZoneWidths(
     layout: UiLayout,
     viewportWidth: number,
+    keepSide: DockSide = "left",
 ): ResolvedZoneWidths {
     const has = {
         left: zoneHasTabs(layout, "left"),
@@ -979,19 +1002,22 @@ export function resolveZoneWidths(
         }
         if (excess > 0) {
             // Even minimum widths do not fit: fold one zone into its tab bar
-            const fold: DockSide = has.right ? "right" : "left";
+            const fold: DockSide =
+                has.left && has.right
+                    ? otherSide(keepSide)
+                    : has.right
+                      ? "right"
+                      : "left";
+            const kept = otherSide(fold);
+            const keptWidth = has[kept]
+                ? Math.min(
+                      layout.zones[kept].width,
+                      Math.max(MIN_ZONE_WIDTH, budget - COLLAPSED_ZONE_WIDTH),
+                  )
+                : 0;
             collapsed[fold] = true;
-            if (fold === "right") {
-                right = COLLAPSED_ZONE_WIDTH;
-                left = has.left
-                    ? Math.min(
-                          layout.zones.left.width,
-                          Math.max(MIN_ZONE_WIDTH, budget - right),
-                      )
-                    : 0;
-            } else {
-                left = COLLAPSED_ZONE_WIDTH;
-            }
+            left = fold === "left" ? COLLAPSED_ZONE_WIDTH : keptWidth;
+            right = fold === "right" ? COLLAPSED_ZONE_WIDTH : keptWidth;
         }
     }
     return { left, right, collapsed };
@@ -1002,6 +1028,19 @@ export function resolveZoneWidths(
 export interface StripSlot {
     side: DockSide;
     index: number;
+}
+
+// A panel docked on the side of its button follows it to the other strip, so
+// it keeps opening next to it
+function followStripButton(
+    layout: UiLayout,
+    id: DockBlockId,
+    from: DockSide,
+    to: DockSide,
+): UiLayout {
+    const block = blockLayout(layout, id);
+    if (!block || from === to || block.placement !== from) return layout;
+    return normalizeZones(patchBlock(layout, block.id, { placement: to }));
 }
 
 export function moveStripItem(
@@ -1021,7 +1060,10 @@ export function moveStripItem(
     index = clamp(index, 0, strips[to.side].length);
     if (from.side === to.side && index === from.index) return layout;
     strips[to.side].splice(index, 0, item);
-    return { ...layout, strips };
+    const moved = { ...layout, strips };
+    return item.kind === "block"
+        ? followStripButton(moved, item.id, from.side, to.side)
+        : moved;
 }
 
 export function moveStripItemToOtherSide(

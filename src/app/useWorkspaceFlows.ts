@@ -7,7 +7,7 @@ import {
     type SetStateAction,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { message, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
     convertChart,
     convertTargetFor,
@@ -106,8 +106,9 @@ import type {
     RateGenerationSummary,
 } from "../ui/RateCreatorModal";
 import type { UnusedFilesModal } from "../ui/UnusedFilesModal";
-import { confirmDialog, isConfirmOpen } from "./confirmDialog";
+import { alertDialog, confirmDialog, isConfirmOpen } from "./confirmDialog";
 import { isCollabGuestSession, type AppView, type Session } from "./storage";
+import { notifyError, showToast } from "./toasts";
 import type { UseLibraryResult } from "./useLibrary";
 
 // Shown in the unsaved changes prompt: "Save changes before …?"
@@ -413,9 +414,9 @@ export function useWorkspaceFlows(
                             path: audioPath,
                         });
                     } else {
-                        void message(
+                        showToast(
                             "Drop an audio file (.mp3, .ogg, .wav, .flac, .m4a) to relocate the missing audio.",
-                            { title: "Hiro", kind: "info" },
+                            "warn",
                         );
                     }
                     return;
@@ -426,9 +427,9 @@ export function useWorkspaceFlows(
                     if (audioPath || bgPath) {
                         openNewChartWithDropRef.current(audioPath, bgPath);
                     } else {
-                        void message(
+                        showToast(
                             "Drop an audio file (.mp3, .ogg, .wav, .flac, .m4a) or background image (.jpg, .png, .webp) to attach it.",
-                            { title: "Hiro", kind: "info" },
+                            "warn",
                         );
                     }
                     return;
@@ -450,9 +451,9 @@ export function useWorkspaceFlows(
                 ) {
                     optionsRef.current.onEditorImageDrop(bgPath);
                 } else {
-                    void message(
+                    showToast(
                         "Drop a beatmap (.osu, .osz, .qp, .qua, .sm, .ssc, .zip), an audio file, or an image in the editor.",
-                        { title: "Hiro", kind: "info" },
+                        "warn",
                     );
                 }
             }
@@ -477,9 +478,9 @@ export function useWorkspaceFlows(
         const active = sessionRef.current;
         if (!active || blockCollabGuest(active)) return;
         if (active.libraryKind === "osu-lazer") {
-            await message(
+            showToast(
                 "Copy this osu!lazer beatmapset to an editable library first (e.g. Hiro Workspace) to export it with its media files.",
-                { title: "Hiro — Export", kind: "info" },
+                "warn",
             );
             return;
         }
@@ -786,16 +787,15 @@ export function useWorkspaceFlows(
             }
 
             if (errors.length > 0) {
-                await message(errors.join("\n\n"), {
-                    title: "Hiro — Import",
-                    kind: importedEntries.length > 0 ? "warning" : "error",
+                await alertDialog(errors.join("\n\n"), {
+                    title:
+                        importedEntries.length > 0
+                            ? "Some files could not be imported"
+                            : "Could not import the files",
                 });
             }
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Import",
-                kind: "error",
-            });
+            await notifyError(e, "Import");
         } finally {
             setImportingPackage(false);
         }
@@ -974,10 +974,7 @@ export function useWorkspaceFlows(
                 upsertLibraryEntries([entry]);
             }
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not create the map");
         } finally {
             setCreatingChart(false);
         }
@@ -987,9 +984,9 @@ export function useWorkspaceFlows(
         const active = sessionRef.current;
         if (!active || active.readOnly || blockCollabGuest(active)) return;
         if (active.format === "sm" && chartFormat(chartRef.current) === "ssc") {
-            void message(
+            showToast(
                 "Save your converted .ssc file first (Ctrl+S) before creating a new difficulty inside it.",
-                { title: "Hiro — New Difficulty", kind: "info" },
+                "warn",
             );
             return;
         }
@@ -1102,10 +1099,7 @@ export function useWorkspaceFlows(
                 showStageToast(`Created [${newChart.metadata.diffName}]`, "ok");
             }
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — New Difficulty",
-                kind: "error",
-            });
+            await notifyError(e, "New difficulty");
         } finally {
             setCreatingDiff(false);
         }
@@ -1151,10 +1145,7 @@ export function useWorkspaceFlows(
                 chart: parsed,
             });
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Create Rates",
-                kind: "error",
-            });
+            await notifyError(e, "Could not create rates");
         }
     }
 
@@ -1197,9 +1188,8 @@ export function useWorkspaceFlows(
             }
         }
         if (errors.length > 0) {
-            await message(errors.join("\n"), {
-                title: "Hiro — Create Rates",
-                kind: "error",
+            await alertDialog(errors.join("\n"), {
+                title: "Create rates",
             });
         }
         if (targets.length === 0) return;
@@ -1472,10 +1462,7 @@ export function useWorkspaceFlows(
                 setView("library");
             }
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Copy from osu!lazer",
-                kind: "error",
-            });
+            await notifyError(e, "Copy from osu!lazer");
         } finally {
             setCloningLazer(false);
         }
@@ -1613,16 +1600,12 @@ export function useWorkspaceFlows(
                     : []),
             ];
             if (notes.length > 0) {
-                await message(`The copy is ready.\n\n${notes.join("\n\n")}`, {
-                    title: "Hiro — Copy to library",
-                    kind: "warning",
+                await alertDialog(`The copy is ready.\n\n${notes.join("\n\n")}`, {
+                    title: "Copy to library",
                 });
             }
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Copy to library",
-                kind: "error",
-            });
+            await notifyError(e, "Copy to library");
         } finally {
             setCopying(false);
         }
@@ -1704,9 +1687,9 @@ export function useWorkspaceFlows(
             setConvertOpen(false);
 
             if (missingAssets.length > 0) {
-                await message(
+                await alertDialog(
                     `The .${target} is ready.\n\nThe map names files its folder does not have: ${missingAssets.join(", ")}`,
-                    { title: "Hiro — Convert format", kind: "warning" },
+                    { title: "Convert format" },
                 );
             }
             if (sub.openAfter) {
@@ -1725,10 +1708,7 @@ export function useWorkspaceFlows(
                 );
             }
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Convert format",
-                kind: "error",
-            });
+            await notifyError(e, "Convert format");
         } finally {
             setConverting(false);
         }
@@ -1798,16 +1778,13 @@ export function useWorkspaceFlows(
                 if (kept.length > shown.length) {
                     shown.push(`…and ${kept.length - shown.length} more`);
                 }
-                await message(
+                await alertDialog(
                     `${removed.length} moved to the Recycle Bin, ${kept.length} left in place:\n\n${shown.join("\n")}`,
-                    { title: "Hiro — Remove unused files", kind: "warning" },
+                    { title: "Remove unused files" },
                 );
             }
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Remove unused files",
-                kind: "error",
-            });
+            await notifyError(e, "Remove unused files");
         } finally {
             setDeletingUnused(false);
         }
@@ -1854,9 +1831,9 @@ export function useWorkspaceFlows(
             libraries.find((l) => l.id === entry.libraryId) ??
             findLibraryForPath(libraries, entry.mapPath)?.library;
         if (!library) {
-            void message(
+            showToast(
                 "The library for this map is no longer configured. Add its folder again to open it.",
-                { title: "Hiro", kind: "info" },
+                "warn",
             );
             return;
         }

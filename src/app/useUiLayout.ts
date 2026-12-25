@@ -10,7 +10,8 @@ import {
 } from "react";
 import {
     clampFloatingPos,
-    initialDockWindowPos,
+    freeDockWindowPos,
+    isWindowSpotTaken,
     type DockSide,
     type DockWindowState,
 } from "../core/dockLayout";
@@ -21,9 +22,10 @@ import {
     cloneUiLayout,
     closeDockedBlock,
     activateDockedBlock,
-    defaultUiLayout,
     deletePreset,
     dockBlock,
+    dockedTabs,
+    DOCK_SLOTS,
     findPreset,
     floatingWindowsFromLayout,
     hasQuickActions,
@@ -32,6 +34,7 @@ import {
     moveStripItemToOtherSide,
     quickActionCount,
     MAX_QUICK_ACTIONS,
+    newInstallUiLayout,
     removeStripItem,
     renamePreset,
     renameQuickAction,
@@ -68,7 +71,7 @@ import type { MinimapLayout } from "../core/minimap";
 import type { HudElementLayout } from "../core/hudLayout";
 import type { PlaytestHudElementId } from "../core/playtestHud";
 import type { ShowcaseLayout } from "../core/showcase";
-import { nextFloatingZ } from "../ui/FloatingWindow";
+import { nextFloatingZ, takenWindowRects } from "../ui/FloatingWindow";
 import type { StripDropMarker } from "../ui/DockStrip";
 
 export interface UseUiLayoutOptions {
@@ -91,6 +94,8 @@ export interface UseUiLayoutResult {
     presetsModalOpen: boolean;
     setPresetsModalOpen: Dispatch<SetStateAction<boolean>>;
     zoneWidths: ResolvedZoneWidths;
+    // A folded zone that fits once the other one folds instead
+    canExpandZone: (side: DockSide) => boolean;
     viewportWidth: number;
     hasQuickActions: boolean;
     canAddQuickAction: boolean;
@@ -118,6 +123,8 @@ export interface UseUiLayoutResult {
         side: DockSide,
         slot: DockSlot,
     ) => void;
+    // Docks a floating window on the side of its strip button
+    dockToStripSide: (id: DockableBlockId) => void;
     floatDocked: (id: DockableBlockId) => void;
     resizeZone: (side: DockSide, width: number) => void;
     resizeZoneSplit: (side: DockSide, split: number) => void;
@@ -168,6 +175,8 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
     const [stripDropMarker, setStripDropMarker] =
         useState<StripDropMarker | null>(null);
     const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
+    // Last used zone: the one that stays unfolded when only one fits (not saved)
+    const [keepSide, setKeepSide] = useState<DockSide>("left");
 
     useEffect(() => {
         const onResize = () => setViewportWidth(window.innerWidth);
@@ -198,12 +207,13 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         !sameUiLayout(activePreset.layout, uiLayout);
 
     const zoneWidths = useMemo(
-        () => resolveZoneWidths(uiLayout, viewportWidth),
-        [uiLayout, viewportWidth],
+        () => resolveZoneWidths(uiLayout, viewportWidth, keepSide),
+        [uiLayout, viewportWidth, keepSide],
     );
 
     const applyLayout = useCallback(
         (layout: UiLayout, presetId: string | null) => {
+            setKeepSide("left");
             setSettings((prev) => ({
                 ...prev,
                 uiLayout: layout,
@@ -244,11 +254,25 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         return stripSideOf(uiLayout, id);
     }
 
+    function canExpandZone(side: DockSide): boolean {
+        return !resolveZoneWidths(uiLayout, viewportWidth, side).collapsed[side];
+    }
+
     function toggleDocked(id: DockableBlockId) {
+        const side = blockLayout(uiLayout, id)?.placement;
+        if (!side || side === "floating") return;
+        // Its tab may be the active one of a folded zone: show it, not hide it
+        if (zoneWidths.collapsed[side] && canExpandZone(side)) {
+            activateTab(id);
+            return;
+        }
+        setKeepSide(side);
         update((prev) => toggleDockedBlock(prev, id));
     }
 
     function activateTab(id: DockableBlockId) {
+        const side = blockLayout(uiLayout, id)?.placement;
+        if (side && side !== "floating") setKeepSide(side);
         update((prev) => activateDockedBlock(prev, id));
     }
 
@@ -262,11 +286,21 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         side: DockSide,
         slot: DockSlot,
     ) {
+        setKeepSide(side);
         update((prev) => dockBlock(prev, id, side, slot));
         setDockWindows((prev) => prev.filter((w) => w.id !== id));
     }
 
-    // Docked tab back to a floating window (last floating spot when known)
+    function dockToStripSide(id: DockableBlockId) {
+        dockFloating(
+            id,
+            stripSideOf(uiLayout, id),
+            blockLayout(uiLayout, id)?.slot ?? "top",
+        );
+    }
+
+    // Docked tab back to a floating window (last floating spot when known and
+    // still free)
     function floatDocked(id: DockableBlockId) {
         const block = blockLayout(uiLayout, id);
         if (!block) return;
@@ -278,10 +312,20 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         const sameSide = dockWindows.filter(
             (w) => stripSideOf(uiLayout, w.id) === side,
         );
+        // A column goes away with its last tab, so it takes no space
+        const zone = block.placement;
+        const emptiesZone =
+            zone !== "floating" &&
+            DOCK_SLOTS.every((slot) =>
+                dockedTabs(uiLayout, zone, slot).every((tab) => tab === id),
+            );
+        const taken = takenWindowRects(emptiesZone ? zone : null);
+        const saved =
+            block.y >= 42 ? clampFloatingPos(block.x, block.y, viewport) : null;
         const pos =
-            block.y >= 42
-                ? clampFloatingPos(block.x, block.y, viewport)
-                : initialDockWindowPos(side, sameSide.length, viewport);
+            saved && !isWindowSpotTaken(saved, taken)
+                ? saved
+                : freeDockWindowPos(side, sameSide.length, taken, viewport);
         update((prev) => undockBlock(prev, id, pos));
         setDockWindows((prev) => [
             ...prev.filter((w) => w.id !== id),
@@ -451,7 +495,7 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
     }
 
     function resetLayout() {
-        applyLayout(defaultUiLayout(), null);
+        applyLayout(newInstallUiLayout(), null);
     }
 
     return {
@@ -466,6 +510,7 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         presetsModalOpen,
         setPresetsModalOpen,
         zoneWidths,
+        canExpandZone,
         viewportWidth,
         hasQuickActions: hasQuickActions(uiLayout),
         canAddQuickAction: quickActionCount(uiLayout) < MAX_QUICK_ACTIONS,
@@ -485,6 +530,7 @@ export function useUiLayout(options: UseUiLayoutOptions): UseUiLayoutResult {
         activateTab,
         closeTab,
         dockFloating,
+        dockToStripSide,
         floatDocked,
         resizeZone,
         resizeZoneSplit,

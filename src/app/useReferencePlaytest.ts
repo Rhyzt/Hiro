@@ -6,7 +6,7 @@ import {
     type RefObject,
     type SetStateAction,
 } from "react";
-import { message, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
     findLibraryForPath,
     folderBaseName,
@@ -46,6 +46,7 @@ import type {
     ReferencePickerModal,
 } from "../ui/ReferencePane";
 import type { EditorSideMode, Session } from "./storage";
+import { notifyError } from "./toasts";
 import type { UseLibraryResult } from "./useLibrary";
 
 // startPaused: the run is set up at startTimeMs without playing (seekAndPause)
@@ -448,10 +449,7 @@ export function useReferencePlaytest(
             sideModeRef.current = "reference";
             setSideMode("reference");
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not load the reference map");
         } finally {
             setRefLoading(false);
         }
@@ -509,10 +507,7 @@ export function useReferencePlaytest(
                 rawText: text,
             });
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not load the reference map");
         } finally {
             setRefLoading(false);
         }

@@ -44,7 +44,7 @@ import {
     type DockLayoutSettings,
 } from "./dockLayout";
 import {
-    defaultUiLayout,
+    newInstallUiLayout,
     sanitizeActivePresetId,
     sanitizeLayoutPresets,
     sanitizeUiLayout,
@@ -420,7 +420,7 @@ export const DEFAULT_SETTINGS: Settings = {
     disabledPluginIds: [],
     waveformColorMode: "rgb",
     dockLayout: cloneDefaultDockLayout(),
-    uiLayout: defaultUiLayout(),
+    uiLayout: newInstallUiLayout(),
     layoutPresets: [],
     activeLayoutPresetId: null,
     pluginParams: {},

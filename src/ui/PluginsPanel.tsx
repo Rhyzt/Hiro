@@ -65,6 +65,8 @@ interface PluginsPanelProps {
     savedCatalog: SavedPluginsCatalog;
     savedWindows: readonly SavedPluginWindow[];
     savedParams: PluginParamStore;
+    // Docked column beside the right strip (0 = none)
+    rightZoneWidth: number;
     onLayoutChange: (
         catalog: PluginsCatalogPos | null,
         windows: SavedPluginWindow[],
@@ -351,6 +353,7 @@ export function PluginsPanel({
     savedCatalog,
     savedWindows,
     savedParams,
+    rightZoneWidth,
     onLayoutChange,
     onParamsChange,
     keyCount,
@@ -501,13 +504,17 @@ export function PluginsPanel({
         onParamsChangeRef.current(sanitizePluginParams(paramStore));
     }, [paramStore]);
 
-    // Place the catalog window next to the right dock strip the first time it opens
+    // Place the catalog window next to the right dock strip (or the column
+    // docked beside it) the first time it opens
     useEffect(() => {
         if (!drawerOpen) return;
         setCatalogWin((prev) => {
             if (prev) return { ...prev, z: nextFloatingZ() };
             const pos = clampWindowPos(
-                window.innerWidth - CATALOG_WIN_WIDTH - DOCK_STRIP_GAP,
+                window.innerWidth -
+                    CATALOG_WIN_WIDTH -
+                    DOCK_STRIP_GAP -
+                    rightZoneWidth,
                 54,
                 CATALOG_WIN_WIDTH,
                 320,

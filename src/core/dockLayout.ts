@@ -151,6 +151,69 @@ export function initialDockWindowPos(
     };
 }
 
+export interface WindowRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+const WINDOW_GAP = 8;
+// Height a window needs to be usable: its real one is unknown until it opens
+const MIN_FREE_HEIGHT = 320;
+
+// Position for a newly opened window that avoids the space already taken
+// (floating windows and docked columns): the edge of its side, then the
+// opposite edge, then the columns between them. Cascades when nothing is free.
+export function freeDockWindowPos(
+    side: DockSide,
+    openOnSameSide: number,
+    taken: readonly WindowRect[],
+    viewport: DockViewport,
+): { x: number; y: number } {
+    const own = initialDockWindowPos(side, 0, viewport);
+    const opposite = initialDockWindowPos(
+        side === "left" ? "right" : "left",
+        0,
+        viewport,
+    );
+    const step = DOCK_WINDOW_WIDTH + WINDOW_GAP;
+    const columns = [own.x, opposite.x];
+    if (side === "left") {
+        for (let x = own.x + step; x < opposite.x; x += step) columns.push(x);
+    } else {
+        for (let x = own.x - step; x > opposite.x; x -= step) columns.push(x);
+    }
+    for (const x of columns) {
+        const inColumn = taken.filter(
+            (r) => r.x < x + DOCK_WINDOW_WIDTH && r.x + r.width > x,
+        );
+        if (inColumn.length === 0) return { x, y: own.y };
+        // Below the lowest window of the column (the rest may be collapsed)
+        const bottom = Math.max(...inColumn.map((r) => r.y + r.height));
+        const y = Math.max(own.y, Math.ceil(bottom) + WINDOW_GAP);
+        if (y + MIN_FREE_HEIGHT <= viewport.height) return { x, y };
+    }
+    return initialDockWindowPos(side, openOnSameSide, viewport);
+}
+
+// True when a window opened here would mostly cover something, or be covered
+export function isWindowSpotTaken(
+    pos: { x: number; y: number },
+    taken: readonly WindowRect[],
+): boolean {
+    return taken.some((r) => {
+        const overlap =
+            Math.min(pos.x + DOCK_WINDOW_WIDTH, r.x + r.width) -
+            Math.max(pos.x, r.x);
+        return (
+            overlap > DOCK_WINDOW_WIDTH / 2 &&
+            pos.y < r.y + r.height &&
+            r.y < pos.y + MIN_FREE_HEIGHT
+        );
+    });
+}
+
 // Opens the block window (or closes it if it is already open and on top)
 export function toggleDockWindow(
     windows: readonly DockWindowState[],
@@ -160,6 +223,8 @@ export function toggleDockWindow(
     viewport: DockViewport,
     // Strip side that holds the block button (defaults to the block's own side)
     side: DockSide = dockBlockDef(id).side,
+    // Space already taken on screen (without it the window just cascades)
+    taken?: readonly WindowRect[],
 ): DockWindowState[] {
     const existing = windows.find((w) => w.id === id);
     if (existing) {
@@ -171,7 +236,9 @@ export function toggleDockWindow(
         );
     }
     const sameSide = windows.filter((w) => dockBlockDef(w.id).side === side);
-    const pos = initialDockWindowPos(side, sameSide.length, viewport);
+    const pos = taken
+        ? freeDockWindowPos(side, sameSide.length, taken, viewport)
+        : initialDockWindowPos(side, sameSide.length, viewport);
     return [...windows, { id, x: pos.x, y: pos.y, z: nextZ, collapsed: false }];
 }
 

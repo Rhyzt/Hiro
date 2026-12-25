@@ -60,6 +60,19 @@ describe("settings saved by Hiro 1.0.1", () => {
         }
     });
 
+    it("keeps every panel floating, also the ones added since", () => {
+        expect(
+            parsed.uiLayout.blocks.every((b) => b.placement === "floating"),
+        ).toBe(true);
+        const saved = JSON.parse(settings101).uiLayout;
+        const savedIds = saved.blocks.map((b: { id: string }) => b.id);
+        expect(savedIds).not.toContain("history");
+        for (const block of saved.blocks) {
+            expect(parsed.uiLayout.blocks).toContainEqual(block);
+        }
+        expect(parsed.uiLayout.zones).toEqual(saved.zones);
+    });
+
     it("saves and loads again unchanged", () => {
         const again = parseSettings(serializeSettings(parsed));
         expect(again).toEqual(parsed);

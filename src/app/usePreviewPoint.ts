@@ -1,5 +1,4 @@
 import type { RefObject } from "react";
-import { message } from "@tauri-apps/plugin-dialog";
 import type { LibrarySource } from "../core/library";
 import {
     applyPreviewToSiblings,
@@ -11,7 +10,7 @@ import {
 import type { Chart } from "../core/model";
 import { relativePathInside } from "../core/openMap";
 import { backupDirFor, tauriFs } from "../platform/tauriFs";
-import { confirmDialog } from "./confirmDialog";
+import { alertDialog, confirmDialog } from "./confirmDialog";
 import type { PlaybackClock } from "./playbackClock";
 import { isCollabGuestSession, type Session } from "./storage";
 import type { UseChartSessionResult } from "./useChartSession";
@@ -135,9 +134,8 @@ export function usePreviewPoint(
             new Date(),
         );
         if (summary.errors.length > 0) {
-            await message(summary.errors.join("\n"), {
-                title: "Hiro — Apply Preview",
-                kind: "warning",
+            await alertDialog(summary.errors.join("\n"), {
+                title: "Apply preview",
             });
         }
         if (summary.updatedPaths.length > 0) {

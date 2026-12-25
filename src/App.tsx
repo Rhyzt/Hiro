@@ -7,10 +7,9 @@ import {
     useState,
     type ReactNode,
 } from "react";
-import { message } from "@tauri-apps/plugin-dialog";
 import { useAudioVisuals } from "./app/useAudioVisuals";
 import { COLLAB_LOOPBACK_ENABLED } from "./app/collabBuild";
-import { confirmDialog } from "./app/confirmDialog";
+import { alertDialog, confirmDialog } from "./app/confirmDialog";
 import type { CollabMember } from "./app/useCollabSession";
 import type { CollabUi } from "./app/collabUi";
 import { CollabPanel, type CollabPanelTab } from "./ui/CollabPanel";
@@ -70,8 +69,12 @@ import {
     scheduleSaveSettings,
     type AppView,
     type Session,
-    type StageToastAction,
 } from "./app/storage";
+import {
+    clearRoutineToasts,
+    setToastsQuiet,
+    showToast as showStageToast,
+} from "./app/toasts";
 import { buildPaletteCommands } from "./app/buildPaletteCommands";
 import { NewDifficultyModal } from "./ui/NewDifficultyModal";
 import { OptionsModal, type OptionsTab } from "./ui/OptionsModal";
@@ -123,6 +126,8 @@ import {
 } from "./core/dockLayout";
 import {
     DOCK_CHROME_WIDTH,
+    DOCK_DROP_EDGE,
+    DOCK_DROP_EDGE_NARROW,
     DOCK_SIDES,
     DOCK_SLOTS,
     dockDropPreview,
@@ -144,7 +149,11 @@ import { MinimapHandle } from "./ui/MinimapHandle";
 import { defaultMinimapLayout, type MinimapLayout } from "./core/minimap";
 import { LayoutPresetsModal } from "./ui/LayoutPresetsModal";
 import { SelectionToolbar } from "./ui/SelectionToolbar";
-import { currentFloatingZ, nextFloatingZ } from "./ui/FloatingWindow";
+import {
+    currentFloatingZ,
+    nextFloatingZ,
+    takenWindowRects,
+} from "./ui/FloatingWindow";
 import { CommandPalette } from "./ui/CommandPalette";
 import { PluginsModal } from "./ui/PluginsModal";
 import { SkinsModal } from "./ui/SkinsModal";
@@ -319,10 +328,7 @@ export default function App() {
     useEffect(
         () =>
             onMapDataError((text) => {
-                void message(text, {
-                    title: "Hiro — Per-map data",
-                    kind: "warning",
-                });
+                void alertDialog(text, { title: "Per-map data" });
             }),
         [],
     );
@@ -434,13 +440,6 @@ export default function App() {
         loadSavedRecentCommands,
     );
 
-    const [autosaveToast, setAutosaveToast] = useState<{
-        text: string;
-        kind: "ok" | "warn";
-        action?: StageToastAction;
-    } | null>(null);
-    const autosaveToastTimerRef = useRef<number | null>(null);
-
     const referenceState = useReferencePlaytestState();
     const {
         sideMode,
@@ -543,7 +542,7 @@ export default function App() {
             resetStageMediaForOpen({ loadedBg, backgroundPath, videoPath });
             setNotesHidden(false);
             setPlayfieldHidden(false);
-            setAutosaveToast(null);
+            clearRoutineToasts();
             cancelRangeSelect();
             resetReferenceForOpen(entryKey);
         },
@@ -569,7 +568,7 @@ export default function App() {
             setNotesHidden(false);
             setPlayfieldHidden(false);
             resetHitsoundsForClose();
-            setAutosaveToast(null);
+            clearRoutineToasts();
             cancelRangeSelect();
             resetReferenceForClose();
             clock.publish(0);
@@ -1326,32 +1325,6 @@ export default function App() {
             refSelectAnchorRef,
         },
     });
-    function hideStageToast() {
-        if (autosaveToastTimerRef.current !== null) {
-            window.clearTimeout(autosaveToastTimerRef.current);
-            autosaveToastTimerRef.current = null;
-        }
-        setAutosaveToast(null);
-    }
-
-    function showStageToast(
-        text: string,
-        kind: "ok" | "warn" = "ok",
-        action?: StageToastAction,
-    ) {
-        setAutosaveToast(action ? { text, kind, action } : { text, kind });
-        if (autosaveToastTimerRef.current !== null) {
-            window.clearTimeout(autosaveToastTimerRef.current);
-        }
-        // A toast with a button stays longer so there is time to click it
-        autosaveToastTimerRef.current = window.setTimeout(
-            () => {
-                setAutosaveToast(null);
-                autosaveToastTimerRef.current = null;
-            },
-            action ? 8000 : 3600,
-        );
-    }
 
     // --- Snaps on .sm / .ssc charts ---
     // StepMania stores 48 rows per beat. Exact snaps are set directly; any
@@ -1546,6 +1519,12 @@ export default function App() {
         }
     }, [showcaseOpen, session, view]);
 
+    // "Autosaved" and the like must not end up in the recording
+    useEffect(() => {
+        setToastsQuiet(showcaseOpen);
+        return () => setToastsQuiet(false);
+    }, [showcaseOpen]);
+
     // Persist user settings whenever any preference changes
     // (debounced; flushed when the window closes or the page is hidden)
     useEffect(() => scheduleSaveSettings(settings), [settings]);
@@ -1558,14 +1537,6 @@ export default function App() {
         () => saveMapAudioOffsetsToStorage(mapAudioOffsets),
         [mapAudioOffsets],
     );
-
-    useEffect(() => {
-        return () => {
-            if (autosaveToastTimerRef.current !== null) {
-                window.clearTimeout(autosaveToastTimerRef.current);
-            }
-        };
-    }, []);
 
     const {
         background,
@@ -2376,8 +2347,6 @@ export default function App() {
         if (pluginsOpen) ids.add("plugins");
         return ids;
     }, [dockWindows, uiLayoutState.uiLayout, pluginsOpen]);
-    const openDockIdsRef = useRef(openDockIds);
-    openDockIdsRef.current = openDockIds;
 
     const pluginsCollapsed = settings.dockLayout.plugins.collapsed;
     const visibleDockIds = useMemo(() => {
@@ -2395,17 +2364,23 @@ export default function App() {
         pluginsOpen,
         pluginsCollapsed,
     ]);
+    const visibleDockIdsRef = useRef(visibleDockIds);
+    visibleDockIdsRef.current = visibleDockIds;
 
     // The Setup block's tab, kept until Hiro closes
     const [setupTab, setSetupTab] = useState<SetupTab>("map");
 
     // --- Collab: the Collab block, unread chat, join requests, pings ---
     const [collabTab, setCollabTab] = useState<CollabPanelTab>("session");
+    // The unsent chat message, kept while the panel is behind another tab (a
+    // ref: typing must not render App)
+    const collabDraftRef = useRef("");
     const collabInSession = collabUi.role !== null;
+    // On screen, not just open: the panel may be behind another tab
     const collabChatVisible =
         view === "editor" &&
         inspectorOpen &&
-        openDockIds.has("collab") &&
+        visibleDockIds.has("collab") &&
         collabTab === "chat";
     const collabLines = collabUi.chat;
     const lastCollabLine =
@@ -2421,7 +2396,13 @@ export default function App() {
         setCollabTab(tab);
         if (viewRef.current !== "editor") navigateTo("editor");
         setInspectorOpen(true);
-        if (!openDockIdsRef.current.has("collab")) toggleDockBlock("collab");
+        if (uiLayoutState.isDocked("collab")) {
+            uiLayoutState.activateTab("collab");
+        } else if (!visibleDockIdsRef.current.has("collab")) {
+            toggleDockBlock("collab");
+        } else {
+            focusDockWindow("collab");
+        }
     }
     const openCollabPanelRef = useRef(openCollabPanel);
     openCollabPanelRef.current = openCollabPanel;
@@ -2433,6 +2414,7 @@ export default function App() {
         wasInCollabRef.current = collabInSession;
         if (!collabInSession) {
             announcedLineRef.current = null;
+            collabDraftRef.current = "";
             setChatPopups([]);
             setCollabSeenKey(null);
             return;
@@ -2555,6 +2537,7 @@ export default function App() {
         tab: collabTab,
         onChangeTab: setCollabTab,
         unreadCount: collabUnread,
+        draftRef: collabDraftRef,
         selectionTimestamp: collabSelectionTimestamp,
         onOpenTimestamp: openCollabTimestamp,
         onPingCurrentTime: () => pingCollab(false),
@@ -2615,6 +2598,11 @@ export default function App() {
         const topZ = currentFloatingZ();
         const z = nextFloatingZ();
         const stripSide = uiLayoutState.stripSideFor(id);
+        // While the docks are not on screen there is nothing to measure
+        const taken =
+            view === "editor" && inspectorOpen
+                ? takenWindowRects(null)
+                : undefined;
         setDockWindows((prev) =>
             toggleDockWindow(
                 prev,
@@ -2626,6 +2614,7 @@ export default function App() {
                     height: window.innerHeight,
                 },
                 stripSide,
+                taken,
             ),
         );
     }
@@ -2715,6 +2704,7 @@ export default function App() {
                 width={width}
                 maxWidth={zoneMaxWidth(side)}
                 collapsed={uiLayoutState.zoneWidths.collapsed[side]}
+                canExpand={uiLayoutState.canExpandZone(side)}
                 split={uiLayoutState.uiLayout.zones[side].split}
                 stacks={zoneStacks[side]}
                 onActivate={uiLayoutState.activateTab}
@@ -3088,10 +3078,8 @@ export default function App() {
                       : "second"
             }
             externalChange={externalChange}
-            toast={autosaveToast}
             onReloadMap={() => void reloadMapFromDisk()}
             onDismissExternal={() => void dismissExternalNotice()}
-            onHideToast={hideStageToast}
         />
     );
 
@@ -3910,6 +3898,9 @@ export default function App() {
                     savedCatalog={settings.dockLayout.plugins}
                     savedWindows={settings.dockLayout.pluginWindows}
                     savedParams={settings.pluginParams}
+                    rightZoneWidth={
+                        inspectorOpen ? uiLayoutState.zoneWidths.right : 0
+                    }
                     onLayoutChange={(catalogPos, windows) =>
                         updateDockLayout((prev) => ({
                             ...prev,
@@ -3972,11 +3963,24 @@ export default function App() {
                                     );
                                 }
                             },
+                            onDockToStripSide: (id) => {
+                                if (id !== "plugins") {
+                                    uiLayoutState.dockToStripSide(id);
+                                }
+                            },
                             previewDock: (x, y) =>
-                                dockDropPreview(uiLayoutState.uiLayout, x, y, {
-                                    width: window.innerWidth,
-                                    height: window.innerHeight,
-                                }),
+                                dockDropPreview(
+                                    uiLayoutState.uiLayout,
+                                    x,
+                                    y,
+                                    {
+                                        width: window.innerWidth,
+                                        height: window.innerHeight,
+                                    },
+                                    uiLayoutState.customizing
+                                        ? DOCK_DROP_EDGE
+                                        : DOCK_DROP_EDGE_NARROW,
+                                ),
                             onFocus: focusDockWindow,
                             onMove: (id, x, y) =>
                                 setDockWindows((prev) =>

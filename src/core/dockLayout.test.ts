@@ -7,7 +7,9 @@ import {
     DOCK_BLOCKS,
     DOCK_WINDOW_WIDTH,
     dockBlocksForSide,
+    freeDockWindowPos,
     initialDockWindowPos,
+    isWindowSpotTaken,
     patchDockWindow,
     restoreDockWindows,
     sanitizeDockLayout,
@@ -63,6 +65,81 @@ describe("initialDockWindowPos", () => {
     });
 });
 
+describe("free window positions", () => {
+    // Tall enough to leave no room below it
+    const win = (x: number, y = 50, height = 700) => ({
+        x,
+        y,
+        width: DOCK_WINDOW_WIDTH,
+        height,
+    });
+
+    it("uses the edge of its side while it is free", () => {
+        expect(freeDockWindowPos("left", 0, [], VIEWPORT)).toEqual(
+            initialDockWindowPos("left", 0, VIEWPORT),
+        );
+        expect(freeDockWindowPos("right", 0, [], VIEWPORT)).toEqual(
+            initialDockWindowPos("right", 0, VIEWPORT),
+        );
+    });
+
+    it("goes to the opposite edge, then between both, without overlapping", () => {
+        const taken = [win(initialDockWindowPos("left", 0, VIEWPORT).x)];
+        const second = freeDockWindowPos("left", 1, taken, VIEWPORT);
+        expect(second).toEqual(initialDockWindowPos("right", 0, VIEWPORT));
+        taken.push(win(second.x));
+        const third = freeDockWindowPos("left", 2, taken, VIEWPORT);
+        for (const r of taken) {
+            expect(
+                third.x >= r.x + r.width ||
+                    third.x + DOCK_WINDOW_WIDTH <= r.x,
+            ).toBe(true);
+        }
+    });
+
+    it("fits below a collapsed window", () => {
+        const edge = initialDockWindowPos("left", 0, VIEWPORT);
+        const pos = freeDockWindowPos(
+            "left",
+            1,
+            [win(edge.x, 50, 36)],
+            VIEWPORT,
+        );
+        expect(pos.x).toBe(edge.x);
+        expect(pos.y).toBeGreaterThanOrEqual(86);
+    });
+
+    it("keeps off a docked column", () => {
+        const zone = { x: 112, y: 38, width: 300, height: 818 };
+        const pos = freeDockWindowPos("left", 0, [zone], VIEWPORT);
+        expect(pos.x).toBeGreaterThanOrEqual(zone.x + zone.width);
+    });
+
+    it("fits two windows at 960x600 and cascades the third", () => {
+        const small = { width: 960, height: 600 };
+        const first = freeDockWindowPos("left", 0, [], small);
+        const second = freeDockWindowPos("left", 1, [win(first.x)], small);
+        expect(second.x).toBeGreaterThanOrEqual(first.x + DOCK_WINDOW_WIDTH);
+        expect(
+            freeDockWindowPos(
+                "left",
+                2,
+                [win(first.x), win(second.x)],
+                small,
+            ),
+        ).toEqual(initialDockWindowPos("left", 2, small));
+    });
+
+    it("tells a spot mostly over another window from a free one", () => {
+        const taken = [win(400, 100, 300)];
+        expect(isWindowSpotTaken({ x: 410, y: 110 }, taken)).toBe(true);
+        // Its lower part would cover the other window
+        expect(isWindowSpotTaken({ x: 400, y: 60 }, taken)).toBe(true);
+        expect(isWindowSpotTaken({ x: 640, y: 100 }, taken)).toBe(false);
+        expect(isWindowSpotTaken({ x: 400, y: 420 }, taken)).toBe(false);
+    });
+});
+
 describe("toggleDockWindow", () => {
     it("opens a closed block on top", () => {
         const next = toggleDockWindow([], "timing", 1, 2, VIEWPORT);
@@ -103,6 +180,15 @@ describe("toggleDockWindow", () => {
         const first = toggleDockWindow([], "compose", 1, 2, VIEWPORT);
         const second = toggleDockWindow(first, "timing", 2, 3, VIEWPORT);
         expect(second[1].x).toBeGreaterThan(second[0].x);
+    });
+
+    it("opens in free space when told what is taken", () => {
+        const first = toggleDockWindow([], "compose", 1, 2, VIEWPORT, "left", []);
+        const { x, y } = first[0];
+        const second = toggleDockWindow(first, "timing", 2, 3, VIEWPORT, "left", [
+            { x, y, width: DOCK_WINDOW_WIDTH, height: 700 },
+        ]);
+        expect(second[1].x).toBeGreaterThanOrEqual(x + DOCK_WINDOW_WIDTH);
     });
 });
 

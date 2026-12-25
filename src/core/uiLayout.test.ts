@@ -9,7 +9,9 @@ import {
     clampZoneSplit,
     dockDropPreview,
     dockDropTarget,
+    DOCK_DROP_EDGE_NARROW,
     MIN_STACK_HEIGHT,
+    newInstallUiLayout,
     setZoneSplit,
     swapZoneStacks,
     zoneHasTabs,
@@ -132,6 +134,91 @@ describe("default layout & migration", () => {
             true,
         );
         expect(sanitizeUiLayout(undefined)).toEqual(defaultUiLayout());
+    });
+});
+
+describe("new install layout", () => {
+    it("starts closed, with every panel docked on the side of its button", () => {
+        const layout = newInstallUiLayout();
+        expect(layout.strips).toEqual(defaultUiLayout().strips);
+        for (const block of layout.blocks) {
+            expect(block.open).toBe(false);
+            expect(block.placement).toBe(stripSideOf(layout, block.id));
+        }
+        expect(resolveZoneWidths(layout, 1600)).toMatchObject({
+            left: 0,
+            right: 0,
+        });
+        expect(floatingWindowsFromLayout(layout, VIEWPORT, () => 1)).toEqual([]);
+    });
+
+    it("opens the panels of a side as tabs, in the order of their buttons", () => {
+        let layout = toggleDockedBlock(newInstallUiLayout(), "timing");
+        layout = toggleDockedBlock(layout, "compose");
+        expect(dockedTabs(layout, "left", "top")).toEqual(["compose", "timing"]);
+        expect(layout.zones.left.stacks.top.activeId).toBe("compose");
+        layout = toggleDockedBlock(layout, "setup");
+        expect(dockedTabs(layout, "right", "top")).toEqual(["setup"]);
+    });
+
+    it("saves and loads unchanged", () => {
+        const layout = toggleDockedBlock(newInstallUiLayout(), "view");
+        expect(sanitizeUiLayout(JSON.parse(JSON.stringify(layout)))).toEqual(
+            layout,
+        );
+    });
+
+    it("leaves nothing of an arranged layout behind on reset", () => {
+        // What Reset layout applies is this value, whatever was there before
+        let arranged = dockBlock(defaultUiLayout(), "timing", "right", "bottom");
+        arranged = setFieldAnchor(arranged, "editor", 0.2);
+        const reset = newInstallUiLayout();
+        expect(sameUiLayout(reset, arranged)).toBe(false);
+        expect(reset.fieldAnchor).toEqual(defaultUiLayout().fieldAnchor);
+        expect(sameUiLayout(reset, newInstallUiLayout())).toBe(true);
+        // A new object each time: applying it never shares state
+        expect(reset).not.toBe(newInstallUiLayout());
+    });
+});
+
+describe("layouts saved before panels opened docked", () => {
+    it("keeps floating, docked and unknown panels as they were", () => {
+        let layout = dockBlock(defaultUiLayout(), "timing", "right", "bottom");
+        layout = syncFloatingBlocks(layout, [
+            { id: "view", x: 500, y: 90, collapsed: true },
+        ]);
+        const saved = JSON.parse(JSON.stringify(layout));
+        expect(sanitizeUiLayout(saved)).toEqual(layout);
+
+        // A panel the saved layout does not list yet
+        saved.blocks = saved.blocks.filter(
+            (b: { id: string }) => b.id !== "history",
+        );
+        const history = sanitizeUiLayout(saved).blocks.find(
+            (b) => b.id === "history",
+        );
+        expect(history).toMatchObject({ placement: "floating", open: false });
+    });
+
+    it("keeps presets as they were", () => {
+        const layout = dockBlock(defaultUiLayout(), "view", "left");
+        const saved = JSON.parse(
+            JSON.stringify([
+                { id: "a", name: "Mine", layout },
+                { id: "b", name: "Old", layout: defaultUiLayout() },
+            ]),
+        );
+        expect(sanitizeLayoutPresets(saved)).toEqual(saved);
+    });
+
+    it("migrates the old dock windows without docking the closed panels", () => {
+        const dock = cloneDefaultDockLayout();
+        dock.windows = [{ id: "timing", x: 130, y: 60, collapsed: false }];
+        const layout = sanitizeUiLayout(undefined, dock);
+        expect(layout.blocks.every((b) => b.placement === "floating")).toBe(
+            true,
+        );
+        expect(layout.blocks[0]).toMatchObject({ id: "timing", x: 130, y: 60 });
     });
 });
 
@@ -419,6 +506,21 @@ describe("dock strips", () => {
         expect(leftIds[leftIds.length - 1]).toBe("setup");
     });
 
+    it("takes the docked panel along when its button changes side", () => {
+        const layout = newInstallUiLayout();
+        const moved = moveStripItemToOtherSide(layout, "left", 2);
+        expect(stripSideOf(moved, "timing")).toBe("right");
+        const opened = toggleDockedBlock(moved, "timing");
+        expect(dockedTabs(opened, "right", "top")).toEqual(["timing"]);
+        expect(zoneHasTabs(opened, "left")).toBe(false);
+
+        // A panel docked away from its button stays where it was put
+        const apart = dockBlock(layout, "timing", "right", "bottom");
+        const back = moveStripItemToOtherSide(apart, "left", 2);
+        expect(back.blocks).toEqual(apart.blocks);
+        expect(back.zones).toEqual(apart.zones);
+    });
+
     it("adds, renames and removes quick actions but never block buttons", () => {
         let layout = addQuickAction(
             defaultUiLayout(),
@@ -516,6 +618,54 @@ describe("zone widths", () => {
         expect(widths.right).toBe(COLLAPSED_ZONE_WIDTH);
         expect(widths.left + widths.right).toBeLessThanOrEqual(
             960 - DOCK_CHROME_WIDTH - MIN_STAGE_WIDTH,
+        );
+    });
+
+    it("folds the zone that was not used last", () => {
+        let layout = dockBlock(defaultUiLayout(), "timing", "left");
+        layout = dockBlock(layout, "view", "right");
+        expect(resolveZoneWidths(layout, 960, "right")).toEqual({
+            left: COLLAPSED_ZONE_WIDTH,
+            right: DEFAULT_ZONE_WIDTH,
+            collapsed: { left: true, right: false },
+        });
+        // Left by default, as before the last used one counted
+        expect(resolveZoneWidths(layout, 960)).toEqual(
+            resolveZoneWidths(layout, 960, "left"),
+        );
+        // A single zone fits whatever the last used one was
+        const single = dockBlock(defaultUiLayout(), "timing", "left");
+        expect(resolveZoneWidths(single, 960, "right")).toEqual({
+            left: DEFAULT_ZONE_WIDTH,
+            right: 0,
+            collapsed: { left: false, right: false },
+        });
+    });
+
+    it("shows both zones from 1008 px, at full width from 1128 px", () => {
+        let layout = dockBlock(defaultUiLayout(), "timing", "left");
+        layout = dockBlock(layout, "view", "right");
+        const unfolded = { left: false, right: false };
+        expect(resolveZoneWidths(layout, 1007).collapsed.right).toBe(true);
+        expect(resolveZoneWidths(layout, 1008)).toEqual({
+            left: MIN_ZONE_WIDTH,
+            right: MIN_ZONE_WIDTH,
+            collapsed: unfolded,
+        });
+        expect(resolveZoneWidths(layout, 1128)).toEqual({
+            left: DEFAULT_ZONE_WIDTH,
+            right: DEFAULT_ZONE_WIDTH,
+            collapsed: unfolded,
+        });
+    });
+
+    it("folds even a single zone below 768 px", () => {
+        const layout = dockBlock(defaultUiLayout(), "view", "right");
+        expect(resolveZoneWidths(layout, 768, "right").collapsed.right).toBe(
+            false,
+        );
+        expect(resolveZoneWidths(layout, 767, "right").collapsed.right).toBe(
+            true,
         );
     });
 });
@@ -878,6 +1028,18 @@ describe("dock drop target", () => {
             slot: "bottom",
         });
         expect(dockDropTarget(800, 100, viewport)).toBeNull();
+    });
+
+    it("only docks right at the edge outside customize mode", () => {
+        const layout = newInstallUiLayout();
+        const at = (x: number) =>
+            dockDropPreview(layout, x, 100, viewport, DOCK_DROP_EDGE_NARROW);
+        expect(at(56)?.side).toBe("left");
+        expect(at(57)).toBeNull();
+        expect(at(1544)?.side).toBe("right");
+        expect(at(1543)).toBeNull();
+        // The same spot docks while customizing
+        expect(dockDropPreview(layout, 57, 100, viewport)?.side).toBe("left");
     });
 
     it("previews the whole column unless the other group is taken", () => {

@@ -28,6 +28,7 @@ import {
     addQuickAction,
     defaultUiLayout,
     dockBlock,
+    newInstallUiLayout,
     setFieldAnchor,
 } from "./uiLayout";
 
@@ -36,6 +37,19 @@ describe("settings", () => {
         expect(parseSettings(null)).toEqual(DEFAULT_SETTINGS);
         expect(parseSettings("not json")).toEqual(DEFAULT_SETTINGS);
         expect(parseSettings("[]")).toEqual(DEFAULT_SETTINGS);
+    });
+
+    it("opens panels docked on new installs only", () => {
+        expect(parseSettings(null).uiLayout).toEqual(newInstallUiLayout());
+        // Settings from before layouts existed keep them floating
+        expect(parseSettings("{}").uiLayout).toEqual(defaultUiLayout());
+        const uiLayout = defaultUiLayout();
+        const layoutPresets = [{ id: "a", name: "Mine", layout: uiLayout }];
+        const saved = parseSettings(
+            JSON.stringify({ uiLayout, layoutPresets }),
+        );
+        expect(saved.uiLayout).toEqual(uiLayout);
+        expect(saved.layoutPresets).toEqual(layoutPresets);
     });
 
     it("never hands out the shared default objects on a fallback", () => {

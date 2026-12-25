@@ -1,7 +1,13 @@
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import type { DockSide, WindowRect } from "../core/dockLayout";
 import type { DockDropPreview, DockDropTarget } from "../core/uiLayout";
-import { CloseIcon, MinusIcon, PlusIcon } from "./commonIcons";
+import {
+    CloseIcon,
+    DockWindowIcon,
+    MinusIcon,
+    PlusIcon,
+} from "./commonIcons";
 
 export const DEFAULT_WIN_WIDTH = 344;
 
@@ -28,6 +34,25 @@ function getFloatingLayer(): HTMLDivElement {
     document.body.appendChild(el);
     floatingLayer = el;
     return el;
+}
+
+// Screen space the floating windows and the docked columns take right now
+// (without the column that is about to go away, if any)
+export function takenWindowRects(closingZone: DockSide | null): WindowRect[] {
+    const rects: WindowRect[] = [];
+    for (const el of document.querySelectorAll(
+        ".plugin-float-win, .dock-zone",
+    )) {
+        if (
+            closingZone !== null &&
+            el.matches(`.dock-zone.${closingZone}`)
+        ) {
+            continue;
+        }
+        const { left, top, width, height } = el.getBoundingClientRect();
+        rects.push({ x: left, y: top, width, height });
+    }
+    return rects;
 }
 
 export function clampWindowPos(
@@ -62,10 +87,14 @@ export interface FloatingWindowProps {
     onMove: (x: number, y: number) => void;
     onToggleCollapse: () => void;
     onClose: () => void;
-    // Layout customize mode: dropping the window near a screen edge docks it
-    // `preview` resolves the dock group (and column area) under the pointer
+    // Header button that docks the window (none for plugin windows)
+    onDock?: () => void;
+    // Dropping the window near a screen edge docks it. `preview` resolves the
+    // dock group (and column area) under the pointer
     dockDrop?: {
-        enabled: boolean;
+        // A drag that starts at the edge only docks after leaving it, so a
+        // window kept there can be moved
+        mustLeaveEdge: boolean;
         preview: (clientX: number, clientY: number) => DockDropPreview | null;
         onDrop: (target: DockDropTarget) => void;
     };
@@ -86,6 +115,7 @@ export function FloatingWindow({
     onMove,
     onToggleCollapse,
     onClose,
+    onDock,
     dockDrop,
     children,
 }: FloatingWindowProps) {
@@ -115,6 +145,7 @@ export function FloatingWindow({
         height: number;
         curX: number;
         curY: number;
+        canDrop: boolean;
     } | null>(null);
     const [dragging, setDragging] = useState(false);
 
@@ -137,6 +168,7 @@ export function FloatingWindow({
             height: rect.height,
             curX: x,
             curY: y,
+            canDrop: dockDrop !== undefined && !dockDrop.mustLeaveEdge,
         };
         setDragging(true);
     }
@@ -155,8 +187,10 @@ export function FloatingWindow({
         d.curY = next.y;
         el.style.left = `${next.x}px`;
         el.style.top = `${next.y}px`;
-        if (dockDrop?.enabled) {
-            updateDropPreview(dockDrop.preview(e.clientX, e.clientY));
+        if (dockDrop) {
+            const preview = dockDrop.preview(e.clientX, e.clientY);
+            if (preview === null) d.canDrop = true;
+            updateDropPreview(d.canDrop ? preview : null);
         }
     }
 
@@ -167,7 +201,7 @@ export function FloatingWindow({
         setDragging(false);
         const target = dropPreviewRef.current;
         updateDropPreview(null);
-        if (target !== null && dockDrop?.enabled && e.type === "pointerup") {
+        if (target !== null && dockDrop && e.type === "pointerup") {
             dockDrop.onDrop({ side: target.side, slot: target.slot });
             return;
         }
@@ -193,7 +227,11 @@ export function FloatingWindow({
         >
             <div
                 className="plugin-float-header"
-                title="Drag to move window"
+                title={
+                    dockDrop
+                        ? "Drag to move window, or to a screen edge to dock it"
+                        : "Drag to move window"
+                }
                 onPointerDown={handleHeaderPointerDown}
                 onPointerMove={handleHeaderPointerMove}
                 onPointerUp={finishDrag}
@@ -201,6 +239,19 @@ export function FloatingWindow({
             >
                 <div className="plugin-float-title">{title}</div>
                 <div className="plugin-float-actions">
+                    {onDock && (
+                        <button
+                            className="btn-step"
+                            title="Dock this window"
+                            aria-label="Dock this window"
+                            onClick={(e) => {
+                                e.currentTarget.blur();
+                                onDock();
+                            }}
+                        >
+                            <DockWindowIcon size={12} />
+                        </button>
+                    )}
                     <button
                         className="btn-step"
                         title={collapsed ? "Expand window" : "Collapse window"}

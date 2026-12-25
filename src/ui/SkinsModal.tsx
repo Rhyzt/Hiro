@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { message, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../app/confirmDialog";
+import { notifyError } from "../app/toasts";
 import {
     applySkinIniLayouts,
     clampNoteHeightScale,
@@ -355,10 +356,7 @@ export function SkinsModal({
                     : `Converted: ${summary}`,
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Skin Import",
-                kind: "error",
-            });
+            await notifyError(e, "Could not import the skin");
         } finally {
             setImporting(false);
         }
@@ -392,10 +390,7 @@ export function SkinsModal({
                 `Read skin.ini for ${matched.map((k) => `${k}K`).join("/")}. Column widths you had set were kept.`,
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Skin Import",
-                kind: "error",
-            });
+            await notifyError(e, "Could not read skin.ini");
         } finally {
             setSaving(false);
         }
@@ -414,10 +409,7 @@ export function SkinsModal({
                 `Created "${created.name}". Pick custom images or edit vector style below.`,
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not create the skin");
         } finally {
             setSaving(false);
         }
@@ -456,10 +448,7 @@ export function SkinsModal({
                 `Assigned ${shortAssetName(assetRel)} to ${previewKeys}K (${applyScope}).`,
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Skin Image",
-                kind: "error",
-            });
+            await notifyError(e, "Could not set the image");
         } finally {
             setSaving(false);
         }
@@ -483,10 +472,7 @@ export function SkinsModal({
                 `Cleared ${slot} image on ${previewKeys}K (${applyScope}).`,
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not clear the image");
         } finally {
             setSaving(false);
         }
@@ -541,10 +527,7 @@ export function SkinsModal({
                     : `Set the ${previewKeys}K key light (${files.length === 1 ? "1 image" : `${files.length} images`}).`,
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Skin Image",
-                kind: "error",
-            });
+            await notifyError(e, "Could not change the key light");
         } finally {
             setSaving(false);
         }
@@ -562,10 +545,7 @@ export function SkinsModal({
                     : `Set the ${previewKeys}K key light to default.`,
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not change the key light");
         } finally {
             setSaving(false);
         }
@@ -584,10 +564,7 @@ export function SkinsModal({
             await onSaveSkin(updated);
             setStatusMsg(`Set ${previewKeys}K LN body style to ${style}.`);
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not change the LN body style");
         } finally {
             setSaving(false);
         }
@@ -608,10 +585,7 @@ export function SkinsModal({
                 `${flipped ? "Enabled" : "Disabled"} LN tail flip on ${previewKeys}K.`,
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not change the LN tail flip");
         } finally {
             setSaving(false);
         }
@@ -628,10 +602,7 @@ export function SkinsModal({
             await onSaveSkin(clean);
             setStatusMsg(`Saved "${clean.name}".`);
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not save the skin");
         } finally {
             setSaving(false);
         }
@@ -646,10 +617,7 @@ export function SkinsModal({
                 skinId === null ? root : await skinFolderDir(skinId),
             );
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not open the folder");
         }
     }
 
@@ -668,10 +636,7 @@ export function SkinsModal({
             setSelectedId(allSkins[0]?.id ?? "");
             setStatusMsg(`Deleted "${selectedSkin.name}".`);
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro",
-                kind: "error",
-            });
+            await notifyError(e, "Could not delete the skin");
         } finally {
             setSaving(false);
         }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { message, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
     clearNotesHitsound,
     updateNotesHitsound,
@@ -10,6 +10,7 @@ import type { Settings } from "../core/settings";
 import type { ClickScheduler } from "../platform/clicks";
 import { importMapHitsounds } from "../platform/tauriFs";
 import { isCollabGuestSession, type Session } from "./storage";
+import { notifyError } from "./toasts";
 import type { UseChartSessionResult } from "./useChartSession";
 
 export interface UseHitsoundEditingOptions {
@@ -149,10 +150,7 @@ export function useHitsoundEditing(
                 void clicker.previewSampleFile(imported[0].relPath);
             }
         } catch (e) {
-            await message(e instanceof Error ? e.message : String(e), {
-                title: "Hiro — Import Hitsounds",
-                kind: "error",
-            });
+            await notifyError(e, "Could not import the hitsounds");
         }
     }
 
