@@ -69,7 +69,7 @@ function TextField({ label, value, placeholder, onCommit }: TextFieldProps) {
     );
 }
 
-// Setup dock block shows "meta", Structure shows "structure" (sections + breaks),
+// Setup → Map shows "meta", Structure shows "structure" (sections + breaks),
 // Checks shows "checks"
 export type MapPanelView = "meta" | "structure" | "checks";
 

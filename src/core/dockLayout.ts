@@ -64,7 +64,7 @@ export const DOCK_BLOCKS: readonly DockBlockDef[] = [
         name: "Setup",
         side: "right",
         label: "Setup",
-        title: "Setup — metadata, difficulty, assets & audio sync",
+        title: "Setup — metadata, difficulty, audio sync, song preview & assets",
     },
     {
         id: "checks",

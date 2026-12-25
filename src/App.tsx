@@ -148,6 +148,7 @@ import { currentFloatingZ, nextFloatingZ } from "./ui/FloatingWindow";
 import { CommandPalette } from "./ui/CommandPalette";
 import { PluginsModal } from "./ui/PluginsModal";
 import { SkinsModal } from "./ui/SkinsModal";
+import type { SetupTab } from "./ui/SetupPanel";
 import "./App.css";
 import { Field, type ToolMode } from "./ui/Field";
 import type { SelectionAnchor } from "./render/field";
@@ -2395,6 +2396,9 @@ export default function App() {
         pluginsCollapsed,
     ]);
 
+    // The Setup block's tab, kept until Hiro closes
+    const [setupTab, setSetupTab] = useState<SetupTab>("map");
+
     // --- Collab: the Collab block, unread chat, join requests, pings ---
     const [collabTab, setCollabTab] = useState<CollabPanelTab>("session");
     const collabInSession = collabUi.role !== null;
@@ -4091,7 +4095,8 @@ export default function App() {
                             onPlayPreview: handlePlayPreview,
                             onApplyPreviewToSiblings: () =>
                                 void handleApplyPreviewToSiblings(),
-                            onOpenVersionHistory: openVersionHistory,
+                            setupTab,
+                            onChangeSetupTab: setSetupTab,
                         }}
                         audio={{
                             hasAudio: player.audioBuffer !== null,
