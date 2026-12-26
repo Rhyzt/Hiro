@@ -1850,14 +1850,15 @@ export function OptionsModal({
                                 <button
                                     type="button"
                                     className="btn-compact"
-                                    onClick={() =>
+                                    onClick={() => {
                                         onChange(
                                             "snapColors",
                                             cloneSnapColors(
                                                 DEFAULT_SNAP_COLORS,
                                             ),
-                                        )
-                                    }
+                                        );
+                                        onChange("coarseSnapOpacity", 1);
+                                    }}
                                 >
                                     Reset defaults
                                 </button>
@@ -1997,6 +1998,38 @@ export function OptionsModal({
                                     {customSnapError}
                                 </span>
                             )}
+
+                            <div
+                                className="field-row"
+                                title="Opacity of the lines of coarser snaps than the active one: with 1/6, those of 1/3, 1/2 and 1/1. Measure lines stay as they are."
+                            >
+                                <div className="field-header">
+                                    <span id={`${labelId}-coarse-snaps`}>
+                                        Coarser snap lines
+                                    </span>
+                                    <span className="field-value">
+                                        {Math.round(
+                                            settings.coarseSnapOpacity * 100,
+                                        )}
+                                        %
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    aria-labelledby={`${labelId}-coarse-snaps`}
+                                    aria-valuetext={`${Math.round(settings.coarseSnapOpacity * 100)}%`}
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    value={settings.coarseSnapOpacity}
+                                    onChange={(e) =>
+                                        onChange(
+                                            "coarseSnapOpacity",
+                                            Number(e.target.value),
+                                        )
+                                    }
+                                />
+                            </div>
                         </section>
                     </>
                 )}
@@ -2257,6 +2290,10 @@ export function OptionsModal({
                         }
                         onChangeDisabledShortcuts={(next) =>
                             onChange("disabledShortcuts", next)
+                        }
+                        snapKeybinds={settings.snapKeybinds}
+                        onChangeSnapKeybinds={(next) =>
+                            onChange("snapKeybinds", next)
                         }
                         onCapturingChange={handleKeyCapturingChange}
                     />

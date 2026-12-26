@@ -16,6 +16,7 @@ export interface GridLine {
 
 export interface DetailedGridLine extends GridLine {
     snapDivisor: number;
+    onHalfGrid: boolean; // see isHalfGridLine
 }
 
 const MIN_GRID_STEP_MS = 0.05;
@@ -48,6 +49,15 @@ export function resolveGridLineDivisor(n: number, divisor: number): number {
     }
 
     return Math.round(divisor * 10000) / 10000;
+}
+
+// Whether grid step `n` is also a line of the snap with half its irreducible
+// divisor, when that divisor is odd: every other line of 1/11 is one of 1/5.5.
+// Steps count from the timing point, as 1/5.5 only meets a beat every 2 beats.
+export function isHalfGridLine(n: number, divisor: number): boolean {
+    const lineDivisor = resolveGridLineDivisor(n, divisor);
+    if (lineDivisor === 1 || lineDivisor % 2 !== 1) return false;
+    return Math.round((n * lineDivisor) / divisor) % 2 === 0;
 }
 
 // The snap lines with from <= time <= to, including each line's irreducible
@@ -104,6 +114,7 @@ export function detailedGridLines(
                 time,
                 kind: kindOf(n / divisor, meter),
                 snapDivisor: resolveGridLineDivisor(n, divisor),
+                onHalfGrid: isHalfGridLine(n, divisor),
             });
         }
     }
@@ -136,6 +147,7 @@ function beatGridLines(
                           ? "measure"
                           : "beat",
                 snapDivisor,
+                onHalfGrid: isHalfGridLine(n, divisor),
             });
         };
 

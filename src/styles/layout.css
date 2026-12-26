@@ -1692,6 +1692,13 @@ button.collab-chip-row:hover {
     font-size: var(--fs-xs);
 }
 
+.snap-chip-btn kbd {
+    margin-left: 5px;
+    font-family: inherit;
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+}
+
 .snap-chip-del {
     padding: 2px 5px;
     color: var(--text-muted);
@@ -1710,7 +1717,7 @@ button.collab-chip-row:hover {
 
 /* .sm / .ssc: snaps that need a BPM change to be stored (◆ marker) */
 .snap-cell.sm-bpm > span:first-child::after,
-.snap-chip.sm-bpm .snap-chip-btn::after {
+.snap-chip.sm-bpm .snap-chip-btn > span:first-child::after {
     content: " ◆";
     color: var(--selection);
     font-size: var(--fs-xs);

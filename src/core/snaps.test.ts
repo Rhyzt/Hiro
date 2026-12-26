@@ -3,7 +3,6 @@ import { gridLines, snapTimesInRange } from "./grid";
 import {
     addCustomSnap,
     COMMON_SNAP_DIVISORS,
-    directSnapForKeyCode,
     cycleCommonSnap,
     formatSnapDivisor,
     parseSnapInput,
@@ -36,17 +35,6 @@ describe("snaps", () => {
         expect(cycleCommonSnap(5, -1)).toBe(4);
         expect(cycleCommonSnap(1.5, 1)).toBe(2);
         expect(cycleCommonSnap(1.5, -1)).toBe(1);
-    });
-
-    it("maps Ctrl+1..9 to 1/1..1/9 and Ctrl+0 to 1/10", () => {
-        expect(directSnapForKeyCode("Digit1")).toBe(1);
-        expect(directSnapForKeyCode("Digit3")).toBe(3);
-        expect(directSnapForKeyCode("Digit5")).toBe(5);
-        expect(directSnapForKeyCode("Digit7")).toBe(7);
-        expect(directSnapForKeyCode("Digit9")).toBe(9);
-        expect(directSnapForKeyCode("Digit0")).toBe(10);
-        expect(directSnapForKeyCode("Numpad5")).toBe(5);
-        expect(directSnapForKeyCode("KeyA")).toBeNull();
     });
 
     it("manages saved custom snaps without duplicating common divisors", () => {

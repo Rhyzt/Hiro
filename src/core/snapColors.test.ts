@@ -49,6 +49,60 @@ describe("detailedGridLines & irreducible snap divisors", () => {
     });
 });
 
+describe("odd snaps and the snap with half their divisor", () => {
+    const point = [{ time: 0, bpm: 60, meter: 4 }];
+    const colorsOf = (divisor: number, config = DEFAULT_SNAP_COLORS) =>
+        detailedGridLines(point, 0, 2000, divisor)
+            .filter((l) => l.kind === "sub")
+            .map((l) =>
+                resolveSnapLineColor(
+                    config,
+                    l.kind,
+                    l.snapDivisor,
+                    l.onHalfGrid,
+                ),
+            );
+
+    it("alternates 1/11 and 1/5.5 over two beats", () => {
+        const config = setSnapDivisorColor(
+            setSnapDivisorColor(DEFAULT_SNAP_COLORS, "11", "#111111"),
+            "5.5",
+            "#555555",
+        );
+        // Lines 1..21 but the beat (11): 1/5.5 has the even ones
+        const expected = Array.from({ length: 21 }, (_, i) => i + 1)
+            .filter((n) => n !== 11)
+            .map((n) => (n % 2 === 0 ? "#555555" : "#111111"));
+        expect(colorsOf(11, config)).toEqual(expected);
+
+        const half = detailedGridLines(point, 0, 2000, 5.5).map((l) => l.time);
+        const marked = detailedGridLines(point, 0, 2000, 11)
+            .filter((l) => l.onHalfGrid)
+            .map((l) => l.time);
+        expect(marked).toHaveLength(10);
+        for (const time of marked) {
+            expect(Math.min(...half.map((t) => Math.abs(t - time)))).toBeLessThan(
+                1e-6,
+            );
+        }
+    });
+
+    it("changes nothing while the half snap has no color", () => {
+        expect(new Set(colorsOf(3))).toEqual(
+            new Set([DEFAULT_SNAP_COLORS.byDivisor["3"]]),
+        );
+        const eleven = setSnapDivisorColor(DEFAULT_SNAP_COLORS, "11", "#111111");
+        expect(new Set(colorsOf(11, eleven))).toEqual(new Set(["#111111"]));
+    });
+
+    it("leaves even snaps as they are", () => {
+        for (const divisor of [4, 8, 16, 5.5]) {
+            const lines = detailedGridLines(point, 0, 2000, divisor);
+            expect(lines.some((l) => l.onHalfGrid)).toBe(false);
+        }
+    });
+});
+
 describe("snapColors helpers", () => {
     it("resolves measure, known divisors, custom divisors, and fallback default", () => {
         expect(resolveSnapLineColor(DEFAULT_SNAP_COLORS, "measure", 1)).toBe(

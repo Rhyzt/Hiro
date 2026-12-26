@@ -8,6 +8,7 @@ import { osuTimeMs, usesWholeMsNotes } from "../core/formats/osu";
 import { coverRect, fieldLeft, timeToY, yToTime } from "../core/view";
 import {
     detailedGridLines,
+    isHalfGridLine,
     resolveGridLineDivisor,
     type GridKind,
 } from "../core/grid";
@@ -179,6 +180,9 @@ export interface FieldView {
     spectrogram?: SpectrogramRenderState;
     fieldOpacity?: number; // 0 = transparent columns, 1 = solid dark
     snapColors?: SnapColorConfig;
+    // Opacity of the lines of snaps coarser than snapDivisor (default 1);
+    // measure lines keep theirs
+    coarseSnapOpacity?: number;
     showTimingLines?: boolean;
     skin?: SkinRenderContext;
     selectionAnchor?: SelectionAnchor; // first point of Ctrl+A two-point selection
@@ -1493,12 +1497,21 @@ export function drawField(
     const measureYs: number[] = [];
     const beatYs: number[] = [];
     const subBatches = new Map<string, number[]>();
+    const coarseBatches = new Map<string, number[]>();
+    const coarseAlpha = Math.min(1, Math.max(0, view.coarseSnapOpacity ?? 1));
+    const isCoarse = (lineDivisor: number) =>
+        coarseAlpha < 1 && lineDivisor < view.snapDivisor - 1e-3;
     const drawnGridRows = new Set<number>();
     const tps = chartGridPoints(chart);
     const gridCursor: SvSegmentCursor = { segIdx: -1 };
     const MAX_GRID_LINES_FRAME = 1500;
     let totalGridEmitted = 0;
-    const addGridLine = (y: number, kind: GridKind, lineDivisor: number) => {
+    const addGridLine = (
+        y: number,
+        kind: GridKind,
+        lineDivisor: number,
+        onHalfGrid: boolean,
+    ) => {
         if (!Number.isFinite(y) || y < -2 || y > height + 2) return;
         const rowKey = Math.round(y);
         if (drawnGridRows.has(rowKey)) return;
@@ -1510,11 +1523,17 @@ export function drawField(
         } else if (kind === "beat") {
             beatYs.push(y);
         } else {
-            const color = resolveSnapLineColor(snapColors, "sub", lineDivisor);
-            let batch = subBatches.get(color);
+            const color = resolveSnapLineColor(
+                snapColors,
+                "sub",
+                lineDivisor,
+                onHalfGrid,
+            );
+            const batches = isCoarse(lineDivisor) ? coarseBatches : subBatches;
+            let batch = batches.get(color);
             if (!batch) {
                 batch = [];
-                subBatches.set(color, batch);
+                batches.set(color, batch);
             }
             batch.push(y);
         }
@@ -1595,6 +1614,7 @@ export function drawField(
                     toYWithCursor(lineTimeMs(line.time), gridCursor),
                     line.kind,
                     line.snapDivisor,
+                    line.onHalfGrid,
                 );
                 if (totalGridEmitted >= MAX_GRID_LINES_FRAME) break;
             }
@@ -1645,6 +1665,7 @@ export function drawField(
                         beatToY(n / divisor, smFrame, gridCursor),
                         kind,
                         lineDivisor,
+                        isHalfGridLine(n, divisor),
                     );
                 }
             }
@@ -1667,7 +1688,13 @@ export function drawField(
     for (const [color, ys] of subBatches) {
         strokeRowBatch(ys, color, 2);
     }
+    ctx.globalAlpha = coarseAlpha;
+    for (const [color, ys] of coarseBatches) {
+        strokeRowBatch(ys, color, 2);
+    }
+    if (!isCoarse(1)) ctx.globalAlpha = 1;
     strokeRowBatch(beatYs, resolveSnapLineColor(snapColors, "beat", 1), 2);
+    ctx.globalAlpha = 1;
     strokeRowBatch(measureYs, snapColors.measure, 4);
     ctx.lineWidth = 1;
 

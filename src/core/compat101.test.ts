@@ -9,6 +9,7 @@ import settings101 from "./__fixtures__/v1.0.1/settings.json?raw";
 import { resolveShortcuts } from "./keybinds";
 import { parseMapDataFile, serializeMapDataFile } from "./mapData";
 import { DEFAULT_SETTINGS, parseSettings, serializeSettings } from "./settings";
+import { defaultSnapKeybinds } from "./snapKeybinds";
 import { defaultUiLayout } from "./uiLayout";
 
 describe("settings saved by Hiro 1.0.1", () => {
@@ -34,6 +35,8 @@ describe("settings saved by Hiro 1.0.1", () => {
             DEFAULT_SETTINGS.collabChatSoundVolume,
         );
         expect(parsed.disabledShortcuts).toEqual([]);
+        expect(parsed.snapKeybinds).toEqual(defaultSnapKeybinds());
+        expect(parsed.coarseSnapOpacity).toBe(1);
         expect(parsed.defaultHitsoundLineVolume).toBe(
             DEFAULT_SETTINGS.defaultHitsoundLineVolume,
         );

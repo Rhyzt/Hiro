@@ -4,6 +4,7 @@ import { parseSmCharts } from "../core/formats/sm";
 import { detailedGridLines } from "../core/grid";
 import type { Chart, ChartFormat } from "../core/model";
 import { buildSmScrollTrack, buildSmWarpTrack } from "../core/smScroll";
+import { DEFAULT_SNAP_COLORS } from "../core/snapColors";
 import { drawField, type FieldView } from "./field";
 
 const WIDTH = 1200;
@@ -111,6 +112,59 @@ function gridTimes(from: number, to: number): number[] {
         (l) => l.time,
     );
 }
+
+describe("drawField coarser snap lines", () => {
+    // Opacity each color of the grid is stroked with
+    const alphas = (snapDivisor: number, coarseSnapOpacity?: number) => {
+        const { ctx } = lineCanvas();
+        const byColor = new Map<string, Set<number>>();
+        const stroke = ctx.stroke.bind(ctx);
+        ctx.globalAlpha = 1;
+        ctx.stroke = () => {
+            const color = String(ctx.strokeStyle);
+            const seen = byColor.get(color) ?? new Set<number>();
+            byColor.set(color, seen.add(ctx.globalAlpha));
+            stroke();
+        };
+        drawField(
+            ctx,
+            chartOf("osu"),
+            {
+                laneWidth: LANE_WIDTH,
+                noteHeight: 20,
+                hitY: HIT_Y,
+                pxPerMs: 0.6,
+                snapDivisor,
+                coarseSnapOpacity,
+                currentTime: 0,
+                showTimingLines: false,
+            } as unknown as FieldView,
+            WIDTH,
+            HEIGHT,
+        );
+        expect(ctx.globalAlpha).toBe(1);
+        const { measure, byDivisor } = DEFAULT_SNAP_COLORS;
+        return (key: string) => [
+            ...(byColor.get(key === "measure" ? measure : byDivisor[key]) ?? []),
+        ];
+    };
+
+    it("dims them, and leaves the active snap and the measures", () => {
+        const of = alphas(6, 0.3);
+        expect(of("6")).toEqual([1]);
+        expect(of("3")).toEqual([0.3]);
+        expect(of("2")).toEqual([0.3]);
+        expect(of("1")).toEqual([0.3]);
+        expect(of("measure")).toEqual([1]);
+    });
+
+    it("keeps the beats of 1/1, and everything by default", () => {
+        expect(alphas(1, 0.3)("1")).toEqual([1]);
+        for (const key of ["6", "3", "2", "1", "measure"]) {
+            expect(alphas(6)(key)).toEqual([1]);
+        }
+    });
+});
 
 describe("drawField line times", () => {
     it.each(["osu", "qua"] as const)(

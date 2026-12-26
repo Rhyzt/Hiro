@@ -11,6 +11,7 @@ import {
     type ShortcutAction,
     type ShortcutCombo,
 } from "../core/keybinds";
+import type { SnapKeybind } from "../core/snapKeybinds";
 import {
     findBookmarkNear,
     nextBookmark,
@@ -43,6 +44,7 @@ interface TransportBarProps {
     densityColorMode: DensityColorMode;
     chart: Chart;
     customSnaps: readonly number[];
+    snapKeybinds: readonly SnapKeybind[];
     sections?: readonly ChartSection[];
     shortcuts: Record<ShortcutAction, ShortcutCombo | null>;
     // Key shown for the Play button: in playtest, the playtest pause
@@ -139,6 +141,7 @@ export function TransportBar({
     densityColorMode,
     chart,
     customSnaps,
+    snapKeybinds,
     sections,
     shortcuts,
     playKey,
@@ -241,6 +244,7 @@ export function TransportBar({
             <SnapPicker
                 divisor={divisor}
                 customSnaps={customSnaps}
+                snapKeybinds={snapKeybinds}
                 smGrid={
                     chartFormat(chart) === "sm" || chartFormat(chart) === "ssc"
                 }

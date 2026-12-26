@@ -7,13 +7,16 @@ import {
     isCommonSnap,
     isSmExactSnap,
     resolveSnapDraft,
-    directShortcutForSnap,
 } from "../core/snaps";
+import { formatShortcut } from "../core/keybinds";
+import { comboForSnap, type SnapKeybind } from "../core/snapKeybinds";
 import { ChevronDownIcon, CloseIcon, StarIcon } from "./commonIcons";
 
 interface SnapPickerProps {
     divisor: number;
     customSnaps: readonly number[];
+    // The snap keys that work, shown next to their snap
+    snapKeybinds: readonly SnapKeybind[];
     // .sm / .ssc chart: snaps StepMania cannot store are marked (choosing one
     // asks to insert a BPM change) and skipped when cycling
     smGrid?: boolean;
@@ -25,15 +28,21 @@ interface SnapPickerProps {
 const SM_BPM_SNAP_TIP =
     "StepMania stores 48 rows per beat: this snap needs a BPM change";
 
+function shortKey(key: string): string {
+    return key.replace("Shift+", "⇧");
+}
+
 export function SnapPicker({
     divisor,
     customSnaps,
+    snapKeybinds,
     smGrid = false,
     onChange,
     onAddCustom,
     onRemoveCustom,
 }: SnapPickerProps) {
     const needsBpm = (d: number) => smGrid && !isSmExactSnap(d);
+    const keyFor = (d: number) => formatShortcut(comboForSnap(snapKeybinds, d));
     const [open, setOpen] = useState(false);
     const [draft, setDraft] = useState("");
     const anchorRef = useRef<HTMLDivElement>(null);
@@ -84,7 +93,7 @@ export function SnapPicker({
                 <span className="transport-label">Snap</span>
                 <button
                     className={`snap-trigger${open ? " open" : ""}${isCustomActive ? " custom" : ""}`}
-                    title="Grid snap divisor (Shift + Wheel to cycle common snaps, Shift + 1–9/0 for 1/1–1/10)"
+                    title="Grid snap divisor (Shift + Wheel to cycle common snaps, keys in Options → Controls)"
                     onClick={() => setOpen((o) => !o)}
                     onWheel={(e) => {
                         if (e.altKey || e.ctrlKey || e.metaKey) return;
@@ -113,10 +122,10 @@ export function SnapPicker({
                         <div className="snap-grid">
                             {COMMON_SNAP_DIVISORS.map((d) => {
                                 const active = Math.abs(divisor - d) < 1e-4;
-                                const key = directShortcutForSnap(d);
+                                const key = keyFor(d);
                                 const bpm = needsBpm(d);
                                 const base = key
-                                    ? `1/${d} (Shift + ${key})`
+                                    ? `1/${d} (${key})`
                                     : `1/${d}`;
                                 return (
                                     <button
@@ -133,7 +142,7 @@ export function SnapPicker({
                                         }}
                                     >
                                         <span>1/{d}</span>
-                                        {key && <kbd>⇧{key}</kbd>}
+                                        {key && <kbd>{shortKey(key)}</kbd>}
                                     </button>
                                 );
                             })}
@@ -181,6 +190,7 @@ export function SnapPicker({
                             <div className="snap-chips">
                                 {customSnaps.map((d) => {
                                     const active = Math.abs(divisor - d) < 1e-4;
+                                    const key = keyFor(d);
                                     const bpm = needsBpm(d);
                                     return (
                                         <div
@@ -199,7 +209,10 @@ export function SnapPicker({
                                                     setOpen(false);
                                                 }}
                                             >
-                                                {formatSnapDivisor(d)}
+                                                <span>{formatSnapDivisor(d)}</span>
+                                                {key && (
+                                                    <kbd>{shortKey(key)}</kbd>
+                                                )}
                                             </button>
                                             <button
                                                 className="snap-chip-del"
@@ -219,8 +232,8 @@ export function SnapPicker({
                     </div>
 
                     <div className="snap-pop-hint">
-                        Shift + Wheel cycles common snaps · Shift + 1–9, 0 sets
-                        1/1–1/10
+                        Shift + Wheel cycles common snaps · Set your own
+                        snap keys in Options → Controls
                     </div>
                     {smGrid && (
                         <div className="snap-pop-hint">

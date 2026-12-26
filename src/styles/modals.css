@@ -568,6 +568,19 @@
     text-decoration: line-through;
 }
 
+.kb-snap-divisor {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--fs-sm);
+}
+
+.kb-snap-divisor input {
+    width: 64px;
+    padding: 3px 6px;
+    font-variant-numeric: tabular-nums;
+}
+
 /* Lane key that also triggers a plain shortcut */
 .kb-lane-card.conflict {
     border-color: var(--warn-border);

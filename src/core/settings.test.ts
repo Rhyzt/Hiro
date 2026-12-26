@@ -154,6 +154,11 @@ describe("settings", () => {
                     "5": "#00ff88",
                 },
             },
+            coarseSnapOpacity: 0.35,
+            snapKeybinds: [
+                { divisor: 5.5, combo: { code: "KeyQ", alt: true } },
+                { divisor: 24, combo: null },
+            ],
             masterMuted: true,
             musicMuted: true,
             homeMusicEnabled: false,

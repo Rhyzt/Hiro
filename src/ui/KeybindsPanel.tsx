@@ -13,6 +13,7 @@ import {
     resetShortcut,
     resolveLaneKeybinds,
     resolveShortcuts,
+    sameCombo,
     setAllLaneKeys,
     setLaneKey,
     setShortcut,
@@ -26,16 +27,31 @@ import {
     type ShortcutCategory,
     type ShortcutOverrides,
 } from "../core/keybinds";
+import {
+    activeSnapKeybinds,
+    defaultSnapKeybinds,
+    editorShortcutOwner,
+    isDefaultSnapKeybinds,
+    isEditorShortcut,
+    releaseEditorCombo,
+    releaseSnapCombo,
+    setSnapKeybindCombo,
+    type SnapKeybind,
+} from "../core/snapKeybinds";
+import { formatSnapDivisor } from "../core/snaps";
 import { CloseIcon, ResetIcon } from "./commonIcons";
+import { SnapKeybindsSection } from "./SnapKeybindsSection";
 
 interface KeybindsPanelProps {
     initialKeyCount: number;
     laneKeybinds: LaneKeybindMap;
     shortcuts: ShortcutOverrides;
     disabledShortcuts: readonly ShortcutAction[];
+    snapKeybinds: readonly SnapKeybind[];
     onChangeLaneKeybinds: (next: LaneKeybindMap) => void;
     onChangeShortcuts: (next: ShortcutOverrides) => void;
     onChangeDisabledShortcuts: (next: ShortcutAction[]) => void;
+    onChangeSnapKeybinds: (next: SnapKeybind[]) => void;
     // Lets the host (Options) ignore Escape while a key is being captured
     onCapturingChange: (capturing: boolean) => void;
 }
@@ -59,9 +75,11 @@ export function KeybindsPanel({
     laneKeybinds,
     shortcuts,
     disabledShortcuts,
+    snapKeybinds,
     onChangeLaneKeybinds,
     onChangeShortcuts,
     onChangeDisabledShortcuts,
+    onChangeSnapKeybinds,
     onCapturingChange,
 }: KeybindsPanelProps) {
     const [tab, setTab] = useState<"lanes" | "shortcuts">("lanes");
@@ -75,10 +93,13 @@ export function KeybindsPanel({
     } | null>(null);
     const [capturingAction, setCapturingAction] =
         useState<ShortcutAction | null>(null);
-    // Shown after a rebind took the combo from another action
+    // Row of snapKeybinds waiting for its key
+    const [capturingSnap, setCapturingSnap] = useState<number | null>(null);
+    // Shown after a rebind took the combo from another action or snap
     const [rebindNotice, setRebindNotice] = useState<{
         text: string;
         previous: ShortcutOverrides;
+        previousSnaps: readonly SnapKeybind[];
     } | null>(null);
 
     const activeLanes = resolveLaneKeybinds(laneKeybinds, selectedKeyCount);
@@ -86,10 +107,19 @@ export function KeybindsPanel({
     const isKeymodeCustom = selectedKeyCount in laneKeybinds;
     const resolvedShortcuts = resolveShortcuts(shortcuts);
     const hasCustomShortcuts =
-        Object.keys(shortcuts).length > 0 || disabledShortcuts.length > 0;
+        Object.keys(shortcuts).length > 0 ||
+        disabledShortcuts.length > 0 ||
+        !isDefaultSnapKeybinds(snapKeybinds);
+    const activeSnaps = activeSnapKeybinds(
+        snapKeybinds,
+        activeShortcuts(shortcuts, disabledShortcuts),
+    );
 
     const isCapturing =
-        capturingLane !== null || sweep !== null || capturingAction !== null;
+        capturingLane !== null ||
+        sweep !== null ||
+        capturingAction !== null ||
+        capturingSnap !== null;
 
     // Plain shortcuts that lane keys of the selected keymode override
     // while keyboard placement is on
@@ -102,25 +132,69 @@ export function KeybindsPanel({
         setCapturingLane(null);
         setSweep(null);
         setCapturingAction(null);
+        setCapturingSnap(null);
     }
 
-    // Applies a shortcut change; when it unbinds another action, offers Undo
+    function snapWithCombo(combo: ShortcutCombo, except = -1): string | null {
+        const taken = activeSnaps.find(
+            (b, i) => i !== except && sameCombo(b.combo, combo),
+        );
+        return taken ? `Snap ${formatSnapDivisor(taken.divisor)}` : null;
+    }
+
+    function noticeTaken(combo: ShortcutCombo, owner: string | null) {
+        setRebindNotice(
+            owner
+                ? {
+                      text: `${formatShortcut(combo)} was bound to "${owner}", which is now unbound.`,
+                      previous: shortcuts,
+                      previousSnaps: snapKeybinds,
+                  }
+                : null,
+        );
+    }
+
+    // Applies a shortcut change; when it unbinds another action or a snap,
+    // offers Undo
     function changeShortcuts(
         next: ShortcutOverrides,
         takenCombo?: { combo: ShortcutCombo; by: ShortcutAction },
     ) {
-        const owner = takenCombo
-            ? shortcutOwner(shortcuts, takenCombo.combo, takenCombo.by)
-            : null;
-        setRebindNotice(
-            owner && takenCombo
-                ? {
-                      text: `${formatShortcut(takenCombo.combo)} was bound to "${shortcutLabel(owner)}", which is now unbound.`,
-                      previous: shortcuts,
-                  }
-                : null,
-        );
+        if (takenCombo) {
+            const { combo, by } = takenCombo;
+            const owner = shortcutOwner(shortcuts, combo, by);
+            const inEditor = isEditorShortcut(by);
+            noticeTaken(
+                combo,
+                owner
+                    ? shortcutLabel(owner)
+                    : inEditor
+                      ? snapWithCombo(combo)
+                      : null,
+            );
+            if (inEditor) {
+                onChangeSnapKeybinds(releaseSnapCombo(snapKeybinds, combo));
+            }
+        } else {
+            setRebindNotice(null);
+        }
         onChangeShortcuts(next);
+    }
+
+    function changeSnaps(next: SnapKeybind[]) {
+        setRebindNotice(null);
+        onChangeSnapKeybinds(next);
+    }
+
+    // Gives a snap its key; the action or snap that had it is unbound
+    function bindSnap(index: number, combo: ShortcutCombo) {
+        const owner = editorShortcutOwner(shortcuts, combo);
+        noticeTaken(
+            combo,
+            owner ? shortcutLabel(owner) : snapWithCombo(combo, index),
+        );
+        if (owner) onChangeShortcuts(releaseEditorCombo(shortcuts, combo));
+        onChangeSnapKeybinds(setSnapKeybindCombo(snapKeybinds, index, combo));
     }
 
     useEffect(() => {
@@ -197,6 +271,15 @@ export function KeybindsPanel({
                     },
                 );
                 setCapturingAction(null);
+                return;
+            }
+
+            if (capturingSnap !== null) {
+                const combo = eventToCombo(e);
+                // "+ Add snap" with Enter starts here: held, it is not the key
+                if (!combo || e.repeat) return;
+                bindSnap(capturingSnap, combo);
+                setCapturingSnap(null);
             }
         }
 
@@ -208,11 +291,15 @@ export function KeybindsPanel({
         capturingLane,
         sweep,
         capturingAction,
+        capturingSnap,
         selectedKeyCount,
         laneKeybinds,
         shortcuts,
+        disabledShortcuts,
+        snapKeybinds,
         onChangeLaneKeybinds,
         onChangeShortcuts,
+        onChangeSnapKeybinds,
     ]);
 
     const laneGridCols =
@@ -456,6 +543,7 @@ export function KeybindsPanel({
                                 cancelCaptures();
                                 changeShortcuts({});
                                 onChangeDisabledShortcuts([]);
+                                onChangeSnapKeybinds(defaultSnapKeybinds());
                             }}
                         >
                             Reset all
@@ -469,6 +557,9 @@ export function KeybindsPanel({
                                 className="btn-compact"
                                 onClick={() => {
                                     onChangeShortcuts(rebindNotice.previous);
+                                    onChangeSnapKeybinds([
+                                        ...rebindNotice.previousSnaps,
+                                    ]);
                                     setRebindNotice(null);
                                 }}
                             >
@@ -555,15 +646,18 @@ export function KeybindsPanel({
                                                                 ? " unbound"
                                                                 : ""
                                                         }`}
-                                                        onClick={() =>
+                                                        onClick={() => {
+                                                            setCapturingSnap(
+                                                                null,
+                                                            );
                                                             setCapturingAction(
                                                                 (prev) =>
                                                                     prev ===
                                                                     def.action
                                                                         ? null
                                                                         : def.action,
-                                                            )
-                                                        }
+                                                            );
+                                                        }}
                                                     >
                                                         {isListening
                                                             ? "Press keys…"
@@ -627,6 +721,41 @@ export function KeybindsPanel({
                                 </div>
                             );
                         })}
+
+                        <SnapKeybindsSection
+                            snapKeybinds={snapKeybinds}
+                            activeKeybinds={activeSnaps}
+                            listeningIndex={capturingSnap}
+                            laneKeys={activeLanes}
+                            keyCount={selectedKeyCount}
+                            onListen={(index) => {
+                                cancelCaptures();
+                                setCapturingSnap(index);
+                            }}
+                            onUnbind={(index) => {
+                                cancelCaptures();
+                                changeSnaps(
+                                    setSnapKeybindCombo(
+                                        snapKeybinds,
+                                        index,
+                                        null,
+                                    ),
+                                );
+                            }}
+                            onChange={changeSnaps}
+                            onAdd={(divisor) => {
+                                changeSnaps([
+                                    ...snapKeybinds,
+                                    { divisor, combo: null },
+                                ]);
+                                cancelCaptures();
+                                setCapturingSnap(snapKeybinds.length);
+                            }}
+                            onReset={() => {
+                                cancelCaptures();
+                                changeSnaps(defaultSnapKeybinds());
+                            }}
+                        />
 
                         <div className="kb-cat-group">
                             <h4 className="section-title">Fixed shortcuts</h4>

@@ -193,6 +193,7 @@ import {
     nearestSmExactSnap,
     removeCustomSnap,
 } from "./core/snaps";
+import { activeSnapKeybinds } from "./core/snapKeybinds";
 import { SmSnapBpmModal, type SmSnapBpmChoice } from "./ui/SmSnapBpmModal";
 import { updateDifficulty, updateMetadata } from "./core/mapMeta";
 import { AddLibraryModal } from "./ui/AddLibraryModal";
@@ -812,6 +813,10 @@ export default function App() {
     const shortcuts = useMemo(
         () => activeShortcuts(settings.shortcuts, settings.disabledShortcuts),
         [settings.shortcuts, settings.disabledShortcuts],
+    );
+    const snapKeybinds = useMemo(
+        () => activeSnapKeybinds(settings.snapKeybinds, shortcuts),
+        [settings.snapKeybinds, shortcuts],
     );
 
     const {
@@ -1827,6 +1832,7 @@ export default function App() {
         playing,
         optionsOpen,
         keybinds,
+        snapKeybinds,
         refs: {
             viewRef,
             sideModeRef,
@@ -3591,6 +3597,9 @@ export default function App() {
                                             fieldOpacity={settings.fieldOpacity}
                                             player={player}
                                             snapColors={settings.snapColors}
+                                            coarseSnapOpacity={
+                                                settings.coarseSnapOpacity
+                                            }
                                             showTimingLines={settings.showTimingLines}
                                             riceOnLn={riceOnLn}
                                             freeGhost={settings.freeGhost}
@@ -3895,6 +3904,10 @@ export default function App() {
                                             onSeek={seekReference}
                                             onEditorScroll={wheelScroll}
                                             fieldOpacity={settings.fieldOpacity}
+                                            snapColors={settings.snapColors}
+                                            coarseSnapOpacity={
+                                                settings.coarseSnapOpacity
+                                            }
                                             onStepIndependent={stepReferenceIndependent}
                                             onZoom={zoomStep}
                                             onOpenPicker={() => setRefPickerOpen(true)}
@@ -4448,6 +4461,7 @@ export default function App() {
                 rateStep={settings.rateStep}
                 densityColorMode={settings.densityColorMode}
                 customSnaps={settings.customSnaps}
+                snapKeybinds={snapKeybinds}
                 sections={sections}
                 shortcuts={shortcuts}
                 playKey={

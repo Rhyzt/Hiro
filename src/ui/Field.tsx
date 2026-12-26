@@ -259,6 +259,7 @@ interface FieldProps {
     player?: Player;
     playing?: boolean;
     snapColors?: SnapColorConfig;
+    coarseSnapOpacity?: number;
     showTimingLines?: boolean;
     // Rices can go on top of LN bodies
     riceOnLn?: boolean;
@@ -392,6 +393,7 @@ export function Field({
     player,
     playing = false,
     snapColors,
+    coarseSnapOpacity,
     showTimingLines = true,
     riceOnLn = false,
     freeGhost = false,
@@ -601,6 +603,7 @@ export function Field({
         keyLabels,
         activeLanes,
         snapColors,
+        coarseSnapOpacity,
         showTimingLines,
         snapDivisor,
         selectionAnchor,
@@ -637,6 +640,7 @@ export function Field({
         snapDivisor,
         selectionAnchor,
         snapColors,
+        coarseSnapOpacity,
         showTimingLines,
         pointerSpot,
         svTrack,
@@ -837,6 +841,7 @@ export function Field({
                 activeLanes: st.activeLanes,
                 snapDivisor: st.snapDivisor,
                 snapColors: st.snapColors,
+                coarseSnapOpacity: st.coarseSnapOpacity,
                 showTimingLines: st.showTimingLines,
                 selectionAnchor: st.selectionAnchor,
                 pointerSpot: st.pointerSpot,
@@ -1016,6 +1021,7 @@ export function Field({
         spectrogram,
         fieldOpacity,
         snapColors,
+        coarseSnapOpacity,
         showTimingLines,
         hideNotes,
         skin,

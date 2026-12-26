@@ -82,6 +82,11 @@ import {
     type JudgementLineMode,
 } from "./skin";
 import { sanitizeCustomSnaps } from "./snaps";
+import {
+    defaultSnapKeybinds,
+    sanitizeSnapKeybinds,
+    type SnapKeybind,
+} from "./snapKeybinds";
 import { sanitizeChordVolumes, type ChordVolumeMap } from "./hitsounds";
 import { clampRefOpacity, DEFAULT_REF_OPACITY } from "./reference";
 import { sanitizeDisabledPluginIds } from "./plugins/registry";
@@ -245,6 +250,8 @@ export interface Settings {
     spectrogramPalette: SpectrogramPalette;
     librarySortBy: LibrarySortBy;
     snapColors: SnapColorConfig;
+    // Grid lines of snaps coarser than the active one, except measures (0 to 1)
+    coarseSnapOpacity: number;
     skinColumnWidths: SkinColumnWidthMap;
     fastScrollOnPlay: boolean;
     fastScrollBeats: number; // integer multiple of 1/1 beat
@@ -255,6 +262,8 @@ export interface Settings {
     shortcuts: ShortcutOverrides;
     // Editor shortcuts turned off; each keeps its key for when it is back on
     disabledShortcuts: ShortcutAction[];
+    // Keys that set the grid snap directly
+    snapKeybinds: SnapKeybind[];
     waveformColorMode: WaveformColorMode;
     disabledPluginIds: string[];
     audioDecoder: AudioDecoder;
@@ -401,6 +410,7 @@ export const DEFAULT_SETTINGS: Settings = {
     librarySortBy: "title",
     audioDecoder: "rust",
     snapColors: cloneSnapColors(DEFAULT_SNAP_COLORS),
+    coarseSnapOpacity: 1,
     fastScrollBeats: DEFAULT_FAST_SCROLL_BEATS,
     libraryAudioOffsets: { ...DEFAULT_LIBRARY_AUDIO_OFFSETS },
     autosaveIntervalSec: DEFAULT_AUTOSAVE_SEC,
@@ -417,6 +427,7 @@ export const DEFAULT_SETTINGS: Settings = {
     laneKeybinds: {},
     shortcuts: {},
     disabledShortcuts: [],
+    snapKeybinds: defaultSnapKeybinds(),
     disabledPluginIds: [],
     waveformColorMode: "rgb",
     dockLayout: cloneDefaultDockLayout(),
@@ -870,6 +881,7 @@ export function parseSettings(raw: string | null): Settings {
                 !("playtestLeadInSec" in obj),
             ),
             disabledShortcuts: sanitizeDisabledShortcuts(obj.disabledShortcuts),
+            snapKeybinds: sanitizeSnapKeybinds(obj.snapKeybinds),
             waveformOpacity: clampWaveformOpacity(
                 readNumber(
                     obj,
@@ -1088,6 +1100,13 @@ export function parseSettings(raw: string | null): Settings {
                 ? (obj.densityColorMode as DensityColorMode)
                 : DEFAULT_SETTINGS.densityColorMode,
             snapColors: sanitizeSnapColors(obj.snapColors),
+            coarseSnapOpacity: clampFieldOpacity(
+                readNumber(
+                    obj,
+                    "coarseSnapOpacity",
+                    DEFAULT_SETTINGS.coarseSnapOpacity,
+                ),
+            ),
             playtestSkinId: readString(
                 obj,
                 "playtestSkinId",

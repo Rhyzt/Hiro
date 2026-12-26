@@ -34,7 +34,7 @@ import {
     type ChartSection,
 } from "../core/sections";
 import { stepRateOnGrid, type Settings } from "../core/settings";
-import { directSnapForKeyCode } from "../core/snaps";
+import { snapForKeyEvent, type SnapKeybind } from "../core/snapKeybinds";
 import { chartGridPoints } from "../core/smGrid";
 import { snapTime } from "../core/timing";
 import {
@@ -69,6 +69,8 @@ export interface UseEditorShortcutsOptions {
     playing: boolean;
     optionsOpen: boolean;
     keybinds: string[];
+    // The snap keys that work (see activeSnapKeybinds)
+    snapKeybinds: readonly SnapKeybind[];
 
     refs: {
         viewRef: RefObject<AppView>;
@@ -182,6 +184,7 @@ export function useEditorShortcuts(
         playing,
         optionsOpen,
         keybinds,
+        snapKeybinds,
     } = options;
     const {
         viewRef,
@@ -390,7 +393,7 @@ export function useEditorShortcuts(
         for (const combo of Object.values(inEditor)) {
             if (matchesShortcut(e, combo)) return true;
         }
-        return false;
+        return snapForKeyEvent(e, snapKeybinds) !== null;
     }
 
     // Map and reference selections, and a pending range select
@@ -990,13 +993,11 @@ export function useEditorShortcuts(
             return;
         }
 
-        // Direct snap shortcuts (Shift+1..9, Shift+0)
-        if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            const snapTarget = directSnapForKeyCode(e.code);
-            if (snapTarget !== null) {
-                e.preventDefault();
-                requestSnap(snapTarget);
-            }
+        // Direct snap shortcuts (Shift+1..9 and Shift+0 by default)
+        const snapTarget = snapForKeyEvent(e, snapKeybinds);
+        if (snapTarget !== null) {
+            e.preventDefault();
+            requestSnap(snapTarget);
         }
     }
 

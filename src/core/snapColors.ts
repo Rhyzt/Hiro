@@ -114,12 +114,19 @@ export function sanitizeSnapColors(raw: unknown): SnapColorConfig {
     return { measure, default: fallback, byDivisor };
 }
 
+// `onHalfGrid`: the line is also one of the snap with half its divisor
+// (1/5.5 for 1/11), whose color it takes when that snap has one
 export function resolveSnapLineColor(
     config: Readonly<SnapColorConfig>,
     kind: GridKind,
     snapDivisor: number,
+    onHalfGrid = false,
 ): string {
     if (kind === "measure") return config.measure;
+    if (kind === "sub" && onHalfGrid) {
+        const half = config.byDivisor[formatSnapDivisorKey(snapDivisor / 2)];
+        if (half !== undefined) return half;
+    }
     const key = formatSnapDivisorKey(kind === "beat" ? 1 : snapDivisor);
     return config.byDivisor[key] ?? config.default;
 }

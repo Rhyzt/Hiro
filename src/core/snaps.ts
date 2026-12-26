@@ -131,22 +131,6 @@ export function smSnapBpmFactor(divisor: number): SmSnapBpmFactor | null {
     return best;
 }
 
-// Maps Shift+1..Shift+9 to 1/1..1/9 and Shift+0 to 1/10 (top row or numpad).
-export function directSnapForKeyCode(code: string): number | null {
-    const match = /^(?:Digit|Numpad)([0-9])$/.exec(code);
-    if (!match) return null;
-    const digit = Number(match[1]);
-    return digit === 0 ? 10 : digit;
-}
-
-export function directShortcutForSnap(divisor: number): string | null {
-    if (Math.abs(divisor - 10) < SNAP_EPS) return "0";
-    for (let d = 1; d <= 9; d++) {
-        if (Math.abs(divisor - d) < SNAP_EPS) return String(d);
-    }
-    return null;
-}
-
 export function sanitizeCustomSnaps(raw: unknown): number[] {
     if (!Array.isArray(raw)) return [];
     const unique: number[] = [];

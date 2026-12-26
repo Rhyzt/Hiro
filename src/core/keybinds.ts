@@ -744,7 +744,7 @@ export function shortcutsShareScreen(
     return inLibrary(a) === inLibrary(b);
 }
 
-function normalizeCombo(combo: ShortcutCombo): ShortcutCombo {
+export function normalizeCombo(combo: ShortcutCombo): ShortcutCombo {
     return {
         code: combo.code,
         ...(combo.ctrl ? { ctrl: true } : {}),
@@ -895,7 +895,6 @@ export const FIXED_SHORTCUTS: readonly { keys: string; label: string }[] = [
     },
     { keys: "Backspace", label: "Delete selection (while Delete is its key)" },
     { keys: "Ctrl+Shift+Z", label: "Redo (while Redo is Ctrl+Y)" },
-    { keys: "Shift+1 – Shift+0", label: "Snap 1/1 – 1/10" },
     { keys: "Shift+Wheel", label: "Cycle common snaps" },
     { keys: "Ctrl+Wheel", label: "Zoom playfield" },
     { keys: "Alt+Wheel", label: "Volume mixer" },

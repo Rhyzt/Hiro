@@ -56,6 +56,7 @@ import {
 import { FieldAnchorHandle } from "./FieldAnchorHandle";
 import { MinimapHandle } from "./MinimapHandle";
 import type { MinimapLayout } from "../core/minimap";
+import type { SnapColorConfig } from "../core/snapColors";
 import { Minimap } from "./Minimap";
 import { Modal } from "./Modal";
 import { ArrowLeftIcon, ChevronDownIcon } from "./commonIcons";
@@ -657,6 +658,8 @@ interface ReferencePaneProps {
     minimapLayout?: MinimapLayout;
     onMinimapLayoutChange?: (patch: Partial<MinimapLayout>) => void;
     fieldOpacity?: number;
+    snapColors?: SnapColorConfig;
+    coarseSnapOpacity?: number;
     player?: Player;
     playing?: boolean;
     offsetMs?: number;
@@ -712,6 +715,8 @@ export function ReferencePane({
     minimapLayout,
     onMinimapLayoutChange,
     fieldOpacity,
+    snapColors,
+    coarseSnapOpacity,
     player,
     playing = false,
     offsetMs = 0,
@@ -938,6 +943,8 @@ export function ReferencePane({
         selectedIds,
         selectionBox,
         fieldOpacity,
+        snapColors,
+        coarseSnapOpacity,
         svTrack,
         smScroll,
         breakConflicts,
@@ -958,6 +965,8 @@ export function ReferencePane({
         selectedIds,
         selectionBox,
         fieldOpacity,
+        snapColors,
+        coarseSnapOpacity,
         svTrack,
         smScroll,
         breakConflicts,
@@ -1040,6 +1049,8 @@ export function ReferencePane({
                 selectedIds: st.selectedIds,
                 selectionBox: activeBox,
                 fieldOpacity: st.fieldOpacity,
+                snapColors: st.snapColors,
+                coarseSnapOpacity: st.coarseSnapOpacity,
                 svTrack: st.svTrack,
                 smScroll: st.smScroll,
                 breakConflicts: st.breakConflicts,
@@ -1074,6 +1085,8 @@ export function ReferencePane({
         size.width,
         size.height,
         fieldOpacity,
+        snapColors,
+        coarseSnapOpacity,
         rangeSelectAnchor,
         pointerSpot,
     ]);
