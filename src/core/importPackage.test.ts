@@ -5,10 +5,15 @@ import {
     classifyImportPath,
     finalizeExtractedPackage,
     indexImportedChartSource,
+    siblingEntry,
 } from "./importPackage";
 import { parseQua } from "./formats/qua";
 import { parseSmCharts } from "./formats/sm";
-import { HIRO_LIBRARY_ID, type LibrarySource } from "./library";
+import {
+    groupBeatmapSets,
+    HIRO_LIBRARY_ID,
+    type LibrarySource,
+} from "./library";
 import { MemoryFs } from "./memoryFs";
 
 const HIRO_LIB: LibrarySource = {
@@ -110,6 +115,30 @@ describe("importPackage", () => {
                 ["Second", "Pack/Song B", "Pack"],
             ]);
             expect(result.folderName).toBe("Pack/Song A");
+        });
+
+        it("adds a new difficulty to the set of its siblings", async () => {
+            const library = {
+                ...HIRO_LIB,
+                id: "stepmania",
+                kind: "stepmania",
+            } as const;
+            const [listed] = (
+                await finalizeExtractedPackage(packFs(), library, extracted)
+            ).entries;
+            const { chart } = parseSmCharts(sm("First"))[0];
+            const added = siblingEntry(
+                library,
+                "maps/Pack/Song A/a.ssc",
+                chart,
+                1,
+            );
+            expect(added.chartIndex).toBe(1);
+            const sets = groupBeatmapSets([listed, added]);
+            expect(sets).toHaveLength(1);
+            expect(sets[0].difficulties).toHaveLength(2);
+            expect(sets[0].folderName).toBe("Pack/Song A");
+            expect(added.packName).toBe("Pack");
         });
 
         it("has no packs in the Hiro Workspace", async () => {

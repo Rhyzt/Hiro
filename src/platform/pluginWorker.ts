@@ -154,7 +154,10 @@ function msToBeat(chart, ms) {
     return i + 1 < states.length ? Math.min(beat, states[i + 1].beat) : beat;
 }
 function beatOn(savedBeat, ms) {
-    if (savedBeat !== undefined && Math.abs(beatToMs(null, savedBeat) - ms) <= 1) return savedBeat;
+    if (savedBeat !== undefined) {
+        const savedMs = beatToMs(null, savedBeat);
+        if (Math.abs(savedMs - ms) <= 1 || (ms <= 0 && savedMs < 0)) return savedBeat;
+    }
     const beat = msToBeat(null, ms);
     const rowBeat = Math.round(beat * ROWS) / ROWS;
     return Math.abs(beatToMs(null, rowBeat) - ms) <= 1 ? rowBeat : beat;

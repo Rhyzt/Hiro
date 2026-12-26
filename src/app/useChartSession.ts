@@ -43,6 +43,7 @@ import {
     type LegacyEncoding,
 } from "../core/textEncoding";
 import {
+    keepEditsOnSsc,
     mergeChartIntoSsc,
     parseSmCharts,
     replaceSmExtensionWithSsc,
@@ -75,6 +76,7 @@ import {
     type LibrarySource,
     type RecentMapEntry,
 } from "../core/library";
+import { siblingEntry } from "../core/importPackage";
 import { estimateDecodeLagMs } from "../core/decodeParity";
 import { removeFakeNotes } from "../core/edit";
 import {
@@ -144,6 +146,7 @@ import {
     copyBackgroundIntoMapDir,
     detectAudioPrimingMs,
     importMapHitsounds,
+    indexedLibrary,
     resolveLazerMapMedia,
     tauriFs,
     type AudioDecodeProfile,
@@ -1007,6 +1010,9 @@ export function useChartSession(
     pendingRef.current = pending;
     const chartRef = useRef(chart);
     chartRef.current = chart;
+    // The chart "Discard" was answered for. It stays open while the next map
+    // loads: autosave leaves it alone, until it is edited again.
+    const discardedChartRef = useRef<Chart | null>(null);
 
     // Leaves a collab session before the open chart is replaced (map closed,
     // switched, reloaded or rewritten on disk)
@@ -2362,17 +2368,16 @@ export function useChartSession(
                 if (merged !== null) invalidateThumbnail(targetPath);
                 if (result.known.text) {
                     const parsedAll = parseSmCharts(result.known.text);
-                    const setFolder = folderBaseName(dirName(targetPath));
+                    const indexed = await indexedLibrary(targetLib);
                     libraryAccess.upsertLibraryEntries(
-                        parsedAll.map((item): LibraryMapEntry => ({
-                            ...chartToLibraryEntry(
-                                targetLib,
+                        parsedAll.map((item) =>
+                            siblingEntry(
+                                indexed,
                                 targetPath,
-                                setFolder,
                                 item.chart,
+                                item.chartIndex,
                             ),
-                            chartIndex: item.chartIndex,
-                        })),
+                        ),
                         { immediate: true },
                     );
                 }
@@ -2418,12 +2423,26 @@ export function useChartSession(
                     collab.breakMerge();
                 } else {
                     setSavedChart(committedChart);
-                    setHistory((h) =>
-                        createEditorHistory(
+                    // Edits that came in during the save are one step, unsaved
+                    setHistory((h) => {
+                        const next = keepEditsOnSsc(
                             committedChart,
-                            pruneSelectedIds(committedChart, h.present.selectedIds),
-                        ),
-                    );
+                            toSave,
+                            h.present.chart,
+                        );
+                        const ids = pruneSelectedIds(next, h.present.selectedIds);
+                        return commitChart(
+                            createEditorHistory(
+                                committedChart,
+                                pruneSelectedIds(committedChart, ids),
+                            ),
+                            next,
+                            {
+                                selectedIds: ids,
+                                describeChart: describeChartChange,
+                            },
+                        );
+                    });
                 }
                 setLastSave({ entryKey: nextEntryKey, at: Date.now() });
 
@@ -2542,6 +2561,7 @@ export function useChartSession(
         }
         const toSave = chartRef.current;
         if (toSave === savedChartRef.current) return;
+        if (toSave === discardedChartRef.current) return;
         if (activeSession.format === "sm" && chartFormat(toSave) === "ssc") {
             // The conversion writes a new .ssc file, so only a manual save does it
             if (sscAutosaveNoticeRef.current !== activeSession.entryKey) {
@@ -3647,26 +3667,18 @@ export function useChartSession(
                 .getLibraries()
                 .find((l) => l.id === active.libraryId);
             if (lib) {
-                const setFolder = folderBaseName(dirName(active.mapPath));
+                const indexed = await indexedLibrary(lib);
                 const entries: LibraryMapEntry[] =
                     active.format === "sm" || active.format === "ssc"
-                        ? parseSmCharts(text).map((item) => ({
-                              ...chartToLibraryEntry(
-                                  lib,
+                        ? parseSmCharts(text).map((item) =>
+                              siblingEntry(
+                                  indexed,
                                   active.mapPath,
-                                  setFolder,
                                   item.chart,
+                                  item.chartIndex,
                               ),
-                              chartIndex: item.chartIndex,
-                          }))
-                        : [
-                              chartToLibraryEntry(
-                                  lib,
-                                  active.mapPath,
-                                  setFolder,
-                                  parsed,
-                              ),
-                          ];
+                          )
+                        : [siblingEntry(indexed, active.mapPath, parsed)];
                 libraryAccess.upsertLibraryEntries(entries, {
                     immediate: true,
                 });
@@ -3812,7 +3824,10 @@ export function useChartSession(
                   mapName: `${chart.metadata.artist} - ${chart.metadata.title} [${chart.metadata.diffName}]`,
                   reason: pendingReason,
                   onCancel: () => setPending(null),
-                  onDiscard: continuePending,
+                  onDiscard: () => {
+                      discardedChartRef.current = chartRef.current;
+                      continuePending();
+                  },
                   onSave: async () => {
                       if (await save()) continuePending();
                   },

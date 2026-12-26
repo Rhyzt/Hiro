@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { addNote } from "../edit";
 import {
     removeSmBeatValue,
     setSmSplitTiming,
+    updateSmBeatValue,
     updateSmOffset,
 } from "../smTimingEdit";
 import { MemoryFs } from "../memoryFs";
+import type { Chart } from "../model";
 import { saveMap } from "../saveMap";
 import {
     appendSscDifficulty,
     convertSmChartToSsc,
     exportSscCharts,
+    keepEditsOnSsc,
     mergeChartIntoSsc,
     parseSmCharts,
     peekSmMusicFile,
@@ -846,6 +850,40 @@ describe("converted .sm saved into an existing .ssc", () => {
         expect(charts).toHaveLength(1);
         expect(charts[0].chart.smTiming?.splitTiming).toBe(false);
         expect(charts[0].chart.timingPoints[0].bpm).toBe(240);
+    });
+
+    it("keeps the edits made while it was being saved", async () => {
+        // Its own timing, next to another difficulty: split timing
+        const existing = head() + block("Easy", "1000");
+        const toSave = converted("240.000");
+        const merged = mergeChartIntoSsc(existing, toSave);
+        const { text } = await saveInto(existing, merged);
+        const committed = {
+            ...merged.chart,
+            original: { ...merged.chart.original!, rawText: text },
+        } as Chart;
+        expect(keepEditsOnSsc(committed, toSave, toSave)).toBe(committed);
+
+        const check = (edited: Chart, lanes: number[]) => {
+            const kept = keepEditsOnSsc(committed, toSave, edited);
+            const charts = parseSmCharts(writeSsc(kept, text));
+            expect(charts).toHaveLength(2);
+            expect(charts[0].chart.notes.map((n) => n.lane)).toEqual([0]);
+            expect(charts[0].chart.timingPoints[0].bpm).toBe(120);
+            expect(charts[1].chart.notes.map((n) => n.lane)).toEqual(lanes);
+            return charts[1].chart;
+        };
+        const placed = addNote(toSave, 3, 500, 500);
+        check(placed, [1, 3]);
+        // Timing edited meanwhile stays out of the other difficulty too
+        const faster = updateSmBeatValue(placed, "bpms", 0, { value: 200 });
+        expect(check(faster, [1, 3]).timingPoints[0].bpm).toBe(200);
+        // Undone to before the conversion
+        const before = parseSmCharts(
+            "#TITLE:New Title;\n#MUSIC:song.ogg;\n#OFFSET:0;\n#BPMS:0=240;\n" +
+                "#NOTES:\n dance-single:\n:\n Hard:\n 7:\n0:\n1000\n0000\n0000\n0000\n;\n",
+        )[0].chart;
+        check(before, [0]);
     });
 
     it("refuses what it cannot write safely", () => {

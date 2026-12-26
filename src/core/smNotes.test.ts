@@ -14,9 +14,17 @@ import {
     removeNotes,
     resizeNote,
 } from "./edit";
+import { shiftChartTiming } from "./exportChart";
 import { parseSmCharts, writeSm, writeSsc } from "./formats/sm";
 import { isHoldNote, type Chart, type Note } from "./model";
-import { rotateNotes, swapLanes } from "./patterns";
+import {
+    convertToFullLn,
+    convertToRice,
+    rotateNotes,
+    shortenLns,
+    swapLanes,
+} from "./patterns";
+import { shiftChartOffset } from "./resnap";
 import {
     smSnapSpot,
     smSnapSpotsInRange,
@@ -34,6 +42,7 @@ import {
     smYToTime,
 } from "./smScroll";
 import { isChartNoteUnjudgeable } from "./smTiming";
+import { updateSmOffset } from "./smTimingEdit";
 
 const EMPTY = "0000\n0000\n0000\n0000";
 
@@ -264,6 +273,101 @@ describe("notes on the rows of a warp", () => {
             back.push(saved(chart)[0]);
         }
         expect(back).toEqual(["0@9", "0@8", "0@7", "0@6", "0@5", "0@4", "0@3"]);
+    });
+
+    it("nudges past the stop or delay of the first note's row", () => {
+        for (const tag of ["#STOPS", "#DELAYS"]) {
+            const chart = chartWith(
+                [
+                    "0000\n0000\n1000\n0000",
+                    "0000\n1000\n1000\n0000",
+                    "0000\n1000\n0000\n0000",
+                ],
+                `#BPMS:0=120;\n${tag}:2=0.5;\n#WARPS:4=4;`,
+            );
+            const all = new Set(chart.notes.map((n) => n.id));
+            for (const divisor of [1, 4]) {
+                for (const dir of [1, -1] as const) {
+                    expect(
+                        saved(nudgeNotesBySnap(chart, all, divisor, dir)),
+                    ).toEqual(
+                        [2, 5, 6, 9].map((b) => `0@${b + dir / divisor}`),
+                    );
+                }
+            }
+            // Dragged within the pause: the same rows
+            expect(moveNotes(chart, all, 0, 125, undefined, 0)).toBe(chart);
+        }
+    });
+
+    it("keeps the rows of LNs converted, shortened or filled on a warp", () => {
+        const chart = chartWith(FILLED);
+        const all = new Set(chart.notes.map((n) => n.id));
+        const full = convertToFullLn(chart, all, 4);
+        expect(saved(full)).toEqual([
+            "0@4-6.75",
+            "1@5-8.75",
+            "2@6",
+            "0@7-7.75",
+            "0@8",
+            "1@9",
+        ]);
+        expect(saved(shortenLns(full, all, 1))).toEqual([
+            "0@4-5.75",
+            "1@5-7.75",
+            "2@6",
+            "0@7",
+            "0@8",
+            "1@9",
+        ]);
+        expect(saved(convertToRice(full, all))).toEqual(FILLED_ROWS);
+    });
+
+    it("keeps every row when the whole chart is shifted in ms", () => {
+        const chart = chartWith(FILLED);
+        const shift = (c: Chart, deltaMs: number, updateTiming: boolean) =>
+            shiftChartOffset(c, { scope: "full", deltaMs, updateTiming });
+        for (const ms of [20, -20, 7]) {
+            const res = shift(chart, ms, true);
+            expect(res.skippedCollision).toBe(0);
+            expect(saved(res.chart)).toEqual(FILLED_ROWS);
+        }
+        // Without the timing they leave the warp, and are judged again
+        const two = chartWith([
+            EMPTY,
+            "0000\n0100\n0000\n0000",
+            "1000\n0000\n0000\n0000",
+        ]);
+        const moved = shift(two, 500, false).chart;
+        expect(saved(moved)).toEqual(["0@9", "1@9"]);
+        expect(
+            moved.notes.some((n) => isChartNoteUnjudgeable(moved, n)),
+        ).toBe(false);
+    });
+
+    it("keeps every row when it is exported with an offset", () => {
+        const chart = chartWith([
+            EMPTY,
+            "2000\n3100\n0010\n0000",
+            "1000\n0100\n0000\n0000",
+        ]);
+        const rows = saved(chart);
+        for (const ms of [-13, 7, 7.3, 500]) {
+            expect(saved(shiftChartTiming(chart, ms))).toEqual(rows);
+        }
+        // With a positive #OFFSET the first notes are before 0 ms
+        const early = updateSmOffset(
+            chartWith(["1000\n0100\n0010\n0001"]),
+            0.75,
+        );
+        for (const ms of [100, -100]) {
+            expect(saved(shiftChartTiming(early, ms))).toEqual([
+                "0@0",
+                "1@1",
+                "2@2",
+                "3@3",
+            ]);
+        }
     });
 
     it("copies a warp's notes with their rows, in and out of warps", () => {

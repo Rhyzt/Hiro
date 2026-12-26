@@ -188,6 +188,29 @@ describe("editing an LN with a rice on it", () => {
         expect(toggleNote(chart, 0, 1500).notes.map((n) => n.id)).toEqual([1]);
     });
 
+    it("places a rice on the LN with a lane key when it is allowed", () => {
+        const ln = chartOf(LN);
+        const press = (c: Chart, time: number, on: boolean, type?: "mine") =>
+            toggleNote(c, 0, time, undefined, type, on).notes.map((n) => [
+                n.type,
+                n.time,
+            ]);
+        expect(press(ln, 1500, false)).toEqual([]);
+        expect(press(ln, 1500, true)).toEqual([
+            ["ln", 1000],
+            ["rice", 1500],
+        ]);
+        // Again on that rice: it goes, the LN stays
+        expect(press(chart, 1500, true)).toEqual([["ln", 1000]]);
+        // The head and the tail are the LN, and a mine cannot go on it
+        expect(press(ln, 1000, true)).toEqual([]);
+        expect(press(ln, 2000, true)).toEqual([]);
+        expect(press(ln, 1500, true, "mine")).toEqual([]);
+        // Live recording looks for the note first
+        expect(noteAtTime(ln, 0, 1500, "rice")).toBeUndefined();
+        expect(noteAtTime(ln, 0, 1000, "rice")?.id).toBe(1);
+    });
+
     it("reaches the other mappers of a collab session", () => {
         const before = chartOf(LN);
         const ops = diffChart(before, chart);

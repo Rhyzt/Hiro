@@ -3102,6 +3102,60 @@ export function mergeChartIntoSsc(
     };
 }
 
+// `current` holds edits made while `toSave` was being written as `committed`
+// (a first save of a .sm as .ssc): the same edits on top of the new file, so
+// they are kept and saved next time.
+export function keepEditsOnSsc(
+    committed: Chart,
+    toSave: Chart,
+    current: Chart,
+): Chart {
+    if (current === toSave || committed.original?.format !== "ssc") {
+        return committed;
+    }
+    // Undo may have gone back to before the conversion
+    const edited = convertSmChartToSsc(current);
+    if (edited.original?.format !== "ssc") return committed;
+    const { rawText, chartIndex, hasSplitTiming } = committed.original;
+    const next: Chart = {
+        ...edited,
+        original: { ...edited.original, rawText, chartIndex, hasSplitTiming },
+    };
+
+    // What the file changed and the edits did not
+    if (edited.smTiming === toSave.smTiming) {
+        next.smTiming = committed.smTiming;
+    } else if (
+        edited.smTiming &&
+        Boolean(edited.smTiming.splitTiming) ===
+            Boolean(toSave.smTiming?.splitTiming)
+    ) {
+        next.smTiming = {
+            ...edited.smTiming,
+            splitTiming: Boolean(committed.smTiming?.splitTiming),
+        };
+    }
+    if (
+        committed.previewTimeMs !== undefined &&
+        edited.previewTimeMs === toSave.previewTimeMs
+    ) {
+        next.previewTimeMs = committed.previewTimeMs;
+    }
+    if (
+        committed.previewLengthMs !== undefined &&
+        edited.previewLengthMs === toSave.previewLengthMs
+    ) {
+        next.previewLengthMs = committed.previewLengthMs;
+    }
+    if (edited.metadata.diffName === toSave.metadata.diffName) {
+        next.metadata = {
+            ...edited.metadata,
+            diffName: committed.metadata.diffName,
+        };
+    }
+    return next;
+}
+
 // Start of the comment lines ("//--- dance-single ---") right above `pos`,
 // never reaching back past `floor` (the end of the previous tag)
 function chartLeadStart(text: string, pos: number, floor: number): number {

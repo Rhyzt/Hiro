@@ -19,6 +19,10 @@ import {
     isRangeLocked,
     type ChartSection,
 } from "./sections";
+import { smTouchesWarp, smWarpClock, withSmBeats } from "./smNotes";
+import { smNoteBeats, type SmNoteBeats } from "./smScroll";
+import { beatToRow } from "./smTiming";
+import { SM_ROWS_PER_BEAT } from "./snaps";
 
 const EPS = 1; // ms tolerance for time comparisons
 
@@ -318,9 +322,23 @@ export function shuffleNotes(
     return changed ? { ...chart, notes } : chart;
 }
 
+// StepMania beat of a head that stays in place: on a warp, only it tells the row
+function headBeatFields(note: Note): Pick<Note, "warped" | "smBeat"> {
+    const { warped, smBeat } = note;
+    return {
+        ...(warped !== undefined ? { warped } : {}),
+        ...(smBeat !== undefined ? { smBeat } : {}),
+    };
+}
+
+function toRowBeat(beat: number): number {
+    return beatToRow(beat) / SM_ROWS_PER_BEAT;
+}
+
 // Converts every selected note into a Full LN ending `gapDivisor` snap before
 // the next note in the same lane. Leaves the last note of each lane untouched
-// and keeps notes that are closer than the chosen gap as rices.
+// and keeps notes that are closer than the chosen gap as rices. Next to a
+// StepMania warp both the next note and the gap go by beats.
 export function convertToFullLn(
     chart: Chart,
     ids: ReadonlySet<number>,
@@ -340,14 +358,16 @@ export function convertToFullLn(
         }
         list.push(note);
     }
+    const clock = smWarpClock(chart.smTiming);
+    const headBeat = (n: Note) => (clock ? smNoteBeats(clock, n).head : 0);
     for (const list of byLane.values()) {
-        list.sort((a, b) => a.time - b.time);
+        list.sort((a, b) => a.time - b.time || headBeat(a) - headBeat(b));
     }
 
-    const nextTimeById = new Map<number, number>();
+    const nextById = new Map<number, Note>();
     for (const list of byLane.values()) {
         for (let i = 0; i < list.length - 1; i++) {
-            nextTimeById.set(list[i].id, list[i + 1].time);
+            nextById.set(list[i].id, list[i + 1]);
         }
     }
 
@@ -360,20 +380,31 @@ export function convertToFullLn(
         ) {
             return note;
         }
-        const nextTime = nextTimeById.get(note.id);
-        if (nextTime === undefined) return note;
+        const next = nextById.get(note.id);
+        if (next === undefined) return note;
 
-        const gapMs = stepMsAt(chart.timingPoints, nextTime, gapDivisor);
-        const targetRelease = nextTime - gapMs;
+        let beats: SmNoteBeats | null = null;
+        if (clock) {
+            const head = headBeat(note);
+            const nextHead = headBeat(next);
+            if (smTouchesWarp(clock, head, nextHead)) {
+                beats = { head, tail: toRowBeat(nextHead - 1 / gapDivisor) };
+            }
+        }
+        const gapMs = stepMsAt(chart.timingPoints, next.time, gapDivisor);
+        const targetRelease =
+            clock && beats
+                ? Math.max(note.time, clock.beatToMs(beats.tail))
+                : next.time - gapMs;
+        const isTap = beats
+            ? beatToRow(beats.tail) <= beatToRow(beats.head)
+            : targetRelease - note.time < EPS;
 
-        if (
-            targetRelease - note.time >= EPS &&
-            isRangeLocked(sections, note.time, targetRelease)
-        ) {
+        if (!isTap && isRangeLocked(sections, note.time, targetRelease)) {
             return note;
         }
 
-        if (targetRelease - note.time < EPS) {
+        if (isTap) {
             if (note.type === "rice") return note;
             changed = true;
             return {
@@ -381,6 +412,7 @@ export function convertToFullLn(
                 type: "rice" as const,
                 lane: note.lane,
                 time: note.time,
+                ...headBeatFields(note),
                 ...noteSoundFields(note),
             };
         }
@@ -388,19 +420,25 @@ export function convertToFullLn(
         const holdType: "ln" | "roll" = note.type === "roll" ? "roll" : "ln";
         if (
             note.type === holdType &&
-            Math.abs(note.release - targetRelease) < 1e-6
+            Math.abs(note.release - targetRelease) < 1e-6 &&
+            (!clock ||
+                !beats ||
+                beatToRow(smNoteBeats(clock, note).tail) ===
+                    beatToRow(beats.tail))
         ) {
             return note;
         }
         changed = true;
-        return {
+        const full: Note = {
             id: note.id,
             type: holdType,
             lane: note.lane,
             time: note.time,
             release: targetRelease,
+            ...headBeatFields(note),
             ...noteSoundFields(note),
         };
+        return clock && beats ? withSmBeats(clock, full, beats) : full;
     });
 
     return changed ? { ...chart, notes } : chart;
@@ -423,6 +461,7 @@ export function convertToRice(
             type: "rice" as const,
             lane: note.lane,
             time: note.time,
+            ...headBeatFields(note),
             ...noteSoundFields(note),
         };
     });
@@ -440,23 +479,39 @@ export function shortenLns(
 ): Chart {
     const editable = filterUnlockedIds(chart.notes, ids, sections);
     if (editable.size === 0 || stepDivisor <= 0) return chart;
+    const clock = smWarpClock(chart.smTiming);
     let changed = false;
     const notes = chart.notes.map((note) => {
         if (!editable.has(note.id) || !isHoldNote(note)) return note;
         const step = stepMsAt(chart.timingPoints, note.release, stepDivisor);
         const nextRelease = note.release - step;
+        // Next to a StepMania warp the step is taken in beats
+        let beats: SmNoteBeats | null = null;
+        if (clock) {
+            const { head, tail } = smNoteBeats(clock, note);
+            if (smTouchesWarp(clock, head, tail)) {
+                beats = { head, tail: toRowBeat(tail - 1 / stepDivisor) };
+            }
+        }
         changed = true;
 
-        if (nextRelease - note.time < EPS) {
+        if (
+            beats
+                ? beatToRow(beats.tail) <= beatToRow(beats.head)
+                : nextRelease - note.time < EPS
+        ) {
             return {
                 id: note.id,
                 type: "rice" as const,
                 lane: note.lane,
                 time: note.time,
+                ...headBeatFields(note),
                 ...noteSoundFields(note),
             };
         }
-        return { ...note, release: nextRelease };
+        return clock && beats
+            ? withSmBeats(clock, note, beats)
+            : { ...note, release: nextRelease };
     });
 
     return changed ? { ...chart, notes } : chart;

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { clampFieldValue, numberFieldCommit } from "../core/numberField";
 
 // Every field needs a name for screen readers: the id of its visible text, or
 // a text of its own when there is none
@@ -10,6 +11,8 @@ type NumberFieldProps = NumberFieldName & {
     value: number;
     min: number;
     max: number;
+    // From -max to -min as well
+    allowNegative?: boolean;
     step: number;
     width?: number;
     disabled?: boolean;
@@ -24,6 +27,7 @@ export function NumberField({
     value,
     min,
     max,
+    allowNegative = false,
     step,
     width = 62,
     disabled = false,
@@ -37,14 +41,9 @@ export function NumberField({
     }, [value]);
 
     function commitDraft(text: string) {
-        const parsed = Number(text);
-        if (text.trim() === "" || !Number.isFinite(parsed)) {
-            setDraft(String(value));
-            return;
-        }
-        const clamped = Math.min(max, Math.max(min, parsed));
-        setDraft(String(clamped));
-        onChange(clamped);
+        const next = numberFieldCommit(text, value, min, max, allowNegative);
+        setDraft(String(next ?? value));
+        if (next !== null) onChange(next);
     }
 
     return (
@@ -55,7 +54,7 @@ export function NumberField({
             aria-valuetext={
                 unit && draft.trim() !== "" ? `${draft} ${unit}` : undefined
             }
-            min={min}
+            min={allowNegative ? -max : min}
             max={max}
             step={step}
             style={{ width }}
@@ -68,8 +67,7 @@ export function NumberField({
                 if (
                     text.trim() !== "" &&
                     Number.isFinite(parsed) &&
-                    parsed >= min &&
-                    parsed <= max
+                    clampFieldValue(parsed, min, max, allowNegative) === parsed
                 ) {
                     onChange(parsed);
                 }

@@ -879,11 +879,12 @@ export function noteBeatOn(
     savedBeat: number | undefined,
     ms: number,
 ): number {
-    if (
-        savedBeat !== undefined &&
-        Math.abs(clock.beatToMs(savedBeat) - ms) <= 1
-    ) {
-        return savedBeat;
+    if (savedBeat !== undefined) {
+        const savedMs = clock.beatToMs(savedBeat);
+        // Or a beat before 0 ms (positive #OFFSET), where the time stays at 0
+        if (Math.abs(savedMs - ms) <= 1 || (ms <= 0 && savedMs < 0)) {
+            return savedBeat;
+        }
     }
     const beat = clock.msToBeat(ms);
     const rowBeat = beatToRow(beat) / SM_ROWS_PER_BEAT;

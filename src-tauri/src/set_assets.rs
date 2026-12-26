@@ -39,6 +39,11 @@ impl FolderFile {
         self.segments.last().map(String::as_str).unwrap_or("")
     }
 
+    // The path written like normalize_ref does, to compare both
+    fn key(&self) -> String {
+        path_key(&self.segments)
+    }
+
     pub fn ext(&self) -> String {
         workspace::ext_lower(self.name())
     }
@@ -120,6 +125,17 @@ fn list_into(
     Ok(())
 }
 
+// A file or folder name without the spaces around it: charts lose them when
+// they are read. Windows also ignores spaces and dots at the end of a name.
+fn clean_segment(seg: &str) -> &str {
+    seg.trim_end_matches([' ', '.']).trim()
+}
+
+fn path_key(segments: &[String]) -> String {
+    let cleaned: Vec<&str> = segments.iter().map(|s| clean_segment(s)).collect();
+    cleaned.join("/").to_lowercase()
+}
+
 // Reference as written in a chart -> lowercase path relative to the folder.
 // None for absolute paths and for ones that leave the folder.
 fn normalize_ref(raw: &str) -> Option<String> {
@@ -130,13 +146,12 @@ fn normalize_ref(raw: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     let slashed = cleaned.replace('\\', "/");
     for seg in slashed.split('/') {
-        // Windows ignores spaces and dots at the end of a name
         match seg {
             "" | "." => {}
             ".." => {
                 parts.pop()?;
             }
-            _ => parts.push(seg.trim_end_matches([' ', '.']).trim_start()),
+            _ => parts.push(clean_segment(seg)),
         }
     }
     let joined = parts.join("/").to_lowercase();
@@ -185,6 +200,8 @@ struct References {
     has_other_formats: bool,
     // A chart is not UTF-8: names in it may not match the ones on disk
     lossy: bool,
+    // The same for skin.ini
+    skin_lossy: bool,
 }
 
 impl References {
@@ -353,6 +370,7 @@ impl References {
             match key {
                 "AudioFile" => self.add_audio(&name),
                 "BackgroundFile" => self.add_image(&name),
+                "BannerFile" | "Path" => self.add(&name),
                 _ => self.add_field(&name),
             }
         }
@@ -384,6 +402,17 @@ impl References {
             for piece in value.split([',', '=', ':', '\n']) {
                 self.add_field(piece);
             }
+            // The fields that name a file or folder may hold a number ("1/")
+            if key.contains("CHANGES") {
+                for change in value.split(',') {
+                    let fields: Vec<&str> = change.split('=').collect();
+                    for index in [1, 7] {
+                        if let Some(name) = fields.get(index) {
+                            self.add(name);
+                        }
+                    }
+                }
+            }
             self.sm_values.push_str(&value.to_lowercase());
             self.sm_values.push('\n');
         }
@@ -392,7 +421,8 @@ impl References {
     }
 
     // Values of the keys that name images ("HitCirclePrefix: fonts/hc",
-    // "NoteImage0: notes/left")
+    // "NoteImage0: notes/left"). Numbers too: an image can be called "1", and
+    // the ones that are sizes only keep files with that name.
     fn collect_skin_ini(&mut self, text: &str) {
         for line in text.lines() {
             let line = line.split("//").next().unwrap_or("");
@@ -402,8 +432,7 @@ impl References {
             if matches!(
                 key.trim().to_ascii_lowercase().as_str(),
                 "name" | "author" | "version"
-            ) || is_number(value)
-            {
+            ) {
                 continue;
             }
             self.skin_prefixes.extend(normalize_ref(value));
@@ -411,7 +440,7 @@ impl References {
     }
 
     fn names_file(&self, file: &FolderFile) -> bool {
-        let key = file.rel().to_lowercase();
+        let key = file.key();
         let stem = without_ext(&key);
         // The file itself, without its extension, or a folder it is in
         if self.names.contains(&key) || self.names.contains(stem) {
@@ -445,6 +474,7 @@ enum Doubt {
     FoundByName,
     OtherExtension,
     Script,
+    UnreadableSkin,
     BrokenReference,
     UnknownType,
 }
@@ -457,6 +487,7 @@ impl Doubt {
             Doubt::FoundByName => "StepMania can pick it up without a chart naming it",
             Doubt::OtherExtension => "A chart uses a file with the same name and another extension",
             Doubt::Script => "A script or another chart format in the set may use it",
+            Doubt::UnreadableSkin => "The skin.ini of the set is not valid UTF-8 and may use it",
             Doubt::BrokenReference => "A chart names a file that is missing: this may be it",
             Doubt::UnknownType => "Not an audio, image or video file",
         }
@@ -574,8 +605,8 @@ impl Analysis {
             return Verdict::Source;
         }
 
-        let key = file.rel().to_lowercase();
-        let name = file.name().to_lowercase();
+        let key = file.key();
+        let name = clean_segment(file.name()).to_lowercase();
         let name_stem = without_ext(&name);
         if refs.names_file(file)
             || refs.sm_values.contains(&name)
@@ -619,6 +650,9 @@ impl Analysis {
         }
         if refs.has_other_formats || !refs.scripts.is_empty() {
             return Verdict::Doubtful(Doubt::Script);
+        }
+        if refs.skin_lossy {
+            return Verdict::Doubtful(Doubt::UnreadableSkin);
         }
         if refs.has_stepmania
             && file.is_top_level()
@@ -702,14 +736,17 @@ fn analyze(
                 }
             }
             "sm" | "ssc" => refs.collect_stepmania(&text, ext == "ssc"),
-            _ if is_skin_ini(file) => refs.collect_skin_ini(&text),
+            _ if is_skin_ini(file) => {
+                refs.skin_lossy |= is_lossy;
+                refs.collect_skin_ini(&text);
+            }
             _ if other_format || script => {
                 refs.has_other_formats |= other_format;
                 refs.scripts.push_str(&text.to_lowercase());
                 refs.scripts.push('\n');
                 if script && !file.is_top_level() {
                     let dir = &file.segments[..file.segments.len() - 1];
-                    refs.script_dirs.push(format!("{}/", dir.join("/").to_lowercase()));
+                    refs.script_dirs.push(format!("{}/", path_key(dir)));
                 }
             }
             _ => {
@@ -719,7 +756,7 @@ fn analyze(
         }
     }
 
-    let on_disk: HashSet<String> = files.iter().map(|f| f.rel().to_lowercase()).collect();
+    let on_disk: HashSet<String> = files.iter().map(FolderFile::key).collect();
     let audio_missing = refs.audio.iter().any(|a| !on_disk.contains(a));
     let images_missing = refs.images.iter().any(|i| !on_disk.contains(i));
     Ok(Analysis {
@@ -744,7 +781,7 @@ pub(crate) fn files_for_chart(chart: &Path) -> Result<ChartFiles, String> {
     let files = list_folder(dir, true)?.files;
     let analysis = analyze(&files, Some(chart), false)?;
 
-    let on_disk: HashSet<String> = files.iter().map(|f| f.rel().to_lowercase()).collect();
+    let on_disk: HashSet<String> = files.iter().map(FolderFile::key).collect();
     let mut missing: Vec<String> = analysis
         .refs
         .audio
@@ -770,7 +807,11 @@ pub(crate) fn files_for_chart(chart: &Path) -> Result<ChartFiles, String> {
                 Verdict::Source
                     | Verdict::Used
                     | Verdict::Doubtful(
-                        Doubt::Mentioned | Doubt::FoundByName | Doubt::OtherExtension | Doubt::Script
+                        Doubt::Mentioned
+                            | Doubt::FoundByName
+                            | Doubt::OtherExtension
+                            | Doubt::Script
+                            | Doubt::UnreadableSkin
                     )
             )
         })
@@ -1154,6 +1195,46 @@ mod tests {
         set.write("a.sm", "#TITLE:T;\n#MUSIC:;\n#NOTES:\n dance-single:\n:\n Hard:\n 9:\n0:\n0000\n;\n");
         let (unused, _) = set.scan("a.sm").unwrap();
         assert!(unused.is_empty(), "{unused:?}");
+    }
+
+    #[test]
+    fn files_named_with_a_number_count_as_used() {
+        let set = TempSet::new("numbers");
+        set.write("a.osu", osu(3, "song.mp3", "", "", ""))
+            .write("skin.ini", "[Mania]\r\nNoteImage0: 1\r\nNoteImage1: 2\r\nColumnWidth: 30\r\n")
+            .touch(&["song.mp3", "1.png", "2-0.png", "5.png"]);
+        assert_eq!(set.scan("a.osu").unwrap().0, ["5.png"]);
+
+        let sm = TempSet::new("numbers_sm");
+        sm.write(
+            "a.sm",
+            "#TITLE:T;\n#MUSIC:song.ogg;\n#BANNER:bn.png;\n#BACKGROUND:bg.png;\n\
+             #BGCHANGES:0.000=1=1.000=0=0=1,\n8.000=2=1=0=0=1=x=3;\n\
+             #NOTES:\n dance-single:\n:\n Hard:\n 9:\n0:\n0000\n;\n",
+        )
+        .touch(&["song.ogg", "bn.png", "bg.png", "1/a.png", "2.png", "3/b.png", "8/c.png"]);
+        assert_eq!(sm.scan("a.sm").unwrap().0, ["8/c.png"]);
+    }
+
+    #[test]
+    fn a_skin_ini_that_is_not_utf8_makes_files_doubtful() {
+        let set = TempSet::new("skin_legacy");
+        set.write("a.osu", osu(3, "song.mp3", "", "", ""))
+            .write("skin.ini", b"[Mania]\r\nNoteImage0: \x83\x5c\r\n")
+            .touch(&["song.mp3", "x.png"]);
+        let (unused, doubtful) = set.scan("a.osu").unwrap();
+        assert!(unused.is_empty(), "{unused:?}");
+        assert_eq!(doubtful, ["x.png"]);
+    }
+
+    #[test]
+    fn spaces_around_a_name_do_not_matter() {
+        let set = TempSet::new("spaces");
+        set.write("a.osu", osu(3, " song.mp3", "0,0,\" bg.jpg\",0,0", "", ""))
+            .touch(&[" song.mp3", " bg.jpg", "x.png"]);
+        let (unused, doubtful) = set.scan("a.osu").unwrap();
+        assert_eq!(unused, ["x.png"]);
+        assert!(doubtful.is_empty(), "{doubtful:?}");
     }
 
     #[test]

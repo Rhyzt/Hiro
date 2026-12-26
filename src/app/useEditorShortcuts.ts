@@ -615,12 +615,24 @@ export function useEditorShortcuts(
                 if (playingRef.current) {
                     recordActiveSnapIfCustom();
                     edit((c) =>
-                        toggleNote(c, lane, t, c.sections, singlePlaceType),
+                        toggleNote(
+                            c,
+                            lane,
+                            t,
+                            c.sections,
+                            singlePlaceType,
+                            riceOnLn,
+                        ),
                     );
                     return;
                 }
 
-                const existing = noteAtTime(chartRef.current, lane, t);
+                const existing = noteAtTime(
+                    chartRef.current,
+                    lane,
+                    t,
+                    stackedNote(singlePlaceType, riceOnLn),
+                );
                 if (existing) {
                     if (!isNoteLocked(chartRef.current.sections, existing)) {
                         edit((c) => removeNote(c, existing.id, c.sections));

@@ -8,11 +8,8 @@ import {
     type SetStateAction,
 } from "react";
 import { writeOsu } from "../core/formats/osu";
-import {
-    chartToLibraryEntry,
-    type LibraryMapEntry,
-    type LibrarySource,
-} from "../core/library";
+import { siblingEntry } from "../core/importPackage";
+import type { LibraryMapEntry, LibrarySource } from "../core/library";
 import type { Chart } from "../core/model";
 import { buildOsuFileName } from "../core/newChart";
 import {
@@ -46,7 +43,7 @@ import {
     type SamplePluginKind,
 } from "../platform/pluginStore";
 import { executeUserPlugin, inspectUserPlugin } from "../platform/pluginWorker";
-import { createSiblingOsuDifficulty } from "../platform/tauriFs";
+import { createSiblingOsuDifficulty, indexedLibrary } from "../platform/tauriFs";
 import type { PluginsModal } from "../ui/PluginsModal";
 import type { PluginRunOutcome, PluginsPanelHandle } from "../ui/PluginsPanel";
 import {
@@ -405,10 +402,9 @@ export function usePlugins(options: UsePluginsOptions) {
                     osuContent,
                 });
                 if (library) {
-                    const mapEntry = chartToLibraryEntry(
-                        library,
+                    const mapEntry = siblingEntry(
+                        await indexedLibrary(library),
                         created.mapPath,
-                        created.folderName,
                         result.chart,
                     );
                     optionsRef.current.onAddLibraryEntry(mapEntry);

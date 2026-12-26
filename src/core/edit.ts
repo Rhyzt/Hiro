@@ -738,14 +738,20 @@ export function noteMover(
     };
     if (!clock) return byTime;
 
+    const staysOnBeat = Math.abs(deltaBeats ?? 0) <= 1e-6;
     const byBeats =
         deltaBeats !== undefined &&
-        Math.abs(deltaBeats) > 1e-6 &&
+        (!staysOnBeat || Math.abs(deltaTime) >= 1e-6) &&
         smMoveTouchesWarp(
             clock,
             chart.notes.filter((n) => movable.has(n.id)),
             deltaBeats,
         );
+    if (byBeats && staysOnBeat) {
+        // Dragged inside a stop or delay: still on the same row
+        return (note) =>
+            deltaLane === 0 ? note : { ...note, lane: note.lane + deltaLane };
+    }
     if (byBeats) {
         const shift = (beat: number) =>
             beatToRow(beat + deltaBeats) / SM_ROWS_PER_BEAT;
@@ -848,6 +854,7 @@ export function moveNotes(
     const notes = chart.notes.map((note) =>
         movable.has(note.id) ? move(note) : note,
     );
+    if (notes.every((note, i) => note === chart.notes[i])) return chart;
     notes.sort((a, b) => a.time - b.time);
     return { ...chart, notes };
 }
@@ -967,14 +974,25 @@ export function nudgeNotesBySnap(
             anchor,
             direction,
         );
-        const deltaBeats = smSpotBeat(clock, target) - anchor;
+        let targetTime = target.time;
+        let targetBeat = smSpotBeat(clock, target);
+        if (beatToRow(targetBeat) === beatToRow(anchor)) {
+            // Inside the stop or delay of the anchor's row: on to the next one
+            const line =
+                direction === 1
+                    ? Math.floor(anchor * divisor + 1e-6) + 1
+                    : Math.ceil(anchor * divisor - 1e-6) - 1;
+            targetBeat = beatToRow(line / divisor) / SM_ROWS_PER_BEAT;
+            targetTime = clock.beatToMs(targetBeat);
+        }
+        const deltaBeats = targetBeat - anchor;
         if (smMoveTouchesWarp(clock, moving, deltaBeats)) {
             const from = clock.beatToMs(anchor);
             return moveNotes(
                 chart,
                 movable,
                 0,
-                target.time - from,
+                targetTime - from,
                 sections,
                 deltaBeats,
                 riceOnLn,
@@ -1296,31 +1314,52 @@ export function pasteNotes(
 
 // Note of the lane at that exact time (within EPS): a rice on top of an LN body
 // goes before the LN. Where a StepMania warp puts several there, the one on the
-// row the song is on.
+// row the song is on. `placing` leaves out the LN whose body that note can go on
+// (see StackedNote).
 export function noteAtTime(
     chart: Chart,
     lane: number,
     time: number,
+    placing?: StackedNote,
 ): Note | undefined {
     const rows = rangeRows(chart, time, time);
     const notes = chart.notes.filter(
-        (n) => n.lane === lane && !isOnOtherRows(n, rows),
+        (n) =>
+            n.lane === lane &&
+            !isOnOtherRows(n, rows) &&
+            !isRiceOnBody(n, time, time, placing),
     );
     const rices = notes.filter((n) => n.type === "rice");
     return noteAt(rices, lane, time, EPS) ?? noteAt(notes, lane, time, EPS);
 }
 
 // Toggles a note at `time` in `lane`: removes any note covering that exact
-// spot (within EPS), or places a single-point note if the spot is empty.
+// spot (within EPS), or places a single-point note if the spot is empty. With
+// `riceOnLn` an LN body is an empty spot for a rice.
 export function toggleNote(
     chart: Chart,
     lane: number,
     time: number,
     sections?: readonly ChartSection[],
     noteType: "rice" | "mine" | "lift" = "rice",
+    riceOnLn: boolean = false,
 ): Chart {
     if (lane < 0 || lane >= chart.keyCount || time < 0) return chart;
-    const existing = noteAtTime(chart, lane, time);
+    const existing = noteAtTime(
+        chart,
+        lane,
+        time,
+        stackedNote(noteType, riceOnLn),
+    );
     if (existing) return removeNote(chart, existing.id, sections);
-    return addNote(chart, lane, time, time, sections, noteType);
+    return addNote(
+        chart,
+        lane,
+        time,
+        time,
+        sections,
+        noteType,
+        undefined,
+        riceOnLn,
+    );
 }

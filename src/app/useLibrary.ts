@@ -21,6 +21,7 @@ import {
     removeRecentMaps,
     removeChartFromEntries,
     removeLibraryMapByPath,
+    librarySetMaps,
     removeLibrarySetMaps,
     removeRecentMapsByPaths,
     upsertLibraryMap,
@@ -44,9 +45,11 @@ import {
     type SiblingMapInfo,
 } from "../core/mapMeta";
 import {
+    deleteChartsInTurn,
     planSmChartDeletion,
     removeSmChartOnDisk,
     twinsToDelete,
+    type ChartCut,
     type ChartDeletePlan,
     type SmTwin,
     type SmTwinChart,
@@ -913,10 +916,20 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         }
     }
 
-    async function handleDeleteBeatmapSet(set: BeatmapSetGroup) {
-        const lib = libraries.find((l) => l.id === set.libraryId);
-        const firstMapPath = set.difficulties[0]?.mapPath;
+    async function handleDeleteBeatmapSet(shownSet: BeatmapSetGroup) {
+        const lib = libraries.find((l) => l.id === shownSet.libraryId);
+        const firstMapPath = shownSet.difficulties[0]?.mapPath;
         if (!lib || !firstMapPath) return;
+        // The whole folder goes, with the difficulties a filter hides
+        const inFolder = librarySetMaps(
+            libraryMapsRef.current,
+            shownSet.libraryId,
+            shownSet.folderName,
+        );
+        const set: BeatmapSetGroup =
+            inFolder.length > 0
+                ? { ...shownSet, difficulties: inFolder }
+                : shownSet;
 
         const diffCount = set.difficulties.length;
         const confirmed = await confirmDialog(
@@ -1046,12 +1059,14 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     // Deletes the difficulty from disk and from the library index (the
     // caller already confirmed and closed the open map when needed). The
     // copies in a .ssc go first: if one cannot be removed, the listed
-    // difficulty stays and can be deleted again.
+    // difficulty stays and can be deleted again. Returns the charts it cut out
+    // of a file that stays.
     async function performDifficultyDeletion(
         lib: LibrarySource,
         diff: LibraryMapEntry,
         { plan, twins }: DifficultyDeletion,
-    ) {
+    ): Promise<ChartCut[]> {
+        const cuts: ChartCut[] = [];
         for (const twin of twins) {
             let twinPlan: ChartDeletePlan;
             try {
@@ -1061,11 +1076,20 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
                 );
             } catch (e) {
                 await notifyError(e, "Could not delete the difficulty");
-                return;
+                return cuts;
             }
-            if (!(await deleteChart(lib, twin, twinPlan))) return;
+            if (!(await deleteChart(lib, twin, twinPlan))) return cuts;
+            if (twinPlan.kind === "chart") {
+                cuts.push({
+                    mapPath: twin.mapPath,
+                    chartIndex: twinPlan.chartIndex,
+                });
+            }
         }
-        await deleteChart(lib, diff, plan);
+        if ((await deleteChart(lib, diff, plan)) && plan.kind === "chart") {
+            cuts.push({ mapPath: diff.mapPath, chartIndex: plan.chartIndex });
+        }
+        return cuts;
     }
 
     // Deletes one chart: its file, or its part of a .sm / .ssc. False (after
@@ -1223,22 +1247,17 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
     async function performDifficultiesDeletion(
         items: readonly { diff: LibraryMapEntry; set: BeatmapSetGroup }[],
     ) {
-        // Within one multi-chart file, later charts go first so the indexes
-        // of the remaining selected charts stay valid
-        const ordered = [...items].sort((a, b) => {
-            const pa = a.diff.mapPath.toLowerCase();
-            const pb = b.diff.mapPath.toLowerCase();
-            if (pa !== pb) return pa < pb ? -1 : 1;
-            return (b.diff.chartIndex ?? 0) - (a.diff.chartIndex ?? 0);
-        });
-        for (const { diff, set } of ordered) {
-            const lib = libraries.find((l) => l.id === set.libraryId);
-            if (!lib) continue;
-            // Re-planned: the file may have changed with the previous removal
-            const deletion = await planDifficultyDeletion(diff);
-            if (deletion === null) continue;
-            await performDifficultyDeletion(lib, diff, deletion);
-        }
+        await deleteChartsInTurn(
+            items.map(({ diff }) => diff),
+            async (diff) => {
+                const lib = libraries.find((l) => l.id === diff.libraryId);
+                if (!lib) return [];
+                // Re-planned: the file may have changed with the previous removal
+                const deletion = await planDifficultyDeletion(diff);
+                if (deletion === null) return [];
+                return performDifficultyDeletion(lib, diff, deletion);
+            },
+        );
     }
 
     async function removeChartFromSmFile(

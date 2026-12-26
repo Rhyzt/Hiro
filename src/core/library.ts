@@ -847,7 +847,9 @@ export function upsertLibraryMap(
     return next;
 }
 
-export function removeLibrarySetMaps(
+// Every listed difficulty of a set's folder: a set on screen only has the ones
+// the keymode filter lets through
+export function librarySetMaps(
     maps: readonly LibraryMapEntry[],
     libraryId: string,
     folderName: string,
@@ -855,11 +857,18 @@ export function removeLibrarySetMaps(
     const targetFolder = folderName.toLowerCase();
     return maps.filter(
         (m) =>
-            !(
-                m.libraryId === libraryId &&
-                m.folderName.toLowerCase() === targetFolder
-            ),
+            m.libraryId === libraryId &&
+            m.folderName.toLowerCase() === targetFolder,
     );
+}
+
+export function removeLibrarySetMaps(
+    maps: readonly LibraryMapEntry[],
+    libraryId: string,
+    folderName: string,
+): LibraryMapEntry[] {
+    const inSet = new Set(librarySetMaps(maps, libraryId, folderName));
+    return maps.filter((m) => !inSet.has(m));
 }
 
 export function removeLibraryMapByPath(

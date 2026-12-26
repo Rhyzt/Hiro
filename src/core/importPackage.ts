@@ -135,6 +135,22 @@ export function importedEntry(
     };
 }
 
+// The library entry of a chart Hiro wrote into a folder the library already
+// lists: named like its siblings, so it joins their set. `indexed` is the
+// library seen from the folder its scanner names the songs from.
+export function siblingEntry(
+    indexed: LibrarySource,
+    mapPath: string,
+    chart: Chart,
+    chartIndex?: number,
+): LibraryMapEntry {
+    return {
+        // "(root)" is the scanner's name for files right in the songs folder
+        ...importedEntry(indexed, mapPath, "(root)", chart, Date.now()),
+        ...(chartIndex !== undefined ? { chartIndex } : {}),
+    };
+}
+
 // Null when the file is not valid UTF-8: it is indexed as is, never rewritten
 async function readStrictOrNull(
     ops: Pick<FileOps, "readText" | "readTextStrict">,

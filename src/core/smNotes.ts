@@ -147,7 +147,10 @@ export function withSmBeats(
 ): Note {
     const timeOf = (beat: number, current: number) => {
         const ms = clock.beatToMs(beat);
-        return Math.abs(ms - current) <= SAME_MS ? current : Math.round(ms);
+        // A beat before 0 ms has its time at 0 (see noteBeatOn)
+        return Math.abs(ms - current) <= SAME_MS || (current === 0 && ms < 0)
+            ? current
+            : Math.round(ms);
     };
     const time = timeOf(beats.head, note.time);
     const warped = clock.isBeatWarped(beats.head);
@@ -162,6 +165,28 @@ export function withSmBeats(
         ...placed,
         release: Math.max(time, timeOf(beats.tail, note.release)),
         smEndBeat: beats.tail,
+    } as Note;
+}
+
+// The note with the beats and the warp flag its time has on this clock, after
+// one of the two moved without the other
+export function withSettledSmBeats(clock: SmBeatClock, note: Note): Note {
+    const { head, tail } = smNoteBeats(clock, note);
+    const warped = clock.isBeatWarped(head);
+    if (
+        (note.smBeat === undefined || note.smBeat === head) &&
+        (!isHoldNote(note) ||
+            note.smEndBeat === undefined ||
+            note.smEndBeat === tail) &&
+        Boolean(note.warped) === warped
+    ) {
+        return note;
+    }
+    return {
+        ...withoutSmBeats(note),
+        ...(warped ? { warped: true } : {}),
+        smBeat: head,
+        ...(isHoldNote(note) ? { smEndBeat: tail } : {}),
     } as Note;
 }
 

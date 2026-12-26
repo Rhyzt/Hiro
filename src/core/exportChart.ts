@@ -12,7 +12,11 @@ import {
     type Note,
 } from "./model";
 import { buildChartFileName, buildSetFolderName } from "./newChart";
-import { cloneSmTiming, isChartNoteUnjudgeable } from "./smTiming";
+import {
+    cloneSmTiming,
+    getCachedSmBeatClock,
+    isChartNoteUnjudgeable,
+} from "./smTiming";
 
 export type ExportTarget =
     | "osz"
@@ -317,12 +321,25 @@ export function shiftChartTiming(chart: Chart, offsetMs: number): Chart {
         return chart;
     }
 
+    // The time of a StepMania note before 0 ms is kept at 0: only its beat
+    // tells where it is
+    const clock = chart.smTiming ? getCachedSmBeatClock(chart.smTiming) : null;
+    const timeOf = (savedBeat: number | undefined, ms: number): number => {
+        if (!clock || savedBeat === undefined || ms > 0) return ms;
+        return Math.min(ms, clock.beatToMs(savedBeat));
+    };
+
     const notes: Note[] = chart.notes.map((n) => {
-        const time = Math.max(0, Math.round(n.time + offsetMs));
+        const time = Math.max(
+            0,
+            Math.round(timeOf(n.smBeat, n.time) + offsetMs),
+        );
         if (isHoldNote(n)) {
+            // A hold inside a warp takes beats but no time
+            const minRelease = n.release > n.time ? time + 1 : time;
             const release = Math.max(
-                time + 1,
-                Math.round(n.release + offsetMs),
+                minRelease,
+                Math.round(timeOf(n.smEndBeat, n.release) + offsetMs),
             );
             return { ...n, time, release };
         }

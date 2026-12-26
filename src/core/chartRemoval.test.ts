@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+    deleteChartsInTurn,
     planSmChartDeletion,
     removeSmChartOnDisk,
     twinsToDelete,
+    type ChartCut,
     type SmTwin,
 } from "./deleteChart";
 import { parseSmCharts, removeSmChartFromText } from "./formats/sm";
@@ -257,6 +259,49 @@ describe("removeSmChartOnDisk", () => {
             removeSmChartOnDisk(fs, "C:/Songs/Set/one.sm", "C:/backups/one", 0),
         ).rejects.toThrow(/only chart/);
         expect(fs.files["C:/Songs/Set/one.sm"]).toBe(single);
+    });
+});
+
+describe("deleteChartsInTurn", () => {
+    it("deletes the chosen charts of a .sm and their .ssc copies", async () => {
+        // The .ssc holds the same charts in another order, and one of its own
+        const files: Record<string, string[]> = {
+            "a/song.sm": ["Easy", "Hard", "Challenge"],
+            "a/song.ssc": ["Challenge", "Easy", "Hard", "Edit"],
+        };
+        const cut = (mapPath: string, chartIndex: number): ChartCut => {
+            files[mapPath].splice(chartIndex, 1);
+            return { mapPath, chartIndex };
+        };
+        const chosen = [
+            { mapPath: "a/song.sm", chartIndex: 0, name: "Easy" },
+            { mapPath: "a/song.sm", chartIndex: 2, name: "Challenge" },
+            { mapPath: "a/song.ssc", chartIndex: 3, name: "Edit" },
+        ];
+        await deleteChartsInTurn(chosen, async (chart) => {
+            // Each one is still where its position says
+            expect(files[chart.mapPath][chart.chartIndex]).toBe(chart.name);
+            const cuts: ChartCut[] = [];
+            const twin = files["a/song.ssc"].indexOf(chart.name);
+            if (chart.mapPath === "a/song.sm" && twin >= 0) {
+                cuts.push(cut("a/song.ssc", twin));
+            }
+            cuts.push(cut(chart.mapPath, chart.chartIndex));
+            return cuts;
+        });
+        expect(files).toEqual({ "a/song.sm": ["Hard"], "a/song.ssc": ["Hard"] });
+    });
+
+    it("goes on after one that could not be deleted", async () => {
+        const seen: number[] = [];
+        await deleteChartsInTurn(
+            [0, 1, 2].map((chartIndex) => ({ mapPath: "a.sm", chartIndex })),
+            async ({ mapPath, chartIndex }) => {
+                seen.push(chartIndex);
+                return seen.length === 1 ? [] : [{ mapPath, chartIndex }];
+            },
+        );
+        expect(seen).toEqual([0, 1, 1]);
     });
 });
 

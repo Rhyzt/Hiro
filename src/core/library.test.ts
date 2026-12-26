@@ -9,10 +9,12 @@ import {
     formatChartLength,
     groupBeatmapSets,
     groupRecentMaps,
+    librarySetMaps,
     mapEntryKey,
     MAX_RECENT_MAPS,
     parseLibraries,
     recordRecentMap,
+    removeLibrarySetMaps,
     removeRecentMaps,
     type LibraryMapEntry,
     type RecentMapEntry,
@@ -181,6 +183,27 @@ describe("library core", () => {
             sortBy: "recent",
         });
         expect(byRecent.map((s) => s.title)).toEqual(["Freedom Dive", "Ghost"]);
+    });
+
+    it("finds the difficulties of a set that a filter hides", () => {
+        const entries = sampleEntries();
+        const [shown] = filterAndSortSets(groupBeatmapSets(entries), {
+            ...DEFAULT_LIBRARY_FILTER,
+            keymode: 7,
+        });
+        expect(shown.difficulties).toHaveLength(1);
+        const inFolder = librarySetMaps(
+            entries,
+            shown.libraryId,
+            shown.folderName.toUpperCase(),
+        );
+        expect(inFolder.map((m) => m.diffName)).toEqual([
+            "4K Hard",
+            "7K Insane",
+        ]);
+        expect(
+            removeLibrarySetMaps(entries, shown.libraryId, shown.folderName),
+        ).toEqual([entries[2]]);
     });
 
     it("filters low keymodes (1K–3K) like any single keymode", () => {

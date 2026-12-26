@@ -376,6 +376,10 @@ export function SmTimingPanel({
                                     value={sel.value}
                                     min={minVal}
                                     max={maxVal}
+                                    allowNegative={smEdit.allowsNegativeSmValue(
+                                        format,
+                                        field,
+                                    )}
                                     step={stepVal}
                                     width={76}
                                     onChange={(v) =>
@@ -675,6 +679,10 @@ export function SmTimingPanel({
                                         value={selectedBpm.value}
                                         min={1}
                                         max={100000}
+                                        allowNegative={smEdit.allowsNegativeSmValue(
+                                            format,
+                                            "bpms",
+                                        )}
                                         step={0.5}
                                         width={74}
                                         onChange={(v) =>

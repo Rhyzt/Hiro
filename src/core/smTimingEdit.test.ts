@@ -794,4 +794,89 @@ describe("notes inside a warp", () => {
             chart.notes.map((n) => n.time),
         );
     });
+
+    it("moves what is inside a warp with it when a BPM edit locks the time", () => {
+        // 240 BPM on beat 2: the warp goes from beat 4 to beat 6
+        const lock = (tags: string) => {
+            const chart = parseSmCharts(
+                warpSsc.replace("#WARPS:4.000=2.000;", tags),
+            )[0].chart;
+            const edited = addSmBeatValue(chart, "bpms", 2, 240, {
+                lockTimeMs: true,
+            });
+            const reread = parseSmCharts(writeSsc(edited))[0].chart;
+            expect(reread.notes.map((n) => n.time)).toEqual(
+                chart.notes.map((n) => n.time),
+            );
+            return edited.smTiming!;
+        };
+        const paused = lock(
+            "#WARPS:4=2;\n#STOPS:5=0.5;\n#SCROLLS:0=1,4=2,5=0.5,6=1;\n#FAKES:4=1;",
+        );
+        expect(paused.warps).toEqual([{ beat: 6, value: 2 }]);
+        expect(paused.stops).toEqual([{ beat: 7, value: 0.5 }]);
+        expect(paused.scrolls.map((s) => s.beat)).toEqual([0, 6, 7, 8]);
+        expect(paused.fakes).toEqual([{ beat: 6, value: 1 }]);
+
+        const overlapping = lock("#WARPS:4=2,5=1;");
+        expect(overlapping.warps).toEqual([
+            { beat: 6, value: 2 },
+            { beat: 7, value: 1 },
+        ]);
+    });
+});
+
+describe("values of old .sm files", () => {
+    const sm = `#TITLE:Old;
+#MUSIC:song.ogg;
+#OFFSET:0;
+#BPMS:0=173.4564891,4=-120,5=120;
+#STOPS:8=-0.5;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     1:
+     0:
+1000
+0100
+0010
+0001
+;
+`;
+
+    it("keeps negative BPMs and stops that are moved or edited", () => {
+        const chart = parseSmCharts(sm)[0].chart;
+        const stop = updateSmBeatValue(chart, "stops", 0, { beat: 9 });
+        expect(stop.smTiming?.stops).toEqual([{ beat: 9, value: -0.5 }]);
+        const bpm = updateSmBeatValue(chart, "bpms", 1, { value: -240 });
+        expect(bpm.smTiming?.bpms[1]).toEqual({ beat: 4, value: -240 });
+        // StepMania ignores them in a .ssc
+        const ssc = updateSmBeatValue(convertSmChartToSsc(chart), "bpms", 0, {
+            value: -240,
+        });
+        expect(ssc.smTiming?.bpms[0].value).toBeGreaterThan(0);
+    });
+
+    it("does not round a value that is committed again untouched", () => {
+        const chart = parseSmCharts(sm)[0].chart;
+        const { value } = chart.smTiming!.bpms[0];
+        expect(value).toBe(173.4564891);
+        expect(updateSmBeatValue(chart, "bpms", 0, { value })).toBe(chart);
+    });
+
+    it("keeps the beats of notes that an #OFFSET puts before 0 ms", () => {
+        const chart = parseSmCharts(
+            sm.replace(/#BPMS.*\n#STOPS.*\n/, "#BPMS:0=120;\n"),
+        )[0].chart;
+        const early = updateSmOffset(chart, 1.25);
+        const rows = (c: typeof chart) =>
+            parseSmCharts(writeSm(c))[0].chart.notes.map((n) => n.smBeat);
+        expect(rows(early)).toEqual([0, 1, 2, 3]);
+        expect(rows(addSmBeatValue(early, "stops", 40, 0.25))).toEqual([
+            0, 1, 2, 3,
+        ]);
+        const back = updateSmOffset(early, 0);
+        expect(back.notes.map((n) => n.time)).toEqual([0, 500, 1000, 1500]);
+    });
 });

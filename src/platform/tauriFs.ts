@@ -338,6 +338,20 @@ export async function resolveSongDestination(
     });
 }
 
+// The library seen from the folder its scanner names the songs from: a library
+// can be the folder of the game. Never fails, as it is asked for files that are
+// already written.
+export async function indexedLibrary(
+    library: LibrarySource,
+): Promise<LibrarySource> {
+    try {
+        const songs = await resolveSongDestination(library, null);
+        return { ...library, rootPath: songs.folderBase };
+    } catch {
+        return library;
+    }
+}
+
 // Files of the set no chart uses. Fails, with the reason, when that cannot be
 // told for sure.
 export async function scanUnusedAssets(

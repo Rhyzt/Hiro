@@ -519,6 +519,50 @@ describe("shiftChartOffset", () => {
         expect(res.chart.svPoints[0].time).toBe(600);
     });
 
+    it("moves an LN together with the rices on its body", () => {
+        const chart = makeChart({
+            notes: [
+                { id: 1, type: "ln", lane: 0, time: 1000, release: 2000 },
+                { id: 2, type: "rice", lane: 0, time: 1502 },
+            ],
+        });
+        for (const deltaMs of [100, -100]) {
+            const res = shiftChartOffset(chart, {
+                scope: "full",
+                deltaMs,
+                updateTiming: false,
+            });
+            expect(res.skippedCollision).toBe(0);
+            expect(res.chart.notes).toMatchObject([
+                { time: 1000 + deltaMs, release: 2000 + deltaMs },
+                { time: 1502 + deltaMs },
+            ]);
+        }
+        const snapped = resnapChartNotes(chart, {
+            scope: "full",
+            divisors: [4],
+            maxToleranceMs: 15,
+            snapHoldTails: true,
+        });
+        expect(snapped.skippedCollision).toBe(0);
+        expect(snapped.chart.notes[1].time).toBe(1500);
+
+        // A rice that would only now land on the LN still collides
+        const apart = makeChart({
+            notes: [
+                { id: 1, type: "ln", lane: 0, time: 1000, release: 2000 },
+                { id: 2, type: "rice", lane: 0, time: 2100 },
+            ],
+        });
+        const alone = shiftChartOffset(apart, {
+            scope: "selection",
+            selectedIds: new Set([2]),
+            deltaMs: -500,
+            updateTiming: false,
+        });
+        expect(alone.skippedCollision).toBe(1);
+    });
+
     it("skips notes that would shift below 0 ms", () => {
         const chart = makeChart({
             notes: [

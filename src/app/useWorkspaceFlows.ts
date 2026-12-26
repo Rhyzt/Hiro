@@ -34,9 +34,9 @@ import {
     importedEntry,
     indexImportedChartSource,
     prepareNativeChartImport,
+    siblingEntry,
 } from "../core/importPackage";
 import {
-    chartToLibraryEntry,
     findLibraryForPath,
     folderBaseName,
     HIRO_LIBRARY_ID,
@@ -75,6 +75,7 @@ import {
     createSiblingOsuDifficulty,
     extractChartPackage,
     importChartSource,
+    indexedLibrary,
     readExternalChartText,
     resolveSongDestination,
     scanUnusedAssets,
@@ -1028,16 +1029,12 @@ export function useWorkspaceFlows(
                     return appended;
                 });
 
-                const setFolder = folderBaseName(dirName(active.mapPath));
-                const entry: LibraryMapEntry = {
-                    ...chartToLibraryEntry(
-                        targetLibrary,
-                        active.mapPath,
-                        setFolder,
-                        res.parsed.chart,
-                    ),
-                    chartIndex: res.chartIndex,
-                };
+                const entry = siblingEntry(
+                    await indexedLibrary(targetLibrary),
+                    active.mapPath,
+                    res.parsed.chart,
+                    res.chartIndex,
+                );
                 upsertLibraryEntries([entry]);
                 syncLibraryFingerprint(targetLibrary);
 
@@ -1076,10 +1073,9 @@ export function useWorkspaceFlows(
                 osuContent: content,
             });
 
-            const entry = chartToLibraryEntry(
-                targetLibrary,
+            const entry = siblingEntry(
+                await indexedLibrary(targetLibrary),
                 created.mapPath,
-                created.folderName,
                 newChart,
             );
             upsertLibraryEntries([entry]);
@@ -1295,6 +1291,7 @@ export function useWorkspaceFlows(
         }
 
         // 2. Write each scaled .osu chart
+        const indexed = await indexedLibrary(target.library);
         for (let i = 0; i < rates.length; i++) {
             const rate = rates[i];
             const audioErr = audioErrors.get(rate);
@@ -1342,12 +1339,7 @@ export function useWorkspaceFlows(
 
                 createdPaths.push(created.mapPath);
                 createdEntries.push(
-                    chartToLibraryEntry(
-                        target.library,
-                        created.mapPath,
-                        created.folderName,
-                        scaledChart,
-                    ),
+                    siblingEntry(indexed, created.mapPath, scaledChart),
                 );
             } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
@@ -1649,10 +1641,9 @@ export function useWorkspaceFlows(
                     osuContent: converted.content,
                 });
                 mapPath = created.mapPath;
-                entry = chartToLibraryEntry(
-                    targetLibrary,
+                entry = siblingEntry(
+                    await indexedLibrary(targetLibrary),
                     created.mapPath,
-                    created.folderName,
                     converted.chart,
                 );
             } else {

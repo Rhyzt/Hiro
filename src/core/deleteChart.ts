@@ -5,6 +5,7 @@ import {
     parseSmCharts,
     removeSmChartFromText,
 } from "./formats/sm";
+import { removeChartFromEntries } from "./library";
 import { ensureOriginal, type FileOps } from "./saveMap";
 import { readTextStrict } from "./textEncoding";
 
@@ -71,6 +72,31 @@ export function twinsToDelete(
                 : 1
             : b.chartIndex - a.chartIndex,
     );
+}
+
+// A chart cut out of its file: the later ones of that file moved down by one
+export interface ChartCut {
+    mapPath: string;
+    chartIndex: number;
+}
+
+// Runs `deleteOne` on each chart in turn. It returns every chart it cut out,
+// hidden .ssc copies included, so the charts still to go are found at the
+// position they have by then.
+export async function deleteChartsInTurn<
+    T extends { mapPath: string; chartIndex?: number },
+>(
+    charts: readonly T[],
+    deleteOne: (chart: T) => Promise<readonly ChartCut[]>,
+): Promise<void> {
+    let left = [...charts];
+    while (left.length > 0) {
+        const [chart, ...rest] = left;
+        left = rest;
+        for (const cut of await deleteOne(chart)) {
+            left = removeChartFromEntries(left, cut.mapPath, cut.chartIndex);
+        }
+    }
 }
 
 // Cuts one chart out of a multi-chart .sm / .ssc file on disk. Keeps the

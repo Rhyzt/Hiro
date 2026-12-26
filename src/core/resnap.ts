@@ -8,8 +8,11 @@ import {
     type SVPoint,
     type TimingPoint,
 } from "./model";
+import { isInsideBody } from "./edit";
 import { activeLineSoundAt, EFFECT_KIAI } from "./hitsounds";
 import { isNoteLocked, isRangeLocked, type ChartSection } from "./sections";
+import { withSettledSmBeats } from "./smNotes";
+import { smNoteBeats } from "./smScroll";
 import {
     buildSmBeatClock,
     cloneSmTiming,
@@ -98,6 +101,8 @@ interface Interval {
     start: number;
     end: number;
     beats?: BeatSpan;
+    // As it was before the change
+    note?: Note;
 }
 
 function cleanZero(n: number): number {
@@ -138,11 +143,25 @@ function areWarpedApart(
     );
 }
 
+// A rice on an LN body that already was on it is not a collision, whether or
+// not "Allow rice on LN bodies" is on now
+function isKeptOnBody(a: Interval, b: Interval): boolean {
+    if (!a.note || !b.note) return false;
+    const [rice, hold] = a.note.type === "rice" ? [a, b] : [b, a];
+    return (
+        rice.note!.type === "rice" &&
+        isHoldNote(hold.note!) &&
+        isInsideBody(rice.note!.time, hold.note!.time, hold.note!.release) &&
+        isInsideBody(rice.start, hold.start, hold.end)
+    );
+}
+
 function overlapsAny(target: Interval, list: readonly Interval[]): boolean {
     for (let i = 0; i < list.length; i++) {
         if (
             intervalsOverlap(target, list[i]) &&
-            !areWarpedApart(target.beats, list[i].beats)
+            !areWarpedApart(target.beats, list[i].beats) &&
+            !isKeptOnBody(target, list[i])
         ) {
             return true;
         }
@@ -259,6 +278,7 @@ function applyNoteProposals(
                 start: note.time,
                 end: noteEnd(note),
                 ...(beats ? { beats } : {}),
+                note,
             });
         }
     };
@@ -354,6 +374,7 @@ function applyNoteProposals(
                         start: item.nextTime,
                         end: item.nextEnd,
                         beats: item.beats,
+                        note: item.note,
                     },
                     laneList,
                 )
@@ -385,6 +406,7 @@ function applyNoteProposals(
             start: item.nextTime,
             end: item.nextEnd,
             beats: item.beats,
+            note: item.note,
         };
         if (laneList && overlapsAny(targetInterval, laneList)) {
             skippedCollision++;
@@ -550,20 +572,30 @@ export function shiftChartOffset(
     const sections = options.sections ?? chart.sections;
     const anchorMs = options.anchorMs ?? 0;
 
+    const canUpdateTiming =
+        options.updateTiming && options.scope !== "selection";
+    // The whole StepMania chart moves with its #OFFSET: every note keeps its beat
+    const smClock =
+        chart.smTiming && canUpdateTiming && options.scope === "full"
+            ? buildSmBeatClock(chart.smTiming, 0)
+            : null;
+
     const noteRes = applyNoteProposals(
         chart,
         options.scope,
         options.selectedIds,
         anchorMs,
         sections,
-        (note) => ({
-            nextTime: note.time + deltaMs,
-            nextEnd: noteEnd(note) + deltaMs,
-        }),
+        (note) => {
+            const nextTime = note.time + deltaMs;
+            const nextEnd = noteEnd(note) + deltaMs;
+            if (!smClock) return { nextTime, nextEnd };
+            const { head, tail } = smNoteBeats(smClock, note);
+            return isHoldNote(note)
+                ? { nextTime, nextEnd, smBeat: head, smEndBeat: tail }
+                : { nextTime, nextEnd, smBeat: head };
+        },
     );
-
-    const canUpdateTiming =
-        options.updateTiming && options.scope !== "selection";
 
     let nextTimingPoints = chart.timingPoints;
     let nextSvPoints = chart.svPoints;
@@ -610,12 +642,19 @@ export function shiftChartOffset(
 
     const changed =
         noteRes.movedNotes > 0 || movedTimingPoints > 0 || movedSvPoints > 0;
+    // Notes that moved off their beat, or stayed while the beats moved
+    const nextClock =
+        changed && nextSmTiming ? buildSmBeatClock(nextSmTiming, 0) : null;
 
     return {
         chart: changed
             ? {
                   ...chart,
-                  notes: noteRes.notes,
+                  notes: nextClock
+                      ? noteRes.notes.map((n) =>
+                            withSettledSmBeats(nextClock, n),
+                        )
+                      : noteRes.notes,
                   timingPoints: nextTimingPoints,
                   svPoints: nextSvPoints,
                   ...(nextSmTiming ? { smTiming: nextSmTiming } : {}),

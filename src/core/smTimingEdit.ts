@@ -3,6 +3,7 @@ import {
     isHoldNote,
     noteEnd,
     type Chart,
+    type ChartFormat,
     type Note,
     type SmBeatValue,
     type SmComboSegment,
@@ -137,7 +138,17 @@ function clampBeat(beat: number): number {
     return roundSmBeat(Math.max(0, beat));
 }
 
+// Old .sm files warp with negative BPMs and stops. StepMania ignores them in a
+// .ssc, and no other tag can have them.
+export function allowsNegativeSmValue(
+    format: ChartFormat,
+    field: SmBeatValueField,
+): boolean {
+    return format === "sm" && (field === "bpms" || field === "stops");
+}
+
 function sanitizeBeatFieldValue(
+    chart: Chart,
     field: SmBeatValueField,
     value: number,
 ): number {
@@ -146,6 +157,9 @@ function sanitizeBeatFieldValue(
         if (field === "scrolls") return 1;
         if (field === "tickcounts") return 4;
         return 0.5;
+    }
+    if (value < 0 && allowsNegativeSmValue(chartFormat(chart), field)) {
+        return -sanitizeBeatFieldValue(chart, field, -value);
     }
     switch (field) {
         case "bpms":
@@ -318,7 +332,9 @@ function reanchorTimingForBpms(
             curBeat += ((ev.sec - curSec) * curBpm) / 60;
             curSec = ev.sec;
         }
-        const beat = clampBeat(curBeat);
+        // Every beat of a warp has the same time: what is inside one keeps its
+        // distance to the start of it
+        const beat = beatInMovedWarp(movedWarps, ev.origBeat) ?? clampBeat(curBeat);
 
         if (ev.kind === "delay") {
             newDelays.push({ beat, value: ev.value });
@@ -343,7 +359,7 @@ function reanchorTimingForBpms(
                     length: ev.value,
                 });
             }
-            curBeat += ev.value;
+            curBeat = Math.max(curBeat, beat + ev.value);
         }
     }
 
@@ -362,6 +378,8 @@ function reanchorTimingForBpms(
     const newClock = buildSmBeatClock(next, 0);
     const remapBeat = (oldBeat: number): number => {
         if (Math.abs(oldBeat) < SM_BEAT_EPS) return 0;
+        const inWarp = beatInMovedWarp(movedWarps, oldBeat);
+        if (inWarp !== undefined) return inWarp;
         const ms = oldClock.beatToMs(oldBeat);
         return clampBeat(newClock.msToBeat(ms));
     };
@@ -401,6 +419,19 @@ interface MovedWarp {
     length: number;
 }
 
+// Where a beat of a moved warp (both ends included) goes with it
+function beatInMovedWarp(
+    movedWarps: readonly MovedWarp[],
+    beat: number,
+): number | undefined {
+    const warp = movedWarps.find(
+        (w) =>
+            beat >= w.from - SM_BEAT_EPS &&
+            beat <= w.from + w.length + SM_BEAT_EPS,
+    );
+    return warp && roundSmBeat(warp.to + (beat - warp.from));
+}
+
 // Rows inside a warp share one time, so their saved beat is the only record of
 // which row each note sits on: it moves along with the warp
 function moveWarpedNoteBeats(
@@ -420,12 +451,7 @@ function moveWarpedNoteBeats(
         ) {
             return savedBeat;
         }
-        const warp = movedWarps.find(
-            (w) =>
-                savedBeat >= w.from - SM_BEAT_EPS &&
-                savedBeat <= w.from + w.length + SM_BEAT_EPS,
-        );
-        return warp ? roundSmBeat(warp.to + (savedBeat - warp.from)) : savedBeat;
+        return beatInMovedWarp(movedWarps, savedBeat) ?? savedBeat;
     };
 
     let changed = false;
@@ -504,9 +530,10 @@ export function addSmBeatValue(
         }
     }
 
-    const sanitizedVal = sanitizeBeatFieldValue(field, defaultVal);
+    const sanitizedVal = sanitizeBeatFieldValue(chart, field, defaultVal);
 
-    if (field === "bpms" && options?.lockTimeMs) {
+    // A negative BPM warps: the notes cannot keep their times
+    if (field === "bpms" && options?.lockTimeMs && sanitizedVal > 0) {
         const oldClock = buildSmBeatClock(prev, 0);
         const targets: TargetBpmEntry[] = prev.bpms.map((b) => ({
             sec: oldClock.beatToMs(b.beat) / 1000,
@@ -543,9 +570,10 @@ export function updateSmBeatValue(
 
     const nextBeat =
         patch.beat !== undefined ? clampBeat(patch.beat) : cur.beat;
+    // The value it already has may have more decimals than an edit keeps
     const nextVal =
-        patch.value !== undefined
-            ? sanitizeBeatFieldValue(field, patch.value)
+        patch.value !== undefined && patch.value !== cur.value
+            ? sanitizeBeatFieldValue(chart, field, patch.value)
             : cur.value;
     if (
         Math.abs(nextBeat - cur.beat) < 1e-6 &&
@@ -554,7 +582,7 @@ export function updateSmBeatValue(
         return chart;
     }
 
-    if (field === "bpms" && options?.lockTimeMs) {
+    if (field === "bpms" && options?.lockTimeMs && nextVal > 0) {
         const oldClock = buildSmBeatClock(prev, 0);
         const beatChanged = Math.abs(nextBeat - cur.beat) >= 1e-6;
 
@@ -662,7 +690,7 @@ export function addSmBpmAtTime(
     }));
     targets.push({
         sec: targetSec,
-        value: sanitizeBeatFieldValue("bpms", bpmVal),
+        value: Math.abs(sanitizeBeatFieldValue(chart, "bpms", bpmVal)),
         origBeat: oldClock.msToBeat(targetSec * 1000),
     });
 
