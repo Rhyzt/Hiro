@@ -1,5 +1,5 @@
-import type { TimingPoint } from "../core/model";
 import { gridLines } from "../core/grid";
+import type { GridPoint } from "../core/timing";
 import type { Player } from "./player";
 
 const LOOKAHEAD_MS = 100;
@@ -35,7 +35,7 @@ export class MetronomeScheduler {
         this.lastScheduledMs = -Infinity;
     }
 
-    tick(timingPoints: TimingPoint[], offsetMs: number): void {
+    tick(points: readonly GridPoint[], offsetMs: number): void {
         if (!this.player.clockReady) return;
 
         const now = this.player.timeMs();
@@ -49,7 +49,7 @@ export class MetronomeScheduler {
 
         const ctxNow = this.player.ctx.currentTime;
         let scheduled = 0;
-        for (const line of gridLines(timingPoints, from, windowEnd, 1)) {
+        for (const line of gridLines(points, from, windowEnd, 1)) {
             if (line.time <= this.lastScheduledMs + MIN_BEEP_GAP_MS) continue;
             const ctxTime =
                 this.player.toCtxTime(line.time) - offsetMs / 1000;

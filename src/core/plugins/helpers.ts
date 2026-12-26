@@ -11,7 +11,6 @@ import {
     type Chart,
     type Note,
     type SVPoint,
-    type TimingPoint,
 } from "../model";
 import {
     isNoteLocked,
@@ -36,7 +35,14 @@ import {
 } from "../svEdit";
 import { smNoteBeats } from "../smScroll";
 import { getCachedSmBeatClock } from "../smTiming";
-import { snapStep, snapTime, stepSnap, timingPointAt } from "../timing";
+import { chartGridPoints } from "../smGrid";
+import {
+    snapStep,
+    snapTime,
+    stepSnap,
+    timingPointAt,
+    type GridPoint,
+} from "../timing";
 import type { NoteChordGroup, PluginHelpers } from "./types";
 
 const MAX_BEAT_GRID = 50_000;
@@ -133,7 +139,7 @@ export function isLaneRangeOccupied(
 }
 
 export function beatGrid(
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     startMs: number,
     endMs: number,
     divisor: number,
@@ -301,6 +307,7 @@ export function createPluginHelpers(): PluginHelpers {
         resizeNote: (chart, id, releaseTime) =>
             resizeChartNote(chart, id, releaseTime, chart.sections),
 
+        gridPoints: chartGridPoints,
         timingPointAt,
         snapStep,
         snapTime,

@@ -10,6 +10,7 @@ import { mapEntryKey, type LibraryMapEntry } from "./library";
 import { noteEnd, type Chart, type ChartFormat } from "./model";
 import { dirName, joinPath } from "./openMap";
 import type { FileOps } from "./saveMap";
+import { chartGridPoints } from "./smGrid";
 import { stepSnap } from "./timing";
 
 export const MIN_REF_OFFSET_MS = -600_000;
@@ -137,7 +138,7 @@ export function setIndependentReferenceTime(
         : { ...state, independentTimeMs: clamped };
 }
 
-// Steps the unsynced reference playfield by one snap line using the reference chart's own timing points.
+// Steps the unsynced reference playfield by one snap line using the reference chart's own grid.
 export function stepIndependentReferenceTime(
     state: ReferenceSyncState,
     refChart: Chart,
@@ -147,7 +148,7 @@ export function stepIndependentReferenceTime(
 ): ReferenceSyncState {
     if (state.synced) return state;
     const target = stepSnap(
-        refChart.timingPoints,
+        chartGridPoints(refChart),
         state.independentTimeMs,
         divisor,
         direction,

@@ -25,6 +25,7 @@ import {
     swapLanes,
 } from "./patterns";
 import { remapChartBpm, resnapChartNotes, shiftChartOffset } from "./resnap";
+import { chartGridPoints } from "./smGrid";
 import {
     smSnapSpot,
     smSnapSpotsInRange,
@@ -41,7 +42,7 @@ import {
     smYToBeat,
     smYToTime,
 } from "./smScroll";
-import { isChartNoteUnjudgeable } from "./smTiming";
+import { getCachedSmBeatClock, isChartNoteUnjudgeable } from "./smTiming";
 import { updateSmOffset } from "./smTimingEdit";
 
 const EMPTY = "0000\n0000\n0000\n0000";
@@ -137,7 +138,7 @@ describe("notes on the rows of a warp", () => {
         const clock = smWarpClock(chart.smTiming)!;
         const spots = smSnapSpotsInRange(
             clock,
-            chart.timingPoints,
+            chartGridPoints(chart),
             1,
             { time: 1000 },
             { time: 2500 },
@@ -499,7 +500,7 @@ describe("notes on the rows of a warp", () => {
             const at = (beat: number): SmSpot =>
                 smSnapSpot(
                     clock,
-                    chart.timingPoints,
+                    chartGridPoints(chart),
                     1,
                     clock.beatToMs(beat),
                     beat,
@@ -543,6 +544,141 @@ ${EMPTY}
     });
 });
 
+describe("groups around a stop or delay", () => {
+    // Notes on beats 4, 5 and 6
+    const ROWS = [EMPTY, "1000\n0100\n0010\n0000", EMPTY];
+    const stopped = (tags: string) => chartWith(ROWS, `#BPMS:0=120;\n${tags}`);
+    const all = (chart: Chart) => new Set(chart.notes.map((n) => n.id));
+
+    // What the field asks for when the first note is dragged onto a beat
+    const drag = (chart: Chart, ids: ReadonlySet<number>, beat: number) => {
+        const clock = getCachedSmBeatClock(chart.smTiming!);
+        const anchor = chart.notes.find((n) => ids.has(n.id))!;
+        return moveNotes(
+            chart,
+            ids,
+            0,
+            clock.beatToMs(beat) - anchor.time,
+            undefined,
+            beat - anchor.smBeat!,
+        );
+    };
+
+    it("nudges them by the same beats", () => {
+        for (const tags of [
+            "#STOPS:4=0.3;",
+            "#STOPS:5=0.3;",
+            "#DELAYS:4=0.3;",
+            "#DELAYS:5=0.3;",
+            "#STOPS:4.5=0.3;\n#DELAYS:5.25=0.4;",
+        ]) {
+            const chart = stopped(tags);
+            for (const divisor of [1, 2, 4]) {
+                for (const dir of [1, -1] as const) {
+                    const d = dir / divisor;
+                    const moved = nudgeNotesBySnap(
+                        chart,
+                        all(chart),
+                        divisor,
+                        dir,
+                    );
+                    expect(saved(moved), `${tags} by ${d}`).toEqual([
+                        `0@${4 + d}`,
+                        `1@${5 + d}`,
+                        `2@${6 + d}`,
+                    ]);
+                    // And back where they were
+                    expect(
+                        saved(
+                            nudgeNotesBySnap(
+                                moved,
+                                all(moved),
+                                divisor,
+                                dir === 1 ? -1 : 1,
+                            ),
+                        ),
+                    ).toEqual(["0@4", "1@5", "2@6"]);
+                }
+            }
+        }
+    });
+
+    it("keeps the phase of a group that is off the snap", () => {
+        // Triplets nudged by 1/4
+        const rows = Array.from({ length: 12 }, (_, i) =>
+            [1, 2, 4].includes(i) ? "1000" : "0000",
+        ).join("\n");
+        const chart = chartWith([rows, EMPTY], "#BPMS:0=120;\n#STOPS:1=0.3;");
+        expect(saved(chart)).toHaveLength(3);
+        const beats = (c: Chart) =>
+            parseSmCharts(writeSsc(c))[0].chart.notes.map((n) =>
+                Math.round(n.smBeat! * 48),
+            );
+        expect(beats(chart)).toEqual([16, 32, 64]);
+        const moved = nudgeNotesBySnap(chart, all(chart), 4, 1);
+        expect(beats(moved)).toEqual([28, 44, 76]);
+        expect(beats(nudgeNotesBySnap(moved, all(moved), 4, -1))).toEqual([
+            16, 32, 64,
+        ]);
+    });
+
+    it("drags them by the same beats", () => {
+        for (const tags of ["#STOPS:5.5=0.3;", "#DELAYS:6=0.3;"]) {
+            const chart = stopped(tags);
+            for (const beat of [5, 5.5, 2, 9]) {
+                const moved = drag(chart, all(chart), beat);
+                expect(saved(moved)).toEqual(
+                    [0, 1, 2].map((i) => `${i}@${beat + i}`),
+                );
+                const ids = new Set(chart.notes.map((n) => n.id));
+                expect(saved(drag(moved, ids, 4))).toEqual([
+                    "0@4",
+                    "1@5",
+                    "2@6",
+                ]);
+            }
+        }
+        // Onto a stop from the beats before it, with a hold
+        const chart = chartWith(
+            ["2000\n0100\n3000\n0000", EMPTY, EMPTY],
+            "#BPMS:0=120;\n#STOPS:6=0.75;",
+        );
+        expect(saved(drag(chart, all(chart), 5))).toEqual(["0@5-7", "1@6"]);
+        expect(saved(drag(chart, all(chart), 8))).toEqual(["0@8-10", "1@9"]);
+    });
+
+    it("rebases a drag over a stop in a collab session", () => {
+        const chart = stopped("#STOPS:5=0.3;");
+        const origins = chart.notes;
+        // Another mapper moved one of them meanwhile
+        const meanwhile = moveNotes(
+            chart,
+            new Set([idAt(chart, 6)]),
+            0,
+            500,
+            undefined,
+            1,
+        );
+        expect(saved(meanwhile)).toEqual(["0@4", "1@5", "2@7"]);
+        const landed = moveNotesFrom(
+            meanwhile,
+            origins,
+            1,
+            800,
+            undefined,
+            1,
+        );
+        expect(saved(landed)).toEqual(["1@5", "2@6", "3@7"]);
+    });
+
+    it("moves by ms away from them", () => {
+        const chart = stopped("#STOPS:9=0.3;");
+        const moved = moveNotes(chart, all(chart), 0, 125, undefined, 0.25);
+        expect(moved.notes.map((n) => n.time)).toEqual([2125, 2625, 3125]);
+        expect(moved.notes.every((n) => n.smBeat === undefined)).toBe(true);
+    });
+});
+
 describe("snapping on and around warps", () => {
     const chart = chartWith([EMPTY], "#BPMS:0=120;\n#WARPS:4.25=2.5;");
     const clock = smWarpClock(chart.smTiming)!;
@@ -551,7 +687,7 @@ describe("snapping on and around warps", () => {
         beatOf(
             smSnapSpot(
                 clock,
-                chart.timingPoints,
+                chartGridPoints(chart),
                 divisor,
                 clock.beatToMs(beat),
                 beat,
@@ -575,7 +711,9 @@ describe("snapping on and around warps", () => {
         expect(snap(4.1, 1)).toBe(4);
         expect(snap(4.24, 1)).toBe(4.25);
         expect(snap(4.24, 2)).toBe(4.25);
-        expect(snap(6.9, 1)).toBeCloseTo(6.75, 6);
+        expect(snap(6.85, 1)).toBeCloseTo(6.75, 6);
+        // Beat 7 is a line although the warp ends off the beat
+        expect(snap(6.9, 1)).toBeCloseTo(7, 6);
         expect(snap(6.76, 2)).toBeCloseTo(6.75, 6);
     });
 
@@ -588,7 +726,7 @@ describe("snapping on and around warps", () => {
         const steps: number[] = [];
         let beat = 3;
         for (let i = 0; i < 7; i++) {
-            const spot = smStepSpot(c, paused.timingPoints, 1, beat, 1);
+            const spot = smStepSpot(c, chartGridPoints(paused), 1, beat, 1);
             beat = spot.beat ?? c.msToBeat(spot.time);
             steps.push(beat);
         }
@@ -604,7 +742,7 @@ describe("snapping on and around warps", () => {
         const c = smWarpClock(two.smTiming)!;
         const spots = smSnapSpotsInRange(
             c,
-            two.timingPoints,
+            chartGridPoints(two),
             1,
             { time: 2000, beat: 4 },
             { time: 2500 },

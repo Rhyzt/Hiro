@@ -7,6 +7,7 @@ import {
 } from "react";
 import { noteEnd, type Chart } from "../core/model";
 import type { Settings } from "../core/settings";
+import { chartGridPoints } from "../core/smGrid";
 import { stepPlaybackBeats, stepSnap } from "../core/timing";
 import {
     nextBookmark,
@@ -241,16 +242,17 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
     // Paused: steps one active snap line. Playing + Fast scroll: steps multiples of 1/1 beat.
     function scrollStep(direction: 1 | -1) {
         const current = clock.getNow();
+        const grid = chartGridPoints(chart);
         const target =
             player.playing && settings.fastScrollOnPlay
                 ? stepPlaybackBeats(
-                      chart.timingPoints,
+                      grid,
                       current,
                       settings.fastScrollBeats,
                       direction,
                       settings.playbackRate,
                   )
-                : stepSnap(chart.timingPoints, current, divisor, direction);
+                : stepSnap(grid, current, divisor, direction);
         seek(Math.min(Math.max(target, 0), maxTime));
     }
 
@@ -365,7 +367,7 @@ export function usePlayback(options: UsePlaybackOptions): UsePlaybackResult {
             }
             if (metronomeOnRef.current) {
                 metronome.tick(
-                    chartRef.current.timingPoints,
+                    chartGridPoints(chartRef.current),
                     clickOffsetRef.current,
                 );
             }

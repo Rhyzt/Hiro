@@ -1,14 +1,35 @@
-import type { TimingPoint } from "./model";
+import { SM_ROWS_PER_BEAT } from "./snaps";
 
 const SNAP_TOLERANCE = 1; // ms: a position this close to a line counts as being on it
 const MIN_USABLE_SNAP_STEP_MS = 0.01; // below this (~6e6 BPM at 1/1), snap grid is sub-pixel
 
+// A timing point as the snap grid sees it. Without `beat` the grid starts again
+// at the point, like at the red lines of .osu / .qua. The points of a
+// StepMania chart know their beat (see chartGridPoints), so the lines stay on
+// its beats after a BPM change, stop, delay or warp anywhere in a beat.
+export interface GridPoint {
+    time: number;
+    bpm: number;
+    meter: number;
+    beat?: number;
+    // Beat of a warp's first row, on the point where that warp ends: both rows
+    // share its time
+    warpBeat?: number;
+    // The row of `beat` plays at another time: before its stop, after its delay
+    noRow?: boolean;
+    // The beat stays the same until the next point
+    paused?: boolean;
+    // #TIMESIGNATURES: a beat where a bar starts, and the beats of a bar
+    barBeat?: number;
+    barLength?: number;
+}
+
 // Returns the timing point in effect at time t (ms), or undefined
 // if there are none. Assumes `points` is sorted by time.
-export function timingPointAt(
-    points: TimingPoint[],
+export function timingPointAt<T extends { time: number }>(
+    points: readonly T[],
     t: number,
-): TimingPoint | undefined {
+): T | undefined {
     const index = timingPointIndexAt(points, t);
     return index < 0 ? undefined : points[index];
 }
@@ -16,7 +37,7 @@ export function timingPointAt(
 // Index of the timing point in effect at time t (binary search), or -1 when
 // there are none. Before the first point, the first one (index 0).
 export function timingPointIndexAt(
-    points: readonly TimingPoint[],
+    points: readonly { time: number }[],
     t: number,
 ): number {
     if (points.length === 0) return -1;
@@ -37,6 +58,23 @@ export function timingPointIndexAt(
     return result;
 }
 
+// True when both lists have the same red lines, give or take their rounding
+export function sameTimingPoints(
+    a: readonly { time: number; bpm: number }[],
+    b: readonly { time: number; bpm: number }[],
+): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (
+            Math.abs(a[i].time - b[i].time) > 0.5 ||
+            Math.abs(a[i].bpm - b[i].bpm) > 1e-3
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Distance in ms between snap lines for a given BPM and divisor.
 export function snapStep(bpm: number, divisor: number): number {
     const absBpm = Math.abs(bpm);
@@ -46,12 +84,188 @@ export function snapStep(bpm: number, divisor: number): number {
     return 60000 / absBpm / divisor;
 }
 
-// Returns the time of the snap line closest to t (ms).
-export function snapTime(
-    points: TimingPoint[],
+// --- Lines of points that know their beat ---
+
+export function hasGridBeats(points: readonly GridPoint[]): boolean {
+    return points.length > 0 && points[0].beat !== undefined;
+}
+
+// Beats in the files are rounded to 4 decimals
+const LINE_BEAT_EPS = 1e-4;
+
+// Lines from one point to the next. Line n is `n / divisor` beats after
+// `origin`, the whole beat at or before the point.
+export interface GridSpan {
+    time: number;
+    step: number; // ms between lines
+    offset: number; // where the point itself is, in lines
+    origin: number;
+    startLine?: number; // line on the row that plays at the point
+    startOrigin: number; // whole beat `startLine` counts from
+    first: number; // lines after the point, none when first > last
+    last: number;
+}
+
+export function gridSpanLineTime(span: GridSpan, n: number): number {
+    return span.time + (n - span.offset) * span.step;
+}
+
+function rowOfBeat(beat: number): number {
+    return Math.round(beat * SM_ROWS_PER_BEAT) / SM_ROWS_PER_BEAT;
+}
+
+function wholeBeatBefore(beat: number): number {
+    return Math.floor(rowOfBeat(beat) + 1e-6);
+}
+
+// The first line on the row of `beat` or after it, counted from `origin`. A
+// beat is on its 1/48 row even when the file rounds it to a few decimals.
+function lineOnRow(
+    beat: number,
+    divisor: number,
+    origin: number,
+): { next: number; onRow: boolean } {
+    const row = rowOfBeat(beat);
+    const from = Math.min(beat, row) - LINE_BEAT_EPS - origin;
+    const to = Math.max(beat, row) + LINE_BEAT_EPS - origin;
+    const next = Math.ceil(from * divisor);
+    return { next, onRow: next <= to * divisor };
+}
+
+// The span that starts at points[index]; index -1 is everything before the
+// first point
+export function gridSpanAt(
+    points: readonly GridPoint[],
+    index: number,
+    divisor: number,
+): GridSpan {
+    const point = points[Math.max(0, index)];
+    const beat = point.beat ?? 0;
+    const origin = wholeBeatBefore(beat);
+    const { next, onRow } = lineOnRow(beat, divisor, origin);
+    const step = snapStep(point.bpm, divisor);
+    const span: GridSpan = {
+        time: point.time,
+        step,
+        offset: (beat - origin) * divisor,
+        origin,
+        startOrigin: origin,
+        first: Infinity,
+        last: -Infinity,
+    };
+    const usable = step >= MIN_USABLE_SNAP_STEP_MS && Number.isFinite(step);
+    if (index < 0) {
+        if (usable) {
+            span.first = -Infinity;
+            span.last = next - 1;
+        }
+        return span;
+    }
+
+    if (onRow && !point.noRow) {
+        span.startLine = next;
+    } else if (point.warpBeat !== undefined) {
+        const warpOrigin = wholeBeatBefore(point.warpBeat);
+        const warp = lineOnRow(point.warpBeat, divisor, warpOrigin);
+        if (warp.onRow) {
+            span.startLine = warp.next;
+            span.startOrigin = warpOrigin;
+        }
+    }
+    if (point.paused || !usable) return span;
+
+    span.first = onRow ? next + 1 : next;
+    const after = points[index + 1];
+    if (after === undefined) {
+        span.last = Infinity;
+    } else {
+        // The row this span ends on belongs to the next point
+        const reached = beat + (after.time - point.time) / (step * divisor);
+        span.last = lineOnRow(reached, divisor, origin).next - 1;
+    }
+    return span;
+}
+
+// Span with time t: -1 before the first point
+export function gridSpanIndexAt(
+    points: readonly GridPoint[],
+    t: number,
+): number {
+    return t < points[0].time ? -1 : timingPointIndexAt(points, t);
+}
+
+// Fraction of a line lost to floating point
+const LINE_EPS = 1e-6;
+
+// The last line at or before t
+function gridLineBefore(
+    points: readonly GridPoint[],
+    t: number,
+    divisor: number,
+): number | undefined {
+    for (let i = gridSpanIndexAt(points, t); i >= -1; i--) {
+        const span = gridSpanAt(points, i, divisor);
+        const at = Math.floor((t - span.time) / span.step + span.offset + LINE_EPS);
+        const n = Math.min(span.last, at);
+        if (n >= span.first) return gridSpanLineTime(span, n);
+        if (span.startLine !== undefined && span.time <= t) return span.time;
+    }
+    return undefined;
+}
+
+// The first line after t
+function gridLineAfter(
+    points: readonly GridPoint[],
+    t: number,
+    divisor: number,
+): number | undefined {
+    for (let i = gridSpanIndexAt(points, t); i < points.length; i++) {
+        const span = gridSpanAt(points, i, divisor);
+        if (span.startLine !== undefined && span.time > t) return span.time;
+        const at = Math.floor((t - span.time) / span.step + span.offset + LINE_EPS);
+        const n = Math.max(span.first, at + 1);
+        if (n <= span.last) return gridSpanLineTime(span, n);
+    }
+    return undefined;
+}
+
+function snapToGridBeat(
+    points: readonly GridPoint[],
     t: number,
     divisor: number,
 ): number {
+    if (!(divisor > 0) || !Number.isFinite(t)) return t;
+    const before = gridLineBefore(points, t, divisor);
+    const after = gridLineAfter(points, t, divisor);
+    if (before === undefined) return after ?? t;
+    if (after === undefined) return before;
+    return after - t <= t - before ? after : before;
+}
+
+function stepGridBeat(
+    points: readonly GridPoint[],
+    t: number,
+    divisor: number,
+    direction: 1 | -1,
+): number {
+    const { bpm } = points[timingPointIndexAt(points, t)];
+    const tol = Math.min(SNAP_TOLERANCE, snapStep(bpm, divisor) * 0.25);
+    if (!(tol > 0) || !Number.isFinite(t)) return t + direction * 100;
+    const line =
+        direction === 1
+            ? gridLineAfter(points, t + tol, divisor)
+            : gridLineBefore(points, t - tol, divisor);
+    return line ?? t + direction * 100;
+}
+
+// Returns the time of the snap line closest to t (ms).
+export function snapTime(
+    points: readonly GridPoint[],
+    t: number,
+    divisor: number,
+): number {
+    if (hasGridBeats(points)) return snapToGridBeat(points, t, divisor);
+
     // Index from the binary search: indexOf() here made every call linear
     // and snapping all notes of a chart with many red lines quadratic
     const index = timingPointIndexAt(points, t);
@@ -91,12 +305,13 @@ export function snapTime(
 // The snap line strictly after (direction 1) or before (-1) time t.
 // Safe against extreme BPMs (e.g. 1e100) and stacked consecutive red lines.
 export function stepSnap(
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     t: number,
     divisor: number,
     direction: 1 | -1,
 ): number {
     if (points.length === 0) return t + direction * 100; // no grid: fixed step
+    if (hasGridBeats(points)) return stepGridBeat(points, t, divisor, direction);
 
     let cursor = t;
     const base = timingPointAt(points, cursor);
@@ -187,7 +402,7 @@ const PLAYBACK_SCROLL_FWD_GRACE_MS = 60;
 // active playback. Bounded grace windows prevent getting trapped on a beat
 // line just passed while rewinding or wasting a notch right before a beat.
 export function stepPlaybackBeats(
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     t: number,
     beats: number,
     direction: 1 | -1,

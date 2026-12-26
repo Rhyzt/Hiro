@@ -114,6 +114,88 @@ describe("exportChart", () => {
         });
     });
 
+    describe("red lines of a StepMania chart in .osu / .qua", () => {
+        const plan = (tags: string, target: "osu" | "qua" | "ssc") => {
+            const text = GIMMICK_SSC.replace(
+                "#METER:14;",
+                `#METER:14;\n#BPMS:0.000=120.000;\n${tags}`,
+            );
+            return buildExportPlan([parseSmCharts(text)[0].chart], {
+                target,
+                includeAudio: false,
+                includeBackground: false,
+                includeHitsounds: false,
+            }).chartFiles[0].content;
+        };
+        const osuLines = (tags: string) =>
+            parseOsu(plan(tags, "osu")).timingPoints.map((tp) => [
+                tp.time,
+                Math.round(tp.bpm * 1000) / 1000,
+                tp.sound?.effects ?? 0,
+            ]);
+
+        it("adds a hidden one on the beat after a change inside a beat", () => {
+            // The stop ends at 1050 ms, on beat 1.5: beat 2 is at 1300
+            const tags = "#STOPS:1.5=0.3;";
+            expect(osuLines(tags)).toEqual([
+                [0, 120, 0],
+                [1050, 120, 0],
+                [1300, 120, 8],
+            ]);
+            const qua = parseQua(plan(tags, "qua")).timingPoints;
+            expect(qua.map((tp) => [tp.time, tp.hidden ?? false])).toEqual([
+                [0, false],
+                [1050, false],
+                [1300, true],
+            ]);
+        });
+
+        it("adds none where the grid is already on the beats", () => {
+            expect(osuLines("")).toEqual([[0, 120, 0]]);
+            expect(osuLines("#STOPS:2=0.3;")).toEqual([
+                [0, 120, 0],
+                [1300, 120, 0],
+            ]);
+            // Less than 1 ms away
+            expect(osuLines("#STOPS:2.001=0.3;")).toHaveLength(2);
+        });
+
+        it("puts one after each run of changes, in order", () => {
+            const lines = osuLines(
+                "#STOPS:1.25=0.1,1.5=0.1,5.5=0.2;\n#WARPS:8.5=1.25;",
+            );
+            const times = lines.map(([time]) => time);
+            expect(times).toEqual([...times].sort((a, b) => a - b));
+            expect(new Set(times).size).toBe(times.length);
+            const hidden = lines.filter(([, , effects]) => effects === 8);
+            // Beats 2, 6 and 10
+            expect(hidden.map(([time]) => time)).toEqual([1200, 3400, 4775]);
+        });
+
+        it("writes the BPM as the chart has it", () => {
+            const text = GIMMICK_SSC.replace("120.000", "173.123456");
+            const chart = parseSmCharts(text)[0].chart;
+            expect(chart.timingPoints[0].bpm).toBe(173.123);
+            const [red] = parseOsu(
+                buildExportPlan([chart], {
+                    target: "osu",
+                    includeAudio: false,
+                    includeBackground: false,
+                    includeHitsounds: false,
+                }).chartFiles[0].content,
+            ).timingPoints;
+            expect(red.bpm).toBeCloseTo(173.123456, 5);
+        });
+
+        it("leaves .ssc exports and the open chart as they are", () => {
+            const again = parseSmCharts(plan("#STOPS:1.5=0.3;", "ssc"))[0];
+            expect(again.chart.timingPoints.map((tp) => tp.time)).toEqual([
+                0, 1050,
+            ]);
+            expect(again.chart.smTiming?.bpms).toHaveLength(1);
+        });
+    });
+
     it("drops the .sm / .ssc subtitle from .osu / .qua exports", () => {
         const noAssets = {
             includeAudio: false,

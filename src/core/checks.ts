@@ -10,6 +10,7 @@ import {
 } from "./model";
 import { smBeatsApart, smWarpClock } from "./smNotes";
 import { smNoteBeats } from "./smScroll";
+import { chartGridPoints } from "./smGrid";
 import { snapTime } from "./timing";
 
 export type IssueSeverity = "error" | "warning";
@@ -126,7 +127,7 @@ function minSnapDistance(
 ): number {
     let best = Infinity;
     for (const d of divisors) {
-        const snapped = snapTime(chart.timingPoints, time, d);
+        const snapped = snapTime(chartGridPoints(chart), time, d);
         const dist = Math.abs(time - snapped);
         if (dist < best) best = dist;
     }
@@ -201,7 +202,7 @@ function detectChartSnapDivisorsUncached(
         for (let i = 0; i < remaining.length; i++) {
             const t = remaining[i];
             if (
-                Math.abs(t - snapTime(chart.timingPoints, t, candidate)) <=
+                Math.abs(t - snapTime(chartGridPoints(chart), t, candidate)) <=
                 snapToleranceMs
             ) {
                 matchedIndices.push(i);

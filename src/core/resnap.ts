@@ -21,7 +21,8 @@ import {
 } from "./smTiming";
 import { SM_ROWS_PER_BEAT } from "./snaps";
 import { activeSvAt } from "./svEdit";
-import { snapTime } from "./timing";
+import { chartGridPoints } from "./smGrid";
+import { snapTime, type GridPoint } from "./timing";
 import { clampBpm, roundBpm } from "./timingEdit";
 
 export type ResnapScope = "full" | "selection" | "fromAnchor";
@@ -206,7 +207,7 @@ function withNoteTiming(
 }
 
 function snapToBestDivisor(
-    timingPoints: TimingPoint[],
+    grid: readonly GridPoint[],
     time: number,
     divisors: readonly number[],
 ): { time: number; dist: number } {
@@ -216,7 +217,7 @@ function snapToBestDivisor(
     for (let i = 0; i < divisors.length; i++) {
         const d = divisors[i];
         if (!(d > 0) || !Number.isFinite(d)) continue;
-        const cand = snapTime(timingPoints, time, d);
+        const cand = snapTime(grid, time, d);
         const dist = Math.abs(cand - time);
         if (dist < bestDist - 1e-4) {
             bestDist = dist;
@@ -494,6 +495,7 @@ export function resnapChartNotes(
     const sections = options.sections ?? chart.sections;
     const anchorMs = options.anchorMs ?? 0;
     const warpClock = smWarpClock(chart.smTiming);
+    const grid = chartGridPoints(chart);
 
     const noteRes = applyNoteProposals(
         chart,
@@ -516,7 +518,7 @@ export function resnapChartNotes(
                 }
             }
             const headSnap = snapToBestDivisor(
-                chart.timingPoints,
+                grid,
                 note.time,
                 cleanDivisors,
             );
@@ -539,7 +541,7 @@ export function resnapChartNotes(
 
             if (options.snapHoldTails) {
                 const tailSnap = snapToBestDivisor(
-                    chart.timingPoints,
+                    grid,
                     note.release,
                     cleanDivisors,
                 );

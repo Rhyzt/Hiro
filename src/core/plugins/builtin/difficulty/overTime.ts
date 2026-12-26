@@ -1,5 +1,6 @@
 import { snapTimesInRange } from "../../../grid";
 import type { Chart } from "../../../model";
+import { chartGridPoints } from "../../../smGrid";
 import {
     calculateEtternaBlocks,
     calculateEtternaWindows,
@@ -62,8 +63,12 @@ export function overTimeWindowStarts(
     const lo = first - windowMs;
     let starts: number[];
     if (step.stepSnap !== undefined) {
-        starts = snapTimesInRange(chart.timingPoints, lo, last, step.stepSnap)
-            .filter((t) => t > lo && t <= last);
+        starts = snapTimesInRange(
+            chartGridPoints(chart),
+            lo,
+            last,
+            step.stepSnap,
+        ).filter((t) => t > lo && t <= last);
     } else {
         const stepMs = clampStepMs(step.stepMs ?? DEFAULT_STEP_MS);
         starts = [];

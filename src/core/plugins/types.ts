@@ -1,6 +1,7 @@
 import type { Chart, Note, SVPoint, TimingPoint } from "../model";
 import type { ChartSection } from "../sections";
 import type { SvScrollTrack } from "../svEdit";
+import type { GridPoint } from "../timing";
 import type { WaveformData, WaveformSlice } from "../waveform";
 
 export type PluginCategory =
@@ -148,21 +149,31 @@ export interface PluginHelpers {
     mirrorNotes: (chart: Chart, ids: Iterable<number>) => Chart;
     resizeNote: (chart: Chart, id: number, releaseTime: number) => Chart;
 
-    // Timing & snap grid
-    timingPointAt: (
-        points: TimingPoint[],
+    // Timing & snap grid. Pass gridPoints(chart) to the snap helpers: on a
+    // StepMania chart it follows the beats through stops, delays, warps and BPM
+    // changes in the middle of a beat (chart.timingPoints starts the grid
+    // again at each of them). For .osu / .qua both are the same list.
+    gridPoints: (
+        chart: Pick<Chart, "timingPoints" | "smTiming">,
+    ) => readonly GridPoint[];
+    timingPointAt: <T extends { time: number }>(
+        points: readonly T[],
         time: number,
-    ) => TimingPoint | undefined;
+    ) => T | undefined;
     snapStep: (bpm: number, divisor: number) => number;
-    snapTime: (points: TimingPoint[], time: number, divisor: number) => number;
+    snapTime: (
+        points: readonly GridPoint[],
+        time: number,
+        divisor: number,
+    ) => number;
     stepSnap: (
-        points: TimingPoint[],
+        points: readonly GridPoint[],
         time: number,
         divisor: number,
         direction: 1 | -1,
     ) => number;
     beatGrid: (
-        points: TimingPoint[],
+        points: readonly GridPoint[],
         startMs: number,
         endMs: number,
         divisor: number,

@@ -35,6 +35,7 @@ import {
 } from "../core/sections";
 import { stepRateOnGrid, type Settings } from "../core/settings";
 import { directSnapForKeyCode } from "../core/snaps";
+import { chartGridPoints } from "../core/smGrid";
 import { snapTime } from "../core/timing";
 import {
     nextBookmark,
@@ -284,7 +285,8 @@ export function useEditorShortcuts(
     // not re-render on every published time
     const holdingLanes = heldLaneEntries.length > 0;
     const snappedNow = usePlaybackSelector(
-        (t) => (holdingLanes ? snapTime(chart.timingPoints, t, divisor) : 0),
+        (t) =>
+            holdingLanes ? snapTime(chartGridPoints(chart), t, divisor) : 0,
         clock,
     );
     const keyboardGhosts: FieldGhost[] = useMemo(() => {
@@ -600,7 +602,7 @@ export function useEditorShortcuts(
 
                 const current = clock.getNow();
                 const t = snapTime(
-                    chartRef.current.timingPoints,
+                    chartGridPoints(chartRef.current),
                     current,
                     divisorRef.current,
                 );
@@ -1019,7 +1021,7 @@ export function useEditorShortcuts(
         setHeldLanes(next);
 
         const endTime = snapTime(
-            chartRef.current.timingPoints,
+            chartGridPoints(chartRef.current),
             clock.getNow(),
             divisorRef.current,
         );

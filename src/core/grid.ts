@@ -1,5 +1,11 @@
-import type { TimingPoint } from "./model";
-import { snapStep } from "./timing";
+import {
+    gridSpanAt,
+    gridSpanIndexAt,
+    gridSpanLineTime,
+    hasGridBeats,
+    snapStep,
+    type GridPoint,
+} from "./timing";
 
 export type GridKind = "measure" | "beat" | "sub";
 
@@ -47,7 +53,7 @@ export function resolveGridLineDivisor(n: number, divisor: number): number {
 // The snap lines with from <= time <= to, including each line's irreducible
 // beat divisor (for snap-colored grid rendering).
 export function detailedGridLines(
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     from: number,
     to: number,
     divisor: number,
@@ -55,6 +61,7 @@ export function detailedGridLines(
     if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) {
         return [];
     }
+    if (hasGridBeats(points)) return beatGridLines(points, from, to, divisor);
 
     const lines: DetailedGridLine[] = [];
 
@@ -103,10 +110,71 @@ export function detailedGridLines(
     return lines;
 }
 
+// The lines of points that know their beat (StepMania): bars and beats are
+// those of the chart, wherever its timing changes
+function beatGridLines(
+    points: readonly GridPoint[],
+    from: number,
+    to: number,
+    divisor: number,
+): DetailedGridLine[] {
+    const lines: DetailedGridLine[] = [];
+    if (!(divisor > 0)) return lines;
+
+    for (let i = gridSpanIndexAt(points, from); i < points.length; i++) {
+        if (i >= 0 && points[i].time > to) break;
+        const span = gridSpanAt(points, i, divisor);
+        const point = points[Math.max(0, i)];
+        const add = (time: number, n: number, origin: number) => {
+            const snapDivisor = resolveGridLineDivisor(n, divisor);
+            lines.push({
+                time,
+                kind:
+                    snapDivisor !== 1
+                        ? "sub"
+                        : isBarStart(point, origin + n / divisor)
+                          ? "measure"
+                          : "beat",
+                snapDivisor,
+            });
+        };
+
+        if (span.startLine !== undefined && span.time >= from) {
+            add(span.time, span.startLine, span.startOrigin);
+        }
+        const { step, offset, origin } = span;
+        const first = Math.max(
+            span.first,
+            Math.ceil((from - span.time) / step + offset),
+        );
+        const last = Math.min(
+            span.last,
+            Math.floor((to - span.time) / step + offset),
+        );
+        if (
+            !(step >= MIN_GRID_STEP_MS) ||
+            !(last - first <= MAX_LINES_PER_SECTION) ||
+            Math.abs(first) > MAX_SAFE_GRID_INDEX
+        ) {
+            continue;
+        }
+        for (let n = first; n <= last; n++) {
+            add(gridSpanLineTime(span, n), n, origin);
+        }
+    }
+    return lines;
+}
+
+function isBarStart(point: GridPoint, beat: number): boolean {
+    const bars = (beat - (point.barBeat ?? 0)) / (point.barLength ?? 4);
+    return Math.abs(bars - Math.round(bars)) <= 1e-3;
+}
+
 // The snap lines with from <= time <= to. Each timing point owns the stretch
-// until the next one, and its grid starts again at its own time.
+// until the next one, and its grid starts again at its own time (unless the
+// points know their beat).
 export function gridLines(
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     from: number,
     to: number,
     divisor: number,
@@ -126,7 +194,7 @@ function kindOf(beats: number, meter: number): GridKind {
 // All snap line times between `a` and `b` (in any order).
 // A tiny padding prevents floating-point rounding from dropping the endpoints.
 export function snapTimesInRange(
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     a: number,
     b: number,
     divisor: number,

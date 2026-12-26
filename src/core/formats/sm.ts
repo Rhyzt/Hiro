@@ -4,7 +4,6 @@ import type {
     OriginalData,
     SmBeatValue,
     SmTimingData,
-    TimingPoint,
 } from "../model";
 import {
     buildSmBeatClock,
@@ -23,6 +22,7 @@ import {
     type SmBeatClock,
 } from "../smTiming";
 import { truncateUtf16 } from "../textEncoding";
+import { sameTimingPoints } from "../timing";
 import { singleLine } from "./fileText";
 
 const DEFAULT_SM_OFFSET_MS = 0;
@@ -1276,22 +1276,6 @@ export function parseSmChartAt(
 // ---------------------------------------------------------------------------
 // In-place .sm / .ssc writers
 // ---------------------------------------------------------------------------
-
-function sameTimingPoints(
-    a: readonly TimingPoint[],
-    b: readonly TimingPoint[],
-): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-        if (
-            Math.abs(a[i].time - b[i].time) > 0.5 ||
-            Math.abs(a[i].bpm - b[i].bpm) > 1e-3
-        ) {
-            return false;
-        }
-    }
-    return true;
-}
 
 function buildSmTimingFromChart(chart: Chart): SmTimingData {
     const valid = chart.timingPoints

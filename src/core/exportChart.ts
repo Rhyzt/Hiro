@@ -12,6 +12,7 @@ import {
     type Note,
 } from "./model";
 import { buildChartFileName, buildSetFolderName } from "./newChart";
+import { exportedRedLines } from "./smGrid";
 import {
     cloneSmTiming,
     getCachedSmBeatClock,
@@ -500,6 +501,9 @@ export function adaptChartForFormat(
             ? { original: shifted.original }
             : {}),
         ...(difficulty ? { difficulty: { ...difficulty } } : {}),
+        ...(targetFormat === "osu" || targetFormat === "qua"
+            ? { timingPoints: exportedRedLines(shifted, targetFormat) }
+            : {}),
         notes: adaptedNotes,
     };
 }

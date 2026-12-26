@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseSmCharts, writeSm, writeSsc } from "./formats/sm";
 import { addNote } from "./edit";
 import type { Chart } from "./model";
+import { chartGridPoints } from "./smGrid";
 import {
     cycleCommonSnap,
     isSmExactSnap,
@@ -36,7 +37,7 @@ function fillSegment(chart: Chart, plan: SmSnapBpmPlan): Chart {
     const steps = plan.measures * 4 * plan.divisor;
     for (let i = 1; i < steps; i++) {
         const raw = plan.startMs + (i * (plan.endMs - plan.startMs)) / steps;
-        const t = snapTime(out.timingPoints, raw, plan.placeDivisor);
+        const t = snapTime(chartGridPoints(out), raw, plan.placeDivisor);
         out = addNote(out, 1 + (i % 3), t, t);
     }
     return out;

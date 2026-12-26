@@ -16,16 +16,21 @@ import {
 } from "./model";
 import {
     smBeatsApart,
+    smMoveClock,
+    smMoveTouchesPause,
     smMoveTouchesWarp,
+    smMovesByBeats,
     smSpanBeats,
     smSpotBeat,
     smStepSpot,
+    smTouchesPause,
     smTouchesWarp,
     smWarpClock,
     withoutSmBeats,
     withSmBeats,
     type SmPlacedBeats,
 } from "./smNotes";
+import { chartGridPoints } from "./smGrid";
 import { smNoteBeats, type SmNoteBeats } from "./smScroll";
 import {
     beatToRow,
@@ -719,8 +724,8 @@ export function removeFakeNotes(
 }
 
 // What a move does to each note (also for the ghosts that preview it). `deltaBeats` (StepMania) replaces the time
-// when the move starts, ends or passes on a warp, for the whole group: it keeps
-// the shape it has on the field.
+// when the move starts, ends or passes on a warp, stop or delay, for the whole
+// group: it keeps the shape it has on the field.
 export function noteMover(
     chart: Chart,
     movable: ReadonlySet<number>,
@@ -728,7 +733,7 @@ export function noteMover(
     deltaTime: number,
     deltaBeats: number | undefined,
 ): (note: Note) => Note {
-    const clock = smWarpClock(chart.smTiming);
+    const clock = smMoveClock(chart.smTiming);
     const byTime = (note: Note): Note => {
         const lane = note.lane + deltaLane;
         const time = note.time + deltaTime;
@@ -742,7 +747,7 @@ export function noteMover(
     const byBeats =
         deltaBeats !== undefined &&
         (!staysOnBeat || Math.abs(deltaTime) >= 1e-6) &&
-        smMoveTouchesWarp(
+        smMovesByBeats(
             clock,
             chart.notes.filter((n) => movable.has(n.id)),
             deltaBeats,
@@ -873,7 +878,7 @@ export function moveNotesFrom(
     deltaBeats?: number,
     riceOnLn: boolean = false,
 ): Chart {
-    const clock = smWarpClock(chart.smTiming);
+    const clock = smMoveClock(chart.smTiming);
     const originById = new Map(origins.map((n) => [n.id, n]));
     const ids = new Set(originById.keys());
     let rebased = false;
@@ -893,7 +898,9 @@ export function moveNotesFrom(
             const now = smNoteBeats(clock, note);
             if (
                 smTouchesWarp(clock, from.head, from.tail) ||
-                smTouchesWarp(clock, now.head, now.tail)
+                smTouchesWarp(clock, now.head, now.tail) ||
+                smTouchesPause(clock, from.head, from.tail) ||
+                smTouchesPause(clock, now.head, now.tail)
             ) {
                 return withSmBeats(
                     clock,
@@ -939,7 +946,8 @@ const NUDGE_GRID_TOLERANCE = 1;
 //   grid line (eliminating float drift and respecting BPM boundaries).
 // - If the anchor is off-grid (e.g. a 1/6 pattern nudged by 1/4), shifts by
 //   one local beat/divisor step so relative timing and phase are preserved.
-// StepMania warps are stepped through line by line.
+// StepMania warps are stepped through line by line, and a group with a stop or
+// delay among its notes moves by beats.
 export function nudgeNotesBySnap(
     chart: Chart,
     ids: ReadonlySet<number>,
@@ -960,8 +968,9 @@ export function nudgeNotesBySnap(
     }
     if (!Number.isFinite(anchorTime)) return chart;
 
-    const clock = smWarpClock(chart.smTiming);
-    if (clock && chart.timingPoints.length > 0) {
+    const grid = chartGridPoints(chart);
+    const clock = smMoveClock(chart.smTiming);
+    if (clock && grid.length > 0) {
         const moving = chart.notes.filter((n) => movable.has(n.id));
         const anchor = moving.reduce(
             (min, n) => Math.min(min, smNoteBeats(clock, n).head),
@@ -969,7 +978,7 @@ export function nudgeNotesBySnap(
         );
         const target = smStepSpot(
             clock,
-            chart.timingPoints,
+            grid,
             divisor,
             anchor,
             direction,
@@ -986,8 +995,8 @@ export function nudgeNotesBySnap(
             targetTime = clock.beatToMs(targetBeat);
         }
         const deltaBeats = targetBeat - anchor;
+        const from = clock.beatToMs(anchor);
         if (smMoveTouchesWarp(clock, moving, deltaBeats)) {
-            const from = clock.beatToMs(anchor);
             return moveNotes(
                 chart,
                 movable,
@@ -998,20 +1007,35 @@ export function nudgeNotesBySnap(
                 riceOnLn,
             );
         }
+        const onGrid =
+            Math.abs(from - snapTime(grid, from, divisor)) <=
+            NUDGE_GRID_TOLERANCE;
+        const stepBeats = onGrid ? deltaBeats : direction / divisor;
+        if (smMoveTouchesPause(clock, moving, stepBeats)) {
+            return moveNotes(
+                chart,
+                movable,
+                0,
+                clock.beatToMs(anchor + stepBeats) - from,
+                sections,
+                stepBeats,
+                riceOnLn,
+            );
+        }
     }
 
     let deltaTime: number;
-    if (chart.timingPoints.length === 0) {
+    if (grid.length === 0) {
         deltaTime = direction * 100;
     } else {
-        const snapped = snapTime(chart.timingPoints, anchorTime, divisor);
+        const snapped = snapTime(grid, anchorTime, divisor);
         const onGrid = Math.abs(anchorTime - snapped) <= NUDGE_GRID_TOLERANCE;
-        const tp = timingPointAt(chart.timingPoints, anchorTime);
+        const tp = timingPointAt(grid, anchorTime);
         const localStep = tp ? snapStep(tp.bpm, divisor) : NaN;
 
         if (onGrid || !(localStep >= 0.01) || !Number.isFinite(localStep)) {
             let target = stepSnap(
-                chart.timingPoints,
+                grid,
                 anchorTime,
                 divisor,
                 direction,

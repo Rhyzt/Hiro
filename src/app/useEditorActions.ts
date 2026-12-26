@@ -30,6 +30,7 @@ import {
     type LoadedReferenceMap,
 } from "../core/reference";
 import type { Settings } from "../core/settings";
+import { chartGridPoints } from "../core/smGrid";
 import { smNotesInBox } from "../core/smScroll";
 import { getCachedSmBeatClock } from "../core/smTiming";
 import { snapTime } from "../core/timing";
@@ -301,7 +302,7 @@ export function useEditorActions(
         if (items.length === 0) return;
         const current = clock.getNow();
         const target = snapTime(
-            chartRef.current.timingPoints,
+            chartGridPoints(chartRef.current),
             current,
             divisorRef.current,
         );

@@ -309,6 +309,8 @@ export function PluginsModal({
     //   timingPointAt, snapStep, snapTime, stepSnap, beatGrid, addTimingPoint,
     //   dominantBpm, activeSvAt, roundSv, clampSv, buildSvTrack, svTimeToPos, svPosToTime,
     //   addSvPoint, setSvRange, addBookmark, addBreak, isNoteLocked, isRangeLocked, filterUnlockedNotes
+    // Snap lines: snapTime / stepSnap / beatGrid(gridPoints(chart), ...). On StepMania charts gridPoints follows the beats
+    //   through stops, delays, warps and BPM changes; on the others it is chart.timingPoints
     // StepMania charts: beatToMs(chart, beat), msToBeat(chart, ms), noteBeats(chart, note) -> { head, tail },
     //   addNoteAtBeat(chart, lane, beat, endBeat?). Notes inside a warp share one time: "smBeat" / "smEndBeat"
     //   on a note say its row, and are kept while they match its time

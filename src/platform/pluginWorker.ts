@@ -7,6 +7,7 @@ import {
     validatePluginResult,
 } from "../core/plugins/runner";
 import type { Chart } from "../core/model";
+import { chartGridPoints } from "../core/smGrid";
 import { warpSpans } from "../core/smNotes";
 import { getCachedSmBeatClock } from "../core/smTiming";
 import type {
@@ -23,11 +24,18 @@ const RUN_TIMEOUT_MS = 6000;
 // ctx.difficulty calls one run may make
 const MAX_PLUGIN_CALLS = 32;
 
-// Beat clock of a StepMania chart as plain data, for the helpers below
+// Beat clock and snap grid of a StepMania chart as plain data, for the helpers
+// below
 export function pluginClockData(chart: Pick<Chart, "smTiming">) {
     if (!chart.smTiming) return null;
     const clock = getCachedSmBeatClock(chart.smTiming);
-    return { states: clock.states, warps: warpSpans(clock) };
+    const { states, timingPoints } = clock;
+    return {
+        states,
+        warps: warpSpans(clock),
+        timingPoints,
+        grid: chartGridPoints({ timingPoints, smTiming: chart.smTiming }),
+    };
 }
 
 // Pure helper runtime injected into the isolated Web Worker for user plugins.
@@ -296,7 +304,86 @@ function timingPointAt(points, t) {
 function snapStep(bpm, divisor) {
     return 60000 / bpm / divisor;
 }
+// Snap grid of a StepMania chart: the same maths as Hiro's own (core/timing.ts)
+function gridPoints(chart) {
+    const own = chart.timingPoints || [];
+    if (!smClock) return own;
+    const red = smClock.timingPoints;
+    const same = own.length === red.length && own.every((tp, i) =>
+        Math.abs(tp.time - red[i].time) <= 0.5 && Math.abs(tp.bpm - red[i].bpm) <= 1e-3);
+    return same ? smClock.grid : own;
+}
+function hasGridBeats(points) {
+    return Array.isArray(points) && points.length > 0 && points[0].beat !== undefined;
+}
+function wholeBeatBefore(beat) {
+    return Math.floor(Math.round(beat * ROWS) / ROWS + 1e-6);
+}
+function lineOnRow(beat, divisor, origin) {
+    const row = Math.round(beat * ROWS) / ROWS;
+    const next = Math.ceil((Math.min(beat, row) - 1e-4 - origin) * divisor);
+    return { next, onRow: next <= (Math.max(beat, row) + 1e-4 - origin) * divisor };
+}
+function gridSpanAt(points, index, divisor) {
+    const point = points[Math.max(0, index)];
+    const origin = wholeBeatBefore(point.beat);
+    const { next, onRow } = lineOnRow(point.beat, divisor, origin);
+    const step = snapStep(point.bpm, divisor);
+    const span = { time: point.time, step, offset: (point.beat - origin) * divisor, onStart: false, first: Infinity, last: -Infinity };
+    const usable = step >= 0.01 && Number.isFinite(step);
+    if (index < 0) {
+        if (usable) { span.first = -Infinity; span.last = next - 1; }
+        return span;
+    }
+    if (onRow && !point.noRow) span.onStart = true;
+    else if (point.warpBeat !== undefined) span.onStart = lineOnRow(point.warpBeat, divisor, wholeBeatBefore(point.warpBeat)).onRow;
+    if (point.paused || !usable) return span;
+    span.first = onRow ? next + 1 : next;
+    const after = points[index + 1];
+    span.last = after === undefined
+        ? Infinity
+        : lineOnRow(point.beat + (after.time - point.time) / (step * divisor), divisor, origin).next - 1;
+    return span;
+}
+function gridSpanIndexAt(points, t) {
+    return lastIndex(points.length, (k) => points[k].time <= t);
+}
+function gridLineBefore(points, t, divisor) {
+    for (let i = gridSpanIndexAt(points, t); i >= -1; i--) {
+        const span = gridSpanAt(points, i, divisor);
+        const n = Math.min(span.last, Math.floor((t - span.time) / span.step + span.offset + 1e-6));
+        if (n >= span.first) return span.time + (n - span.offset) * span.step;
+        if (span.onStart && span.time <= t) return span.time;
+    }
+    return undefined;
+}
+function gridLineAfter(points, t, divisor) {
+    for (let i = gridSpanIndexAt(points, t); i < points.length; i++) {
+        const span = gridSpanAt(points, i, divisor);
+        if (span.onStart && span.time > t) return span.time;
+        const n = Math.max(span.first, Math.floor((t - span.time) / span.step + span.offset + 1e-6) + 1);
+        if (n <= span.last) return span.time + (n - span.offset) * span.step;
+    }
+    return undefined;
+}
+function snapToGridBeat(points, t, divisor) {
+    if (!(divisor > 0) || !Number.isFinite(t)) return t;
+    const before = gridLineBefore(points, t, divisor);
+    const after = gridLineAfter(points, t, divisor);
+    if (before === undefined) return after === undefined ? t : after;
+    if (after === undefined) return before;
+    return after - t <= t - before ? after : before;
+}
+function stepGridBeat(points, t, divisor, direction) {
+    const tol = Math.min(1, snapStep(timingPointAt(points, t).bpm, divisor) * 0.25);
+    if (!(tol > 0) || !Number.isFinite(t)) return t + direction * 100;
+    const line = direction === 1
+        ? gridLineAfter(points, t + tol, divisor)
+        : gridLineBefore(points, t - tol, divisor);
+    return line === undefined ? t + direction * 100 : line;
+}
 function snapTime(points, t, divisor) {
+    if (hasGridBeats(points)) return snapToGridBeat(points, t, divisor);
     const tp = timingPointAt(points, t);
     if (!tp) return t;
     const step = snapStep(tp.bpm, divisor);
@@ -316,6 +403,7 @@ function snapTime(points, t, divisor) {
 }
 function stepSnap(points, t, divisor, direction) {
     if (!Array.isArray(points) || points.length === 0) return t + direction * 100;
+    if (hasGridBeats(points)) return stepGridBeat(points, t, divisor, direction);
     const owner = timingPointAt(points, t + direction);
     if (!owner) return t;
     const idx = points.indexOf(owner);
@@ -528,7 +616,7 @@ function spectralPositionAt(waveform, timeMs, windowMs) {
 const HIRO_HELPERS = {
     noteEnd, nextNoteId, selectedNotes, notesInRange, notesByLane, groupByTime, isRangeOccupied,
     addNote, removeNotes, moveNotes, mirrorNotes, resizeNote,
-    timingPointAt, snapStep, snapTime, stepSnap, beatGrid, addTimingPoint,
+    gridPoints, timingPointAt, snapStep, snapTime, stepSnap, beatGrid, addTimingPoint,
     beatToMs, msToBeat, noteBeats, addNoteAtBeat,
     dominantBpm, activeSvAt, roundSv, clampSv, buildSvTrack, svTimeToPos, svPosToTime, addSvPoint, setSvRange,
     addBookmark, addBreak, isNoteLocked, isRangeLocked, isTimeLocked, filterUnlockedNotes,

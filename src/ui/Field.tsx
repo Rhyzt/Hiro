@@ -73,7 +73,9 @@ import {
     stackedNote,
     type StackedNote,
 } from "../core/edit";
+import { chartGridPoints } from "../core/smGrid";
 import {
+    smMoveClock,
     smSnapSpot,
     smSnapSpotsInRange,
     smSpotBeat,
@@ -1307,14 +1309,15 @@ export function Field({
 
     // Null without StepMania warps: the time says it all then
     const warpClock = smWarpClock(chart.smTiming);
+    const grid = chartGridPoints(chart);
 
     // Snap line closest to a height of the canvas
     function snappedSpotAtY(y: number): SmSpot {
         const time = mapYToTime(y);
         const beat = warpClock ? mapYToBeat(y) : undefined;
         return warpClock && beat !== undefined
-            ? smSnapSpot(warpClock, chart.timingPoints, snapDivisor, time, beat)
-            : { time: snapTime(chart.timingPoints, time, snapDivisor) };
+            ? smSnapSpot(warpClock, grid, snapDivisor, time, beat)
+            : { time: snapTime(grid, time, snapDivisor) };
     }
 
     function snappedSpotAt(e: MouseEv): SmSpot {
@@ -1371,16 +1374,25 @@ export function Field({
             drag.grabOffsetBeats === undefined
         ) {
             const target = snapTime(
-                chart.timingPoints,
+                grid,
                 timeAt(e) - drag.grabOffsetMs,
                 snapDivisor,
             );
-            return { time: target - drag.anchor.time };
+            const time = target - drag.anchor.time;
+            // Stops and delays: the group moves by beats around them
+            const clock = smMoveClock(chart.smTiming);
+            if (!clock) return { time };
+            return {
+                time,
+                beats:
+                    smSpotBeat(clock, { time: target }) -
+                    smNoteBeats(clock, drag.anchor).head,
+            };
         }
         const raw = beat - drag.grabOffsetBeats;
         const spot = smSnapSpot(
             warpClock,
-            chart.timingPoints,
+            grid,
             snapDivisor,
             warpClock.beatToMs(raw),
             raw,
@@ -1422,20 +1434,11 @@ export function Field({
     // Every snap line between two spots
     function spotsBetween(a: SmSpot, b: SmSpot): SmSpot[] {
         if (warpClock) {
-            return smSnapSpotsInRange(
-                warpClock,
-                chart.timingPoints,
-                snapDivisor,
-                a,
-                b,
-            );
+            return smSnapSpotsInRange(warpClock, grid, snapDivisor, a, b);
         }
-        return snapTimesInRange(
-            chart.timingPoints,
-            a.time,
-            b.time,
-            snapDivisor,
-        ).map((time) => ({ time }));
+        return snapTimesInRange(grid, a.time, b.time, snapDivisor).map(
+            (time) => ({ time }),
+        );
     }
 
     // With Ctrl held the fill also spreads sideways: every lane between the

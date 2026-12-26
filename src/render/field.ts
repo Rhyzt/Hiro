@@ -25,6 +25,7 @@ import {
 } from "../core/snapColors";
 import { formatBpm } from "../core/timingEdit";
 import { breakHasConflict } from "../core/breakEdit";
+import { chartGridPoints } from "../core/smGrid";
 import type { ChartSection } from "../core/sections";
 import type { RemoteCursor } from "../core/collab/presence";
 import {
@@ -1493,7 +1494,7 @@ export function drawField(
     const beatYs: number[] = [];
     const subBatches = new Map<string, number[]>();
     const drawnGridRows = new Set<number>();
-    const tps = chart.timingPoints;
+    const tps = chartGridPoints(chart);
     const gridCursor: SvSegmentCursor = { segIdx: -1 };
     const MAX_GRID_LINES_FRAME = 1500;
     let totalGridEmitted = 0;
@@ -1575,9 +1576,17 @@ export function drawField(
                 }
             }
 
-            const singleSection = [{ ...tp, bpm: absBpm }];
+            // The first row of a warp is drawn below, with its other rows
+            const section =
+                tp.beat === undefined
+                    ? [{ ...tp, bpm: absBpm }]
+                    : tps
+                          .slice(idx, idx + 2)
+                          .map((p) =>
+                              smFrame ? { ...p, warpBeat: undefined } : p,
+                          );
             for (const line of detailedGridLines(
-                singleSection,
+                section,
                 spanStart,
                 spanEnd,
                 view.snapDivisor,

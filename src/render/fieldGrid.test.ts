@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { osuTimeMs } from "../core/formats/osu";
+import { parseSmCharts } from "../core/formats/sm";
 import { detailedGridLines } from "../core/grid";
 import type { Chart, ChartFormat } from "../core/model";
+import { buildSmScrollTrack, buildSmWarpTrack } from "../core/smScroll";
 import { drawField, type FieldView } from "./field";
 
 const WIDTH = 1200;
@@ -138,6 +140,61 @@ describe("drawField line times", () => {
             expect(green[0]).toBeCloseTo(1540, 6);
         },
     );
+
+    // Heights of the snap lines of a StepMania chart over beat 0, in px (1 per
+    // ms). preview: as the game scrolls it, by beats.
+    const smLines = (tags: string, divisor: number, preview = false) => {
+        const chart = parseSmCharts(
+            `#TITLE:Lines;\n#MUSIC:a.ogg;\n#NOTEDATA:;\n#STEPSTYPE:dance-single;\n#METER:1;\n#OFFSET:0;\n#BPMS:0=480;\n${tags}\n#NOTES:\n0000\n0000\n0000\n0000\n;\n`,
+        )[0].chart;
+        const buildTrack = preview ? buildSmScrollTrack : buildSmWarpTrack;
+        const track = buildTrack(chart.smTiming!, 10_000);
+        const { ctx, lines } = lineCanvas();
+        drawField(
+            ctx,
+            chart,
+            {
+                laneWidth: LANE_WIDTH,
+                noteHeight: 20,
+                hitY: HIT_Y,
+                pxPerMs: 1,
+                snapDivisor: divisor,
+                currentTime: 0,
+                showTimingLines: false,
+                smScroll: track,
+            } as unknown as FieldView,
+            WIDTH,
+            HEIGHT,
+        );
+        return [...new Set(lines.map((l) => Math.round(HIT_Y - l.y)))]
+            .filter((ms) => ms > 0)
+            .sort((a, b) => a - b);
+    };
+
+    it("follows the beats of a StepMania chart through a stop", () => {
+        // 125 ms a beat, with the stop from 187.5 to 387.5 ms
+        const stop = "#STOPS:1.5=0.2;";
+        expect(smLines(stop, 1)).toEqual([125, 450, 575, 700]);
+        expect(smLines(stop, 2)).toEqual([
+            63, 125, 188, 450, 513, 575, 638, 700, 763,
+        ]);
+        expect(smLines("#DELAYS:1.5=0.2;", 2)).toEqual([
+            63, 125, 388, 450, 513, 575, 638, 700, 763,
+        ]);
+        // By beats the pause takes no room, and its row is still a line
+        const even = [1, 2, 3, 4, 5, 6].map((n) => n * 125);
+        for (const tag of [stop, "#DELAYS:1.5=0.2;", "#WARPS:1.5=2;"]) {
+            expect(smLines(tag, 1, true)).toEqual(even);
+            expect(smLines(tag, 2, true)).toHaveLength(12);
+        }
+    });
+
+    it("draws every beat of a warp once, and goes on after it", () => {
+        // Opened, the beats of the warp take the room they have at their BPM
+        expect(smLines("#WARPS:1.5=2;", 1)).toEqual([
+            125, 250, 375, 500, 625, 750,
+        ]);
+    });
 
     it("leaves StepMania lines on their exact time", () => {
         const now = 400.3;

@@ -318,6 +318,57 @@ describe("StepMania beats in user plugins", () => {
         );
     });
 
+    it("snaps on the same lines as Hiro", async () => {
+        installFakeWorker();
+        const result = await run(`module.exports = {
+            kind: "analysis",
+            run({ chart, helpers }) {
+                const grid = helpers.gridPoints(chart);
+                const rows = [1, 4, 6, 1.5].map((d) => {
+                    const snaps = [], ahead = [], back = [];
+                    for (let t = -900; t < 7000; t += 61) {
+                        snaps.push(helpers.snapTime(grid, t, d));
+                        ahead.push(helpers.stepSnap(grid, t, d, 1));
+                        back.push(helpers.stepSnap(grid, t, d, -1));
+                    }
+                    const lines = helpers.beatGrid(grid, -900, 7000, d);
+                    return [snaps, ahead, back, lines];
+                });
+                const edited = { ...chart, timingPoints: [{ time: 0, bpm: 90, meter: 4 }] };
+                return { type: "analysis", summary: JSON.stringify([
+                    helpers.gridPoints(edited) === edited.timingPoints,
+                    helpers.snapTime(chart.timingPoints, 700, 4),
+                ]), blocks: rows.map((lists) => (
+                    { type: "table", columns: ["a"], rows: lists.map((l) => ({ cells: [JSON.stringify(l)] })) }
+                )) };
+            },
+        };`);
+        expect(result.type).toBe("analysis");
+        if (result.type !== "analysis") return;
+        const own = createPluginHelpers();
+        const grid = own.gridPoints(chart);
+        expect(grid[0].beat).toBe(0);
+        expect(JSON.parse(result.summary)).toEqual([
+            true,
+            own.snapTime(chart.timingPoints, 700, 4),
+        ]);
+        [1, 4, 6, 1.5].forEach((d, k) => {
+            const block = result.blocks[k];
+            if (block.type !== "table") throw new Error("no table");
+            const [snaps, ahead, back, lines] = block.rows.map(
+                (r) => JSON.parse(r.cells[0]) as number[],
+            );
+            snaps.forEach((_, i) => {
+                const t = -900 + i * 61;
+                expect(snaps[i]).toBeCloseTo(own.snapTime(grid, t, d), 6);
+                expect(ahead[i]).toBeCloseTo(own.stepSnap(grid, t, d, 1), 6);
+                expect(back[i]).toBeCloseTo(own.stepSnap(grid, t, d, -1), 6);
+            });
+            expect(lines).toEqual(own.beatGrid(grid, -900, 7000, d));
+            expect(lines.length).toBeGreaterThan(8);
+        });
+    });
+
     it("places notes on the rows of a warp, and keeps them there", async () => {
         installFakeWorker();
         const result = await run(`module.exports = {

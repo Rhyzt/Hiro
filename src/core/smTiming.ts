@@ -662,8 +662,13 @@ export function buildSmBeatClock(
     };
 
     const tpByTime = new Map<number, TimingPoint>();
+    const tpBeats = new Map<number, number>();
     const addTp = (timeMs: number, bpm: number, beat: number) => {
         const rounded = Math.round(timeMs * 1000) / 1000;
+        // The rows of a warp share one time: the last BPM on them is the one
+        // that goes on
+        if (beat < (tpBeats.get(rounded) ?? -Infinity)) return;
+        tpBeats.set(rounded, beat);
         tpByTime.set(rounded, {
             time: rounded,
             bpm: Math.round(bpm * 1000) / 1000,

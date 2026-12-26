@@ -1,5 +1,6 @@
 import { isHoldNote, noteEnd, type Chart, type Note } from "../../model";
 import { isNoteLocked, isTimeLocked } from "../../sections";
+import { chartGridPoints } from "../../smGrid";
 import { snapStep, snapTime, timingPointAt } from "../../timing";
 import { sampleWaveformAt, spectralPositionFromBands } from "../../waveform";
 import {
@@ -918,7 +919,7 @@ export function generateLazyPattern(
                 ? opts.durationBeats
                 : 16;
         const snappedStart = snapTime(
-            chart.timingPoints,
+            chartGridPoints(chart),
             Math.max(0, opts.currentTime),
             snapDivisor,
         );
@@ -929,7 +930,12 @@ export function generateLazyPattern(
         }
     }
 
-    const ticks = beatGrid(chart.timingPoints, startMs, endMs, snapDivisor);
+    const ticks = beatGrid(
+        chartGridPoints(chart),
+        startMs,
+        endMs,
+        snapDivisor,
+    );
     if (ticks.length === 0) {
         return { error: "No beat grid ticks found in the target range." };
     }

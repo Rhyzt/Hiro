@@ -1,9 +1,10 @@
 // Placing and editing notes inside StepMania warps. Every row of a warp shares
-// one time, so there the beat says where a note is. Charts without warps never
-// get here (smWarpClock returns null) and are edited by time alone.
+// one time, so there the beat says where a note is. Charts without warps are
+// edited by time alone (smWarpClock returns null), except to move notes around
+// a stop or delay (smMoveClock).
 
 import { snapTimesInRange } from "./grid";
-import { isHoldNote, type Note, type SmTimingData, type TimingPoint } from "./model";
+import { isHoldNote, type Note, type SmTimingData } from "./model";
 import { smNoteBeats, type SmNoteBeats } from "./smScroll";
 import {
     beatToRow,
@@ -14,7 +15,7 @@ import {
     type SmBeatClock,
 } from "./smTiming";
 import { SM_ROWS_PER_BEAT } from "./snaps";
-import { snapTime, stepSnap } from "./timing";
+import { snapTime, stepSnap, type GridPoint } from "./timing";
 
 // A place on the field. `beat` is set when the time alone does not tell the
 // row: on a warp.
@@ -77,6 +78,46 @@ export function smWarpClock(
     if (!timing) return null;
     const clock = getCachedSmBeatClock(timing);
     return warpSpans(clock).length > 0 ? clock : null;
+}
+
+const pauseBeatCache = new WeakMap<SmBeatClock, number[]>();
+
+// Beats with a stop or delay, in order
+function pauseBeats(clock: SmBeatClock): readonly number[] {
+    let beats = pauseBeatCache.get(clock);
+    if (!beats) {
+        beats = clock.states
+            .filter((st) => st.departSec > st.arriveSec)
+            .map((st) => st.beat);
+        pauseBeatCache.set(clock, beats);
+    }
+    return beats;
+}
+
+// The clock of a chart where a time shift does not move every note by the same
+// beats: it has warps, stops or delays. Null for the others.
+export function smMoveClock(
+    timing: SmTimingData | undefined,
+): SmBeatClock | null {
+    if (!timing) return null;
+    const clock = getCachedSmBeatClock(timing);
+    return warpSpans(clock).length > 0 || pauseBeats(clock).length > 0
+        ? clock
+        : null;
+}
+
+// True when a row from `from` to `to` (both included) has a stop or delay
+export function smTouchesPause(
+    clock: SmBeatClock,
+    from: number,
+    to: number,
+): boolean {
+    const beats = pauseBeats(clock);
+    const i = lastIndexWhere(
+        beats.length,
+        (k) => beatToRow(beats[k]) <= beatToRow(to),
+    );
+    return i >= 0 && beatToRow(beats[i]) >= beatToRow(from);
 }
 
 function spanAt(clock: SmBeatClock, beat: number): WarpSpan | undefined {
@@ -190,12 +231,11 @@ export function withSettledSmBeats(clock: SmBeatClock, note: Note): Note {
     } as Note;
 }
 
-// Whether shifting these notes by `deltaBeats` starts, ends or passes on a warp
-export function smMoveTouchesWarp(
+// Rows from the first to the last of these notes, or null without notes
+function notesBeatRange(
     clock: SmBeatClock,
     notes: readonly Note[],
-    deltaBeats: number,
-): boolean {
+): { min: number; max: number } | null {
     let min = Infinity;
     let max = -Infinity;
     for (const n of notes) {
@@ -203,10 +243,48 @@ export function smMoveTouchesWarp(
         min = Math.min(min, head);
         max = Math.max(max, tail);
     }
+    return min <= max ? { min, max } : null;
+}
+
+// Whether shifting these notes by `deltaBeats` starts, ends or passes on a warp
+export function smMoveTouchesWarp(
+    clock: SmBeatClock,
+    notes: readonly Note[],
+    deltaBeats: number,
+): boolean {
+    const range = notesBeatRange(clock, notes);
     return (
-        min <= max &&
-        (smTouchesWarp(clock, min, max) ||
-            smTouchesWarp(clock, min + deltaBeats, max + deltaBeats))
+        range !== null &&
+        (smTouchesWarp(clock, range.min, range.max) ||
+            smTouchesWarp(clock, range.min + deltaBeats, range.max + deltaBeats))
+    );
+}
+
+// Whether shifting these notes by `deltaBeats` leaves them, before or after, on
+// both sides of a stop or delay (or on its row): the same ms would move some of
+// them by other beats
+export function smMoveTouchesPause(
+    clock: SmBeatClock,
+    notes: readonly Note[],
+    deltaBeats: number,
+): boolean {
+    const range = notesBeatRange(clock, notes);
+    return (
+        range !== null &&
+        (smTouchesPause(clock, range.min, range.max) ||
+            smTouchesPause(clock, range.min + deltaBeats, range.max + deltaBeats))
+    );
+}
+
+// Whether these notes shift by beats and not by ms
+export function smMovesByBeats(
+    clock: SmBeatClock,
+    notes: readonly Note[],
+    deltaBeats: number,
+): boolean {
+    return (
+        smMoveTouchesWarp(clock, notes, deltaBeats) ||
+        smMoveTouchesPause(clock, notes, deltaBeats)
     );
 }
 
@@ -221,7 +299,7 @@ function spotOn(clock: SmBeatClock, beat: number): SmSpot {
 // its beats, plus its first and last row.
 export function smSnapSpot(
     clock: SmBeatClock,
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     divisor: number,
     time: number,
     beat: number,
@@ -272,7 +350,7 @@ export function smSpotBeat(clock: SmBeatClock, spot: SmSpot): number {
 // Every snap line between two spots (in any order, both included)
 export function smSnapSpotsInRange(
     clock: SmBeatClock,
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     divisor: number,
     a: SmSpot,
     b: SmSpot,
@@ -320,7 +398,7 @@ export function smSnapSpotsInRange(
 // The snap line after (1) or before (-1) a beat, warps included
 export function smStepSpot(
     clock: SmBeatClock,
-    points: TimingPoint[],
+    points: readonly GridPoint[],
     divisor: number,
     beat: number,
     direction: 1 | -1,
