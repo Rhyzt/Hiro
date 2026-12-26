@@ -227,7 +227,8 @@ export class PresenceOutbox {
         this.flush();
     }
 
-    // Someone joined: send everything again so they see it
+    // Someone joined: send everything again so they see it (what was waiting
+    // to be sent is newer)
     resendAll(): void {
         this.pending = {
             ...(this.sentAfk ? { afk: true } : {}),
@@ -235,6 +236,7 @@ export class PresenceOutbox {
             selection: this.sentSelection
                 ? this.sentSelection.split(",").map(Number)
                 : [],
+            ...this.pending,
         };
         this.flush();
     }

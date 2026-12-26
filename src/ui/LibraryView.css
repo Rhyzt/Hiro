@@ -358,7 +358,8 @@
     background: var(--bg-elevated);
 }
 
-.lib-sidebar-item.active {
+.lib-sidebar-item.active,
+.lib-sidebar-item.active:hover:not(:disabled) {
     background: var(--accent-strong);
     border-color: var(--accent);
 }
@@ -425,7 +426,8 @@
     color: var(--text-primary);
 }
 
-.lib-sidebar-key.active {
+.lib-sidebar-key.active,
+.lib-sidebar-key.active:hover:not(:disabled) {
     background: var(--accent-strong);
     border-color: var(--accent);
     color: #ffffff;
@@ -497,7 +499,8 @@
     background: var(--bg-elevated);
 }
 
-.set-card.selected {
+.set-card.selected,
+.set-card.selected:hover:not(:disabled) {
     border-color: var(--accent);
     background: rgba(var(--accent-rgb), 0.14);
 }

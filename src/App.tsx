@@ -111,7 +111,7 @@ import {
 import { writeClipboardText } from "./platform/clipboard";
 import { convertedAudioOffset } from "./core/convertChart";
 import { mapEntryKey } from "./core/library";
-import { shiftChartIndexKeys } from "./core/mapData";
+import { shiftChartIndexKeys, type CopiedChartFile } from "./core/mapData";
 import {
     clampDockWindows,
     closeDockWindow,
@@ -282,7 +282,12 @@ import { UpdateNotice } from "./ui/UpdateNotice";
 import { ReleaseNotesModal } from "./ui/ReleaseNotesModal";
 import { MetronomeScheduler } from "./platform/metronome";
 import { ChatSound } from "./platform/chatSound";
-import { MAX_CHAT_POPUPS, newChatMessages } from "./app/chatPopups";
+import {
+    isNewFromOthers,
+    lastChatId,
+    MAX_CHAT_POPUPS,
+    newChatMessages,
+} from "./app/chatPopups";
 import { memberColor } from "./core/collab/roster";
 import { ChatPopups, type ChatPopup } from "./ui/ChatPopups";
 import {
@@ -657,6 +662,7 @@ export default function App() {
         reloadCleanActiveMap,
         persistSectionsForMap,
         shiftSectionsAfterChartRemoval,
+        copySectionsToCopies,
         applyActiveSmTextUpdate,
         withSaveLock,
         externalChange,
@@ -1120,6 +1126,7 @@ export default function App() {
         showStageToast,
         seedImportedMapOffsets,
         onMapConverted: copyMapDataToConverted,
+        onChartsCopied: copyMapDataToCopies,
         collabHasOthers: collabMembers.some((m) => !m.isSelf),
         missingAudioOpen,
         onMissingAudioDrop: receiveMissingAudioDrop,
@@ -1783,6 +1790,25 @@ export default function App() {
         );
     }
 
+    function copyMapDataToCopies(
+        files: readonly CopiedChartFile[],
+        sourceLibraryKind: string,
+        targetLibraryKind: string,
+    ) {
+        copySectionsToCopies(files);
+        for (const { from, to } of files) {
+            chartSessionBridge.setMapAudioOffset(
+                to,
+                convertedAudioOffset(
+                    sourceLibraryKind,
+                    mapAudioOffsets[normalizeMapAudioOffsetKey(from)] ?? null,
+                    targetLibraryKind,
+                    settings.libraryAudioOffsets,
+                ),
+            );
+        }
+    }
+
     const {
         keyboardMode,
         setKeyboardMode,
@@ -2383,12 +2409,11 @@ export default function App() {
         visibleDockIds.has("collab") &&
         collabTab === "chat";
     const collabLines = collabUi.chat;
-    const lastCollabLine =
-        collabLines.length > 0 ? collabLines[collabLines.length - 1] : null;
-    const collabSelfClientId = collabUi.self?.clientId;
-    // The last chat line read (and the last one announced)
-    const [collabSeenKey, setCollabSeenKey] = useState<string | null>(null);
-    const announcedLineRef = useRef<string | null>(null);
+    const lastCollabMessage = lastChatId(collabLines);
+    const collabSelfUid = collabUi.self?.uid;
+    // The last chat message read (and the last one announced)
+    const [collabSeenId, setCollabSeenId] = useState(0);
+    const announcedMessageRef = useRef(0);
     const [chatPopups, setChatPopups] = useState<ChatPopup[]>([]);
     const wasInCollabRef = useRef(false);
 
@@ -2413,23 +2438,23 @@ export default function App() {
         const justStarted = collabInSession && !wasInCollabRef.current;
         wasInCollabRef.current = collabInSession;
         if (!collabInSession) {
-            announcedLineRef.current = null;
+            announcedMessageRef.current = 0;
             collabDraftRef.current = "";
             setChatPopups([]);
-            setCollabSeenKey(null);
+            setCollabSeenId(0);
             return;
         }
         if (justStarted) {
-            announcedLineRef.current = lastCollabLine?.key ?? null;
-            setCollabSeenKey(lastCollabLine?.key ?? null);
+            announcedMessageRef.current = lastCollabMessage;
+            setCollabSeenId(lastCollabMessage);
             return;
         }
-        const lastKey = announcedLineRef.current;
-        if (lastCollabLine === null || lastCollabLine.key === lastKey) return;
-        announcedLineRef.current = lastCollabLine.key;
+        const lastId = announcedMessageRef.current;
+        if (lastCollabMessage <= lastId) return;
+        announcedMessageRef.current = lastCollabMessage;
         // Showcase is for recording: nothing pops up or sounds there
         if (collabChatVisible || showcaseOpen) return;
-        const messages = newChatMessages(collabLines, lastKey, collabSelfClientId);
+        const messages = newChatMessages(collabLines, lastId, collabSelfUid);
         if (messages.length === 0) return;
         if (sideMode !== "playtest") {
             chatSound.play(
@@ -2453,28 +2478,21 @@ export default function App() {
             };
         });
         setChatPopups((prev) => [...prev, ...added].slice(-MAX_CHAT_POPUPS));
-    }, [collabInSession, lastCollabLine]);
+    }, [collabInSession, lastCollabMessage]);
 
     useEffect(() => {
         if (!collabChatVisible) return;
-        setCollabSeenKey(lastCollabLine?.key ?? null);
+        setCollabSeenId(lastCollabMessage);
         setChatPopups([]);
-    }, [collabChatVisible, lastCollabLine]);
+    }, [collabChatVisible, lastCollabMessage]);
 
-    const collabUnread = useMemo(() => {
-        const seen =
-            collabSeenKey === null
-                ? -1
-                : collabLines.findIndex((l) => l.key === collabSeenKey);
-        let count = 0;
-        for (let i = seen + 1; i < collabLines.length; i++) {
-            const line = collabLines[i];
-            if (line.kind === "message" && line.entry.clientId !== collabSelfClientId) {
-                count++;
-            }
-        }
-        return count;
-    }, [collabLines, collabSeenKey, collabSelfClientId]);
+    const collabUnread = useMemo(
+        () =>
+            collabLines.filter((line) =>
+                isNewFromOthers(line, collabSeenId, collabSelfUid),
+            ).length,
+        [collabLines, collabSeenId, collabSelfUid],
+    );
 
     // Host: each new join request is announced once
     const announcedRequestsRef = useRef(new Set<number>());

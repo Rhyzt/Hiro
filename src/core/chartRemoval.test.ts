@@ -181,15 +181,29 @@ describe("planSmChartDeletion", () => {
         ).toEqual({ kind: "chart", chartIndex: 1 });
     });
 
-    it("refuses when the library lists the chart at another position", () => {
+    it("finds by its name a chart the library lists at another position", () => {
+        // Etterna's cache.db keeps its own order
         const [, hard] = parseSmCharts(SM_TEXT);
-        expect(() =>
+        expect(
             planSmChartDeletion(SM_TEXT, {
                 chartIndex: 2,
                 keyCount: 4,
                 diffName: hard.chart.metadata.diffName,
             }),
-        ).toThrow(/different position/);
+        ).toEqual({ kind: "chart", chartIndex: 1 });
+    });
+
+    it("refuses it when the name does not tell which one it is", () => {
+        const twice = SM_TEXT + smChart("Hard", 9, "0011\n1100\n0000\n0000");
+        for (const diffName of ["Hard 9", "Hard"]) {
+            expect(() =>
+                planSmChartDeletion(twice, {
+                    chartIndex: 0,
+                    keyCount: 4,
+                    diffName,
+                }),
+            ).toThrow(/different position/);
+        }
     });
 });
 

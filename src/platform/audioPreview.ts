@@ -9,7 +9,8 @@ interface AudioPreviewInfo {
 }
 
 export type PreviewStartResult =
-    | { status: "playing"; previewTimeMs: number }
+    // `audioPath`: the file that sounds
+    | { status: "playing"; previewTimeMs: number; audioPath: string }
     | { status: "unavailable" }
     | { status: "cancelled" };
 
@@ -65,7 +66,6 @@ export class AudioPreviewPlayer {
     private audio: HTMLAudioElement | null = null;
     private objectUrl: string | null = null;
     private currentAudioKey: string | null = null;
-    private currentAudioPath: string | null = null;
     // MP3 files play from the exact frame of each position, as a slice of the
     // file: the element's own seeking is not accurate in them
     private mp3: { blob: Blob; index: Mp3FrameIndex } | null = null;
@@ -121,11 +121,6 @@ export class AudioPreviewPlayer {
         if (previousUrl) URL.revokeObjectURL(previousUrl);
     }
 
-    // File being played, or null
-    get audioPath(): string | null {
-        return this.currentAudioPath;
-    }
-
     private clearPlayback(): void {
         this.unregisterSink?.();
         this.unregisterSink = null;
@@ -141,7 +136,6 @@ export class AudioPreviewPlayer {
             this.objectUrl = null;
         }
         this.currentAudioKey = null;
-        this.currentAudioPath = null;
         this.currentMapPath = null;
         this.mp3 = null;
         this.baseMs = 0;
@@ -188,6 +182,7 @@ export class AudioPreviewPlayer {
                 return {
                     status: "playing",
                     previewTimeMs: Math.round(this.previewStartSec * 1000),
+                    audioPath: info.audioPath,
                 };
             }
 
@@ -204,7 +199,6 @@ export class AudioPreviewPlayer {
 
             this.audio = audio;
             this.currentAudioKey = nextKey;
-            this.currentAudioPath = info.audioPath;
             this.unregisterSink = registerAudioSink(audio);
 
             if (index) {
@@ -248,9 +242,12 @@ export class AudioPreviewPlayer {
             return {
                 status: "playing",
                 previewTimeMs: Math.round(startSec * 1000),
+                audioPath: info.audioPath,
             };
         } catch {
-            if (token === this.token) this.clearPlayback();
+            // Stopping it as it starts also ends up here
+            if (token !== this.token) return { status: "cancelled" };
+            this.clearPlayback();
             return { status: "unavailable" };
         }
     }

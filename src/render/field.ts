@@ -1604,6 +1604,9 @@ export function drawField(
     // Beats inside a warp: no time passes there, so the lines above, which come
     // from the timing points, skip them
     if (smFrame && smLinesFit && chart.smTiming) {
+        // Under #SCROLLS 0 every line falls on the same row and none is drawn
+        const MAX_WARP_STEPS_FRAME = 10_000;
+        let warpSteps = 0;
         const divisor = view.snapDivisor;
         for (const mk of getCachedSmGimmickMarkers(chart.smTiming)) {
             if (mk.kind !== "warp") continue;
@@ -1621,8 +1624,10 @@ export function drawField(
                 );
                 for (
                     let n = first;
-                    n <= last && totalGridEmitted < MAX_GRID_LINES_FRAME;
-                    n++
+                    n <= last &&
+                    totalGridEmitted < MAX_GRID_LINES_FRAME &&
+                    warpSteps < MAX_WARP_STEPS_FRAME;
+                    n++, warpSteps++
                 ) {
                     const lineDivisor = resolveGridLineDivisor(n, divisor);
                     const kind: GridKind =

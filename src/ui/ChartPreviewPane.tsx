@@ -58,6 +58,8 @@ interface ChartPreviewPaneProps {
     audio: AudioPreviewPlayer;
     // Audio preview of this difficulty
     audioStatus: "idle" | "loading" | "playing" | "unavailable";
+    // File that sounds, or null
+    audioPath: string | null;
     closing: boolean;
     onClose: () => void;
 }
@@ -74,6 +76,7 @@ export function ChartPreviewPane({
     settings,
     audio,
     audioStatus,
+    audioPath,
     closing,
     onClose,
 }: ChartPreviewPaneProps) {
@@ -117,17 +120,16 @@ export function ChartPreviewPane({
     const isStepMania = /\.(sm|ssc)$/i.test(mapPath);
     useEffect(() => {
         setPrimingMs(0);
-        const path = audio.audioPath;
-        if (!isStepMania || audioStatus !== "playing" || !path) return;
-        if (!path.toLowerCase().endsWith(".mp3")) return;
+        if (!isStepMania || audioStatus !== "playing" || !audioPath) return;
+        if (!audioPath.toLowerCase().endsWith(".mp3")) return;
         let cancelled = false;
-        void detectAudioPrimingMs(path).then((ms) => {
+        void detectAudioPrimingMs(audioPath).then((ms) => {
             if (!cancelled) setPrimingMs(Math.max(0, ms));
         });
         return () => {
             cancelled = true;
         };
-    }, [audio, audioStatus, isStepMania, mapPath]);
+    }, [audioPath, audioStatus, isStepMania, mapPath]);
 
     const chart = load.status === "ready" ? load.chart : null;
     const scene = useMemo(() => {

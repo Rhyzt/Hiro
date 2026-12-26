@@ -1,6 +1,10 @@
 import { parseCheckPrefsStore, type MapCheckPrefs } from "./checks";
 import { relativePathInside } from "./openMap";
-import { parseSectionStore, type ChartSection } from "./sections";
+import {
+    normalizeMapSectionKey,
+    parseSectionStore,
+    type ChartSection,
+} from "./sections";
 import { parseMapAudioOffsetStore } from "./settings";
 import {
     emptyUsageTotals,
@@ -113,6 +117,43 @@ export function shiftChartIndexKeys<T>(
         if (next !== null) out[next] = value;
     }
     return changed ? out : (slice as Record<string, T>);
+}
+
+// A chart file copied to another place. `cutIndex`: only that chart of a .sm /
+// .ssc was copied, and it is the first one of the new file.
+export interface CopiedChartFile {
+    from: string;
+    to: string;
+    cutIndex?: number;
+}
+
+// Gives the copies the entries of their originals. What older files left at
+// the new paths goes.
+export function copyChartKeys<T>(
+    slice: Readonly<Record<string, T>>,
+    files: readonly CopiedChartFile[],
+): Record<string, T> {
+    const entries = Object.entries(slice);
+    const replaced = new Set(files.map((f) => normalizeKeyPath(f.to)));
+    const out = Object.fromEntries(
+        entries.filter(
+            ([key]) => !replaced.has(normalizeKeyPath(mapDataKeyPath(key))),
+        ),
+    );
+    for (const { from, to, cutIndex } of files) {
+        const source = normalizeKeyPath(from);
+        for (const [key, value] of entries) {
+            const path = mapDataKeyPath(key);
+            if (normalizeKeyPath(path) !== source) continue;
+            const index = key.slice(path.length);
+            if (cutIndex === undefined) {
+                out[normalizeMapSectionKey(`${to}${index}`)] = value;
+            } else if (index === `#${cutIndex}`) {
+                out[normalizeMapSectionKey(`${to}#0`)] = value;
+            }
+        }
+    }
+    return out;
 }
 
 // Every distinct map path referenced by the data

@@ -181,6 +181,19 @@ describe("key lights", () => {
         expect(drawLight({ stageLight }, 0).calls).toHaveLength(0);
     });
 
+    it("draws the skin's light in a keymode without images of its own", () => {
+        const noSprites = { sprites: undefined };
+        const lit = drawLight({
+            ...noSprites,
+            stageLight: { frames: [LIGHT] },
+        });
+        expect(lit.beam).toBe(false);
+        expect(lit.calls.map((c) => c.source)).toEqual([lightImage]);
+        const off = drawLight({ ...noSprites, stageLight: { frames: [] } });
+        expect(off.beam).toBe(false);
+        expect(drawLight(noSprites).beam).toBe(true);
+    });
+
     it("draws nothing when the skin turns its light off", () => {
         const off = drawLight({ stageLight: { frames: [] } });
         expect(off.beam).toBe(false);

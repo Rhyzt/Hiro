@@ -1273,6 +1273,27 @@ export function parseSmChartAt(
     return pool.find((p) => p.chartIndex === chartIndex) ?? pool[0];
 }
 
+// The chart a library lists at `chartIndex`, for edits that must not touch
+// another one. Where the file has a different chart there (Etterna's cache.db
+// order), it is the only one with that name; null when none or several have it.
+export function findListedSmChart(
+    text: string,
+    chartIndex: number,
+    listed: SmChartMatchHint,
+): SmParsedChart | null {
+    const found = parseSmChartAt(text, chartIndex, listed);
+    if (found.chartIndex === chartIndex) return found;
+    const name = normalizeDiffForMatch(listed.diffName ?? "");
+    if (name === "") return null;
+    const named = parseSmCharts(text).filter(
+        (c) =>
+            (listed.keyCount === undefined ||
+                c.chart.keyCount === listed.keyCount) &&
+            smDiffCandidates(c).full.includes(name),
+    );
+    return named.length === 1 ? named[0] : null;
+}
+
 // ---------------------------------------------------------------------------
 // In-place .sm / .ssc writers
 // ---------------------------------------------------------------------------
@@ -2606,6 +2627,9 @@ export function exportSmCharts(charts: readonly Chart[]): string {
         ...formatSmDisplayBpmLines(headerTiming),
         ...(headerTiming.stops.length > 0
             ? [`#STOPS:${formatSmBeatValueList(headerTiming.stops)};`]
+            : []),
+        ...(headerTiming.delays.length > 0
+            ? [`#DELAYS:${formatSmBeatValueList(headerTiming.delays)};`]
             : []),
         ...(headerTiming.timeSignatures.length > 0
             ? [

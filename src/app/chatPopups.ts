@@ -1,23 +1,41 @@
 // Which chat messages show as a popup on the screen (ui/ChatPopups.tsx).
 
-import type { ChatEntry, ClientId } from "../core/collab/protocol";
+import type { ChatEntry } from "../core/collab/protocol";
 import type { ChatLine } from "./useCollabSession";
 
 export const MAX_CHAT_POPUPS = 3;
 
-// What the others wrote after the line `lastKey`, oldest first. Without
-// that line (null: the chat was empty; or it is no longer kept) only the
-// last ones count.
+// Id of the newest message (0: none). They only go up within a session, and
+// a reconnection keeps them; it drops the pings and changes the client ids.
+export function lastChatId(lines: readonly ChatLine[]): number {
+    for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i];
+        if (line.kind === "message") return line.entry.id;
+    }
+    return 0;
+}
+
+// Whether someone else wrote `line` after the message `lastId`
+export function isNewFromOthers(
+    line: ChatLine,
+    lastId: number,
+    selfUid: string | undefined,
+): line is Extract<ChatLine, { kind: "message" }> {
+    return (
+        line.kind === "message" &&
+        line.entry.id > lastId &&
+        line.entry.uid !== selfUid
+    );
+}
+
+// What the others wrote after the message `lastId`, oldest first (only the
+// last ones)
 export function newChatMessages(
     lines: readonly ChatLine[],
-    lastKey: string | null,
-    self: ClientId | undefined,
+    lastId: number,
+    selfUid: string | undefined,
 ): ChatEntry[] {
-    const last = lines.findIndex((l) => l.key === lastKey);
     return lines
-        .slice(last + 1)
-        .flatMap((l) =>
-            l.kind === "message" && l.entry.clientId !== self ? [l.entry] : [],
-        )
+        .flatMap((l) => (isNewFromOthers(l, lastId, selfUid) ? [l.entry] : []))
         .slice(-MAX_CHAT_POPUPS);
 }

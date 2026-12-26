@@ -158,6 +158,26 @@ HitObjects:
         );
     });
 
+    it("quotes the names YAML would read as something else", () => {
+        const base = parseQua(SAMPLE_QUA);
+        const lineFor = (title: string) => {
+            const text = writeQua({
+                ...base,
+                metadata: { ...base.metadata, title },
+            });
+            expect(parseQua(text).metadata.title).toBe(title);
+            return text.split("\n").find((l) => l.startsWith("Title:"));
+        };
+        for (const title of ["-", "- Foo", "- ", "null", "Null", "NULL"]) {
+            const clean = title.trim() === title ? title : title.trim();
+            expect(lineFor(clean)).toBe(`Title: '${clean}'`);
+        }
+        // The rest is written as before
+        for (const title of ["-Foo", "Foo - Bar", "nullify", "true", "123"]) {
+            expect(lineFor(title)).toBe(`Title: ${title}`);
+        }
+    });
+
     it("keeps unknown top-level fields, editor layers and hidden timing lines", () => {
         const richQua = `AudioFile: audio.mp3
 BackgroundFile: bg.jpg

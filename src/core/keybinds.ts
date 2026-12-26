@@ -1028,16 +1028,24 @@ export function sanitizeShortcutOverrides(
     }
     // An action that kept its default key loses it when the user already gave
     // that key to another action (e.g. a default added in a later version
-    // that an older custom binding already uses), as setShortcut would
+    // that an older custom binding already uses), as setShortcut would. The
+    // playtest pause had Shift+P before: it stays there if it can.
+    const usedBy = (action: ShortcutAction, combo: ShortcutCombo) =>
+        SHORTCUT_DEFINITIONS.some(
+            (other) =>
+                other.action !== action &&
+                shortcutsShareScreen(other.action, action) &&
+                sameCombo(out[other.action], combo),
+        );
     for (const def of SHORTCUT_DEFINITIONS) {
         if (def.action in out || def.defaultCombo === null) continue;
-        const taken = SHORTCUT_DEFINITIONS.some(
-            (other) =>
-                other.action !== def.action &&
-                shortcutsShareScreen(other.action, def.action) &&
-                sameCombo(out[other.action], def.defaultCombo),
-        );
-        if (taken) out[def.action] = null;
+        if (!usedBy(def.action, def.defaultCombo)) continue;
+        out[def.action] =
+            oldPlaytestPause &&
+            def.action === "playtestPause" &&
+            !usedBy(def.action, OLD_PLAYTEST_PAUSE)
+                ? { ...OLD_PLAYTEST_PAUSE }
+                : null;
     }
     return out;
 }

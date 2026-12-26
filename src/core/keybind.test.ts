@@ -265,11 +265,27 @@ describe("playtest pause key", () => {
         );
     });
 
+    it("stays on Shift+P when another action has Shift+Space", () => {
+        const saved = { save: SHIFT_SPACE };
+        expect(upgraded(saved)).toEqual(SHIFT_P);
+        // Kept once saved by this version
+        const loaded = sanitizeShortcutOverrides(saved, true);
+        expect(sanitizeShortcutOverrides(loaded)).toEqual(loaded);
+        // Both are taken
+        expect(upgraded({ ...saved, undo: SHIFT_P })).toBeNull();
+        expect(
+            upgraded({ ...saved, undo: SHIFT_P, playtestPause: null }),
+        ).toBeNull();
+        // Shift+P was never its default there
+        expect(
+            resolveShortcuts(sanitizeShortcutOverrides(saved)).playtestPause,
+        ).toBeNull();
+    });
+
     it("keeps a key the mapper chose or removed", () => {
         const custom = { code: "KeyG", ctrl: true };
         expect(upgraded({ playtestPause: custom })).toEqual(custom);
         expect(upgraded({ playtestPause: null })).toBeNull();
-        expect(upgraded({ save: SHIFT_SPACE })).toBeNull();
         // Removed after the change, with Shift+P on another action
         const removed = { save: SHIFT_P, playtestPause: null };
         expect(sanitizeShortcutOverrides(removed)).toEqual(removed);

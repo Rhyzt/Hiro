@@ -6,6 +6,7 @@ import {
     type Dispatch,
     type SetStateAction,
 } from "react";
+import { flushSync } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
     convertMapToUtf8,
@@ -110,7 +111,11 @@ import {
     saveMap,
 } from "../core/saveMap";
 import { normalizeMapSectionKey, type ChartSection } from "../core/sections";
-import { shiftChartIndexKeys } from "../core/mapData";
+import {
+    copyChartKeys,
+    shiftChartIndexKeys,
+    type CopiedChartFile,
+} from "../core/mapData";
 import {
     MAX_COLLAB_WHITELIST,
     type CollabWhitelistEntry,
@@ -530,6 +535,8 @@ export interface UseChartSessionResult {
         mapPath: string,
         removedIndex: number,
     ) => void;
+    // Charts copied to another library keep their sections
+    copySectionsToCopies: (files: readonly CopiedChartFile[]) => void;
     applyActiveSmTextUpdate: (mapPath: string, updatedText: string) => void;
     // Runs a write to the open map file exclusively: waits for a save or
     // autosave in progress and keeps new ones out until it finishes
@@ -2005,6 +2012,13 @@ export function useChartSession(
         saveSectionStoreToStorage(nextStore);
     }
 
+    function copySectionsToCopies(files: readonly CopiedChartFile[]) {
+        const nextStore = copyChartKeys(sectionStoreRef.current, files);
+        sectionStoreRef.current = nextStore;
+        setSectionStore(nextStore);
+        saveSectionStoreToStorage(nextStore);
+    }
+
     async function reloadCleanActiveMap(active: Session) {
         // A reload would end the collab session: show the usual "changed on
         // disk" notice instead, and let the mapper decide
@@ -2391,60 +2405,64 @@ export function useChartSession(
                     editor.onEntryKeyChanged(session.entryKey, nextEntryKey);
                 }
 
-                setSession((s) =>
-                    s && s.mapPath === mapPath
-                        ? {
-                              ...s,
-                              format: "ssc",
-                              mapPath: targetPath,
-                              backupDir: targetBackupDir,
-                              known: result.known,
-                              chartIndex,
-                              entryKey: nextEntryKey,
-                          }
-                        : s,
-                );
-                dismissedExternalRef.current = null;
-                setExternalChange(null);
-                if (collab.isActive()) {
-                    // The session goes on: the new file text reaches every
-                    // mapper as an edit (not an Undo step). Edits that came
-                    // in during the save are kept, and stay unsaved.
-                    const unchangedMeanwhile = chartRef.current === toSave;
-                    collab.commit(() => committedChart, {
-                        base: toSave,
-                        skipUnchanged: true,
-                        skipUndo: true,
-                    });
-                    const view = collab.getView();
-                    setSavedChart(
-                        unchangedMeanwhile && view !== null ? view : committedChart,
+                // Rendered before the save lock is released: a Ctrl+S waiting
+                // for it reads these from the refs, and would convert again
+                flushSync(() => {
+                    setSession((s) =>
+                        s && s.mapPath === mapPath
+                            ? {
+                                  ...s,
+                                  format: "ssc",
+                                  mapPath: targetPath,
+                                  backupDir: targetBackupDir,
+                                  known: result.known,
+                                  chartIndex,
+                                  entryKey: nextEntryKey,
+                              }
+                            : s,
                     );
-                    collab.breakMerge();
-                } else {
-                    setSavedChart(committedChart);
-                    // Edits that came in during the save are one step, unsaved
-                    setHistory((h) => {
-                        const next = keepEditsOnSsc(
-                            committedChart,
-                            toSave,
-                            h.present.chart,
+                    dismissedExternalRef.current = null;
+                    setExternalChange(null);
+                    if (collab.isActive()) {
+                        // The session goes on: the new file text reaches every
+                        // mapper as an edit (not an Undo step). Edits that came
+                        // in during the save are kept, and stay unsaved.
+                        const unchangedMeanwhile = chartRef.current === toSave;
+                        collab.commit(() => committedChart, {
+                            base: toSave,
+                            skipUnchanged: true,
+                            skipUndo: true,
+                        });
+                        const view = collab.getView();
+                        setSavedChart(
+                            unchangedMeanwhile && view !== null ? view : committedChart,
                         );
-                        const ids = pruneSelectedIds(next, h.present.selectedIds);
-                        return commitChart(
-                            createEditorHistory(
+                        collab.breakMerge();
+                    } else {
+                        setSavedChart(committedChart);
+                        // Edits that came in during the save are one step, unsaved
+                        setHistory((h) => {
+                            const next = keepEditsOnSsc(
                                 committedChart,
-                                pruneSelectedIds(committedChart, ids),
-                            ),
-                            next,
-                            {
-                                selectedIds: ids,
-                                describeChart: describeChartChange,
-                            },
-                        );
-                    });
-                }
-                setLastSave({ entryKey: nextEntryKey, at: Date.now() });
+                                toSave,
+                                h.present.chart,
+                            );
+                            const ids = pruneSelectedIds(next, h.present.selectedIds);
+                            return commitChart(
+                                createEditorHistory(
+                                    committedChart,
+                                    pruneSelectedIds(committedChart, ids),
+                                ),
+                                next,
+                                {
+                                    selectedIds: ids,
+                                    describeChart: describeChartChange,
+                                },
+                            );
+                        });
+                    }
+                    setLastSave({ entryKey: nextEntryKey, at: Date.now() });
+                });
 
                 libraryAccess.recordRecent({
                     mapPath: targetPath,
@@ -3326,8 +3344,8 @@ export function useChartSession(
                               audioPath: lazerMedia.audioPath ?? undefined,
                               backgroundPath:
                                   lazerMedia.backgroundPath ?? undefined,
+                              videoPath: lazerMedia.videoPath ?? undefined,
                           },
-                          videoPath: lazerMedia.videoPath ?? undefined,
                       }
                     : {}),
             });
@@ -3995,6 +4013,7 @@ export function useChartSession(
         reloadCleanActiveMap,
         persistSectionsForMap,
         shiftSectionsAfterChartRemoval,
+        copySectionsToCopies,
         applyActiveSmTextUpdate,
         withSaveLock,
         externalChange,

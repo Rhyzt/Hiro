@@ -671,6 +671,43 @@ describe("groups around a stop or delay", () => {
         expect(saved(landed)).toEqual(["1@5", "2@6", "3@7"]);
     });
 
+    it("pastes them on the same beats", () => {
+        for (const tags of ["#STOPS:9=0.3;", "#DELAYS:9=0.3;", "#STOPS:8.5=1;"]) {
+            const chart = stopped(tags);
+            const clip = copyNotes(chart.notes, all(chart), chart.smTiming);
+            const at = (beat: number) =>
+                getCachedSmBeatClock(chart.smTiming!).beatToMs(beat);
+            for (const beat of [7, 8]) {
+                expect(
+                    saved(pasteNotes(chart, clip, at(beat)).chart),
+                    `${tags} at ${beat}`,
+                ).toEqual([
+                    "0@4",
+                    "1@5",
+                    "2@6",
+                    `0@${beat}`,
+                    `1@${beat + 1}`,
+                    `2@${beat + 2}`,
+                ]);
+            }
+        }
+        // Copied from around a stop to a place without one
+        const chart = stopped("#STOPS:5=0.3;");
+        const clip = copyNotes(chart.notes, all(chart), chart.smTiming);
+        const ms = getCachedSmBeatClock(chart.smTiming!).beatToMs(8);
+        expect(saved(pasteNotes(chart, clip, ms).chart).slice(3)).toEqual([
+            "0@8",
+            "1@9",
+            "2@10",
+        ]);
+        // And by ms where none is in the way
+        const far = stopped("#STOPS:3=0.3;");
+        const plain = copyNotes(far.notes, all(far), far.smTiming);
+        const pasted = pasteNotes(far, plain, 5000).chart.notes.slice(3);
+        expect(pasted.map((n) => n.time)).toEqual([5000, 5500, 6000]);
+        expect(pasted.every((n) => n.smBeat === undefined)).toBe(true);
+    });
+
     it("moves by ms away from them", () => {
         const chart = stopped("#STOPS:9=0.3;");
         const moved = moveNotes(chart, all(chart), 0, 125, undefined, 0.25);
@@ -679,10 +716,15 @@ describe("groups around a stop or delay", () => {
     });
 });
 
+const beatOfSpot = (
+    clock: NonNullable<ReturnType<typeof smWarpClock>>,
+    spot: SmSpot,
+) => spot.beat ?? clock.msToBeat(spot.time);
+
 describe("snapping on and around warps", () => {
     const chart = chartWith([EMPTY], "#BPMS:0=120;\n#WARPS:4.25=2.5;");
     const clock = smWarpClock(chart.smTiming)!;
-    const beatOf = (s: SmSpot) => s.beat ?? clock.msToBeat(s.time);
+    const beatOf = (s: SmSpot) => beatOfSpot(clock, s);
     const snap = (beat: number, divisor: number) =>
         beatOf(
             smSnapSpot(
@@ -715,6 +757,19 @@ describe("snapping on and around warps", () => {
         // Beat 7 is a line although the warp ends off the beat
         expect(snap(6.9, 1)).toBeCloseTo(7, 6);
         expect(snap(6.76, 2)).toBeCloseTo(6.75, 6);
+    });
+
+    it("takes the nearest of two warps", () => {
+        const two = chartWith([EMPTY], "#BPMS:0=120;\n#WARPS:8.25=4,14=2;");
+        const c = smWarpClock(two.smTiming)!;
+        const near = (beat: number) =>
+            beatOfSpot(
+                c,
+                smSnapSpot(c, chartGridPoints(two), 1, c.beatToMs(beat), beat),
+            );
+        expect(near(12.3)).toBeCloseTo(12.25, 6);
+        expect(near(12.9)).toBeCloseTo(13, 6);
+        expect(near(13.8)).toBeCloseTo(14, 6);
     });
 
     it("stops on the row of a stop in the middle of a warp", () => {

@@ -121,6 +121,16 @@ describe("PresenceOutbox", () => {
         expect(sent).toHaveLength(2);
     });
 
+    it("keeps what was waiting to be sent when someone joins", () => {
+        const { clock, sent, box } = outbox();
+        box.setCursor({ time: 10, x: 0 });
+        box.setCursor({ time: 20, x: 1 });
+        box.setSelection(new Set([5]));
+        box.resendAll();
+        clock.advance(PRESENCE_INTERVAL_MS);
+        expect(sent[1]).toEqual({ cursor: { time: 20, x: 1 }, selection: [5] });
+    });
+
     it("sends AFK once per change and again for a newcomer", () => {
         const { clock, sent, box } = outbox();
         box.setAfk(false);

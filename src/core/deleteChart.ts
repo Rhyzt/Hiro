@@ -1,7 +1,7 @@
 import { planBackup } from "./backup";
 import { detectChartFormat, extensionForFormat } from "./formats/chartFormat";
 import {
-    parseSmChartAt,
+    findListedSmChart,
     parseSmCharts,
     removeSmChartFromText,
 } from "./formats/sm";
@@ -10,7 +10,8 @@ import { ensureOriginal, type FileOps } from "./saveMap";
 import { readTextStrict } from "./textEncoding";
 
 // How one library difficulty is deleted: its whole file (.osu / .qua, or a
-// .sm / .ssc holding a single chart), or only its chart inside a .sm / .ssc
+// .sm / .ssc holding a single chart), or only its chart inside a .sm / .ssc.
+// `chartIndex` is its position in the file: the library may list it at another.
 export type ChartDeletePlan =
     { kind: "file" } | { kind: "chart"; chartIndex: number };
 
@@ -21,23 +22,23 @@ export interface DeletableChartEntry {
 }
 
 // Throws when the library lists the chart at a different position than the
-// file holds it (e.g. an outdated cache), so the wrong chart is never removed
+// file holds it and its name does not tell which one it is, so the wrong chart
+// is never removed
 export function planSmChartDeletion(
     text: string,
     entry: DeletableChartEntry,
 ): ChartDeletePlan {
     if (parseSmCharts(text).length <= 1) return { kind: "file" };
-    const index = entry.chartIndex ?? 0;
-    const resolved = parseSmChartAt(text, index, {
+    const resolved = findListedSmChart(text, entry.chartIndex ?? 0, {
         keyCount: entry.keyCount,
         diffName: entry.diffName,
     });
-    if (resolved.chartIndex !== index) {
+    if (resolved === null) {
         throw new Error(
             `[${entry.diffName}] is listed at a different position than it has in its file, so Hiro will not remove it. Rescan the library and try again.`,
         );
     }
-    return { kind: "chart", chartIndex: index };
+    return { kind: "chart", chartIndex: resolved.chartIndex };
 }
 
 // A .ssc chart the Library does not list because a .sm of the same folder has
@@ -74,7 +75,8 @@ export function twinsToDelete(
     );
 }
 
-// A chart cut out of its file: the later ones of that file moved down by one
+// A chart cut out of its file, at the position the library listed it: the
+// later ones of that file moved down by one
 export interface ChartCut {
     mapPath: string;
     chartIndex: number;

@@ -3,6 +3,7 @@ import {
     analyzeExportCompatibility,
     collectExportAssets,
     DEFAULT_CONVERTED_OSU_DIFFICULTY,
+    hasSilentKeySound,
 } from "./exportChart";
 import { parseChartText, serializeChartText } from "./formats/chartFormat";
 import { osuWholeMsNotes } from "./formats/osu";
@@ -108,6 +109,22 @@ function hasOwnSampleSettings(note: Note): boolean {
     );
 }
 
+// osu! plays 0x and negative SVs at 1x and keeps the others in this range;
+// Quaver plays them as they are
+const OSU_MIN_SV = 0.01;
+const OSU_MAX_SV = 10;
+
+function describeOddSvs(chart: Chart): string[] {
+    const odd = chart.svPoints.filter(
+        ({ multiplier: m }) =>
+            m < OSU_MIN_SV - 1e-9 || m > OSU_MAX_SV + 1e-9,
+    ).length;
+    if (odd === 0) return [];
+    return [
+        `${plural(odd, "SV")} will scroll differently: osu! plays 0x and negative SVs at 1x and keeps the rest from 0.01x to 10x, and Quaver plays them as they are`,
+    ];
+}
+
 function osuValue(
     lines: readonly string[] | undefined,
     key: string,
@@ -193,6 +210,7 @@ function reportOsuToQua(chart: Chart): ConversionReport {
             `BPMs are rounded to 3 decimals: beats move up to ${drift.toFixed(1)} ms`,
         );
     }
+    changed.push(...describeOddSvs(chart));
     if (tags.some((t) => t.includes(","))) {
         changed.push("Tags with commas are split into separate tags");
     }
@@ -227,6 +245,8 @@ function reportQuaToOsu(chart: Chart): ConversionReport {
             `Every key sound but the first of ${plural(layered, "note")}`,
         );
     }
+    const silent = chart.notes.filter(hasSilentKeySound).length;
+    if (silent > 0) lost.push(plural(silent, "silent key sound"));
     if (orig?.customAudioSamples?.some((s) => s.extra.length > 0)) {
         lost.push("The options of the custom audio samples");
     }
@@ -244,11 +264,13 @@ function reportQuaToOsu(chart: Chart): ConversionReport {
         lost.push(`Quaver data Hiro does not convert: ${blocks.join(", ")}`);
     }
 
+    const oddSvs = describeOddSvs(chart);
     if (orig?.bpmDoesNotAffectSv && chart.svPoints.length > 0) {
         changed.push(
-            "SVs are rewritten for osu!, where the BPM changes the scroll speed (it looks the same)",
+            `SVs are rewritten for osu!, where the BPM changes the scroll speed${oddSvs.length === 0 ? " (it looks the same)" : ""}`,
         );
     }
+    changed.push(...oddSvs);
     return { lost, changed };
 }
 
@@ -376,6 +398,13 @@ export function convertChart(
             target === "osu" ? difficulty : undefined,
         ),
     );
+    const early = adapted.notes.filter((n) => n.time < 0);
+    if (target === "qua" && early.length > 0) {
+        const first = early.reduce((min, n) => Math.min(min, n.time), 0);
+        throw new Error(
+            `${plural(early.length, "note is", "notes are")} before 0 ms (the first at ${first} ms), where Quaver cannot have notes. Move or delete ${early.length === 1 ? "it" : "them"} and convert the map again.`,
+        );
+    }
     const content = serializeChartText(target, adapted);
     const read = parseChartText(target, content);
     if (!readsBackAs(read, adapted)) {

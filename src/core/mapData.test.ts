@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    copyChartKeys,
     emptyMapData,
     findGoneMapPaths,
     libraryRootFor,
@@ -62,6 +63,41 @@ describe("map data file", () => {
         expect(Object.keys(parseSectionStore(legacy))).toEqual([
             "c:/songs/set/map.osu#2",
         ]);
+    });
+});
+
+describe("copyChartKeys", () => {
+    const slice = {
+        "c:/maps/set/a.osu": "a",
+        "c:/maps/set/s.ssc#0": "s0",
+        "c:/maps/set/s.ssc#2": "s2",
+        "c:/maps/set/s.ssc.osu": "other",
+        "d:/songs/set/a.osu": "old",
+        "d:/songs/set/b.osu": "old",
+    };
+
+    it("gives the copies what their originals have", () => {
+        const next = copyChartKeys(slice, [
+            { from: "C:\\maps\\Set\\a.osu", to: "D:\\Songs\\Set\\a.osu" },
+            { from: "C:\\maps\\Set\\b.osu", to: "D:\\Songs\\Set\\b.osu" },
+            { from: "C:\\maps\\Set\\s.ssc", to: "D:\\Songs\\Set\\s.ssc" },
+        ]);
+        expect(next).toEqual({
+            "c:/maps/set/a.osu": "a",
+            "c:/maps/set/s.ssc#0": "s0",
+            "c:/maps/set/s.ssc#2": "s2",
+            "c:/maps/set/s.ssc.osu": "other",
+            "d:/songs/set/a.osu": "a",
+            "d:/songs/set/s.ssc#0": "s0",
+            "d:/songs/set/s.ssc#2": "s2",
+        });
+    });
+
+    it("takes only the chart that was cut out, now the first one", () => {
+        const next = copyChartKeys(slice, [
+            { from: "C:/maps/Set/s.ssc", to: "D:/Songs/One/s.ssc", cutIndex: 2 },
+        ]);
+        expect(next).toEqual({ ...slice, "d:/songs/one/s.ssc#0": "s2" });
     });
 });
 

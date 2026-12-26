@@ -256,6 +256,76 @@ describe("convertChart", () => {
         );
     });
 
+    it("refuses notes before 0 ms, which Quaver cannot have", () => {
+        const chart = osu();
+        const early: Chart = {
+            ...chart,
+            notes: [
+                { id: 1, type: "rice", lane: 0, time: -120 },
+                { id: 2, type: "ln", lane: 1, time: -250, release: 300 },
+                { id: 3, type: "rice", lane: 2, time: 0 },
+            ],
+        };
+        expect(() => convertChart(early, "qua")).toThrow(
+            "2 notes are before 0 ms (the first at -250 ms), where Quaver cannot have notes.",
+        );
+    });
+
+    it("says that SVs osu! cannot play scroll in another way", () => {
+        const timing = (...svs: string[]) => [
+            "0,500,4,1,0,100,1,0",
+            ...svs.map((sv, i) => `${1000 * (i + 1)},${sv},4,1,0,100,0,0`),
+        ];
+        const fine = osu({ timing: timing("-1000", "-10", "-10000") });
+        expect(analyzeConversion(fine, "qua").changed).toEqual([]);
+        // Negative, 20x and 0.005x
+        const odd = osu({ timing: timing("50", "-5", "-20000", "-50") });
+        expect(analyzeConversion(odd, "qua").changed.join("\n")).toMatch(
+            /^3 SVs will scroll differently: osu! /,
+        );
+
+        const svs = (independent: boolean, ...multipliers: number[]) =>
+            analyzeConversion(
+                qua([
+                    ...(independent
+                        ? ["BPMDoesNotAffectScrollVelocity: true"]
+                        : []),
+                    "SliderVelocities:",
+                    ...multipliers.flatMap((m, i) => [
+                        `- StartTime: ${1000 * (i + 1)}`,
+                        `  Multiplier: ${m}`,
+                    ]),
+                ]),
+                "osu",
+            ).changed;
+        expect(svs(false, 0.01, 10, 2)).toEqual([]);
+        expect(svs(false, 0, -1, 2)).toHaveLength(1);
+        expect(svs(false, 0, -1, 2)[0]).toMatch(/^2 SVs will scroll/);
+        expect(svs(true, 2).join()).toContain("(it looks the same)");
+        const both = svs(true, 0, 2);
+        expect(both).toHaveLength(2);
+        expect(both.join()).not.toContain("looks the same");
+    });
+
+    it("reports the silent key sounds it leaves out", () => {
+        const chart = qua(
+            ["CustomAudioSamples:", "- Path: a.wav"],
+            [
+                "- StartTime: 500",
+                "  Lane: 1",
+                "  KeySounds:",
+                "  - Sample: 1",
+                "    Volume: 0",
+            ],
+        );
+        const made = convertChart(chart, "osu");
+        expect(made.chart.notes[0].sound ?? "").not.toContain("a.wav");
+        expect(made.assetFiles).not.toContain("a.wav");
+        expect(analyzeConversion(chart, "osu").lost).toEqual([
+            "1 silent key sound",
+        ]);
+    });
+
     it("converts long BPMs, long meters and other keymodes", () => {
         const chart = osu({
             keys: 5,

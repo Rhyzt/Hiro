@@ -12,6 +12,7 @@ import {
     isRangeOccupiedIndexed,
     noteRows,
     noteSoundFields,
+    ricesOnBody,
     stackedNote,
 } from "./edit";
 import {
@@ -120,14 +121,13 @@ export function swapLanes(
         if (note.lane !== laneA && note.lane !== laneB) continue;
         const newLane = note.lane === laneA ? laneB : laneA;
         changed = true;
-        // Excludes `ids` (not just the unlocked ones), as before
         if (
             isRangeOccupiedIndexed(
                 index,
                 newLane,
                 note.time,
                 noteEnd(note),
-                ids,
+                editable,
                 noteRows(chart, note),
                 stackedNote(note.type, riceOnLn),
             )
@@ -197,6 +197,7 @@ export function shuffleNotes(
         }
     }
 
+    const originals = new Map(selected.map((n) => [n.id, n]));
     const assignedLane = new Map<number, number>();
     const laneBusyUntil = new Array<number>(k).fill(-Infinity);
     // Selected notes already given a lane
@@ -290,12 +291,39 @@ export function shuffleNotes(
         }
 
         if (chordFailed) {
-            for (const note of chord) {
-                assignedLane.set(note.id, note.lane);
-                placed.push(note);
-                laneBusyUntil[note.lane] = Math.max(
-                    laneBusyUntil[note.lane],
-                    noteEnd(note),
+            // Back to its own lanes. A note already moved onto one of them goes
+            // back to its own too, and so on.
+            placed.push(...chord);
+            const back = [...chord];
+            for (let note = back.pop(); note; note = back.pop()) {
+                const { id, lane, time } = note;
+                assignedLane.set(id, lane);
+                placed[placed.findIndex((p) => p.id === id)] = note;
+                const stacked = stackedNote(note.type, riceOnLn);
+                for (const p of placed) {
+                    const original = originals.get(p.id);
+                    if (
+                        original &&
+                        original.lane !== p.lane &&
+                        isRangeOccupied(
+                            [p],
+                            lane,
+                            time,
+                            noteEnd(note),
+                            undefined,
+                            undefined,
+                            stacked,
+                        )
+                    ) {
+                        back.push(original);
+                    }
+                }
+            }
+            laneBusyUntil.fill(-Infinity);
+            for (const p of placed) {
+                laneBusyUntil[p.lane] = Math.max(
+                    laneBusyUntil[p.lane],
+                    noteEnd(p),
                 );
             }
         } else {
@@ -335,10 +363,24 @@ function toRowBeat(beat: number): number {
     return beatToRow(beat) / SM_ROWS_PER_BEAT;
 }
 
+// True when the new tail of a hold lands on one of the rices of its body
+function endsOnRice(chart: Chart, hold: Note, rices: Note[]): boolean {
+    return isRangeOccupied(
+        rices,
+        hold.lane,
+        hold.time,
+        noteEnd(hold),
+        undefined,
+        noteRows(chart, hold),
+        stackedNote("ln", true),
+    );
+}
+
 // Converts every selected note into a Full LN ending `gapDivisor` snap before
 // the next note in the same lane. Leaves the last note of each lane untouched
-// and keeps notes that are closer than the chosen gap as rices. Next to a
-// StepMania warp both the next note and the gap go by beats.
+// and keeps notes that are closer than the chosen gap as rices. The rices on
+// the body of an LN stay as they are and do not cut it. Next to a StepMania
+// warp both the next note and the gap go by beats.
 export function convertToFullLn(
     chart: Chart,
     ids: ReadonlySet<number>,
@@ -364,10 +406,23 @@ export function convertToFullLn(
         list.sort((a, b) => a.time - b.time || headBeat(a) - headBeat(b));
     }
 
+    const index = getLaneIndex(chart.notes);
+    const ricesById = new Map<number, Note[]>();
+    const stackedIds = new Set<number>();
+    for (const note of chart.notes) {
+        const rices = ricesOnBody(index, note);
+        if (rices.length === 0) continue;
+        ricesById.set(note.id, rices);
+        for (const rice of rices) stackedIds.add(rice.id);
+    }
+
     const nextById = new Map<number, Note>();
     for (const list of byLane.values()) {
         for (let i = 0; i < list.length - 1; i++) {
-            nextById.set(list[i].id, list[i + 1]);
+            const own = ricesById.get(list[i].id);
+            let next = i + 1;
+            while (own?.includes(list[next])) next++;
+            if (next < list.length) nextById.set(list[i].id, list[next]);
         }
     }
 
@@ -375,6 +430,7 @@ export function convertToFullLn(
     const notes = chart.notes.map((note) => {
         if (
             !editable.has(note.id) ||
+            stackedIds.has(note.id) ||
             note.type === "mine" ||
             note.type === "lift"
         ) {
@@ -428,7 +484,6 @@ export function convertToFullLn(
         ) {
             return note;
         }
-        changed = true;
         const full: Note = {
             id: note.id,
             type: holdType,
@@ -438,7 +493,12 @@ export function convertToFullLn(
             ...headBeatFields(note),
             ...noteSoundFields(note),
         };
-        return clock && beats ? withSmBeats(clock, full, beats) : full;
+        const placed = clock && beats ? withSmBeats(clock, full, beats) : full;
+        if (endsOnRice(chart, placed, ricesById.get(note.id) ?? [])) {
+            return note;
+        }
+        changed = true;
+        return placed;
     });
 
     return changed ? { ...chart, notes } : chart;
@@ -470,7 +530,8 @@ export function convertToRice(
 }
 
 // Shortens all selected long notes by one step of `stepDivisor`.
-// Any LN shortened down to its head becomes a rice note.
+// Any LN shortened down to its head becomes a rice note. One that would end on
+// a rice of its body stays as it is.
 export function shortenLns(
     chart: Chart,
     ids: ReadonlySet<number>,
@@ -480,6 +541,7 @@ export function shortenLns(
     const editable = filterUnlockedIds(chart.notes, ids, sections);
     if (editable.size === 0 || stepDivisor <= 0) return chart;
     const clock = smWarpClock(chart.smTiming);
+    const index = getLaneIndex(chart.notes);
     let changed = false;
     const notes = chart.notes.map((note) => {
         if (!editable.has(note.id) || !isHoldNote(note)) return note;
@@ -493,13 +555,13 @@ export function shortenLns(
                 beats = { head, tail: toRowBeat(tail - 1 / stepDivisor) };
             }
         }
-        changed = true;
 
         if (
             beats
                 ? beatToRow(beats.tail) <= beatToRow(beats.head)
                 : nextRelease - note.time < EPS
         ) {
+            changed = true;
             return {
                 id: note.id,
                 type: "rice" as const,
@@ -509,9 +571,13 @@ export function shortenLns(
                 ...noteSoundFields(note),
             };
         }
-        return clock && beats
-            ? withSmBeats(clock, note, beats)
-            : { ...note, release: nextRelease };
+        const shorter =
+            clock && beats
+                ? withSmBeats(clock, note, beats)
+                : { ...note, release: nextRelease };
+        if (endsOnRice(chart, shorter, ricesOnBody(index, note))) return note;
+        changed = true;
+        return shorter;
     });
 
     return changed ? { ...chart, notes } : chart;

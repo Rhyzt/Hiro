@@ -1,7 +1,6 @@
 import {
     chartFormat,
     isHoldNote,
-    noteEnd,
     type Chart,
     type ChartFormat,
     type Note,
@@ -11,6 +10,7 @@ import {
     type SmTimeSignature,
     type SmTimingData,
 } from "./model";
+import { smNoteBeats } from "./smScroll";
 import { formatSnapDivisor, smSnapBpmFactor, SM_ROWS_PER_BEAT } from "./snaps";
 import {
     beatToRow,
@@ -963,8 +963,9 @@ export function addSmRangeFromSelection(
     let minBeat = Infinity;
     let maxBeat = -Infinity;
     for (const n of selected) {
-        const bStart = Math.max(0, clock.msToBeat(n.time));
-        const bEnd = Math.max(bStart, clock.msToBeat(noteEnd(n)));
+        const { head, tail } = smNoteBeats(clock, n);
+        const bStart = Math.max(0, head);
+        const bEnd = Math.max(bStart, tail);
         if (bStart < minBeat) minBeat = bStart;
         if (bEnd > maxBeat) maxBeat = bEnd;
     }

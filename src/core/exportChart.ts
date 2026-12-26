@@ -1,3 +1,4 @@
+import { getLaneIndex, ricesOnBody } from "./edit";
 import { writeOsu } from "./formats/osu";
 import { writeQua } from "./formats/qua";
 import { exportSmCharts, exportSscCharts } from "./formats/sm";
@@ -143,6 +144,8 @@ export interface ExportCompatibilityReport {
     droppedLifts: number;
     convertedRolls: number;
     droppedFakes: number;
+    // Holds with rices on their body, which StepMania drops when it loads them
+    droppedStackedHolds: number;
     droppedSscGimmicks: string[];
     nonStandardQuaKeymodes: number[];
     warnings: string[];
@@ -205,6 +208,7 @@ export function analyzeExportCompatibility(
     let droppedLifts = 0;
     let convertedRolls = 0;
     let droppedFakes = 0;
+    let droppedStackedHolds = 0;
     const gimmickTags = new Set<string>();
     const badQuaKeys = new Set<number>();
 
@@ -241,6 +245,13 @@ export function analyzeExportCompatibility(
             }
         }
 
+        if (targetFormat === "sm" || targetFormat === "ssc") {
+            const index = getLaneIndex(chart.notes);
+            droppedStackedHolds += chart.notes.filter(
+                (n) => ricesOnBody(index, n).length > 0,
+            ).length;
+        }
+
         const sm = chart.smTiming;
         if (sm && targetFormat !== "ssc") {
             if (targetFormat === "osu" || targetFormat === "qua") {
@@ -253,7 +264,6 @@ export function analyzeExportCompatibility(
                 if (sm.tickcounts.length > 0) gimmickTags.add("#TICKCOUNTS");
                 if (sm.combos.length > 0) gimmickTags.add("#COMBOS");
             } else if (targetFormat === "sm") {
-                if (sm.delays.length > 0) gimmickTags.add("#DELAYS");
                 if (sm.warps.length > 0) gimmickTags.add("#WARPS");
                 if (sm.scrolls.length > 0) gimmickTags.add("#SCROLLS");
                 if (sm.speeds.length > 0) gimmickTags.add("#SPEEDS");
@@ -288,6 +298,13 @@ export function analyzeExportCompatibility(
             `${droppedFakes} unjudgeable fake/warped ${droppedFakes === 1 ? "note" : "notes"} will be omitted in .${targetFormat}.`,
         );
     }
+    if (droppedStackedHolds > 0) {
+        warnings.push(
+            droppedStackedHolds === 1
+                ? "1 long note with rices on its body will be lost: StepMania drops it when it loads the chart."
+                : `${droppedStackedHolds} long notes with rices on their body will be lost: StepMania drops them when it loads the chart.`,
+        );
+    }
     if (droppedSscGimmicks.length > 0) {
         const extraNote =
             targetFormat === "osu" || targetFormat === "qua"
@@ -308,6 +325,7 @@ export function analyzeExportCompatibility(
         droppedLifts,
         convertedRolls,
         droppedFakes,
+        droppedStackedHolds,
         droppedSscGimmicks,
         nonStandardQuaKeymodes,
         warnings,
@@ -422,6 +440,13 @@ function romanisedMetadata(meta: Metadata, target: "osu" | "qua"): Metadata {
     };
 }
 
+// A Quaver key sound at volume 0 is silent, but osu! plays that volume at the
+// one of the timing line
+export function hasSilentKeySound(note: Note): boolean {
+    const sample = parseHitSample(note.sound);
+    return sample.filename !== "" && sample.volume === 0;
+}
+
 export function adaptChartForFormat(
     chart: Chart,
     targetFormat: ChartFormat,
@@ -432,7 +457,16 @@ export function adaptChartForFormat(
     const sourceFormat = chartFormat(shifted);
 
     const adaptedNotes: Note[] = [];
-    for (const note of shifted.notes) {
+    for (const source of shifted.notes) {
+        let note = source;
+        if (
+            sourceFormat === "qua" &&
+            targetFormat === "osu" &&
+            hasSilentKeySound(note)
+        ) {
+            const { sound: _silent, ...rest } = note;
+            note = rest as Note;
+        }
         const unjudgeable = isChartNoteUnjudgeable(shifted, note);
         if (unjudgeable && (targetFormat === "osu" || targetFormat === "qua")) {
             continue;

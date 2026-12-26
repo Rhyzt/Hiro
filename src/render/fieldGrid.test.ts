@@ -196,6 +196,20 @@ describe("drawField line times", () => {
         ]);
     });
 
+    it("does not freeze on a gigantic warp that takes no room", () => {
+        const from = performance.now();
+        const drawn = smLines(
+            "#WARPS:1.5=9999999;\n#SCROLLS:0=1,1.5=0,10000001=1;",
+            4,
+            true,
+        );
+        expect(performance.now() - from).toBeLessThan(1500);
+        expect(drawn.length).toBeGreaterThan(0);
+        // A long one still gets the lines after the part that takes none
+        const long = "#WARPS:1.5=2000;\n#SCROLLS:0=1,1.5=0,2000=1;";
+        expect(smLines(long, 1, true)).toEqual([125, 188, 313, 438, 563, 688]);
+    });
+
     it("leaves StepMania lines on their exact time", () => {
         const now = 400.3;
         const drawn = drawnTimes("sm", now);

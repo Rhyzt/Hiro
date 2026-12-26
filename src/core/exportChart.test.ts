@@ -300,6 +300,101 @@ describe("exportChart", () => {
         expect(reparsedQua.notes.some((n) => n.type === "ln")).toBe(true);
     });
 
+    it("warns about the long notes StepMania drops", () => {
+        const chart = makeOsuSample("Stacked", 120);
+        for (const format of ["sm", "ssc"] as const) {
+            expect(
+                analyzeExportCompatibility([chart], format).warnings,
+            ).toEqual([]);
+        }
+        const stacked: Chart = {
+            ...chart,
+            notes: [
+                ...chart.notes,
+                { id: 3, type: "rice", lane: 3, time: 1625 },
+                { id: 4, type: "rice", lane: 3, time: 1750 },
+                // On the tail, not on the body
+                { id: 5, type: "ln", lane: 1, time: 1500, release: 2000 },
+                { id: 6, type: "rice", lane: 1, time: 2000 },
+            ],
+        };
+        for (const format of ["sm", "ssc"] as const) {
+            const report = analyzeExportCompatibility([stacked], format);
+            expect(report.droppedStackedHolds).toBe(1);
+            expect(report.warnings).toEqual([
+                "1 long note with rices on its body will be lost: StepMania drops it when it loads the chart.",
+            ]);
+        }
+        for (const format of ["osu", "qua"] as const) {
+            const report = analyzeExportCompatibility([stacked], format);
+            expect(report.droppedStackedHolds).toBe(0);
+        }
+    });
+
+    it("writes #DELAYS into .sm, where the games read it", () => {
+        const chart = parseSmCharts(
+            GIMMICK_SSC.replace(
+                "#SCROLLS:0.000=1.000,2.000=-1.000;\n#FAKES:3.000=1.000;",
+                "#STOPS:1.000=0.500;\n#DELAYS:2.000=0.250;",
+            ),
+        )[0].chart;
+        const plan = buildExportPlan([chart], {
+            target: "sm",
+            includeAudio: false,
+            includeBackground: false,
+            includeHitsounds: false,
+        });
+        expect(plan.compatibility.warnings).toEqual([]);
+        expect(plan.chartFiles[0].content).toContain(
+            "#DELAYS:2.000000=0.250000;",
+        );
+        const read = parseSmCharts(plan.chartFiles[0].content)[0].chart;
+        expect(read.notes.map((n) => n.time)).toEqual(
+            chart.notes.map((n) => n.time),
+        );
+    });
+
+    it("leaves out Quaver key sounds that are silent", () => {
+        const chart = parseQua(
+            [
+                "AudioFile: song.mp3",
+                "Mode: Keys4",
+                "Title: Title",
+                "CustomAudioSamples:",
+                "- Path: a.wav",
+                "TimingPoints:",
+                "- StartTime: 0",
+                "  Bpm: 120",
+                "HitObjects:",
+                ...[0, 60].flatMap((volume, i) => [
+                    `- StartTime: ${500 * (i + 1)}`,
+                    "  Lane: 1",
+                    "  KeySounds:",
+                    "  - Sample: 1",
+                    `    Volume: ${volume}`,
+                ]),
+                "",
+            ].join("\n"),
+        );
+        const soundsIn = (target: "osu" | "qua") => {
+            const { content } = buildExportPlan([chart], {
+                target,
+                includeAudio: false,
+                includeBackground: false,
+                includeHitsounds: false,
+            }).chartFiles[0];
+            const read =
+                target === "osu" ? parseOsu(content) : parseQua(content);
+            return read.notes.map((n) =>
+                n.sound?.split(":").slice(3).join(":"),
+            );
+        };
+        // osu! would play volume 0 at the volume of the timing line
+        expect(soundsIn("osu")[0] ?? "0:").toBe("0:");
+        expect(soundsIn("osu")[1]).toBe("60:a.wav");
+        expect(soundsIn("qua")).toEqual(["0:a.wav", "60:a.wav"]);
+    });
+
     it("exports multiple charts into a single .ssc inside a song wrapper folder with automatic split-timing", () => {
         const easy = makeOsuSample("Easy", 120);
         const hard = makeOsuSample("Hard", 150);

@@ -14,11 +14,13 @@ import {
     type ConvertibleFormat,
 } from "../core/convertChart";
 import {
+    copiedChartFiles,
     copyDestinations,
     isChartFileName,
     isolateSmChart,
     type CopyScope,
 } from "../core/copyToLibrary";
+import type { CopiedChartFile } from "../core/mapData";
 import {
     detectChartFormat,
     parseChartText,
@@ -124,6 +126,7 @@ interface RateTarget {
 
 // A set to copy to another library, and the chart it was asked from
 interface CopyTarget {
+    libraryKind: LibrarySource["kind"];
     mapPath: string;
     chartIndex?: number;
     title: string;
@@ -184,6 +187,12 @@ export interface UseWorkspaceFlowsOptions {
         convertedPath: string,
         targetLibraryKind: string,
         sections: Chart["sections"],
+    ) => void;
+    // Charts were copied to another library: the copies start with the same
+    onChartsCopied: (
+        files: readonly CopiedChartFile[],
+        sourceLibraryKind: string,
+        targetLibraryKind: string,
     ) => void;
     // Other mappers are in the collab session
     collabHasOthers: boolean;
@@ -265,6 +274,7 @@ export function useWorkspaceFlows(
         showStageToast,
         seedImportedMapOffsets,
         onMapConverted,
+        onChartsCopied,
         collabHasOthers,
         missingAudioOpen,
     } = options;
@@ -1518,6 +1528,7 @@ export function useWorkspaceFlows(
         }
         await requestCopy(
             {
+                libraryKind: active.libraryKind,
                 mapPath: active.mapPath,
                 chartIndex: active.chartIndex,
                 title: metadata.title || "Untitled",
@@ -1542,7 +1553,7 @@ export function useWorkspaceFlows(
                 oneChart && /\.(sm|ssc)$/i.test(source.mapPath)
                     ? await tauriFs.readBytes?.(source.mapPath)
                     : undefined;
-            const chartBytes =
+            const isolated =
                 smBytes !== undefined
                     ? isolateSmChart(smBytes, {
                           chartIndex: source.chartIndex,
@@ -1560,7 +1571,7 @@ export function useWorkspaceFlows(
                 chartFolderName: oneChart
                     ? buildSetFolderName(source.artist, source.title)
                     : null,
-                chartBytes,
+                chartBytes: isolated?.text ?? null,
                 keepOnlineIds,
             });
             const indexed = await indexImportedChartSource(
@@ -1572,7 +1583,15 @@ export function useWorkspaceFlows(
                     `The copy was made in "${copied.folderPath}", but Hiro could not list it: ${e instanceof Error ? e.message : String(e)}`,
                 );
             });
-            seedImportedMapOffsets(indexed.quaMapPaths, "quaver", target.kind);
+            onChartsCopied(
+                copiedChartFiles(
+                    copied,
+                    source.mapPath,
+                    isolated?.chartIndex ?? null,
+                ),
+                source.libraryKind,
+                target.kind,
+            );
             upsertLibraryEntries(indexed.entries);
             syncLibraryFingerprint(target);
             setCopyTarget(null);
@@ -2071,6 +2090,7 @@ export function useWorkspaceFlows(
             onCopyToLibrary: (diff, scope) =>
                 void requestCopy(
                     {
+                        libraryKind: diff.libraryKind,
                         mapPath: diff.mapPath,
                         chartIndex: diff.chartIndex,
                         title: diff.title,

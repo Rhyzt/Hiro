@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoChart } from "../demo";
-import type { Chart } from "./model";
+import { isRangeOccupied } from "./edit";
+import { noteEnd, type Chart, type Note } from "./model";
 import {
     convertToFullLn,
     convertToRice,
@@ -9,6 +10,7 @@ import {
     shuffleNotes,
     swapLanes,
 } from "./patterns";
+import type { ChartSection } from "./sections";
 
 function makeChart(notes: Chart["notes"], bpm = 120, keyCount = 4): Chart {
     return {
@@ -16,6 +18,14 @@ function makeChart(notes: Chart["notes"], bpm = 120, keyCount = 4): Chart {
         keyCount,
         timingPoints: [{ time: 0, bpm, meter: 4 }],
         notes,
+    };
+}
+
+function seededRng(seed: number): () => number {
+    let s = seed;
+    return () => {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        return s / 2147483648;
     };
 }
 
@@ -48,6 +58,66 @@ describe("pattern transformations", () => {
         const swapped = swapLanes(chart, new Set([1, 2, 3]), 0, 2);
         expect(swapped.notes.map((n) => n.lane)).toEqual([2, 1, 0]);
         expect(swapLanes(chart, new Set([1, 2, 3]), 1, 1)).toBe(chart);
+    });
+
+    it("does not swap a note onto a selected one that is locked", () => {
+        const locked: ChartSection[] = [
+            {
+                id: "s",
+                name: "L",
+                start: 400,
+                end: 600,
+                locked: true,
+                color: "#fff",
+            },
+        ];
+        // The LN ends in the locked section, the rice is before it
+        const chart = makeChart([
+            { id: 1, type: "ln", lane: 0, time: 100, release: 500 },
+            { id: 2, type: "rice", lane: 2, time: 300 },
+        ]);
+        const both = new Set([1, 2]);
+        expect(swapLanes(chart, both, 0, 2, locked)).toBe(chart);
+        expect(swapLanes(chart, both, 0, 2).notes.map((n) => n.lane)).toEqual([
+            2, 0,
+        ]);
+    });
+
+    it("never overlaps notes when shuffling part of a dense chart", () => {
+        for (let seed = 1; seed <= 3000; seed++) {
+            const rng = seededRng(seed);
+            const notes: Note[] = [];
+            const freeFrom = [0, 0, 0, 0];
+            for (let row = 0; row < 8; row++) {
+                for (let lane = 0; lane < 4; lane++) {
+                    const time = row * 125;
+                    if (freeFrom[lane] > time || rng() < 0.35) continue;
+                    const rows = Math.floor(rng() * 5);
+                    const id = notes.length + 1;
+                    notes.push(
+                        rows === 0
+                            ? { id, type: "rice", lane, time }
+                            : {
+                                  id,
+                                  type: "ln",
+                                  lane,
+                                  time,
+                                  release: time + rows * 125,
+                              },
+                    );
+                    freeFrom[lane] = time + rows * 125 + 1;
+                }
+            }
+            const chart = makeChart(notes);
+            const ids = new Set(
+                notes.filter(() => rng() < 0.6).map((n) => n.id),
+            );
+            const next = shuffleNotes(chart, ids, { rng });
+            const clash = next.notes.find((n) =>
+                isRangeOccupied(next.notes, n.lane, n.time, noteEnd(n), n.id),
+            );
+            expect(clash, `seed ${seed}`).toBeUndefined();
+        }
     });
 
     it("shuffles while preserving chords and avoiding minijacks shorter than 1/4 snap", () => {

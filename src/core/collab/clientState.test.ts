@@ -3,12 +3,16 @@ import { demoChart } from "../../demo";
 import { addNote, moveNote, moveNotesFrom, removeNote } from "../edit";
 import type { Chart } from "../model";
 import {
+    applyLocalChange,
+    applyLocalUndo,
     canUndo,
     createClientState,
     createCollabClient,
     localEdit,
     receive,
+    rejectBatch,
     rejoinCollabClient,
+    type CollabClient,
 } from "./clientState";
 import { sameData, type ChartOp } from "./chartOps";
 import { CollabRoomFullError, LoopbackSequencer } from "./loopback";
@@ -36,6 +40,28 @@ function note(chart: Chart, id: number) {
 }
 
 describe("client state", () => {
+    it("reverts an edit to what is left when the one before is refused", () => {
+        const { sequencer } = room();
+        let client: CollabClient = new TestClient(sequencer).client;
+        const title = client.state.view.metadata.title;
+        const edit = (next: string, nowMs: number) => {
+            const edited = applyLocalChange(
+                client,
+                (c) => ({ ...c, metadata: { ...c.metadata, title: next } }),
+                new Set(),
+                { skipUnchanged: true, nowMs },
+            )!;
+            client = edited.client;
+            return edited.batch!.batchId;
+        };
+        const refused = edit("Refused", 0);
+        edit("Kept", 5000);
+        client = rejectBatch(client, refused);
+        expect(client.state.view.metadata.title).toBe("Kept");
+        client = applyLocalUndo(client, "undo", new Set())!.client;
+        expect(client.state.view.metadata.title).toBe(title);
+    });
+
     it("shows local edits at once and keeps them until confirmed", () => {
         const { clock, sequencer } = room();
         const a = new TestClient(sequencer);

@@ -195,6 +195,8 @@ export function useHomeMusic(
                 setPaused(false);
                 player.resume();
                 if (!hasSong) void playNext();
+            } else if (!hasSong) {
+                void playNext();
             } else if (player.isWaitingForGesture()) {
                 player.resume();
             } else {

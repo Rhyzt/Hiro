@@ -86,6 +86,13 @@ const CHART_PREVIEW_SLIDE_MS = 200;
 // Moving quickly through difficulties only plays the one it stops at
 const DIFF_AUDIO_DELAY_MS = 150;
 
+const IDLE_PREVIEW = {
+    status: "idle",
+    mapPath: null,
+    previewTimeMs: null,
+    audioPath: null,
+} as const;
+
 type RowLayout = ExplorerRowPosition;
 
 interface StickyPackInfo {
@@ -448,7 +455,8 @@ interface LibraryViewProps {
     onFindUnusedFiles: (set: BeatmapSetGroup) => void;
     onChangeLibraryFilter?: (libraryId: string | "all") => void;
     onOpenFolder: (mapPath: string) => void;
-    onDeleteSet: (set: BeatmapSetGroup) => void;
+    // Asks first; `onDeleting` runs once the set really goes
+    onDeleteSet: (set: BeatmapSetGroup, onDeleting: () => void) => void;
     onDeleteDifficulty: (diff: LibraryMapEntry, set: BeatmapSetGroup) => void;
     // Multi-selection: deletes several difficulties after one confirmation
     onDeleteDifficulties: (
@@ -1085,7 +1093,9 @@ export function LibraryView({
         status: "idle" | "loading" | "playing" | "unavailable";
         mapPath: string | null;
         previewTimeMs: number | null;
-    }>({ status: "idle", mapPath: null, previewTimeMs: null });
+        // File that sounds
+        audioPath: string | null;
+    }>(IDLE_PREVIEW);
 
     const selectedPreviewPath =
         selectedDiff?.mapPath ?? selectedSet?.difficulties[0]?.mapPath ?? null;
@@ -1100,24 +1110,23 @@ export function LibraryView({
 
     function stopPreview() {
         previewPlayer.stop();
-        setPreviewState({ status: "idle", mapPath: null, previewTimeMs: null });
+        setPreviewState(IDLE_PREVIEW);
     }
 
     async function startPreview(
         mapPath: string,
         options?: { keepIfSameAudio?: boolean },
     ) {
-        setPreviewState((prev) => ({
-            status:
-                options?.keepIfSameAudio && prev.status === "playing"
-                    ? "playing"
-                    : "loading",
-            mapPath,
-            previewTimeMs:
-                options?.keepIfSameAudio && prev.status === "playing"
-                    ? prev.previewTimeMs
-                    : null,
-        }));
+        setPreviewState((prev) => {
+            const keeps =
+                options?.keepIfSameAudio && prev.status === "playing";
+            return {
+                status: keeps ? "playing" : "loading",
+                mapPath,
+                previewTimeMs: keeps ? prev.previewTimeMs : null,
+                audioPath: keeps ? prev.audioPath : null,
+            };
+        });
         const res = await previewPlayer.play(mapPath, options);
         if (res.status === "cancelled") return;
         if (res.status === "playing") {
@@ -1125,12 +1134,14 @@ export function LibraryView({
                 status: "playing",
                 mapPath,
                 previewTimeMs: res.previewTimeMs,
+                audioPath: res.audioPath,
             });
         } else {
             setPreviewState({
                 status: "unavailable",
                 mapPath,
                 previewTimeMs: null,
+                audioPath: null,
             });
         }
     }
@@ -1174,6 +1185,11 @@ export function LibraryView({
             setChartPreviewMounted(true);
             return;
         }
+        // Now that the detail panel takes the focus again
+        if (document.activeElement === document.body) {
+            chartPreviewFocusRef.current?.focus();
+        }
+        chartPreviewFocusRef.current = null;
         const timer = window.setTimeout(
             () => setChartPreviewMounted(false),
             CHART_PREVIEW_SLIDE_MS,
@@ -1195,7 +1211,9 @@ export function LibraryView({
         // Space controls the preview instead of typing in the search box
         const active = document.activeElement;
         chartPreviewFocusRef.current =
-            active === searchInputRef.current ? searchInputRef.current : null;
+            [searchInputRef.current, diffFilterInputRef.current].find(
+                (box) => box !== null && box === active,
+            ) ?? null;
         if (active instanceof HTMLInputElement) active.blur();
         if (previewIsOn(selectedDiff.mapPath)) return;
         chartPreviewAudioRef.current = !effectiveAutoPreviewDiff;
@@ -1205,10 +1223,6 @@ export function LibraryView({
     function closeChartPreview() {
         chartPreviewOpenRef.current = false;
         setChartPreviewOpen(false);
-        if (document.activeElement === document.body) {
-            chartPreviewFocusRef.current?.focus();
-        }
-        chartPreviewFocusRef.current = null;
         if (chartPreviewAudioRef.current) stopPreview();
         chartPreviewAudioRef.current = false;
     }
@@ -1393,7 +1407,9 @@ export function LibraryView({
         const idx = visibleSetLayouts.findIndex(
             (l) => l.row.kind === "set" && l.row.set.id === targetSet.id,
         );
-        if (idx !== -1) {
+        onDeleteSet(targetSet, () => {
+            stopPreview();
+            if (idx === -1) return;
             const neighbor =
                 visibleSetLayouts[idx + 1] ?? visibleSetLayouts[idx - 1];
             if (neighbor && neighbor.row.kind === "set") {
@@ -1403,9 +1419,7 @@ export function LibraryView({
                 setSelectedSetId(null);
                 setSelectedDiffKey(null);
             }
-        }
-        stopPreview();
-        onDeleteSet(targetSet);
+        });
     }
 
     function openContextMenu(e: React.MouseEvent, menu: ContextMenuState) {
@@ -1571,6 +1585,8 @@ export function LibraryView({
                 }
             } else if (
                 e.key === "Enter" &&
+                // The command palette closes with the Enter that runs a command
+                !e.defaultPrevented &&
                 target.tagName !== "BUTTON" &&
                 openingPath === null
             ) {
@@ -2692,6 +2708,7 @@ export function LibraryView({
                                                 ? previewState.status
                                                 : "idle"
                                         }
+                                        audioPath={previewState.audioPath}
                                         closing={!chartPreviewOpen}
                                         onClose={closeChartPreview}
                                     />

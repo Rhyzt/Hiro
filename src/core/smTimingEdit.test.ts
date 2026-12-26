@@ -677,6 +677,35 @@ describe("notes inside a warp", () => {
 ;
 `;
 
+    it("makes a range over the rows of the selected notes", () => {
+        const chart = parseSmCharts(`#TITLE:From Sel;
+#MUSIC:song.ogg;
+#NOTEDATA:;
+#STEPSTYPE:dance-single;
+#DIFFICULTY:Challenge;
+#METER:1;
+#OFFSET:0;
+#BPMS:0=120;
+#WARPS:8=4;
+#NOTES:
+0000
+,
+0000
+,
+0000
+1000
+0100
+0000
+;
+`)[0].chart;
+        const ids = new Set(chart.notes.map((n) => n.id));
+        const { fakes } = addSmRangeFromSelection(chart, "fakes", ids).smTiming!;
+        expect(fakes).toHaveLength(1);
+        expect(fakes[0].beat).toBeCloseTo(9, 6);
+        expect(fakes[0].beat + fakes[0].value).toBeGreaterThan(10);
+        expect(fakes[0].beat + fakes[0].value).toBeLessThan(10.1);
+    });
+
     it("spreads the notes back to their own rows when the warp is removed", () => {
         const chart = parseSmCharts(warpSsc)[0].chart;
         expect(chart.notes.map((n) => n.time)).toEqual([2000, 2000, 2000, 2500]);

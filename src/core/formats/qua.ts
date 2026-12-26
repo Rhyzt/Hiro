@@ -832,7 +832,13 @@ function yamlQuote(rawValue: string): string {
     // One value per line: a line break would inject keys into the file
     const value = singleLine(rawValue);
     if (value === "") return "''";
-    if (/^[a-zA-Z0-9 _.\-()]+$/.test(value) && value.trim() === value) {
+    // Plain, "- x" starts a list and "null" is no text at all
+    const reserved = /^(-( .*)?|null)$/i.test(value);
+    if (
+        !reserved &&
+        /^[a-zA-Z0-9 _.\-()]+$/.test(value) &&
+        value.trim() === value
+    ) {
         return value;
     }
     return `'${value.replace(/'/g, "''")}'`;

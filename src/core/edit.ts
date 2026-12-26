@@ -49,6 +49,7 @@ export type ClipboardNote =
           offsetMs: number;
           offsetBeats?: number;
           fromWarp?: boolean;
+          fromPause?: boolean;
           fake?: boolean;
           hitSound?: number;
           sound?: string;
@@ -63,6 +64,9 @@ export type ClipboardNote =
           durationBeats?: number;
           // The copied notes touch a warp: only their beats tell them apart
           fromWarp?: boolean;
+          // They were around a stop or delay: ms do not tell how many beats
+          // apart they are
+          fromPause?: boolean;
           hitSound?: number;
           sound?: string;
       };
@@ -323,6 +327,26 @@ export function isRangeOccupiedIndexed(
         }
     }
     return false;
+}
+
+// The rices on the body of a hold, in time order (see StackedNote)
+export function ricesOnBody(index: LaneIndex, hold: Note): Note[] {
+    const list = index.lanes.get(hold.lane)?.notes;
+    if (!list || !isHoldNote(hold)) return [];
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].time < hold.time) lo = mid + 1;
+        else hi = mid;
+    }
+    const rices: Note[] = [];
+    for (let i = lo; i < list.length && list[i].time < hold.release; i++) {
+        if (isRiceOnBody(list[i], hold.time, hold.release, "hold")) {
+            rices.push(list[i]);
+        }
+    }
+    return rices;
 }
 
 // Collision checks for one batch edit (paste, painting rices): the notes
@@ -1150,12 +1174,15 @@ export function copyNotes(
     }
     const fromWarp =
         clock !== null && smTouchesWarp(clock, baseBeat, lastBeat);
+    const fromPause =
+        clock !== null && smTouchesPause(clock, baseBeat, lastBeat);
     return selected.map((n) => {
         const beats = beatsOf.get(n);
         const beatFields = beats
             ? {
                   offsetBeats: beats.head - baseBeat,
                   ...(fromWarp ? { fromWarp: true } : {}),
+                  ...(fromPause ? { fromPause: true } : {}),
               }
             : {};
         const soundFields = {
@@ -1194,7 +1221,8 @@ export interface PasteOptions {
 // chart format (omitting unsupported mines/lifts, and degrading rolls to LNs
 // or stripping fake flags only when `smartAdapt` is enabled) while skipping
 // out-of-bounds, locked, or occupied spots. In a StepMania chart, notes copied
-// from a warp or landing on one keep their beats instead of their times.
+// from a warp, stop or delay or landing on one keep their beats instead of
+// their times.
 export function pasteNotes(
     chart: Chart,
     clipboard: readonly ClipboardNote[],
@@ -1219,25 +1247,21 @@ export function pasteNotes(
             ? getCachedSmBeatClock(chart.smTiming)
             : null;
     const targetBeat = clock ? smSpotBeat(clock, { time: targetTime }) : 0;
+    const lastBeat = clipboard.reduce(
+        (max, item) =>
+            Math.max(
+                max,
+                targetBeat +
+                    (item.offsetBeats ?? 0) +
+                    ("durationBeats" in item ? (item.durationBeats ?? 0) : 0),
+            ),
+        targetBeat,
+    );
     const byBeats =
         clock !== null &&
-        (clipboard.some((item) => item.fromWarp) ||
-            smTouchesWarp(
-                clock,
-                targetBeat,
-                clipboard.reduce(
-                    (max, item) =>
-                        Math.max(
-                            max,
-                            targetBeat +
-                                (item.offsetBeats ?? 0) +
-                                ("durationBeats" in item
-                                    ? (item.durationBeats ?? 0)
-                                    : 0),
-                        ),
-                    targetBeat,
-                ),
-            ));
+        (clipboard.some((item) => item.fromWarp || item.fromPause) ||
+            smTouchesWarp(clock, targetBeat, lastBeat) ||
+            smTouchesPause(clock, targetBeat, lastBeat));
 
     for (const item of clipboard) {
         if (item.lane < 0 || item.lane >= chart.keyCount) continue;

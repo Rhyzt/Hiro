@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    copiedChartFiles,
     copyDestinations,
     initialPack,
     isChartFileName,
@@ -77,7 +78,7 @@ function isolate(text: string, chartIndex: number): string | null {
         chartIndex,
         keyCount: chart.keyCount,
         diffName: chart.metadata.diffName,
-    });
+    }).text;
 }
 
 describe("isolateSmChart", () => {
@@ -120,21 +121,63 @@ describe("isolateSmChart", () => {
             chartIndex: 1,
             keyCount: hard.keyCount,
             diffName: hard.metadata.diffName,
-        })!;
+        }).text!;
         expect(cut).toContain("#TITLE:S\u00e9ng;");
         expect(cut).not.toContain("Easy");
     });
 
-    it("refuses a chart that moved inside its file", () => {
+    it("finds by its name a chart the library lists at another position", () => {
+        // Etterna's cache.db keeps its own order
         const bytes = new TextEncoder().encode(SM_HEADER + EASY + HARD);
-        const hard = parseSmCharts(SM_HEADER + EASY + HARD)[1].chart;
-        expect(() =>
-            isolateSmChart(bytes, {
-                chartIndex: 0,
-                keyCount: 4,
-                diffName: hard.metadata.diffName,
-            }),
-        ).toThrow(/different position/);
+        const cut = isolateSmChart(bytes, {
+            chartIndex: 0,
+            keyCount: 4,
+            diffName: "Hard 5",
+        });
+        expect(cut.chartIndex).toBe(1);
+        expect(cut.text).toContain(HARD.trim());
+        expect(cut.text).not.toContain("Easy");
+    });
+
+    it("refuses it when the name does not tell which one it is", () => {
+        const file = SM_HEADER + HARD + HARD + EASY;
+        const bytes = new TextEncoder().encode(file);
+        const entry = { keyCount: 4, diffName: "Hard 5" };
+        expect(() => isolateSmChart(bytes, { ...entry, chartIndex: 2 })).toThrow(
+            /different position.*Copy the whole set/,
+        );
+        expect(isolateSmChart(bytes, { ...entry, chartIndex: 1 }).chartIndex).toBe(
+            1,
+        );
+    });
+});
+
+describe("copiedChartFiles", () => {
+    const copied = {
+        folderPath: "D:\\Songs\\Set (2)",
+        osuPaths: ["D:\\Songs\\Set (2)\\a.osu", "D:\\Songs\\Set (2)\\sub\\b.osu"],
+        quaPaths: ["D:\\Songs\\Set (2)\\c.qua"],
+        smPaths: [],
+    };
+
+    it("pairs every chart with the one it was copied from", () => {
+        expect(copiedChartFiles(copied, "C:/maps/Set/a.osu", null)).toEqual([
+            { from: "C:/maps/Set/a.osu", to: copied.osuPaths[0] },
+            { from: "C:/maps/Set/sub/b.osu", to: copied.osuPaths[1] },
+            { from: "C:/maps/Set/c.qua", to: copied.quaPaths[0] },
+        ]);
+    });
+
+    it("tells which chart of the file was cut out", () => {
+        const one = {
+            folderPath: "D:/Songs/One",
+            osuPaths: [],
+            quaPaths: [],
+            smPaths: ["D:/Songs/One/s.sm"],
+        };
+        expect(copiedChartFiles(one, "C:/maps/Set/s.sm", 2)).toEqual([
+            { from: "C:/maps/Set/s.sm", to: "D:/Songs/One/s.sm", cutIndex: 2 },
+        ]);
     });
 });
 

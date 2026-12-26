@@ -1,12 +1,14 @@
 import { detectChartFormat } from "./formats/chartFormat";
 import {
-    parseSmChartAt,
+    findListedSmChart,
     parseSmCharts,
     removeSmChartFromText,
 } from "./formats/sm";
 import type { ImportedChartSource } from "./importPackage";
 import type { LibraryKind, LibrarySource } from "./library";
+import type { CopiedChartFile } from "./mapData";
 import type { ChartFormat } from "./model";
+import { dirName, joinPath, relativePathInside } from "./openMap";
 import { decodeUtf8Lossy } from "./textEncoding";
 
 export type CopyScope = "set" | "chart";
@@ -69,6 +71,34 @@ export interface CopiedToLibrary extends ImportedChartSource {
     skippedLinks: string[];
 }
 
+// Every chart file of a copy with the one it was made from (a copy keeps names
+// and subfolders). `cutIndex`: the only chart that was taken from its file.
+export function copiedChartFiles(
+    copied: Pick<
+        CopiedToLibrary,
+        "folderPath" | "osuPaths" | "quaPaths" | "smPaths"
+    >,
+    sourceMapPath: string,
+    cutIndex: number | null,
+): CopiedChartFile[] {
+    const sourceDir = dirName(sourceMapPath);
+    const files: CopiedChartFile[] = [];
+    for (const to of [
+        ...copied.osuPaths,
+        ...copied.quaPaths,
+        ...copied.smPaths,
+    ]) {
+        const rel = relativePathInside(copied.folderPath, to);
+        if (rel === null) continue;
+        files.push({
+            from: joinPath(sourceDir, rel),
+            to,
+            ...(cutIndex !== null ? { cutIndex } : {}),
+        });
+    }
+    return files;
+}
+
 function bytesToBinaryString(bytes: Uint8Array): string {
     let out = "";
     const step = 0x8000;
@@ -78,23 +108,29 @@ function bytesToBinaryString(bytes: Uint8Array): string {
     return out;
 }
 
-// A .sm / .ssc file with only one of its charts, as one character per byte so
-// that a file in an old encoding keeps every byte. null: it has no other one.
+export interface IsolatedSmChart {
+    // Position the chart has in its file
+    chartIndex: number;
+    // The file with only that chart, as one character per byte so that a file
+    // in an old encoding keeps every byte. null: it has no other one.
+    text: string | null;
+}
+
 export function isolateSmChart(
     bytes: Uint8Array,
     entry: { chartIndex?: number; keyCount: number; diffName?: string },
-): string | null {
+): IsolatedSmChart {
     const text = decodeUtf8Lossy(bytes);
-    const index = entry.chartIndex ?? 0;
-    const found = parseSmChartAt(text, index, {
+    const found = findListedSmChart(text, entry.chartIndex ?? 0, {
         keyCount: entry.keyCount,
         diffName: entry.diffName,
     });
-    if (found.chartIndex !== index) {
+    if (found === null) {
         throw new Error(
-            `[${found.chart.metadata.diffName}] is listed at a different position than it has in its file. Rescan the library and try again.`,
+            `[${entry.diffName ?? ""}] is listed at a different position than it has in its file, and its name does not tell which one it is. Copy the whole set instead.`,
         );
     }
+    const index = found.chartIndex;
 
     const whole = bytesToBinaryString(bytes);
     let cut = whole;
@@ -106,7 +142,7 @@ export function isolateSmChart(
     for (let i = index - 1; i >= 0; i--) {
         cut = removeSmChartFromText(cut, i) ?? cut;
     }
-    if (cut === whole) return null;
+    if (cut === whole) return { chartIndex: index, text: null };
 
     const left = parseSmCharts(cut);
     if (
@@ -118,5 +154,5 @@ export function isolateSmChart(
             `[${found.chart.metadata.diffName}] could not be separated from the other charts of its file. Copy the whole set instead.`,
         );
     }
-    return cut;
+    return { chartIndex: index, text: cut };
 }

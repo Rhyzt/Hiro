@@ -1348,9 +1348,8 @@ export function drawSkinStageLight(
     if (level <= 0) return;
 
     const resolved = resolveSkinLane(skinCtx.skin, keyCount, lane);
-    const km = resolved.usedFallback
-        ? undefined
-        : skinCtx.skin.keymodes[keyCount];
+    // A skin.ini can set it for a keymode without images of its own
+    const km = skinCtx.skin.keymodes[keyCount];
     const lx = x0 + lane * laneWidth;
 
     if (km?.stageLight) {

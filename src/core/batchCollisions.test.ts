@@ -101,7 +101,13 @@ function swapLanesLinear(
         const newLane = note.lane === laneA ? laneB : laneA;
         changed = true;
         if (
-            isRangeOccupied(chart.notes, newLane, note.time, noteEnd(note), ids)
+            isRangeOccupied(
+                chart.notes,
+                newLane,
+                note.time,
+                noteEnd(note),
+                editable,
+            )
         ) {
             return chart;
         }

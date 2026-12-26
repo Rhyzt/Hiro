@@ -182,6 +182,46 @@ describe("editing an LN with a rice on it", () => {
         }
     });
 
+    it("leaves the rices on a body alone in Full LN", () => {
+        const long: Note = { ...LN, release: 3000 };
+        const next: Note = { ...RICE, id: 3, time: 4000 };
+        const notes = chartOf(long, RICE, next);
+        const full = (ids: number[], from = notes) =>
+            convertToFullLn(from, new Set(ids), 4).notes.map((n) => [
+                n.id,
+                n.type,
+                "release" in n ? n.release : null,
+            ]);
+        const gap = 4000 - 60000 / demoChart.timingPoints[0].bpm / 4;
+        // The LN reaches for the note after it, not for its own rice
+        for (const ids of [[1], [1, 2], [1, 2, 3]]) {
+            expect(full(ids)).toEqual([
+                [1, "ln", gap],
+                [2, "rice", null],
+                [3, "rice", null],
+            ]);
+        }
+        expect(convertToFullLn(notes, new Set([2]), 4)).toBe(notes);
+        // The tail would land on a rice of the body
+        const tight = chartOf(
+            { ...LN, release: 3990 },
+            { ...RICE, time: gap },
+            next,
+        );
+        expect(convertToFullLn(tight, new Set([1]), 4)).toBe(tight);
+    });
+
+    it("does not shorten an LN onto one of its rices", () => {
+        const step = 60000 / demoChart.timingPoints[0].bpm / 4;
+        const on = chartOf(LN, { ...RICE, time: 2000 - step });
+        expect(shortenLns(on, new Set([1]), 4)).toBe(on);
+        const before = chartOf(LN, RICE);
+        expect(shortenLns(before, new Set([1]), 4).notes).toEqual([
+            { ...LN, release: 2000 - step },
+            RICE,
+        ]);
+    });
+
     it("takes the rice before the LN with a lane key", () => {
         expect(noteAtTime(chart, 0, 1500)?.id).toBe(2);
         expect(noteAtTime(chart, 0, 1250)?.id).toBe(1);

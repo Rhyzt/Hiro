@@ -916,7 +916,11 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         }
     }
 
-    async function handleDeleteBeatmapSet(shownSet: BeatmapSetGroup) {
+    // `onDeleting`: nothing can cancel it any more
+    async function handleDeleteBeatmapSet(
+        shownSet: BeatmapSetGroup,
+        onDeleting: () => void,
+    ) {
         const lib = libraries.find((l) => l.id === shownSet.libraryId);
         const firstMapPath = shownSet.difficulties[0]?.mapPath;
         if (!lib || !firstMapPath) return;
@@ -949,10 +953,12 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             // Closed before the delete, so an autosave cannot bring the file back
             guardUnsaved(() => {
                 closeActiveMap(false);
+                onDeleting();
                 void performSetDeletion(lib, set, firstMapPath);
             }, "deleting the beatmapset");
             return;
         }
+        onDeleting();
         await performSetDeletion(lib, set, firstMapPath);
     }
 
@@ -1082,12 +1088,15 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             if (twinPlan.kind === "chart") {
                 cuts.push({
                     mapPath: twin.mapPath,
-                    chartIndex: twinPlan.chartIndex,
+                    chartIndex: twin.chartIndex,
                 });
             }
         }
         if ((await deleteChart(lib, diff, plan)) && plan.kind === "chart") {
-            cuts.push({ mapPath: diff.mapPath, chartIndex: plan.chartIndex });
+            cuts.push({
+                mapPath: diff.mapPath,
+                chartIndex: diff.chartIndex ?? plan.chartIndex,
+            });
         }
         return cuts;
     }
@@ -1100,7 +1109,12 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         plan: ChartDeletePlan,
     ): Promise<boolean> {
         if (plan.kind === "chart") {
-            return removeChartFromSmFile(lib, diff.mapPath, plan.chartIndex);
+            return removeChartFromSmFile(
+                lib,
+                diff.mapPath,
+                plan.chartIndex,
+                diff.chartIndex ?? plan.chartIndex,
+            );
         }
 
         const prevMaps = libraryMapsRef.current;
@@ -1260,13 +1274,16 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         );
     }
 
+    // `listedIndex`: position the library has it at. Only its index and the
+    // pins go by it; what was open in the editor goes by the file.
     async function removeChartFromSmFile(
         lib: LibrarySource,
         mapPath: string,
         chartIndex: number,
+        listedIndex: number,
     ): Promise<boolean> {
         const prevMaps = libraryMapsRef.current;
-        const nextMaps = removeChartFromEntries(prevMaps, mapPath, chartIndex);
+        const nextMaps = removeChartFromEntries(prevMaps, mapPath, listedIndex);
         libraryMapsRef.current = nextMaps;
         setLibraryMaps(nextMaps);
         invalidateThumbnail(mapPath);
@@ -1295,7 +1312,7 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
             removeChartFromEntries(prev, mapPath, chartIndex),
         );
         setPinnedMaps((prev) =>
-            shiftPinsAfterChartRemoval(prev, mapPath, chartIndex),
+            shiftPinsAfterChartRemoval(prev, mapPath, listedIndex),
         );
         optionsRef.current.onChartRemoved(mapPath, chartIndex);
         scheduleSaveLibraryCache(libraryMapsRef.current);
@@ -1544,7 +1561,8 @@ export function useLibrary(options: UseLibraryOptions): UseLibraryResult {
         onDismissRefreshNotice: () => showLibraryRefreshNotice(null),
         onChangeLibraryFilter: setExplorerLibraryId,
         onOpenFolder: (mapPath) => void handleOpenFolder(mapPath, true),
-        onDeleteSet: (set) => void handleDeleteBeatmapSet(set),
+        onDeleteSet: (set, onDeleting) =>
+            void handleDeleteBeatmapSet(set, onDeleting),
         onDeleteDifficulty: (diff, set) =>
             void handleDeleteDifficulty(diff, set),
         onDeleteDifficulties: (items) => void handleDeleteDifficulties(items),

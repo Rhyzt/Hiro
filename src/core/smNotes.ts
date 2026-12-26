@@ -324,22 +324,22 @@ export function smSnapSpot(
     const next = spans[
         lastIndexWhere(spans.length, (k) => spans[k].start <= beat) + 1
     ] as WarpSpan | undefined;
-    if (
-        next &&
-        (snapped >= next.ms - SAME_MS || next.start - beat < distance)
-    ) {
-        return spotOn(clock, next.start);
-    }
     const prev = spans[
         lastIndexWhere(spans.length, (k) => spans[k].end <= beat + SM_BEAT_EPS)
     ] as WarpSpan | undefined;
-    if (
-        prev &&
-        (snapped < prev.ms - SAME_MS || beat - prev.end < distance)
-    ) {
-        return spotOn(clock, prev.end);
+    const toNext = next ? next.start - beat : Infinity;
+    const toPrev = prev ? beat - prev.end : Infinity;
+    const acrossWarp =
+        (next !== undefined && snapped >= next.ms - SAME_MS) ||
+        (prev !== undefined && snapped < prev.ms - SAME_MS);
+    if (!acrossWarp && Math.min(toNext, toPrev) >= distance) {
+        return { time: snapped };
     }
-    return { time: snapped };
+    return next && toNext <= toPrev
+        ? spotOn(clock, next.start)
+        : prev
+          ? spotOn(clock, prev.end)
+          : { time: snapped };
 }
 
 // Beat of a spot
