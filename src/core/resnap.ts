@@ -11,7 +11,7 @@ import {
 import { isInsideBody } from "./edit";
 import { activeLineSoundAt, EFFECT_KIAI } from "./hitsounds";
 import { isNoteLocked, isRangeLocked, type ChartSection } from "./sections";
-import { withSettledSmBeats } from "./smNotes";
+import { smTouchesWarp, smWarpClock, withSettledSmBeats } from "./smNotes";
 import { smNoteBeats } from "./smScroll";
 import {
     buildSmBeatClock,
@@ -451,6 +451,17 @@ function applyNoteProposals(
     };
 }
 
+// StepMania notes after a change: some moved off their beat, or stayed while
+// the beats moved
+function settleSmNotes(
+    notes: Note[],
+    timing: SmTimingData | undefined,
+): Note[] {
+    if (!timing) return notes;
+    const clock = buildSmBeatClock(timing, 0);
+    return notes.map((n) => withSettledSmBeats(clock, n));
+}
+
 // Mode 2: Re-snaps existing notes to the nearest line among `divisors`
 // (ordered ascending so simpler beat divisions win exact ties).
 export function resnapChartNotes(
@@ -482,6 +493,7 @@ export function resnapChartNotes(
             : Infinity;
     const sections = options.sections ?? chart.sections;
     const anchorMs = options.anchorMs ?? 0;
+    const warpClock = smWarpClock(chart.smTiming);
 
     const noteRes = applyNoteProposals(
         chart,
@@ -490,6 +502,19 @@ export function resnapChartNotes(
         anchorMs,
         sections,
         (note) => {
+            // The rows of a StepMania warp share one time: a snap by time would
+            // take the note out of it
+            if (warpClock) {
+                const { head, tail } = smNoteBeats(warpClock, note);
+                if (smTouchesWarp(warpClock, head, tail)) {
+                    return {
+                        nextTime: note.time,
+                        nextEnd: noteEnd(note),
+                        smBeat: head,
+                        smEndBeat: tail,
+                    };
+                }
+            }
             const headSnap = snapToBestDivisor(
                 chart.timingPoints,
                 note.time,
@@ -540,7 +565,12 @@ export function resnapChartNotes(
 
     const changed = noteRes.movedNotes > 0;
     return {
-        chart: changed ? { ...chart, notes: noteRes.notes } : chart,
+        chart: changed
+            ? {
+                  ...chart,
+                  notes: settleSmNotes(noteRes.notes, chart.smTiming),
+              }
+            : chart,
         ...noteRes,
         movedTimingPoints: 0,
         movedSvPoints: 0,
@@ -642,19 +672,12 @@ export function shiftChartOffset(
 
     const changed =
         noteRes.movedNotes > 0 || movedTimingPoints > 0 || movedSvPoints > 0;
-    // Notes that moved off their beat, or stayed while the beats moved
-    const nextClock =
-        changed && nextSmTiming ? buildSmBeatClock(nextSmTiming, 0) : null;
 
     return {
         chart: changed
             ? {
                   ...chart,
-                  notes: nextClock
-                      ? noteRes.notes.map((n) =>
-                            withSettledSmBeats(nextClock, n),
-                        )
-                      : noteRes.notes,
+                  notes: settleSmNotes(noteRes.notes, nextSmTiming),
                   timingPoints: nextTimingPoints,
                   svPoints: nextSvPoints,
                   ...(nextSmTiming ? { smTiming: nextSmTiming } : {}),
@@ -1016,7 +1039,7 @@ export function remapChartBpm(
         chart: changed
             ? {
                   ...chart,
-                  notes: noteRes.notes,
+                  notes: settleSmNotes(noteRes.notes, nextSmTiming),
                   timingPoints: nextTimingPoints,
                   svPoints: nextSvPoints,
                   ...(nextSmTiming ? { smTiming: nextSmTiming } : {}),

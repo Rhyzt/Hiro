@@ -24,7 +24,7 @@ import {
     shortenLns,
     swapLanes,
 } from "./patterns";
-import { shiftChartOffset } from "./resnap";
+import { remapChartBpm, resnapChartNotes, shiftChartOffset } from "./resnap";
 import {
     smSnapSpot,
     smSnapSpotsInRange,
@@ -343,6 +343,68 @@ describe("notes on the rows of a warp", () => {
         expect(
             moved.notes.some((n) => isChartNoteUnjudgeable(moved, n)),
         ).toBe(false);
+    });
+
+    it("judges the notes a BPM remap takes out of a warp or into one", () => {
+        const options = {
+            scope: "full",
+            anchorMs: 0,
+            sourceBpm: 120,
+            targetBpm: 150,
+            offsetDeltaMs: 0,
+            quantizeSourceDivisor: null,
+        } as const;
+        const warped = (c: Chart) =>
+            c.notes.map((n) => isChartNoteUnjudgeable(c, n));
+        const reread = (c: Chart) => parseSmCharts(writeSsc(c))[0].chart;
+
+        const chart = chartWith([
+            EMPTY,
+            "0000\n0100\n0000\n0000",
+            "0000\n0010\n0000\n0000",
+        ]);
+        const out = remapChartBpm(chart, { ...options, updateTiming: false });
+        expect(out.chart.notes.map((n) => n.time)).toEqual([1600, 2000]);
+        expect(warped(out.chart)).toEqual([false, false]);
+        expect(warped(reread(out.chart))).toEqual([false, false]);
+
+        // Beats 3.75 and 7.75, rounded onto the start and the end of the warp
+        const last = "0000\n".repeat(15);
+        const edges = chartWith([`${last}1000`, `${last}0100`, EMPTY]);
+        expect(warped(edges)).toEqual([false, true]);
+        const rounded = remapChartBpm(edges, {
+            ...options,
+            quantizeSourceDivisor: 1,
+            updateTiming: true,
+        }).chart;
+        expect(saved(rounded)).toEqual(["0@4", "1@8"]);
+        expect(warped(rounded)).toEqual([true, false]);
+    });
+
+    it("leaves the notes on a warp where they are when re-snapping", () => {
+        // The warp starts off the 1/1 lines
+        const chart = chartWith(
+            [EMPTY, "0000\n2000\n0100\n0000", "3000\n0000\n0000\n0000"],
+            "#BPMS:0=120;\n#WARPS:4.25=4;",
+        );
+        const resnap = (c: Chart) =>
+            resnapChartNotes(c, {
+                scope: "full",
+                divisors: [1],
+                maxToleranceMs: 0,
+                snapHoldTails: true,
+            });
+        expect(resnap(chart)).toMatchObject({ movedNotes: 0, changed: false });
+
+        // Onto the time of a warp by snapping: right after it, as it is saved
+        const near = chartWith([
+            `${"0000\n".repeat(15)}1000`,
+            "0000\n0100\n0000\n0000",
+            EMPTY,
+        ]);
+        const { chart: snapped } = resnap(near);
+        expect(snapped.notes.map((n) => n.smBeat)).toEqual([8, 5]);
+        expect(saved(snapped)).toEqual(["1@5", "0@8"]);
     });
 
     it("keeps every row when it is exported with an offset", () => {
