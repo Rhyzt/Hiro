@@ -1,4 +1,65 @@
-Hiro 1.12: fixes for cases where saving or deleting could lose map data, and StepMania charts now read their timing and scroll like the game.
+Hiro 1.2: convert maps between .osu and .qua, copy sets to other libraries, edit the song preview point and preview maps in the Library. Clearer menus and panels, and many fixes for StepMania charts.
+
+## New in 1.2
+
+- **Collab: everyone in a session has to update.** Hiro 1.2 cannot join sessions with 1.12 or older.
+- **The playtest now pauses with Shift+Space** instead of Shift+P. A key you chose yourself is kept.
+
+### Maps and files
+
+- Convert the open map between .osu and .qua. Hiro lists what the new format cannot keep, and the original stays as it is.
+- Copy a set, or a single difficulty, to another library.
+- Find the files of a set that no chart uses and move them to the Recycle Bin.
+- Set, play and remove the song preview point in every format, and apply it to the other difficulties.
+- Choose the pack for new and imported StepMania songs.
+- New and imported maps go in the Songs folder when a library is the folder of osu! or Quaver.
+
+### Editor
+
+- With the Rice tool, click the head of an LN or roll to turn it into a rice.
+- Optional: rices on LN bodies (.osu and .qua), and a placement ghost that follows the mouse.
+- **Swap** button when the selection takes exactly two columns.
+- Change the snap keys or add your own, and turn off shortcuts without losing their key (Options → Controls).
+- Opacity for the lines of coarser snaps, and 1/11 lines use the color of 1/5.5 when it has one.
+- Setup is split into Map, Audio and Assets tabs.
+- A warning for notes after the end of the song, with a button to remove them.
+
+### Playtest and skins
+
+- Playtests start 2 seconds early, so you can get ready. Change the time or turn it off in Options.
+- A Pause button, and a hit position you can move while customizing the layout.
+- osu! skins bring their column widths, judgement line and key lights. For skins you already imported, use **Read skin.ini from** in Note Skins.
+
+### Library and Home
+
+- Preview the selected chart in the Library with **Tab**.
+- The Library remembers your filters, selection and scroll, and shows the difficulties your search matches first.
+- Pause the Home music with **Space**; it stays paused the next time you open Hiro.
+- Choose if Home shows set titles or difficulty names.
+
+### Collab
+
+- Popups and a sound for new chat messages, and messages of several lines.
+- See who is away, and where each cursor left the playfield.
+
+### Interface
+
+- A Help menu, checks and dots for what is on in the menus, and arrow keys to move through them.
+- Messages and confirmations now appear inside Hiro.
+- What's new keeps the notes of older versions.
+
+### Fixes
+
+- StepMania: the grid follows the real beats of the chart, and notes on warps or before 0 ms keep their row when you edit, export or change the BPM.
+- StepMania: negative BPMs and stops of .sm files are kept when saving.
+- Autosave no longer writes changes you discarded, and edits made while a .ssc is being saved are kept.
+- Snap, BPM and SV lines of .osu and .qua are drawn exactly where their notes are.
+- Fake notes no longer count for NPS, column density and difficulty.
+- Seeking no longer goes past the end of the song.
+- Audio previews of MP3 files with a variable bitrate start at the right point.
+- Library: deleting several charts or a set in a pack always removes the right ones.
+- Collab: fixed the chat after a reconnection and Undo after a refused edit.
+- The calculator, mail and other launch keys work while Hiro is focused.
 
 ## New in 1.12
 
